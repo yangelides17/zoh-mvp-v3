@@ -9,6 +9,7 @@ import type { MemoryKeeper } from "../memory/keeper.js";
 import { addDays, localClock, serviceDate, weekdayOf, zonedTime } from "../nudges/schedule.js";
 import { withDaySteps } from "../nudges/quiet.js";
 import { forecastNudge, type NudgeScheduler } from "../nudges/scheduler.js";
+import type { DayKeeper } from "../tracker/day-keeper.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { aheadBy, testerNow, whileJumping } from "./clock.js";
@@ -30,6 +31,8 @@ export interface JumperDeps {
   db: Db;
   log: Logger;
   sendblue?: SendblueClient;
+  /** #260: the day-keeper runs before each nudge tick (bookkeeping first). */
+  dayKeeper?: Pick<DayKeeper, "tickTester">;
   nudger: Pick<NudgeScheduler, "tickTester">;
   keeper?: Pick<MemoryKeeper, "tickTester">;
   consoleJobs?: Pick<ConsoleJobs, "tickTester">;
@@ -91,6 +94,8 @@ async function walk(deps: JumperDeps, clock: () => Date, testerId: string, jumpI
     at = new Date(Math.min(Math.floor(at.getTime() / JUMP_STEP_MS) * JUMP_STEP_MS + JUMP_STEP_MS, to.getTime()));
     // Saved as it goes, so a restart mid-jump leaves the clock where the walk got to.
     tester = await updateTester(db, testerId, { clockOffsetMs: at.getTime() - clock().getTime() });
+    // #260: day-keeper runs first (bookkeeping before nudge decisions).
+    await deps.dayKeeper?.tickTester(tester, at);
     const decision = await deps.nudger.tickTester(tester, at);
     await deps.keeper?.tickTester(tester, at);
     await deps.consoleJobs?.tickTester(tester, at);

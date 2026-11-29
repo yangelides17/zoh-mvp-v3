@@ -1,19 +1,19 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, max, ne, sql } from "drizzle-orm";
-import { allowsEveryone } from "../config.js";
+import { createDayKeeper, tickTesters, type DayKeeper } from "../tracker/day-keeper.js";
 import type { HeldNudge, Replier } from "../claude/replier.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import { approvedKind, approvedProposal, dueCheckin, readyToRaise } from "../coach/next-steps.js";
 import { loadCurrentPlan, loadRecentDays, owedRecapShows } from "../coach/state.js";
 import { closedStepDays, giveOwedRecap, owedRecap } from "../coach/week.js";
-import { alertSecondMiss, fitsGoalCap } from "../coach/tools.js";
+import { fitsGoalCap } from "../coach/tools.js";
 import type { Db } from "../db/client.js";
 import { insertOutbound } from "../db/messages.js";
 import { coachHistory } from "../memory/context.js";
 import { consoleMessages, maintenanceCheckins, messages, nudges, stepDays, suggestions, testers, type Plan, type Suggestion, type Tester } from "../db/schema.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
-import { activePause, endPause, lastPauseEnd, pausedOn, pauseEnds, pausesSince } from "../testers/pauses.js";
-import { addThreadLine, alertUnanswered, APP_AUTHOR, cancelStuckRequests, claimRequest, closeRequest, doneLine, expireRequests, MORNING_CARRIES, NOT_SENT_TOPIC, pendingExact, pendingRequests, releaseRequest } from "../console/requests.js";
+import { activePause, lastPauseEnd } from "../testers/pauses.js";
+import { addThreadLine, APP_AUTHOR, claimRequest, closeRequest, doneLine, MORNING_CARRIES, NOT_SENT_TOPIC, pendingExact, pendingRequests, releaseRequest } from "../console/requests.js";
 import { withDaySteps } from "./quiet.js";
 import { DEFAULT_GOAL_CAP, loadCheckins, loadTesterGoals } from "../testers/goals.js";
 import { safeError } from "../errors.js";
@@ -70,6 +70,8 @@ export interface NudgeSchedulerDeps {
   routing?: Routing;
   /** How many goals a tester can have (GOAL_CAP): a founder's new focus waits while they're at it (#214). */
   goalCap?: number;
+  /** #260: the day-keeper runs first on each tick (bookkeeping before nudge decisions). */
+  dayKeeper?: DayKeeper;
   now?: () => Date;
 }
 
@@ -91,13 +93,16 @@ export interface NudgeScheduler {
  */
 export function createNudgeScheduler(deps: NudgeSchedulerDeps): NudgeScheduler {
   const clock = deps.now ?? (() => new Date());
+  // #260: when no day-keeper is provided (e.g. tests), create one from the same deps so bookkeeping always runs.
+  const dayKeeper = deps.dayKeeper ?? createDayKeeper({ db: deps.db, log: deps.log, allowedNumbers: deps.allowedNumbers, routing: deps.routing, now: deps.now });
   let chain: Promise<unknown> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
 
   async function run(now: Date): Promise<Map<string, NudgeDecision>> {
     const decisions = new Map<string, NudgeDecision>();
-    if (deps.allowedNumbers.length === 0) return decisions;
-    const rows = await deps.db.select().from(testers).where(and(isNull(testers.scenario), allowsEveryone(deps.allowedNumbers) ? undefined : inArray(testers.phone, deps.allowedNumbers)));
+    // #260: day-keeper runs first (bookkeeping before nudge decisions), on the same tick.
+    await dayKeeper.tick(now);
+    const rows = await tickTesters(deps.db, deps.allowedNumbers);
     const routing = deps.routing ?? PRODUCTION_ONLY;
     for (const row of rows) {
       // A number the other app owns gets nothing from this one (#82).
@@ -168,75 +173,20 @@ async function lastSent(db: Db, testerId: string, moment: string): Promise<strin
 
 async function forTester(deps: NudgeSchedulerDeps, stored: Tester, now: Date): Promise<NudgeDecision> {
   const { db } = deps;
-  // #48: each day's quiet hours fit around that day's step, for everything below (nudges, misses, the team's texts).
+  // #48: each day's quiet hours fit around that day's step, for everything below (nudges, the team's texts).
   const tester = await withDaySteps(db, stored, now);
   const date = serviceDate(now, tester);
   const plan = tester.phase === "active" ? await loadCurrentPlan(db, tester, date) : undefined;
 
-  // A break they asked for: it lifts on its own once their end date's quiet hours are over.
-  let pause = await activePause(db, tester.id);
-  if (pause && pauseEnds(pause, now, tester)) {
-    await endPause(db, tester.id, { at: now, by: "end_date" });
-    pause = undefined;
-  }
+  // #260: bookkeeping (endPause, alertUnanswered, miss recording, quiet alert, expireRequests,
+  // cancelStuckRequests) is now in the day-keeper, which runs first on each tick.
 
-  // #169: a team question ZOH asked a day ago with no answer yet: the founders hear so, once.
-  await alertUnanswered(db, tester, now);
-
-  // A step day that ended with nothing done is a miss, whatever else happens, unless it ended inside a pause.
-  if (plan && !tester.stoppedAt) {
-    const rows = await db
-      .select()
-      .from(stepDays)
-      .where(and(eq(stepDays.testerId, tester.id), inArray(stepDays.date, [addDays(date, -1), date])));
-    const recentPauses = await pausesSince(db, tester.id, new Date(now.getTime() - PAUSE_LOOKBACK_MS));
-    const missed = daysToClose({ now, tester, plan, rows: Object.fromEntries(rows.map((r) => [r.date, r])) }).filter(
-      (day) => !pausedOn(recentPauses, day, tester),
-    );
-    for (const day of missed) {
-      await db
-        .insert(stepDays)
-        .values({ testerId: tester.id, date: day, planId: plan.id, status: "missed", updatedAt: now })
-        .onConflictDoUpdate({
-          target: [stepDays.testerId, stepDays.date],
-          set: { status: "missed", planId: plan.id, updatedAt: now },
-          setWhere: isNull(stepDays.status),
-        });
-      await alertSecondMiss(db, tester.id, plan.goalSlug, day, now);
-    }
-  }
+  const pause = await activePause(db, tester.id);
 
   const input = await loadNudgeInput(db, tester, plan, date, now);
-  const { lastInboundAt, lastOutboundAt, pauseEndedAt } = input;
-  const heardAt = pauseEndedAt && (!lastInboundAt || pauseEndedAt > lastInboundAt) ? pauseEndedAt : lastInboundAt;
-  // Two whole days without a word from them, after the plan is locked: one alert per silence.
-  if (plan && !tester.stoppedAt && !pause && heardAt) {
-    const lastDay = serviceDate(heardAt, tester);
-    if (addDays(lastDay, QUIET_ALERT_DAYS) <= date) {
-      await raiseAlert(db, {
-        testerId: tester.id,
-        topic: "quiet",
-        key: `quiet:${tester.id}:${lastDay}`,
-        body: `No text from them since ${lastDay}`,
-        at: now,
-      });
-    }
-  }
+  const { lastInboundAt, lastOutboundAt } = input;
   const unanswered = input.nudgesSinceReply;
   const quiet = quietNow(now, tester);
-  // A request still pending past its too-late-after time is dropped with a note, never sent late.
-  const blockedBy = tester.stoppedAt
-    ? "they texted stop"
-    : pause
-      ? "they asked for a break"
-      : unanswered >= MAX_UNANSWERED
-      ? `${MAX_UNANSWERED} texts from ZOH unanswered`
-      : quiet
-        ? "their quiet hours"
-        : "no fitting text came up";
-  await expireRequests(db, tester, now, blockedBy);
-  // #188: a founder's text left "going out now" by a crash is let go and reported, never resent.
-  await cancelStuckRequests(db, tester, now);
   // #214: a founder's proposal to ask now goes as its own text, on the rules of the founders' own. One that can't go
   // now isn't dropped: it waits for ZOH's next text, and the founders are told why.
   let askNow = tester.stoppedAt ? undefined : await proposalToAskNow(db, tester);
