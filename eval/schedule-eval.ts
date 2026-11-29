@@ -1,42 +1,41 @@
 #!/usr/bin/env tsx
 /**
- * #261: single planner eval. Seeds a database from Rob's lab fixtures through day 27,
- * runs the v2 memory writer for all days, seeds rule defaults, then runs the planner
- * once at day 28's 3am. Prints the brief, needs, and every entry.
+ * #261: single planner eval. Seeds a database from Rob's lab fixtures (texts + tracker
+ * through day 28) and v2 memory from rob-night-28.json, seeds rule defaults, then runs
+ * the planner once at day 29's 3am. Prints the brief, needs, and every entry.
  *
- * Usage: npx tsx eval/schedule-eval.ts
+ * Usage: npm run schedule-eval
  * Cost: ~$0.30 (one planner run on Sonnet 5.5).
+ * Requires ANTHROPIC_API_KEY in the environment.
  */
 
 import { eq } from "drizzle-orm";
+import fs from "node:fs";
+import path from "node:path";
 import { createReplayDb } from "./memory-lab/replay.js";
 import { loadScenarioIncremental, parseFixture, resolveDate, resolveTime, type Fixture } from "../src/synthetic/loader.js";
 import { createClaudeModel } from "../src/claude/replier.js";
-import { writeV2Day } from "../src/memory/v2-keeper.js";
 import { updateTester } from "../src/testers/testers.js";
 import { runPlanner } from "../src/schedule/planner.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
-import { activeRules, pendingEntries, entriesInRange } from "../src/schedule/store.js";
+import { activeRules, entriesInRange } from "../src/schedule/store.js";
 import { currentBrief } from "../src/schedule/brief.js";
-import { needsForDays, type Need } from "../src/schedule/needs.js";
+import { needsForDays } from "../src/schedule/needs.js";
 import { loadCurrentPlan } from "../src/coach/state.js";
 import { addDays, localClock, serviceDate, weekdayOf } from "../src/time.js";
-import { scheduleNeeds, testers } from "../src/db/schema.js";
-import { scheduleEntries } from "../src/db/schema.js";
+import { scheduleNeeds, scheduleEntries, testers } from "../src/db/schema.js";
 import type { Db } from "../src/db/client.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import fs from "node:fs";
-import path from "node:path";
+import { seedV2MemoryFromFixture } from "./harness-seed.js";
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "memory-lab/fixtures");
 const SCENARIO = "rob";
-const THROUGH_DAY = 27;
-// Rob's start date in the lab (a Monday)
+const THROUGH_DAY = 28;
 const START_DATE = new Date("2026-10-05T00:00:00Z");
 
 const apiKey = process.env.ANTHROPIC_API_KEY;
 if (!apiKey) {
-  console.error("Set ANTHROPIC_API_KEY in .env or the environment");
+  console.error("Set ANTHROPIC_API_KEY in the environment");
   process.exit(1);
 }
 
@@ -58,10 +57,10 @@ const log: Logger = {
 } as unknown as Logger;
 
 async function main() {
-  console.log("--- Schedule Eval: Rob day 27 → planner run ---\n");
+  console.log("--- Schedule Eval: Rob → planner run ---\n");
 
-  // 1. Create database and load fixtures
-  console.log("Loading fixtures...");
+  // 1. Create database and load texts + tracker from lab fixtures through day 28
+  console.log("Loading fixtures (texts + tracker through day 28)...");
   const { db, client } = await createReplayDb();
   const fixtures = loadFixtures();
   const inc = await loadScenarioIncremental(db, fixtures, START_DATE);
@@ -70,39 +69,32 @@ async function main() {
   // Set to v2
   tester = await updateTester(db, tester.id, { memoryVersion: "v2" });
 
-  // 2. Seed rule defaults and copy to this tester
+  // Insert all fixture data through day 28's end (day 29's 3am)
+  const cutoff = resolveTime(START_DATE, THROUGH_DAY + 1, "03:00", tester.timeZone);
+  await inc.insertThrough(cutoff);
+
+  // Reload tester
+  const [fresh] = await db.select().from(testers).where(eq(testers.id, tester.id)).limit(1);
+  if (fresh) tester = fresh;
+  console.log(`  Tester: ${tester.name}, phase ${tester.phase}, goal ${tester.goalSlug}`);
+
+  // 2. Seed v2 memory from the night-28 fixture (no v2 writer needed)
+  console.log("Seeding v2 memory from rob-night-28.json...");
+  await seedV2MemoryFromFixture(db, tester, "rob", cutoff);
+  tester = await updateTester(db, tester.id, { memoryV2Through: resolveDate(START_DATE, THROUGH_DAY) });
+  console.log("  Done.");
+
+  // 3. Seed rule defaults and copy to this tester
   await syncRuleDefaults(db);
   await copyRulesForTester(db, tester.id);
+  console.log("  Rules seeded.");
 
-  // 3. Insert all fixture data through day 27's 3am and run v2 writer for each day
-  console.log(`Running v2 memory writer for ${THROUGH_DAY} days...`);
-
-  const keeperModel = createClaudeModel({ apiKey: apiKey!, model: "claude-sonnet-4-5-20250514", maxTokens: 8000, effort: "medium", timeoutMs: 120_000 });
-  const checkerModel = createClaudeModel({ apiKey: apiKey!, model: "claude-haiku-4-5-20251001", maxTokens: 256, timeoutMs: 15_000 });
-
-  for (let day = 1; day <= THROUGH_DAY; day++) {
-    const dateStr = resolveDate(START_DATE, day);
-    const at3am = resolveTime(START_DATE, day + 1, "03:00", tester.timeZone);
-    await inc.insertThrough(at3am);
-
-    // Reload tester
-    const [fresh] = await db.select().from(testers).where(eq(testers.id, tester.id)).limit(1);
-    if (fresh) tester = fresh;
-    try {
-      await writeV2Day(db, keeperModel, checkerModel, tester, dateStr, at3am, log);
-      await updateTester(db, tester.id, { memoryV2Through: dateStr });
-      tester.memoryV2Through = dateStr;
-      process.stdout.write(`  Day ${day} (${dateStr}) ✓\n`);
-    } catch (err) {
-      process.stdout.write(`  Day ${day} (${dateStr}) ✗ ${err instanceof Error ? err.message.slice(0, 60) : err}\n`);
-    }
-  }
-
-  // 4. Run the planner at day 28's 3am
+  // 4. Run the planner at day 29's 3am
   const plannerNow = resolveTime(START_DATE, THROUGH_DAY + 1, "03:00", tester.timeZone);
-  console.log(`\nRunning planner at ${plannerNow.toISOString()}...`);
+  console.log(`\nRunning planner at ${plannerNow.toISOString()} (day ${THROUGH_DAY + 1} 3am)...\n`);
 
   const plannerModel = createClaudeModel({ apiKey: apiKey!, model: "claude-sonnet-4-5-20250514", maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
+  const checkerModel = createClaudeModel({ apiKey: apiKey!, model: "claude-haiku-4-5-20251001", maxTokens: 256, timeoutMs: 15_000 });
 
   const result = await runPlanner({ db, log, model: plannerModel, checker: checkerModel, now: plannerNow }, tester);
 
@@ -115,7 +107,6 @@ async function main() {
     console.log(`SITUATION BRIEF (as of ${brief.at.toISOString()}):`);
     console.log(brief.brief);
     console.log(`\nRefs: ${JSON.stringify(brief.refs, null, 2)}`);
-    console.log(`Cost: $${brief.costUsd ?? result.costUsd.toFixed(4)}`);
   } else {
     console.log("No brief was written.");
   }
@@ -129,7 +120,6 @@ async function main() {
   for (let i = 0; i < 7; i++) dates.push(addDays(date, i));
   const needs = needsForDays(testerRules, plan, tester, dates);
 
-  // Load schedule_needs to see which are met/declined
   const needRows = await db.select().from(scheduleNeeds).where(eq(scheduleNeeds.testerId, tester.id));
   const needMap = new Map(needRows.map((n) => [`${n.ruleId}:${n.date}`, n]));
 
