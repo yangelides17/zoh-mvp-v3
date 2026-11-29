@@ -50,6 +50,8 @@ export interface AddEntryInput {
   createdBy: ScheduleCreatedBy;
   createdByRef?: string;
   ruleId?: string;
+  /** When ruleId is set, the local date this entry meets (auto-marks the need). */
+  needDate?: string;
   pointers?: { kind: SchedulePointerKind; ref: string }[];
   reason: string;
   now: Date;
@@ -187,6 +189,11 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   // Log the event
   await logEvent(db, { entryId: entry!.id, ruleId: input.ruleId, at: now, kind: "created", by: createdBy, note: reason });
 
+  // Auto-mark the need met when a rule_id and date are provided
+  if (input.ruleId && input.needDate) {
+    await meetNeed(db, input.ruleId, testerId, input.needDate, entry!.id);
+  }
+
   // Warning: near another pending entry
   const warnings: string[] = [];
   const nearStart = new Date(dueAt.getTime() - NEAR_ENTRY_MS);
@@ -238,6 +245,42 @@ export async function cancelEntry(db: Db, entryId: string, reason: string, by: s
     .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
   await logEvent(db, { entryId, at: now, kind: "cancelled", by, note: reason });
   return { ok: true };
+}
+
+// ---- Rule additions ----
+
+export interface AddRuleInput {
+  testerId: string;
+  title: string;
+  guidance: string;
+  days: string | string[];
+  window: { from: string; to: string };
+  required?: boolean;
+  sourceMessageId?: string;
+  reason: string;
+  by: string;
+  now: Date;
+}
+
+/** Add a new scheduling rule for a tester, with the same checks as other writes. */
+export async function addRule(db: Db, input: AddRuleInput): Promise<{ ok: true; ruleId: string } | StoreError> {
+  if (!input.reason.trim()) return { ok: false, error: `A reason is required for every change` };
+  if (!input.title.trim()) return { ok: false, error: `A title is required` };
+  if (!input.guidance.trim()) return { ok: false, error: `Guidance is required` };
+  const [rule] = await db.insert(rules).values({
+    testerId: input.testerId,
+    title: input.title,
+    guidance: input.guidance,
+    days: input.days,
+    window: input.window,
+    required: input.required ?? false,
+    phase: "active",
+    active: true,
+    customized: true,
+    sourceMessageId: input.sourceMessageId ?? null,
+  }).returning();
+  await logEvent(db, { ruleId: rule!.id, at: input.now, kind: "created", by: input.by, note: input.reason });
+  return { ok: true, ruleId: rule!.id };
 }
 
 // ---- Rule changes ----

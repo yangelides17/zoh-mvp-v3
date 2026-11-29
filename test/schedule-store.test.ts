@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { addEntry, changeEntry, cancelEntry, changeRule, stopRule } from "../src/schedule/store.js";
-import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, memoryV2Pages, memoryV2Entries, messages } from "../src/db/schema.js";
+import { addEntry, changeEntry, cancelEntry, changeRule, stopRule, addRule, pendingEntries } from "../src/schedule/store.js";
+import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryV2Pages, memoryV2Entries, messages } from "../src/db/schema.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 let db: Db;
@@ -141,14 +141,91 @@ describe("schedule store write-time checks", () => {
     });
     expect("entry" in result).toBe(true);
   });
+
+  it("a listed entry can be changed and cancelled by its full id", async () => {
+    // Create an entry
+    const added = await addEntry(db, validInput());
+    expect("entry" in added).toBe(true);
+    const entryId = (added as { entry: { id: string } }).entry.id;
+
+    // List entries (the planner sees full UUIDs)
+    const listed = await pendingEntries(db, testerId);
+    expect(listed.length).toBe(1);
+    expect(listed[0]!.id).toBe(entryId);
+
+    // Change it using the full id from the listing
+    const changed = await changeEntry(db, { entryId: listed[0]!.id, purpose: "Changed purpose", reason: "testing", by: "planner", now: baseNow });
+    expect(changed.ok).toBe(true);
+
+    // Cancel it
+    const cancelled = await cancelEntry(db, listed[0]!.id, "testing cancel", "planner", baseNow);
+    expect(cancelled.ok).toBe(true);
+
+    // Verify the entry is cancelled
+    const after = await pendingEntries(db, testerId);
+    expect(after.length).toBe(0);
+  });
+
+  it("add_wakeup with rule_id and needDate auto-marks the need met", async () => {
+    await syncRuleDefaults(db);
+    const testerRules = await db.select().from(rules).where(require("drizzle-orm").eq(rules.testerId, testerId));
+    const kickoff = testerRules.find((r: { title: string }) => r.title === "Kickoff");
+    if (!kickoff) return;
+
+    const added = await addEntry(db, {
+      ...validInput(),
+      ruleId: kickoff.id,
+      needDate: "2026-12-01",
+    });
+    expect("entry" in added).toBe(true);
+
+    // Check the need was met
+    const needRows = await db.select().from(scheduleNeeds).where(
+      require("drizzle-orm").and(
+        require("drizzle-orm").eq(scheduleNeeds.testerId, testerId),
+        require("drizzle-orm").eq(scheduleNeeds.date, "2026-12-01"),
+      ),
+    );
+    expect(needRows.length).toBe(1);
+    expect(needRows[0]!.entryId).toBe((added as { entry: { id: string } }).entry.id);
+  });
 });
 
 describe("schedule store rule changes", () => {
   it("rejects rule change without reason", async () => {
     await syncRuleDefaults(db);
     const [rule] = await db.select().from(rules).limit(1);
-    if (!rule) return; // no rules seeded means no tester yet
+    if (!rule) return;
     const result = await changeRule(db, { ruleId: rule.id, title: "New title", reason: "", by: "planner", now: baseNow });
+    expect(result.ok).toBe(false);
+  });
+
+  it("add_rule through the store with checks and reason", async () => {
+    const result = await addRule(db, {
+      testerId,
+      title: "Sleep reminder",
+      guidance: "Remind them to wind down for sleep",
+      days: "every_day",
+      window: { from: "21:00", to: "22:00" },
+      reason: "They asked for a nightly sleep reminder",
+      by: "planner",
+      now: baseNow,
+    });
+    expect(result.ok).toBe(true);
+    expect("ruleId" in result && result.ruleId).toBeTruthy();
+  });
+
+  it("add_rule rejects missing reason", async () => {
+    const result = await addRule(db, {
+      testerId,
+      title: "Bad rule",
+      guidance: "Missing reason",
+      days: "every_day",
+      window: { from: "09:00", to: "10:00" },
+      reason: "",
+      by: "planner",
+      now: baseNow,
+    });
     expect(result.ok).toBe(false);
   });
 });

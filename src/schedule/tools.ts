@@ -28,6 +28,7 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
       why: str("Why it was created, citing pointers (e: or p: or m: refs)"),
       wrong_if: str("What would make this text wrong"),
       rule_id: str("The rule this entry meets, if any"),
+      need_date: str("YYYY-MM-DD: the date this entry meets (required when rule_id is set, auto-marks the need)"),
       pointers: { type: "array", items: obj({ kind: str(), ref: str() }, ["kind", "ref"]), description: "What this entry points at (memory_entry, memory_page, message, plan, goal)" },
       reason: str("One-line reason for creating this entry"),
     }, ["due_at", "purpose", "why", "reason"]),
