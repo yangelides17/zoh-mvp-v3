@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
 import type { Tester } from "../db/schema.js";
-import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, formatNeeds } from "./portrait.js";
+import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, formatNeeds, forgottenMessageIds } from "./portrait.js";
 import { SCHEDULE_TOOLS } from "./tools.js";
 import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
 import { writeBrief } from "./brief.js";
@@ -28,6 +28,7 @@ import { getV2Entries, findV2Page } from "../memory/v2-store.js";
 import { v2PageRef, v2EntryRef } from "../memory/v2-store.js";
 import { messageRef } from "../memory/store.js";
 import { searchMemory } from "../memory/store.js";
+import { getV2ForgetTopics } from "../memory/v2-store.js";
 import { needsForDays } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
 import { loadCurrentPlan } from "../coach/state.js";
@@ -70,7 +71,9 @@ POINTERS: when you create an entry, its why should cite what it draws on: p: ref
 
 ZOH acts, it doesn't ask. Change entries and rules on your own, logging a one-line reason. Never ask the tester for permission.
 Every entry needs: purpose (what it's for), why (citing pointers), wrong_if (what would make it wrong).
-Every change needs a reason.`;
+Every change needs a reason.
+
+FORGOTTEN TOPICS: Never mention, cite, or allude to anything they asked to forget — not in the brief, not in any entry's purpose, why, or wrong_if, not even to say it's off-limits. Treat it as if it was never said.`;
 
 export interface PlannerDeps {
   db: Db;
@@ -103,6 +106,10 @@ export async function runPlanner(
 
   // Build the portrait (cached across rounds)
   const portrait = await buildPortrait(db, tester, now);
+
+  // Privacy: load forget topics and forgotten message IDs
+  const forgetTopics = await getV2ForgetTopics(db, tester.id);
+  const forgotten = await forgottenMessageIds(db, tester.id);
 
   // Note if memory is stale
   const memoryNote = tester.memoryV2Through && tester.memoryV2Through < addDays(date, -1)
@@ -169,7 +176,7 @@ export async function runPlanner(
 
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const call of calls) {
-      const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId, needWindowMap);
+      const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId, needWindowMap, forgetTopics, forgotten);
       if (call.name === "write_brief") briefText = (call.input as Record<string, string>).brief ?? "";
       if (call.name === "add_wakeup" && typeof result === "string") entriesCreated += (result.match(/^Created /gm) ?? []).length;
       if (call.name === "change_wakeup" || call.name === "cancel_wakeup") entriesChanged++;
@@ -204,6 +211,8 @@ async function handlePlannerTool(
   checker: ClaudeModel,
   runId: string,
   needWindowMap: Map<string, { from: number; to: number }>,
+  forgetTopics: string[],
+  forgotten: string[],
 ): Promise<string> {
   const tz = tester.timeZone;
   switch (name) {
@@ -231,7 +240,7 @@ async function handlePlannerTool(
     case "read_texts": {
       const from = parseLocalDateTime(input.from as string, tz);
       const to = parseLocalDateTime(input.to as string, tz);
-      const texts = await readTexts(db, tester, from, to, now);
+      const texts = await readTexts(db, tester, from, to, now, forgotten);
       if (texts.length === 0) return "No texts in that range.";
       return texts.map((t) => formatText(t, tester)).join("\n");
     }
@@ -250,8 +259,8 @@ async function handlePlannerTool(
     case "write_brief": {
       const brief = input.brief as string;
       const refs = (input.refs as Record<string, string>) ?? {};
-      // Sensitive check
-      const rejection = await sensitiveCheck(checker, brief, []);
+      // Sensitive check with forget topics
+      const rejection = await sensitiveCheck(checker, brief, forgetTopics);
       if (rejection) return `Brief rejected by sensitive check: ${rejection}. Rewrite without sensitive details.`;
       await writeBrief(db, { testerId: tester.id, brief, refs, runId, at: now });
       return `Brief saved (${brief.split(/\s+/).length} words).`;
@@ -278,6 +287,10 @@ async function handlePlannerTool(
       const items: WakeupInput[] = (input.entries as WakeupInput[]) ?? [input];
       const out: string[] = [];
       for (const item of items) {
+        // Sensitive check on purpose/why/wrong_if before saving
+        const entryText = [item.purpose, item.why, item.wrong_if].filter(Boolean).join(" ");
+        const entryRejection = await sensitiveCheck(checker, entryText, forgetTopics);
+        if (entryRejection) { out.push(`Error: entry rejected by sensitive check: ${entryRejection}. Rewrite without sensitive details.`); continue; }
         const ruleId = item.rule_id as string | undefined;
         const needDate = item.need_date as string | undefined;
         const ruleWindow = ruleId && needDate ? needWindowMap.get(`${ruleId}:${needDate}`) : undefined;

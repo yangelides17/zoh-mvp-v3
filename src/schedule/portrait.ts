@@ -8,9 +8,10 @@
  * that resolve and cite them in the brief.
  */
 
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
+  memoryForgotten,
   memoryV2Changes,
   memoryV2Daily,
   memoryV2Entries,
@@ -38,9 +39,16 @@ function localStamp(at: Date, tz: string): string {
   return `${dow} ${d} ${time}`;
 }
 
+/** Message IDs the tester asked to forget — these are excluded from every text query. */
+export async function forgottenMessageIds(db: Db, testerId: string): Promise<string[]> {
+  const rows = await db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, testerId));
+  return rows.map((r) => r.id);
+}
+
 /** Build the planner's portrait text. All data is filtered to `now`. */
 export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<string> {
   const date = serviceDate(now, tester);
+  const forgotten = await forgottenMessageIds(db, tester.id);
   const tz = tester.timeZone;
   const sections: string[] = [];
 
@@ -140,6 +148,7 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
         eq(messages.contactNumber, tester.phone),
         gte(messages.createdAt, textsSince),
         lte(messages.createdAt, now),
+        forgotten.length > 0 ? notInArray(messages.id, forgotten) : undefined,
       ),
     )
     .orderBy(asc(messages.createdAt));
@@ -213,8 +222,8 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   return sections.join("\n\n");
 }
 
-/** Planner discovery tool: read texts between two timestamps (filtered by now), with refs and timestamps. */
-export async function readTexts(db: Db, tester: Tester, from: Date, to: Date, now: Date) {
+/** Planner discovery tool: read texts between two timestamps (filtered by now), excluding forgotten messages. */
+export async function readTexts(db: Db, tester: Tester, from: Date, to: Date, now: Date, forgotten?: string[]) {
   const effectiveTo = to > now ? now : to;
   return db
     .select()
@@ -224,6 +233,7 @@ export async function readTexts(db: Db, tester: Tester, from: Date, to: Date, no
         eq(messages.contactNumber, tester.phone),
         gte(messages.createdAt, from),
         lte(messages.createdAt, effectiveTo),
+        forgotten?.length ? notInArray(messages.id, forgotten) : undefined,
       ),
     )
     .orderBy(asc(messages.createdAt));

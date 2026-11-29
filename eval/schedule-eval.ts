@@ -55,8 +55,6 @@ if (keyProblem) {
   process.exit(1);
 }
 
-// Debug: show which key was loaded (prefix only)
-console.log(`  API key: ${apiKey!.slice(0, 10)}...${apiKey!.slice(-4)} (${apiKey!.length} chars)`);
 if (process.env.ANTHROPIC_BASE_URL) console.log(`  Base URL override: ${process.env.ANTHROPIC_BASE_URL}`);
 
 // ---- Models (production defaults, not hard-coded) ----
@@ -153,7 +151,7 @@ async function main() {
   const testerRules = await activeRules(db, tester.id);
   const plan = tester.phase === "active" ? await loadCurrentPlan(db, tester, date) : undefined;
   const dates: string[] = [];
-  for (let i = 0; i < 7; i++) dates.push(addDays(date, i));
+  for (let i = 0; i < 3; i++) dates.push(addDays(date, i));
   const needs = needsForDays(testerRules, plan, tester, dates);
 
   const needRows = await db.select().from(scheduleNeeds).where(eq(scheduleNeeds.testerId, tester.id));
