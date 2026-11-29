@@ -70,6 +70,20 @@ export function zonedTime(date: string, hhmm: string, timeZone: string): Date {
   return new Date(guess);
 }
 
+/**
+ * Parse a datetime string as the tester's local time when it has no offset.
+ * If the string ends with Z or ±HH:MM, `new Date()` handles it correctly.
+ * Otherwise treat it as local: split into date + time and use `zonedTime`.
+ */
+export function parseLocalDateTime(raw: string, timeZone: string): Date {
+  if (/[Zz]$/.test(raw) || /[+-]\d{2}:\d{2}$/.test(raw)) return new Date(raw);
+  // "YYYY-MM-DDTHH:MM" or "YYYY-MM-DD HH:MM" (with optional :SS)
+  const m = raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  if (m) return zonedTime(m[1]!, m[2]!, timeZone);
+  // Fallback: let Date parse it (may be wrong, but better than crashing)
+  return new Date(raw);
+}
+
 // ---- Quiet hours ----
 
 /**

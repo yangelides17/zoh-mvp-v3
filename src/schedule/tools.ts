@@ -22,8 +22,8 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
     name: "add_wakeup",
     description: "Add a wake-up entry to the schedule. Provide purpose (what it's for), why (citing pointers), wrong_if, due_at (ISO), and pointers to memory/messages/plans. A reason is required.",
     input_schema: obj({
-      due_at: str("ISO timestamp when this text should go out"),
-      too_late_at: str("ISO timestamp after which it's missed, not sent late (default: due_at + 2h)"),
+      due_at: str("When this text should go out, in the tester's local time: YYYY-MM-DDTHH:MM (no Z or offset needed)"),
+      too_late_at: str("After this it's missed, not sent late (default: due_at + 2h). Same format as due_at"),
       purpose: str("What this wake-up is for"),
       why: str("Why it was created, citing pointers (e: or p: or m: refs)"),
       wrong_if: str("What would make this text wrong"),
@@ -38,8 +38,8 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
     description: "Change a pending wake-up entry. Provide the entry id and what to change. A reason is required.",
     input_schema: obj({
       entry_id: str("The entry id to change"),
-      due_at: str("New ISO timestamp"),
-      too_late_at: str("New too_late_at"),
+      due_at: str("New time in the tester's local time: YYYY-MM-DDTHH:MM"),
+      too_late_at: str("New too_late_at, same format"),
       purpose: str("New purpose"),
       why: str("New why"),
       wrong_if: str("New wrong_if"),
