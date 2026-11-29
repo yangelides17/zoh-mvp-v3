@@ -1,5 +1,6 @@
 import type { CheckinAnswer, Plan, StepDay } from "../db/schema.js";
-import { addDays, isStepDay } from "./schedule.js";
+import { addDays } from "../time.js";
+import { isStepDay } from "./plan.js";
 
 /**
  * How their step days went (spec: GitHub issues "Nudge scheduler", rules 5 and 6, and "Step log and

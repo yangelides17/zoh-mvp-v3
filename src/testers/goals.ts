@@ -11,8 +11,8 @@ import {
   type Tester,
   type TesterGoal,
 } from "../db/schema.js";
-import { serviceDate } from "../nudges/schedule.js";
-import { hitRate, maintenanceStreak, streakRuns, type HitRate, type StreakRun } from "../nudges/streak.js";
+import { serviceDate } from "../time.js";
+import { hitRate, maintenanceStreak, streakRuns, type HitRate, type StreakRun } from "../tracker/streak.js";
 
 /**
  * A tester's goals (spec: GitHub issue "Step log and next step"). `testers.goal_slug` is the focus

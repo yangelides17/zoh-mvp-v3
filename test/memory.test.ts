@@ -20,7 +20,7 @@ import {
   searchMemory,
   timeline,
 } from "../src/memory/store.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
 import { DEV, FakeClaudeModel, inboundEvent, makeApp, ME, postWebhook, STRANGER, testPhoto, WESTERN, type TestApp } from "./helpers.js";

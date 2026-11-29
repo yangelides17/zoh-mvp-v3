@@ -2,7 +2,8 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { currentPlan, localDate, planSentSince } from "../coach/state.js";
 import type { Db } from "../db/client.js";
 import { plans, stepDays, type Tester } from "../db/schema.js";
-import { addDays, isStepDay, type DayStep, type QuietClock } from "./schedule.js";
+import { addDays, type DayStep, type QuietClock } from "../time.js";
+import { isStepDay } from "./plan.js";
 
 /** Days around today whose steps are loaded: yesterday (its night can run past midnight) through a week ahead (forecasts). */
 const DAYS_BEFORE = 1;

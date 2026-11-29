@@ -4,7 +4,7 @@ import { buildStateBlock } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { messages, plans, stepDays, testers, type Tester } from "../src/db/schema.js";
-import { withDaySteps } from "../src/nudges/quiet.js";
+import { withDaySteps } from "../src/tracker/quiet.js";
 import {
   addDays,
   CHECKIN_LEAD_MS,
@@ -14,8 +14,9 @@ import {
   quietOn,
   serviceDate,
   zonedTime,
-} from "../src/nudges/schedule.js";
+} from "../src/time.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
@@ -44,7 +45,7 @@ let scheduler: NudgeScheduler;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE });
+  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();

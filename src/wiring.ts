@@ -12,6 +12,7 @@ import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage
 import { createMediaDescriber } from "./memory/describe.js";
 import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memory/keeper.js";
 import { createNudgeScheduler, type NudgeScheduler } from "./nudges/scheduler.js";
+import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
 import { createSendblueClient, type SendblueClient } from "./sendblue/client.js";
 import { createSpeachesTranscriber, SPEACHES_WAKE_RETRY_MS } from "./transcription/speaches.js";
@@ -76,16 +77,20 @@ export function appDeps(
     ...extra,
   };
   // Test mode (#14): a jump runs one tester's nudge tick, memory pass and summary, as the app's own would.
-  deps.jumper ??= (log) =>
-    createJumper({
+  deps.jumper ??= (log) => {
+    const p = deps.pipeline;
+    const dayKeeper = createDayKeeper({ db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
+    return createJumper({
       db,
       log,
       sendblue: deps.pipeline.sendblue,
-      nudger: nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap),
+      dayKeeper,
+      nudger: nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap, dayKeeper),
       keeper: memoryKeeperFor(config, deps, log),
       consoleJobs: consoleJobsFor(config, deps, log),
       now: deps.pipeline.now,
     });
+  };
   return deps;
 }
 
@@ -103,8 +108,9 @@ export function buildInfo(): BuildInfo {
 }
 
 /** The nudge tick over the same database, Sendblue client, coach, allowed numbers and clock as the app. */
-export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: string, goalCap?: number): NudgeScheduler {
+export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: string, goalCap?: number, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): NudgeScheduler {
   const p = deps.pipeline;
+  const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
   return createNudgeScheduler({
     db: p.db,
     log,
@@ -114,6 +120,7 @@ export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: strin
     lineNumber,
     routing: routingOf(p),
     goalCap,
+    dayKeeper: dk,
     now: p.now,
   });
 }

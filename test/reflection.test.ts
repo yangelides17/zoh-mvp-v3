@@ -5,12 +5,13 @@ import { buildStateBlock, NUDGES, partsFor, PROOF, TODAYS_STEP } from "../src/co
 import { loadCoachState, loadDaySummary } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { messages, nudges, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, resetTester, updateTester } from "../src/testers/testers.js";
 import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type TestApp } from "./helpers.js";
 
 const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
@@ -326,7 +327,7 @@ describe("reflection that gets to know them (#93)", () => {
   it("no text is ever sent to chase a reflection", async () => {
     await setup();
     await doneMonday();
-    const scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE });
+    const scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
     // The rest of Monday evening after the done day with no reflection: nothing goes out.
     for (let ms = at(MON, "19:31").getTime(); ms <= at(MON, "23:59").getTime(); ms += 5 * 60_000) await scheduler.tick(new Date(ms));
     expect(t.sendblue.sends).toHaveLength(0);
@@ -678,7 +679,7 @@ describe("#211: reflect before the next step", () => {
     const nudge = await loadCoachState(t.db, await me(), { now: at(MON, "19:34"), isFirstText: false, nudgeMoment: "followup" });
     expect(nudge.reflection).toBeUndefined();
     expect(buildStateBlock(nudge)).toContain("Next step day:");
-    const scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE });
+    const scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
     for (let ms = at(TUE, "08:00").getTime(); ms <= at(WED, "10:00").getTime(); ms += 5 * 60_000) await scheduler.tick(new Date(ms));
     expect(t.replier.nudges.map((n) => n.moment)).toEqual(expect.arrayContaining(["rest_day", "kickoff"]));
   });

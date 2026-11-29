@@ -34,7 +34,7 @@ import {
 } from "../src/memory/v2-store.js";
 import { runV2KeeperTool, sensitiveCheck, writeV2Day } from "../src/memory/v2-keeper.js";
 import { createMemoryKeeper, type MemoryKeeper } from "../src/memory/keeper.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { FakeClaudeModel, makeDb, ME } from "./helpers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 

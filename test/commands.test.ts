@@ -6,8 +6,9 @@ import { buildStateBlock, FIXED_INSTRUCTIONS, TOOL_RULES } from "../src/coach/pr
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, messages, pauses, plans, stepDays, testers, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import { SYSTEM_DOWN_REPLY, type Logger } from "../src/pipeline/inbound.js";
 import { goalMetrics } from "../src/testers/goals.js";
 import { activePause, pausedOn } from "../src/testers/pauses.js";
@@ -37,7 +38,7 @@ let scheduler: NudgeScheduler;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE });
+  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();

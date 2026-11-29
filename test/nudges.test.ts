@@ -19,9 +19,11 @@ import {
   type Plan,
   type Tester,
 } from "../src/db/schema.js";
-import { dueNudge, serviceDate, zonedTime, type NudgeInput } from "../src/nudges/schedule.js";
+import { serviceDate, zonedTime } from "../src/time.js";
+import { dueNudge, type NudgeInput } from "../src/nudges/schedule.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
-import { summarizeDays } from "../src/nudges/streak.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
+import { summarizeDays } from "../src/tracker/streak.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { goalMetrics, loadTesterGoals, setFocusGoal } from "../src/testers/goals.js";
 import { getTester, resetTester, updateTester } from "../src/testers/testers.js";
@@ -63,6 +65,7 @@ function newScheduler(): NudgeScheduler {
     replier: t.replier,
     allowedNumbers: [ME, DEV],
     lineNumber: LINE,
+    dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }),
   });
 }
 
@@ -206,7 +209,7 @@ describe("a step day", () => {
     await setup({ phone: STRANGER });
     expect(await day(MON, "08:00", "09:30")).toEqual([]);
     await scheduler.stop();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: ["*"], lineNumber: LINE });
+    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: ["*"], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: ["*"] }) });
     expect(await day(MON, "08:00", "09:30")).toEqual(["kickoff@09:00"]);
     expect(t.sendblue.sends.map((s) => s.number)).toEqual([STRANGER]);
   });
@@ -683,7 +686,7 @@ describe("the coach writing a nudge", () => {
     const log = { ...silent, info: (o: Record<string, unknown>) => logged.push(o) } as unknown as Logger;
     const model = new FakeClaudeModel();
     model.script("Kalimera Sam! Ten pages tonight at 7, you in?");
-    const real = createNudgeScheduler({ db: t.db, log, sendblue: t.sendblue, replier: createCoach({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE });
+    const real = createNudgeScheduler({ db: t.db, log, sendblue: t.sendblue, replier: createCoach({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     await real.tick(at(MON, "09:00"));
     await real.stop();
     expect(logged).toContainEqual(expect.objectContaining({ kind: "kickoff", sections: "core,nudges,todaysStep" }));

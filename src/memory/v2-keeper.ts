@@ -5,7 +5,7 @@ import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
 import { memoryV2Pages, stepDays, testerGoals, type MemoryV2Page, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
-import { addDays, localClock, weekdayOf } from "../nudges/schedule.js";
+import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { messageTime } from "./store.js";
 import { stepLine, transcriptLine } from "./keeper.js";

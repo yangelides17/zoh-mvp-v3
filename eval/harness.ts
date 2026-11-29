@@ -23,7 +23,7 @@ import { stepLog, type ConsoleCoach } from "../src/console/chat.js";
 import { buildStateBlock } from "../src/coach/prompt.js";
 import { loadCoachState, loadCurrentPlan } from "../src/coach/state.js";
 import { weekStart } from "../src/coach/week.js";
-import { serviceDate } from "../src/nudges/schedule.js";
+import { serviceDate } from "../src/time.js";
 import { addRequest, addThreadLine, claimRequest, closeRequest, COACH_AUTHOR } from "../src/console/requests.js";
 import { addGuidance } from "../src/coaching/coaching.js";
 import { listGuidance } from "../src/coaching/guidance.js";

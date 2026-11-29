@@ -6,13 +6,14 @@ import { createConsoleCoach } from "../src/console/chat.js";
 import { threadChunk } from "../src/console/data.js";
 import { itemHtml } from "../src/console/views/threads.js";
 import { consoleMessages, messages, plans, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { MAX_UPLOAD_BYTES } from "../src/sendblue/client.js";
 import { renderTimeline } from "../src/memory/render.js";
 import { SENT_BY_ZOH, timeline } from "../src/memory/store.js";
-import { DEV, FakeClaudeModel, FakeWatcher, LINE, ME, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
+import { DEV, FakeClaudeModel, FakeWatcher, LINE, ME, inboundEvent, makeApp, noopDayKeeper, postWebhook, type TestApp } from "./helpers.js";
 
 // #168: a founder attaches a file in the console chat (+ or drop); ZOH reads it before answering, drafts a
 // word-for-word text with it, and on Do it the file goes to Sendblue and out with the text. Cards can be edited in
@@ -42,7 +43,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE", media: t.media, sendblue: t.sendblue, watcher });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE });
+  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: noopDayKeeper });
 });
 afterEach(async () => {
   await scheduler.stop();

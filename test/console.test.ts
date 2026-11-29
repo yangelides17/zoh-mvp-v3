@@ -26,7 +26,7 @@ import {
 } from "../src/db/schema.js";
 import type { StepDayView } from "../src/console/data.js";
 import { stepLogSections } from "../src/console/views/progress.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { FakeClaudeModel, ME, WESTERN, makeApp, type TestApp } from "./helpers.js";
 

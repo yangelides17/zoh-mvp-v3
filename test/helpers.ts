@@ -23,8 +23,12 @@ import type { SendblueClient } from "../src/sendblue/client.js";
 import type { Transcriber } from "../src/transcription/speaches.js";
 import type { VideoWatchError, VideoWatcher, WatchRequest } from "../src/video/gemini.js";
 import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper, type DayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { createJumper } from "../src/testers/jump.js";
+
+/** A day-keeper that does nothing, for tests that don't need bookkeeping. */
+export const noopDayKeeper: DayKeeper = { tick: async () => 0, tickTester: async () => {} };
 
 export const SECRET = "test-webhook-secret";
 export const ME = "+19085550100";
@@ -388,14 +392,17 @@ export async function makeApp(
     ...(logger ? { logger } : {}),
     ...(jumps
       ? {
-          jumper: (log: Logger) =>
-            createJumper({
+          jumper: (log: Logger) => {
+            const dayKeeper = createDayKeeper({ db, log, allowedNumbers: [], now: pipelineOverrides.now });
+            return createJumper({
               db,
               log,
               sendblue,
-              nudger: createNudgeScheduler({ db, log, sendblue, replier, allowedNumbers: [], lineNumber: LINE, now: pipelineOverrides.now }),
+              dayKeeper,
+              nudger: createNudgeScheduler({ db, log, sendblue, replier, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
               now: pipelineOverrides.now,
-            }),
+            });
+          },
         }
       : {}),
   });

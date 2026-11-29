@@ -3,7 +3,7 @@ import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
 import { memoryPages, messages, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
-import { addDays, zonedTime } from "../nudges/schedule.js";
+import { addDays, zonedTime } from "../time.js";
 import { renderPage, renderTimeline } from "./render.js";
 import { corePage, goalPage, sentTime, stepPath, switchReasons, timeline } from "./store.js";
 // describePlan imported lazily to avoid a circular import through coach/tools.ts → coach/state.ts

@@ -2,7 +2,7 @@ import { and, desc, eq, gte, isNull, max, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { pauses, type Pause, type PauseEndReason, type Tester } from "../db/schema.js";
 import { raiseAlert } from "../console/alerts.js";
-import { dayBounds, zonedTime } from "../nudges/schedule.js";
+import { dayBounds, zonedTime } from "../time.js";
 
 /**
  * A break the tester asked for (spec: GitHub issue "Commands and safety", rules 1 to 5). ZOH starts

@@ -1,7 +1,8 @@
 import { and, asc, count, eq, gte, isNotNull, lte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { nudges, stepDays, type StepDay, type Takeaway, type TakeawayEvidence, type Tester } from "../db/schema.js";
-import { addDays, LOOKBACK_KIND, LOOKBACK_MIN_STEP_DAYS, weekdayOf, zonedTime } from "../nudges/schedule.js";
+import { addDays, weekdayOf, zonedTime } from "../time.js";
+import { LOOKBACK_KIND, LOOKBACK_MIN_STEP_DAYS } from "../nudges/schedule.js";
 
 /**
  * The Sunday look-back (#78): what counts as progress this week, shared by the coach's state, the

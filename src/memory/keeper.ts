@@ -8,7 +8,7 @@ import type { Db } from "../db/client.js";
 import { memoryPages, stepDays, testers, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
-import { addDays, localClock, weekdayOf } from "../nudges/schedule.js";
+import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
