@@ -63,7 +63,7 @@ export interface NudgeSchedulerDeps {
   /** How many goals a tester can have (GOAL_CAP): a founder's new focus waits while they're at it (#214). */
   goalCap?: number;
   /** #260: the day-keeper runs first on each tick (bookkeeping before nudge decisions). */
-  dayKeeper?: DayKeeper;
+  dayKeeper: DayKeeper;
   now?: () => Date;
 }
 
@@ -91,7 +91,7 @@ export function createNudgeScheduler(deps: NudgeSchedulerDeps): NudgeScheduler {
   async function run(now: Date): Promise<Map<string, NudgeDecision>> {
     const decisions = new Map<string, NudgeDecision>();
     // #260: day-keeper runs first (bookkeeping before nudge decisions), on the same tick.
-    await deps.dayKeeper?.tick(now);
+    await deps.dayKeeper.tick(now);
     const rows = await tickTesters(deps.db, deps.allowedNumbers);
     const routing = deps.routing ?? PRODUCTION_ONLY;
     for (const row of rows) {
