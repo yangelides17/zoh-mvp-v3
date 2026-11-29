@@ -55,6 +55,10 @@ if (keyProblem) {
   process.exit(1);
 }
 
+// Debug: show which key was loaded (prefix only)
+console.log(`  API key: ${apiKey!.slice(0, 10)}...${apiKey!.slice(-4)} (${apiKey!.length} chars)`);
+if (process.env.ANTHROPIC_BASE_URL) console.log(`  Base URL override: ${process.env.ANTHROPIC_BASE_URL}`);
+
 // ---- Models (production defaults, not hard-coded) ----
 
 /** The coach's Sonnet model (same as config's CLAUDE_MODEL default). */
