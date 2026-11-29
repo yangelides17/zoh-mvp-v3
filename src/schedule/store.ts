@@ -18,6 +18,7 @@ import {
   scheduleEvents,
   scheduleNeeds,
   rules,
+  SCHEDULE_POINTER_KINDS,
   type ScheduleEntry,
   type ScheduleEntryStatus,
   type ScheduleCreatedBy,
@@ -93,6 +94,21 @@ function fmtTime(at: Date, tz?: string): string {
   if (!tz) return at.toISOString();
   const d = serviceDate(at, { timeZone: tz, quietHoursStart: "22:00", quietHoursEnd: "09:00" });
   return `${weekdayOf(d).slice(0, 3)} ${d} ${localClock(at, tz)}`;
+}
+
+// ---- Pointer normalization ----
+
+/** Common model mistakes → valid pointer kinds. */
+const POINTER_ALIASES: Record<string, SchedulePointerKind> = {
+  entry: "memory_entry", page: "memory_page", mem_entry: "memory_entry", mem_page: "memory_page",
+  msg: "message", text: "message",
+};
+
+/** Normalize a pointer kind from the model; returns null if unrecognizable. */
+function normalizePointerKind(raw: string): SchedulePointerKind | null {
+  const lower = raw.trim().toLowerCase();
+  if ((SCHEDULE_POINTER_KINDS as readonly string[]).includes(lower)) return lower as SchedulePointerKind;
+  return POINTER_ALIASES[lower] ?? null;
 }
 
 // ---- Write-time checks ----
@@ -182,9 +198,16 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
       return { ok: false, error: `due_at (${fmtTime(dueAt, tz)}) is outside the rule's window (${wFrom} – ${wTo})` };
     }
   }
-  // Check: pointers resolve
+  // Normalize and validate pointer kinds, then check they resolve
+  let normalizedPointers: { kind: SchedulePointerKind; ref: string }[] | undefined;
   if (pointers?.length) {
-    const pErr = await checkPointers(db, testerId, pointers);
+    normalizedPointers = [];
+    for (const p of pointers) {
+      const kind = normalizePointerKind(p.kind);
+      if (!kind) return { ok: false, error: `Invalid pointer kind "${p.kind}" (expected: ${SCHEDULE_POINTER_KINDS.join(", ")})` };
+      normalizedPointers.push({ kind, ref: p.ref });
+    }
+    const pErr = await checkPointers(db, testerId, normalizedPointers);
     if (pErr) return { ok: false, error: pErr };
   }
   // Check: at most 40 pending per tester
@@ -218,9 +241,9 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
     })
     .returning();
 
-  // Insert pointers
-  if (pointers?.length) {
-    for (const p of pointers) {
+  // Insert pointers (already validated and normalized above)
+  if (normalizedPointers?.length) {
+    for (const p of normalizedPointers) {
       await db.insert(schedulePointers).values({ entryId: entry!.id, kind: p.kind, ref: p.ref });
     }
   }

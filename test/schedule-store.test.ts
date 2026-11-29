@@ -64,6 +64,32 @@ describe("schedule store write-time checks", () => {
     expect((result as { error: string }).error).toContain("does not resolve");
   });
 
+  it("rejects invalid pointer kind with a store error (not a DB crash)", async () => {
+    const result = await addEntry(db, {
+      ...validInput(),
+      pointers: [{ kind: "bogus_kind" as any, ref: "00000000-0000-0000-0000-000000000000" }],
+    });
+    expect("ok" in result && !result.ok).toBe(true);
+    expect((result as { error: string }).error).toContain("Invalid pointer kind");
+  });
+
+  it("normalizes 'entry' to 'memory_entry' and checks the right table", async () => {
+    const { ensureV2RequiredPages } = await import("../src/memory/v2-store.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const { root } = await ensureV2RequiredPages(db, t!, baseNow);
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100", content: "hi", createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    const { addV2Entry } = await import("../src/memory/v2-store.js");
+    const memEntry = await addV2Entry(db, { pageId: root.id, testerId: t!.id, type: "fact", text: "test", sourceMessageId: msg!.id }, baseNow);
+    const result = await addEntry(db, {
+      ...validInput(),
+      pointers: [{ kind: "entry" as any, ref: memEntry.id }],
+    });
+    // "entry" normalizes to "memory_entry", pointer check resolves, entry created
+    expect("entry" in result).toBe(true);
+  });
+
   it("rejects when at 40-entry cap", async () => {
     // Insert 40 pending entries
     for (let i = 0; i < 40; i++) {
