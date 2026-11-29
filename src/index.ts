@@ -6,6 +6,7 @@ import type { ConsoleJobs } from "./console/jobs.js";
 import type { MemoryKeeper } from "./memory/keeper.js";
 import type { NudgeScheduler } from "./nudges/scheduler.js";
 import { appDeps, consoleJobsFor, memoryKeeperFor, nudgeSchedulerFor } from "./wiring.js";
+import { syncRuleDefaults } from "./schedule/seed.js";
 
 let config;
 try {
@@ -22,6 +23,9 @@ try {
   console.error("Database migration failed:", safeError(err));
   process.exit(1);
 }
+
+// #261: sync rule defaults from the seed file (idempotent, copies missing rules to all testers).
+await syncRuleDefaults(db);
 
 const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) });
 const { app, queue } = await buildApp(deps);

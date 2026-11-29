@@ -296,11 +296,12 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       const people = await resolvePersonPages(ctx, input.people);
+      const cl = { timeZone: ctx.tester.timeZone };
       const entry = await addV2Entry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
         detail: input.detail, when: input.when, asOf: input.as_of, origin: "stated",
         sourceMessageId: src.messageId, learnedOn: ctx.date, people,
-      }, ctx.at);
+      }, ctx.at, cl);
       return { ok: true, message: `Added ${v2EntryRef(entry.id)} to ${v2PageRef(page.id)}: ${entry.text}` };
     }
 
@@ -315,7 +316,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       const people = await resolvePersonPages(ctx, input.people);
-      await correctV2Entry(ctx.db, entry, { text: input.text, detail: input.detail, when: input.when, asOf: input.as_of, people }, ctx.at);
+      await correctV2Entry(ctx.db, entry, { text: input.text, detail: input.detail, when: input.when, asOf: input.as_of, people }, ctx.at, { timeZone: ctx.tester.timeZone });
       return { ok: true, message: `Corrected ${v2EntryRef(entry.id)}` };
     }
 
@@ -335,7 +336,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
         pageId: entry.pageId, testerId: ctx.tester.id, type: entry.type, text: input.text,
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
         origin: "stated", sourceMessageId: src.messageId, learnedOn: ctx.date, people,
-      }, ctx.at);
+      }, ctx.at, { timeZone: ctx.tester.timeZone });
       return { ok: true, message: `Replaced ${v2EntryRef(entry.id)} → ${v2EntryRef(newEntry.id)}: ${newEntry.text}` };
     }
 
@@ -343,7 +344,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       const input = parsed.data as z.infer<typeof schemas.close_entry>;
       const entry = await findV2Entry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
-      const result = await closeV2Entry(ctx.db, entry, input.status, ctx.at);
+      const result = await closeV2Entry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${v2EntryRef(entry.id)} as ${input.status}` };
     }
@@ -366,7 +367,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
         kind: input.kind, title: input.title, about: input.about,
         otherNames: input.other_names, goalSlug: input.goal_slug, parentId: parent.id,
       };
-      const result = await createV2Page(ctx.db, ctx.tester.id, pageInput, ctx.at);
+      const result = await createV2Page(ctx.db, ctx.tester.id, pageInput, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       ctx.createdPages.add(result.value.id);
       return { ok: true, message: `Created ${v2PageRef(result.value.id)} ${result.value.title}` };
