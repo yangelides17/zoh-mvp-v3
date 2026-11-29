@@ -11,6 +11,7 @@ import { createGeminiWatcher, type VideoWatcher } from "./video/gemini.js";
 import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage.js";
 import { createMediaDescriber } from "./memory/describe.js";
 import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memory/keeper.js";
+import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
 import { createNudgeScheduler, type NudgeScheduler } from "./nudges/scheduler.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
@@ -76,6 +77,15 @@ export function appDeps(
     },
     ...extra,
   };
+  // #261: wire the planner for on-demand console runs.
+  if (config.claude.apiKey) {
+    const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
+    const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
+    deps.runPlanner = async (tester, now) => {
+      const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger;
+      await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now }, tester);
+    };
+  }
   // Test mode (#14): a jump runs one tester's nudge tick, memory pass and summary, as the app's own would.
   deps.jumper ??= (log) => {
     const p = deps.pipeline;
@@ -129,9 +139,30 @@ export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: strin
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 const CHECKER_MAX_TOKENS = 256;
 
+/** #261: planner model budget (Sonnet 5.5 with extended thinking). */
+const PLANNER_MAX_TOKENS = 16_000;
+
 /** The overnight memory pass over the same database, allowed numbers and clock as the app, on the coach's model. */
 export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger): MemoryKeeper {
   const p = deps.pipeline;
+  const checkerModel = config.claude.apiKey
+    ? createClaudeModel({
+        apiKey: config.claude.apiKey,
+        model: CHECKER_MODEL,
+        maxTokens: CHECKER_MAX_TOKENS,
+        timeoutMs: 15_000,
+      })
+    : undefined;
+  // #261: the planner runs after the v2 pass for each v2 tester.
+  const plannerModel = config.claude.apiKey
+    ? createClaudeModel({
+        apiKey: config.claude.apiKey,
+        model: config.claude.model,
+        maxTokens: PLANNER_MAX_TOKENS,
+        effort: "high",
+        timeoutMs: 180_000,
+      })
+    : undefined;
   return createMemoryKeeper({
     db: p.db,
     log,
@@ -144,16 +175,14 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger): Mem
           timeoutMs: 120_000,
         })
       : undefined,
-    checker: config.claude.apiKey
-      ? createClaudeModel({
-          apiKey: config.claude.apiKey,
-          model: CHECKER_MODEL,
-          maxTokens: CHECKER_MAX_TOKENS,
-          timeoutMs: 15_000,
-        })
-      : undefined,
+    checker: checkerModel,
     allowedNumbers: p.allowedNumbers,
     routing: routingOf(p),
+    afterV2Pass: plannerModel && checkerModel
+      ? async (tester, now) => {
+          await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now }, tester);
+        }
+      : undefined,
     now: p.now,
   });
 }
