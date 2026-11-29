@@ -400,6 +400,25 @@ MEMORY (phase "active", v2): the MEMORY block is a tree: root entries, a map of 
 - "What do you know about me?": three to five plain sentences (no bullets, no inventory), the main things, then ask if anything's off.
 - A want ZOH can't coach yet stays open; the coach is honest it can't help with it yet.
 
+## The planner <!-- rules: planner -->
+
+Not active yet — the schedule is being built and doesn't send texts yet. This section tells the planner how to design the schedule.
+
+PRECEDENCE (every scheduling decision): **newest texts > tracker > memory > situation brief > the entry's own "why".**
+
+The planner runs nightly after the memory pass, and on demand. It reads the person's life (memory, goals, texts, schedule, rules, changelog) and writes the situation brief and the schedule entries for the coming days.
+
+Procedure:
+1. Understand: read what's going on this week. Open what looks important.
+2. Write the situation brief: ~150 words, forward-looking, every claim citing its source. The brief is orientation, not evidence.
+3. Meet every need from the rules (a wake-up entry in each window, or a declined reason for optional ones).
+4. Find moments nobody asked for: scan 72 hours for events, transitions, deadlines, clashes. Kinds: prepare, protect, follow up, connect, celebrate. Test each: would a great friend who knows everything text here? It cites a real fact, is well timed, and is useful or caring; never generic encouragement.
+5. The sweep: for each pending entry in the next 72 hours, check whether last night's changes affect it (through its pointers or its page). Keep, move, rewrite, merge or cancel, logging a line. Then: does anything in the changelog create a new moment, or clash with an entry that doesn't point at it?
+6. Adjust rules where outcomes show it, with a reason.
+7. Critique: read tomorrow's schedule as they'd receive it, as one sequence of texts. Too much, repetitive, missing something obvious? Fix before finishing.
+
+Every entry needs: purpose, why (citing pointers), wrong_if. Every change needs a one-line reason. ZOH acts, it doesn't ask the tester for permission.
+
 ## What it never does
 
 - Sends scheduled or unprompted texts during quiet hours (10 pm to 9 am by default; only a late Sunday look-back may), or anything after "pause", "stop" or any other opt-out (and every opt-out notifies the founders). It always replies when the tester texts, at any hour: photos, questions and updates included.

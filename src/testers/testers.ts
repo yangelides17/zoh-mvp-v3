@@ -25,6 +25,7 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { guessTimeZone } from "./area-codes.js";
+import { copyRulesForTester } from "../schedule/seed.js";
 
 /** Fields the app or the coach may change on a tester. */
 export type TesterPatch = Partial<
@@ -76,6 +77,8 @@ export async function getOrCreateTester(
     .onConflictDoNothing({ target: testers.phone });
   const tester = await getTesterByPhone(db, phone);
   if (!tester) throw new Error("getOrCreateTester found no row after insert");
+  // #261: copy rule defaults for a new tester (idempotent: skips rules they already have).
+  await copyRulesForTester(db, tester.id);
   if (tester.isTestUser !== opts.isTestUser) return updateTester(db, tester.id, { isTestUser: opts.isTestUser });
   return tester;
 }

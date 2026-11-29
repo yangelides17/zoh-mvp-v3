@@ -267,7 +267,7 @@ export async function runMemoryTool(
                 pageId: coaching.id, testerId: tester.id, type: "note",
                 text: classification.neutral,
                 sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-              }, at);
+              }, at, { timeZone: tester.timeZone });
               await addV2ForgetTopic(db, tester.id, classification.topic, at);
             }
           } else {
@@ -275,7 +275,7 @@ export async function runMemoryTool(
               pageId: coaching.id, testerId: tester.id, type: "note",
               text: preference,
               sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-            }, at);
+            }, at, { timeZone: tester.timeZone });
           }
         }
       }
@@ -579,11 +579,12 @@ ${v2Memory}`;
       }
       const sourceId = ctx.sourceMessageId ?? await findV2MessageForSource(db, tester);
       if (!sourceId) return { ok: false, error: "No source message found." };
+      const cl = { timeZone: tester.timeZone };
       const entry = await addV2Entry(db, {
         pageId: targetPageId, testerId: tester.id, type: itemType,
         text: itemText, when: date,
         sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-      }, at);
+      }, at, cl);
       return { ok: true, message: `Added ${v2EntryRef(entry.id)} [${itemType}] "${itemText}" due ${date}.`, tester, memoryChanged: true };
     }
 
@@ -592,7 +593,7 @@ ${v2Memory}`;
       const { ref, status } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findV2Entry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
-      const result = await closeV2Entry(db, entry, status, at);
+      const result = await closeV2Entry(db, entry, status, at, { timeZone: tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${v2EntryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
     }

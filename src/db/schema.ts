@@ -1051,6 +1051,236 @@ export const jumps = pgTable("jumps", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// --- Scheduler tables (#261) ---
+
+export const SCHEDULE_ENTRY_STATUSES = ["pending", "claimed", "sent", "skipped", "cancelled", "missed", "failed"] as const;
+export type ScheduleEntryStatus = (typeof SCHEDULE_ENTRY_STATUSES)[number];
+export const SCHEDULE_CREATED_BY = ["planner", "coach", "wakeup", "founder"] as const;
+export type ScheduleCreatedBy = (typeof SCHEDULE_CREATED_BY)[number];
+
+/** #261: one wake-up: a text ZOH will send at `due_at`, with its purpose and what would make it wrong. */
+export const scheduleEntries = pgTable(
+  "schedule_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull(),
+    /** After this the entry is `missed`, never sent late; default due_at + 2 h. */
+    tooLateAt: timestamp("too_late_at", { withTimezone: true }).notNull(),
+    purpose: text("purpose").notNull(),
+    /** Why it was created, citing pointers, not restating facts. */
+    why: text("why").notNull(),
+    /** What would make this text wrong. */
+    wrongIf: text("wrong_if"),
+    /** Founder entries sent word for word, no model. */
+    exactText: text("exact_text"),
+    /** They asked for this text (skips unanswered cap). */
+    testerAsked: boolean("tester_asked").notNull().default(false),
+    createdBy: text("created_by", { enum: SCHEDULE_CREATED_BY }).notNull(),
+    /** Founder name or message id. */
+    createdByRef: text("created_by_ref"),
+    /** The rule this entry meets, if any. */
+    ruleId: uuid("rule_id"),
+    status: text("status", { enum: SCHEDULE_ENTRY_STATUSES }).notNull().default("pending"),
+    /** One line when it resolves. */
+    outcome: text("outcome"),
+    messageId: uuid("message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** Last planned or reviewed; "new since planned" counts from here. */
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("schedule_entries_tester_due_idx").on(t.testerId, t.dueAt),
+    index("schedule_entries_tester_status_idx").on(t.testerId, t.status),
+    check("schedule_entries_status_check", sql`${t.status} in ('pending', 'claimed', 'sent', 'skipped', 'cancelled', 'missed', 'failed')`),
+    check("schedule_entries_created_by_check", sql`${t.createdBy} in ('planner', 'coach', 'wakeup', 'founder')`),
+    check("schedule_entries_too_late_check", sql`${t.tooLateAt} >= ${t.dueAt}`),
+  ],
+);
+
+export const SCHEDULE_POINTER_KINDS = ["memory_entry", "memory_page", "message", "plan", "goal"] as const;
+export type SchedulePointerKind = (typeof SCHEDULE_POINTER_KINDS)[number];
+
+/** #261: what an entry points at (memory, messages, plans, goals). Facts are read fresh through these. */
+export const schedulePointers = pgTable(
+  "schedule_pointers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    entryId: uuid("entry_id")
+      .notNull()
+      .references(() => scheduleEntries.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: SCHEDULE_POINTER_KINDS }).notNull(),
+    ref: text("ref").notNull(),
+  },
+  (t) => [
+    index("schedule_pointers_entry_idx").on(t.entryId),
+    check("schedule_pointers_kind_check", sql`${t.kind} in ('memory_entry', 'memory_page', 'message', 'plan', 'goal')`),
+  ],
+);
+
+export const SCHEDULE_LINK_KINDS = ["follows", "replaces", "merged_into"] as const;
+export type ScheduleLinkKind = (typeof SCHEDULE_LINK_KINDS)[number];
+
+/** #261: links between entries (follows, replaces, merged_into). */
+export const scheduleLinks = pgTable(
+  "schedule_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    entryId: uuid("entry_id")
+      .notNull()
+      .references(() => scheduleEntries.id, { onDelete: "cascade" }),
+    otherId: uuid("other_id")
+      .notNull()
+      .references(() => scheduleEntries.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: SCHEDULE_LINK_KINDS }).notNull(),
+  },
+  (t) => [
+    index("schedule_links_entry_idx").on(t.entryId),
+    check("schedule_links_kind_check", sql`${t.kind} in ('follows', 'replaces', 'merged_into')`),
+  ],
+);
+
+export const SCHEDULE_EVENT_KINDS = ["created", "changed", "reviewed", "woke", "blocked", "sent", "skipped", "cancelled", "missed", "failed"] as const;
+export type ScheduleEventKind = (typeof SCHEDULE_EVENT_KINDS)[number];
+
+/** #261: history for entries and rules, shown in the console. */
+export const scheduleEvents = pgTable(
+  "schedule_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    entryId: uuid("entry_id").references(() => scheduleEntries.id, { onDelete: "cascade" }),
+    ruleId: uuid("rule_id"),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    kind: text("kind", { enum: SCHEDULE_EVENT_KINDS }).notNull(),
+    by: text("by").notNull(),
+    note: text("note"),
+  },
+  (t) => [
+    index("schedule_events_entry_idx").on(t.entryId),
+    index("schedule_events_rule_idx").on(t.ruleId),
+    check("schedule_events_kind_check", sql`${t.kind} in ('created', 'changed', 'reviewed', 'woke', 'blocked', 'sent', 'skipped', 'cancelled', 'missed', 'failed')`),
+  ],
+);
+
+export const RULE_DAYS = ["step_days", "rest_days", "every_day"] as const;
+export const RULE_PHASES = ["onboarding", "active"] as const;
+
+/** #261: the starting set of rules, versioned and upserted at startup from the seed file. Read-only in the console. */
+export const ruleDefaults = pgTable("rule_defaults", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  title: text("title").notNull(),
+  guidance: text("guidance").notNull(),
+  /** step_days, rest_days, every_day, or a mon..sun list (jsonb). */
+  days: jsonb("days").$type<string | string[]>().notNull(),
+  /** Local from/to, or relative to the plan (e.g. "wake_to_step_minus_60"). */
+  window: jsonb("window").$type<{ from: string; to: string }>().notNull(),
+  required: boolean("required").notNull(),
+  phase: text("phase", { enum: RULE_PHASES }).notNull().default("active"),
+  version: integer("version").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** #261: one tester's rules, copied from defaults and optionally customized by ZOH or founders. */
+export const rules = pgTable(
+  "rules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    defaultId: uuid("default_id").references(() => ruleDefaults.id, { onDelete: "set null" }),
+    defaultVersion: integer("default_version"),
+    customized: boolean("customized").notNull().default(false),
+    /** When a tester's text asked for it. */
+    sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    guidance: text("guidance").notNull(),
+    days: jsonb("days").$type<string | string[]>().notNull(),
+    window: jsonb("window").$type<{ from: string; to: string }>().notNull(),
+    required: boolean("required").notNull(),
+    phase: text("phase", { enum: RULE_PHASES }).notNull().default("active"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("rules_tester_idx").on(t.testerId),
+    index("rules_default_idx").on(t.defaultId),
+  ],
+);
+
+/** #261: one row per rule, tester and local date: which entry met it, or why it was declined (optional rules only). */
+export const scheduleNeeds = pgTable(
+  "schedule_needs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ruleId: uuid("rule_id")
+      .notNull()
+      .references(() => rules.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    date: date("date", { mode: "string" }).notNull(),
+    /** The entry that met this need. */
+    entryId: uuid("entry_id").references(() => scheduleEntries.id, { onDelete: "set null" }),
+    /** Why it was declined (optional rules only). */
+    declined: text("declined"),
+  },
+  (t) => [
+    unique("schedule_needs_rule_tester_date_unique").on(t.ruleId, t.testerId, t.date),
+    index("schedule_needs_tester_date_idx").on(t.testerId, t.date),
+  ],
+);
+
+/** #261: one situation brief per planner run. The newest is current; history kept for the console. */
+export const plannerBriefs = pgTable(
+  "planner_briefs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    brief: text("brief").notNull(),
+    /** What each claim cites. */
+    refs: jsonb("refs").$type<Record<string, string>>().notNull().default({}),
+    runId: text("run_id"),
+    /** Cost of this planner run in dollars. */
+    costUsd: text("cost_usd"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("planner_briefs_tester_at_idx").on(t.testerId, t.at)],
+);
+
+export const MEMORY_V2_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
+export type MemoryV2ChangeKind = (typeof MEMORY_V2_CHANGE_KINDS)[number];
+
+/** #261: the nightly changelog from the v2 memory store. The planner's sweep reads it. */
+export const memoryV2Changes = pgTable(
+  "memory_v2_changes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** The local date of the change (the night being processed, or today for live changes). */
+    night: date("night", { mode: "string" }).notNull(),
+    kind: text("kind", { enum: MEMORY_V2_CHANGE_KINDS }).notNull(),
+    entryId: uuid("entry_id").references(() => memoryV2Entries.id, { onDelete: "set null" }),
+    pageId: uuid("page_id").references(() => memoryV2Pages.id, { onDelete: "set null" }),
+    summary: text("summary").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("memory_v2_changes_tester_night_idx").on(t.testerId, t.night),
+    check("memory_v2_changes_kind_check", sql`${t.kind} in ('added', 'replaced', 'closed', 'corrected', 'page_created')`),
+  ],
+);
+
 export type Tester = typeof testers.$inferSelect;
 export type NewTester = typeof testers.$inferInsert;
 export type Goal = typeof goals.$inferSelect;
@@ -1074,3 +1304,10 @@ export type MemoryV2Entry = typeof memoryV2Entries.$inferSelect;
 export type MemoryV2Link = typeof memoryV2Links.$inferSelect;
 export type MemoryV2Daily = typeof memoryV2Daily.$inferSelect;
 export type Jump = typeof jumps.$inferSelect;
+export type ScheduleEntry = typeof scheduleEntries.$inferSelect;
+export type RuleDefault = typeof ruleDefaults.$inferSelect;
+export type Rule = typeof rules.$inferSelect;
+export type ScheduleNeed = typeof scheduleNeeds.$inferSelect;
+export type PlannerBrief = typeof plannerBriefs.$inferSelect;
+export type MemoryV2Change = typeof memoryV2Changes.$inferSelect;
+export type ScheduleEvent = typeof scheduleEvents.$inferSelect;

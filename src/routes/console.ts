@@ -30,6 +30,8 @@ import { memoryCards, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
 import { metricsView } from "../console/views/metrics.js";
 import { progressTabHtml } from "../console/views/progress.js";
+import { scheduleTabHtml } from "../console/views/schedule.js";
+import { loadScheduleTab } from "../console/schedule-data.js";
 import { asTab, testerView, type Tab } from "../console/views/tester.js";
 import { coachThinking, consoleTabHtml, itemHtml, newest, sideHtml, textItemsHtml, textsTabHtml, thinkingLabel, threadItemsHtml, type ThreadContext } from "../console/views/threads.js";
 import { confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
@@ -68,6 +70,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   /** Staging and production (#82): the staging console says so on every page, and texts only numbers it owns. */
   routing?: Routing;
   build?: BuildInfo;
+  /** #261: run the planner for a tester on demand. */
+  runPlanner?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
 }
 
@@ -197,6 +201,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
         : textsTabHtml(await textsChunk(opts.db, header.tester), header.tester, now, CHUNK, { missing: msg !== undefined });
     }
     else if (tab === "memory") content = memoryTabHtml(await memoryCards(opts.db, header.tester, now), id);
+    else if (tab === "schedule") content = scheduleTabHtml(await loadScheduleTab(opts.db, header.tester, now), id);
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     return html(reply, testerView(header, tab, content, name, notice), code);
   };
@@ -505,6 +510,18 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const row = await cancelRequest(opts.db, { testerId: id, requestId: rid, at: await nowFor(id) });
     if (!row) return reply.code(409).send({ error: "not pending any more" });
     return back(reply, id, "chat");
+  }));
+
+  // #261: run the planner for a tester on demand.
+  app.post("/console/testers/:id/schedule/run-planner", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!opts.runPlanner) return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
+    const now = await nowFor(id);
+    await opts.runPlanner(tester, now);
+    return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
   }));
 
   // Proof photos and voice notes, streamed from our private bucket.
