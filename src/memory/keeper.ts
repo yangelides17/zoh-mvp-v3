@@ -460,6 +460,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     }
     // #250: V2 pass (only for v2 testers, with its own through marker and retry timer)
     let v2Failed = false;
+    let v2DaysProcessed = 0;
     if (tester.memoryVersion === "v2" && deps.model && deps.checker && (retryAfterV2.get(tester.id) ?? 0) <= now.getTime()) {
       const v2Days = daysDueV2(tester, now);
       for (const date of v2Days) {
@@ -467,6 +468,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
           await writeV2Day(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
           await updateTester(deps.db, tester.id, { memoryV2Through: date });
           tester.memoryV2Through = date;
+          v2DaysProcessed++;
         } catch (err) {
           deps.log.error({ ...ctx, date, err: safeError(err) }, "V2 memory pass failed; will retry in an hour");
           retryAfterV2.set(tester.id, now.getTime() + RETRY_AFTER_MS);
@@ -475,8 +477,9 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         }
       }
     }
-    // #261: the planner runs after the v2 pass, even if the pass failed.
-    if (tester.memoryVersion === "v2" && deps.afterV2Pass) {
+    // #261 hotfix: the planner runs ONLY when the v2 pass processed days or failed trying.
+    // Never on a tick where nothing was due — that caused runaway per-minute planner runs.
+    if ((v2DaysProcessed > 0 || v2Failed) && deps.afterV2Pass) {
       try {
         await deps.afterV2Pass(tester, now, v2Failed);
       } catch (err) {

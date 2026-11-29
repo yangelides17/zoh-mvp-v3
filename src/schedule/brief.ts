@@ -7,7 +7,7 @@
 
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { plannerBriefs, type PlannerBrief } from "../db/schema.js";
+import { plannerBriefs, type PlannerBrief, type PlannerTrigger } from "../db/schema.js";
 
 export interface WriteBriefInput {
   testerId: string;
@@ -15,6 +15,7 @@ export interface WriteBriefInput {
   refs: Record<string, string>;
   runId: string;
   costUsd?: string;
+  trigger?: PlannerTrigger;
   at: Date;
 }
 
@@ -29,6 +30,7 @@ export async function writeBrief(db: Db, input: WriteBriefInput): Promise<Planne
       refs: input.refs,
       runId: input.runId,
       costUsd: input.costUsd,
+      trigger: input.trigger ?? null,
       createdAt: input.at,
     })
     .returning();
