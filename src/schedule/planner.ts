@@ -271,7 +271,7 @@ async function handlePlannerTool(
         needDate: input.need_date as string | undefined,
         createdBy: "planner",
         pointers: input.pointers as { kind: "memory_entry" | "memory_page" | "message" | "plan" | "goal"; ref: string }[] | undefined,
-        reason: input.reason as string,
+        reason: (input.reason as string) ?? "planner run",
         now,
       });
       if ("ok" in result && !result.ok) return `Error: ${result.error}`;

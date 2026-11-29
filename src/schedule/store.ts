@@ -155,7 +155,7 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
     return { ok: false, error: `too_late_at must be after due_at` };
   }
   // Check: reason required
-  if (!reason.trim()) {
+  if (!reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
   }
   // Check: pointers resolve
@@ -234,7 +234,7 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
 
 /** Change a pending entry. */
 export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok: true } | StoreError> {
-  if (!input.reason.trim()) {
+  if (!input.reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
   }
   const set: Record<string, unknown> = { updatedAt: input.now };
@@ -253,7 +253,7 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
 
 /** Cancel a pending entry. */
 export async function cancelEntry(db: Db, entryId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
-  if (!reason.trim()) return { ok: false, error: `A reason is required for every change` };
+  if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
   await db
     .update(scheduleEntries)
     .set({ status: "cancelled", outcome: reason, updatedAt: now })
@@ -279,9 +279,9 @@ export interface AddRuleInput {
 
 /** Add a new scheduling rule for a tester, with the same checks as other writes. */
 export async function addRule(db: Db, input: AddRuleInput): Promise<{ ok: true; ruleId: string } | StoreError> {
-  if (!input.reason.trim()) return { ok: false, error: `A reason is required for every change` };
-  if (!input.title.trim()) return { ok: false, error: `A title is required` };
-  if (!input.guidance.trim()) return { ok: false, error: `Guidance is required` };
+  if (!input.reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  if (!input.title?.trim()) return { ok: false, error: `A title is required` };
+  if (!input.guidance?.trim()) return { ok: false, error: `Guidance is required` };
   const [rule] = await db.insert(rules).values({
     testerId: input.testerId,
     title: input.title,
@@ -315,7 +315,7 @@ export interface ChangeRuleInput {
 
 /** Change a tester's rule and mark it customized. */
 export async function changeRule(db: Db, input: ChangeRuleInput): Promise<{ ok: true } | StoreError> {
-  if (!input.reason.trim()) return { ok: false, error: `A reason is required for every change` };
+  if (!input.reason?.trim()) return { ok: false, error: `A reason is required for every change` };
   const set: Record<string, unknown> = { customized: true, updatedAt: input.now };
   if (input.title !== undefined) set.title = input.title;
   if (input.guidance !== undefined) set.guidance = input.guidance;
@@ -330,7 +330,7 @@ export async function changeRule(db: Db, input: ChangeRuleInput): Promise<{ ok: 
 
 /** Stop (deactivate) a rule. */
 export async function stopRule(db: Db, ruleId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
-  if (!reason.trim()) return { ok: false, error: `A reason is required for every change` };
+  if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
   await db.update(rules).set({ active: false, customized: true, updatedAt: now }).where(eq(rules.id, ruleId));
   await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Stopped: ${reason}` });
   return { ok: true };
