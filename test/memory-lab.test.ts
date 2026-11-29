@@ -16,7 +16,7 @@ import {
   type Tester,
 } from "../src/db/schema.js";
 import type { Db } from "../src/db/client.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { loadScenario, loadScenarioIncremental, parseFixture, resolveDate, resolveTime, type Fixture } from "../src/synthetic/loader.js";
 import { takeSnapshot, stripForGrader, saveSnapshot } from "../eval/memory-lab/snapshot.js";
 import { runChecks } from "../eval/memory-lab/checks.js";

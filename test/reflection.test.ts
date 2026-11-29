@@ -5,10 +5,11 @@ import { buildStateBlock, NUDGES, partsFor, PROOF, TODAYS_STEP } from "../src/co
 import { loadCoachState, loadDaySummary } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { messages, nudges, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, resetTester, updateTester } from "../src/testers/testers.js";
 import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
 

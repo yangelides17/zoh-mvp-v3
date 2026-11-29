@@ -1,7 +1,7 @@
 import { and, eq, gt } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { consoleMessages, flags, jumps, messages, nudges, plans, stepDays, testers, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { isJumpText, JUMP_USAGE, parseJump } from "../src/testers/commands.js";
 import { getTester } from "../src/testers/testers.js";
 import { DEV, ME, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";

@@ -85,7 +85,7 @@ export function appDeps(
       log,
       sendblue: deps.pipeline.sendblue,
       dayKeeper,
-      nudger: nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap),
+      nudger: nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap, dayKeeper),
       keeper: memoryKeeperFor(config, deps, log),
       consoleJobs: consoleJobsFor(config, deps, log),
       now: deps.pipeline.now,
@@ -108,8 +108,9 @@ export function buildInfo(): BuildInfo {
 }
 
 /** The nudge tick over the same database, Sendblue client, coach, allowed numbers and clock as the app. */
-export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: string, goalCap?: number): NudgeScheduler {
+export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: string, goalCap?: number, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): NudgeScheduler {
   const p = deps.pipeline;
+  const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
   return createNudgeScheduler({
     db: p.db,
     log,
@@ -119,6 +120,7 @@ export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: strin
     lineNumber,
     routing: routingOf(p),
     goalCap,
+    dayKeeper: dk,
     now: p.now,
   });
 }

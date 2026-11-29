@@ -1,7 +1,7 @@
 import type { ConsoleMessage, Goal, Message, Suggestion } from "../../db/schema.js";
 import { SUGGESTION_KINDS } from "../../db/schema.js";
 import { mediaKind } from "../../media/storage.js";
-import type { StreakRun } from "../../nudges/streak.js";
+import type { StreakRun } from "../../tracker/streak.js";
 import type { GoalView } from "../data.js";
 import { decided } from "../suggestions.js";
 

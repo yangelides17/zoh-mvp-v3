@@ -49,8 +49,10 @@ import {
 } from "./next-steps.js";
 import { onTesterClock } from "../testers/clock.js";
 import { NAME_MAX, updateTester } from "../testers/testers.js";
-import { addDays, CHECKIN_LEAD_MS, isStepDay, LOOKBACK_KIND, nextStepDay, onItCounts, quietOn, stepInstant, weekdayOf } from "../nudges/schedule.js";
-import { withDaySteps } from "../nudges/quiet.js";
+import { addDays, CHECKIN_LEAD_MS, quietOn, weekdayOf } from "../time.js";
+import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan.js";
+import { LOOKBACK_KIND } from "../nudges/schedule.js";
+import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, type CoachState } from "./state.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";

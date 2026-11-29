@@ -8,8 +8,9 @@ import { buildStateBlock } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, plans, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { DEV, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
 
@@ -38,7 +39,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE" });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE });
+  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {
   await scheduler.stop();

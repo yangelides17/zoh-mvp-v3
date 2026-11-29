@@ -8,7 +8,7 @@ import { MAX_DOCUMENT_PAGES, readDocument } from "../src/media/documents.js";
 import type { AudioRewrapper } from "../src/media/rewrap.js";
 import { MediaTooBigError, mediaKind, type MediaFetcher } from "../src/media/storage.js";
 import { searchMemory } from "../src/memory/store.js";
-import { serviceDate } from "../src/nudges/schedule.js";
+import { serviceDate } from "../src/time.js";
 import { proofHtml } from "../src/console/views/shared.js";
 import { fakeFetchMedia, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
 

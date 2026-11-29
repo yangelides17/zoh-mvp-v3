@@ -16,8 +16,9 @@ import {
   type Suggestion,
   type Tester,
 } from "../src/db/schema.js";
-import { addDays, zonedTime } from "../src/nudges/schedule.js";
+import { addDays, zonedTime } from "../src/time.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { loadTesterGoals, setFocusGoal } from "../src/testers/goals.js";
 import { getTester } from "../src/testers/testers.js";
@@ -42,7 +43,7 @@ let scheduler: NudgeScheduler;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE });
+  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -460,7 +461,7 @@ describe("kickoffs carry an approved next step", () => {
   it("with the real coach, the kickoff is written with the step in its state, and goes out", async () => {
     const tester = await setup();
     const model = new FakeClaudeModel("Yo Sam! Fifteen pages tonight?");
-    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE });
+    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved", createdAt: at(SUN, "13:00") });
     await real.tick(at(MON, "09:00"));
     await real.stop();

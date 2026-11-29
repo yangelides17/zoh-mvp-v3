@@ -7,7 +7,7 @@ import { TOOL_RULES } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { BACK_OFF_FLAG, runTool } from "../src/coach/tools.js";
 import { flags, messages, pauses, plans, stepDays, takeaways, testerGoals, testers, type Plan, type Tester } from "../src/db/schema.js";
-import { addDays, zonedTime } from "../src/nudges/schedule.js";
+import { addDays, zonedTime } from "../src/time.js";
 import { optOut } from "../src/testers/commands.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
 import { DEV, ME, WESTERN, makeApp, type TestApp } from "./helpers.js";

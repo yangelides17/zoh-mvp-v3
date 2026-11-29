@@ -1,45 +1,7 @@
 import { localDate } from "../coach/state.js";
 import type { Plan, StepDay, Tester } from "../db/schema.js";
-import {
-  addDays,
-  CHECKIN_LEAD_MS,
-  dayBounds,
-  daysBetween,
-  DEFAULT_STEP_MINUTES,
-  FOLLOWUP_AFTER_MS,
-  KICKOFF_WINDOW_MS,
-  QUIET_AFTER_FOLLOWUP_MS,
-  localClock,
-  quietNow,
-  quietOn,
-  serviceDate,
-  weekdayOf,
-  zonedTime,
-  type DayStep,
-  type QuietClock,
-} from "../time.js";
+import { addDays, CHECKIN_LEAD_MS, dayBounds, daysBetween, DEFAULT_STEP_MINUTES, FOLLOWUP_AFTER_MS, KICKOFF_WINDOW_MS, quietNow, serviceDate, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan.js";
-
-// #260: re-export helpers that callers still import from this file (Part 1 deletes these).
-export {
-  addDays,
-  CHECKIN_LEAD_MS,
-  dayBounds,
-  daysBetween,
-  DEFAULT_STEP_MINUTES,
-  FOLLOWUP_AFTER_MS,
-  KICKOFF_WINDOW_MS,
-  QUIET_AFTER_FOLLOWUP_MS,
-  localClock,
-  quietNow,
-  quietOn,
-  serviceDate,
-  weekdayOf,
-  zonedTime,
-  type DayStep,
-  type QuietClock,
-} from "../time.js";
-export { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan.js";
 
 /**
  * When ZOH starts a text on its own (spec: GitHub issue "Nudge scheduler"). Everything here is
@@ -56,6 +18,8 @@ export const STALL_FIRST_AFTER_MS = 3 * HOUR;
 export const STALL_SILENT_DAYS = 3;
 /** The tester's text is this fresh and not answered yet: a reply is being written, so wait. */
 export const REPLY_IN_PROGRESS_MS = 2 * MINUTE;
+/** The founders' exact texts never go past this many unanswered texts from ZOH (spec #10, rule 1). */
+export const MAX_UNANSWERED = 3;
 /** A step time this close to the kickoff makes kickoff and check-in one text. */
 export const MERGE_WITHIN_MS = HOUR;
 

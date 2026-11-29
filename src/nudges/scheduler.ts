@@ -1,6 +1,6 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, max, ne, sql } from "drizzle-orm";
-import { createDayKeeper, tickTesters, type DayKeeper } from "../tracker/day-keeper.js";
+import { tickTesters, type DayKeeper } from "../tracker/day-keeper.js";
 import type { HeldNudge, Replier } from "../claude/replier.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import { approvedKind, approvedProposal, dueCheckin, readyToRaise } from "../coach/next-steps.js";
@@ -14,28 +14,25 @@ import { consoleMessages, maintenanceCheckins, messages, nudges, stepDays, sugge
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
 import { activePause, lastPauseEnd } from "../testers/pauses.js";
 import { addThreadLine, APP_AUTHOR, claimRequest, closeRequest, doneLine, MORNING_CARRIES, NOT_SENT_TOPIC, pendingExact, pendingRequests, releaseRequest } from "../console/requests.js";
-import { withDaySteps } from "./quiet.js";
+import { withDaySteps } from "../tracker/quiet.js";
 import { DEFAULT_GOAL_CAP, loadCheckins, loadTesterGoals } from "../testers/goals.js";
 import { safeError } from "../errors.js";
 import { maskNumber, toTurns, type Logger } from "../pipeline/inbound.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { isJumping, onTesterClock, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
-import { summarizeDays } from "./streak.js";
+import { summarizeDays } from "../tracker/streak.js";
+import { addDays, quietNow, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import {
-  addDays,
   CARRYING_MOMENTS,
   daysToClose,
   dueNudge,
   LOOKBACK_KIND,
+  MAX_UNANSWERED,
   OWED_RECAP_MOMENTS,
-  quietNow,
   REPLY_IN_PROGRESS_MS,
   REQUEST_CARRYING_MOMENTS,
-  serviceDate,
   SKIPPABLE_MOMENTS,
-  weekdayOf,
-  zonedTime,
   type DueNudge,
   type NudgeCarry,
   type NudgeDecision,
@@ -43,11 +40,9 @@ import {
   type NudgeMoment,
 } from "./schedule.js";
 
+export { MAX_UNANSWERED } from "./schedule.js";
 export const WENT_QUIET_FLAG = "went_quiet";
 export const DEFAULT_TICK_MS = 60_000;
-/** Whole local days without a text from them before the founders get a "went quiet" alert. */
-/** The founders' exact texts never go past this many unanswered texts from ZOH (spec #10, rule 1). */
-export const MAX_UNANSWERED = 3;
 /** The `nudges` moment for a founder's exact text. */
 export const EXACT_MOMENT = "team_exact";
 /** They texted this recently: a due manual nudge waits, so ZOH's reply carries it instead of a text on top. */
@@ -90,15 +85,13 @@ export interface NudgeScheduler {
  */
 export function createNudgeScheduler(deps: NudgeSchedulerDeps): NudgeScheduler {
   const clock = deps.now ?? (() => new Date());
-  // #260: when no day-keeper is provided (e.g. tests), create one from the same deps so bookkeeping always runs.
-  const dayKeeper = deps.dayKeeper ?? createDayKeeper({ db: deps.db, log: deps.log, allowedNumbers: deps.allowedNumbers, routing: deps.routing, now: deps.now });
   let chain: Promise<unknown> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
 
   async function run(now: Date): Promise<Map<string, NudgeDecision>> {
     const decisions = new Map<string, NudgeDecision>();
     // #260: day-keeper runs first (bookkeeping before nudge decisions), on the same tick.
-    await dayKeeper.tick(now);
+    await deps.dayKeeper?.tick(now);
     const rows = await tickTesters(deps.db, deps.allowedNumbers);
     const routing = deps.routing ?? PRODUCTION_ONLY;
     for (const row of rows) {

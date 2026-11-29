@@ -23,7 +23,8 @@ import {
 import { textsOn, timeline } from "../src/memory/store.js";
 import { createMemoryKeeper, type MemoryKeeper } from "../src/memory/keeper.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
+import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import {
   checkNotProduction,
@@ -514,6 +515,7 @@ describe("scheduler skip", () => {
       replier,
       allowedNumbers: [ME, SAM_PHONE],
       now: () => at("2026-11-10", "12:00"),
+      dayKeeper: createDayKeeper({ db, log: silent, allowedNumbers: [ME, SAM_PHONE] }),
     });
 
     const decisions = await scheduler.tick();

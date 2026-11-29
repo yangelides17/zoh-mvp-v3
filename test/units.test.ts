@@ -7,8 +7,8 @@ import { prepareImageForClaude, sniffImageFormat } from "../src/media/images.js"
 import { createSendblueClient, SendblueError } from "../src/sendblue/client.js";
 import { createSpeachesTranscriber } from "../src/transcription/speaches.js";
 import type { CheckinAnswer, Weekday } from "../src/db/schema.js";
-import { addDays } from "../src/nudges/schedule.js";
-import { hitRate, maintenanceStreak, streakRuns } from "../src/nudges/streak.js";
+import { addDays } from "../src/time.js";
+import { hitRate, maintenanceStreak, streakRuns } from "../src/tracker/streak.js";
 import { makeApp } from "./helpers.js";
 
 describe("config", () => {

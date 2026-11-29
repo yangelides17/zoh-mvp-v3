@@ -14,8 +14,9 @@ import { consoleMessages, messages, nudges, pauses, plans, stepDays, suggestions
 import { testerHeader, testerRows } from "../src/console/data.js";
 import { addFounderSuggestion, suggestionsForCoach } from "../src/console/suggestions.js";
 import { optOut } from "../src/testers/commands.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { createNudgeScheduler, MAX_UNANSWERED, EXACT_MOMENT, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { DEV, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
 
@@ -45,7 +46,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, at) => coach!.answer(id, at) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT" });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE });
+  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -185,7 +186,7 @@ describe("console chat route", () => {
   it("without a console coach, says it isn't set up", async () => {
     await t.close();
     t = await makeApp({ console: { password: PASSWORD, sessionSecret: SECRET, names: NAMES }, now: () => now });
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME] });
+    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     const tester = await seed();
     await chat(tester, "hello?");
     const rows = await thread(tester.id);
@@ -902,7 +903,7 @@ describe("#155: the console chat drafts, a founder confirms", () => {
     const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
     await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
     const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
-    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model: coachModel, voice: "v" }), allowedNumbers: [ME], lineNumber: LINE });
+    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model: coachModel, voice: "v" }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     await real.tick(at(WED, "09:00"));
     await real.stop();
     expect(coachModel.stateOf()).toContain(`This text carries (not sent yet):\n- the team's request [${requestRef(request.id)}]`);
@@ -935,7 +936,7 @@ describe("#155: the console chat drafts, a founder confirms", () => {
     };
     await scheduler.tick(at(TUE, "12:05"));
     const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
-    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model: coachModel, voice: "v" }), allowedNumbers: [ME], lineNumber: LINE });
+    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model: coachModel, voice: "v" }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     await real.tick(at(WED, "09:00"));
     await real.stop();
     expect(midSend).toEqual([409, 409]);

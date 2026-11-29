@@ -22,7 +22,7 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { memoryStart, sentTime } from "./store.js";
-import { addDays, zonedTime } from "../nudges/schedule.js";
+import { addDays, zonedTime } from "../time.js";
 
 /**
  * V2 memory data layer (#250). Every write path is here, with the store-layer checks the
