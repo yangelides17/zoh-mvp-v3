@@ -82,8 +82,13 @@ export function appDeps(
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
     deps.runPlanner = async (tester, now) => {
-      const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger;
-      await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now }, tester);
+      const { acquireLock, releaseLock, checkRunCount } = await import("./schedule/planner-guard.js");
+      const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger;
+      if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
+      try {
+        await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
+        await checkRunCount(db, tester.id, now, tester.timeZone, log);
+      } finally { releaseLock(tester.id); }
     };
   }
   // Test mode (#14): a jump runs one tester's nudge tick, memory pass and summary, as the app's own would.
@@ -180,7 +185,13 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     routing: routingOf(p),
     afterV2Pass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
-          await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now }, tester);
+          const { acquireLock, releaseLock, nightlyAlreadyRanToday, checkRunCount } = await import("./schedule/planner-guard.js");
+          if (await nightlyAlreadyRanToday(p.db, tester.id, now, tester.timeZone)) { log.info({ tester: tester.id }, "Nightly planner already ran today, skipping"); return; }
+          if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping nightly"); return; }
+          try {
+            await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly" }, tester);
+            await checkRunCount(p.db, tester.id, now, tester.timeZone, log);
+          } finally { releaseLock(tester.id); }
         }
       : undefined,
     now: p.now,

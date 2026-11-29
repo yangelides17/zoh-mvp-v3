@@ -81,6 +81,7 @@ export interface PlannerDeps {
   model: ClaudeModel;
   checker: ClaudeModel;
   now: Date;
+  trigger?: import("../db/schema.js").PlannerTrigger;
 }
 
 export interface PlannerResult {
@@ -96,7 +97,7 @@ export async function runPlanner(
   deps: PlannerDeps,
   tester: Tester,
 ): Promise<PlannerResult> {
-  const { db, log, model, checker, now } = deps;
+  const { db, log, model, checker, now, trigger } = deps;
   const runId = randomUUID().slice(0, 8);
   const date = serviceDate(now, tester);
   const tz = tester.timeZone;
@@ -176,7 +177,7 @@ export async function runPlanner(
 
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const call of calls) {
-      const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId, needWindowMap, forgetTopics, forgotten);
+      const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId, needWindowMap, forgetTopics, forgotten, trigger);
       if (call.name === "write_brief") briefText = (call.input as Record<string, string>).brief ?? "";
       if (call.name === "add_wakeup" && typeof result === "string") entriesCreated += (result.match(/^Created /gm) ?? []).length;
       if (call.name === "change_wakeup" || call.name === "cancel_wakeup") entriesChanged++;
@@ -213,6 +214,7 @@ async function handlePlannerTool(
   needWindowMap: Map<string, { from: number; to: number }>,
   forgetTopics: string[],
   forgotten: string[],
+  trigger?: import("../db/schema.js").PlannerTrigger,
 ): Promise<string> {
   const tz = tester.timeZone;
   switch (name) {
@@ -262,7 +264,7 @@ async function handlePlannerTool(
       // Sensitive check with forget topics
       const rejection = await sensitiveCheck(checker, brief, forgetTopics);
       if (rejection) return `Brief rejected by sensitive check: ${rejection}. Rewrite without sensitive details.`;
-      await writeBrief(db, { testerId: tester.id, brief, refs, runId, at: now });
+      await writeBrief(db, { testerId: tester.id, brief, refs, runId, trigger, at: now });
       return `Brief saved (${brief.split(/\s+/).length} words).`;
     }
     case "decline_need": {

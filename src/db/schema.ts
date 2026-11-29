@@ -1236,6 +1236,9 @@ export const scheduleNeeds = pgTable(
   ],
 );
 
+export const PLANNER_TRIGGERS = ["nightly", "console", "replan", "review"] as const;
+export type PlannerTrigger = (typeof PLANNER_TRIGGERS)[number];
+
 /** #261: one situation brief per planner run. The newest is current; history kept for the console. */
 export const plannerBriefs = pgTable(
   "planner_briefs",
@@ -1251,6 +1254,8 @@ export const plannerBriefs = pgTable(
     runId: text("run_id"),
     /** Cost of this planner run in dollars. */
     costUsd: text("cost_usd"),
+    /** What triggered this run: nightly (after v2 pass), console, replan, review. */
+    trigger: text("trigger", { enum: PLANNER_TRIGGERS }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("planner_briefs_tester_at_idx").on(t.testerId, t.at)],

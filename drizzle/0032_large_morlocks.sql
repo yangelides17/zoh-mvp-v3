@@ -1,0 +1,1 @@
+ALTER TABLE "planner_briefs" ADD COLUMN "trigger" text;
