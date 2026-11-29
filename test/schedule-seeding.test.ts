@@ -4,7 +4,7 @@ import type { Db } from "../src/db/client.js";
 import { ruleDefaults, rules, testers } from "../src/db/schema.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { RULE_DEFAULTS } from "../src/schedule/rule-defaults.js";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 let db: Db;
 
@@ -93,5 +93,41 @@ describe("schedule seeding", () => {
     await syncRuleDefaults(db);
     const testerRules = await db.select().from(rules).where(eq(rules.testerId, id));
     expect(testerRules.length).toBe(RULE_DEFAULTS.length);
+  });
+
+  it("a seeding failure does not prevent new testers from being created", async () => {
+    // Simulate: rule_defaults table exists but seeding failed (table is empty).
+    // A new tester's copyRulesForTester should succeed (no defaults to copy, no crash).
+    const id = await insertTester("+19085550100");
+    // Don't call syncRuleDefaults — simulating a failed seed.
+    await copyRulesForTester(db, id);
+    const testerRules = await db.select().from(rules).where(eq(rules.testerId, id));
+    expect(testerRules.length).toBe(0); // No defaults to copy, but no error either.
+  });
+
+  it("syncRuleDefaults failure is catchable and the app can continue", async () => {
+    // Drop the rule_defaults table to force a failure, then verify the error is catchable
+    // and the rest of the app (testers, messages) still works.
+    await db.execute(sql`DROP TABLE IF EXISTS rules CASCADE`);
+    await db.execute(sql`DROP TABLE IF EXISTS rule_defaults CASCADE`);
+
+    let caught = false;
+    try {
+      await syncRuleDefaults(db);
+    } catch {
+      caught = true;
+    }
+    expect(caught).toBe(true);
+
+    // The app should still be able to create testers and handle texts.
+    // (Testers table is unaffected.)
+    const [t] = await db.insert(testers).values({
+      phone: "+19085550199",
+      timeZone: "America/New_York",
+      timeZoneStatus: "confirmed",
+      consentAt: new Date(),
+      contextStartedAt: new Date(),
+    }).returning();
+    expect(t).toBeDefined();
   });
 });

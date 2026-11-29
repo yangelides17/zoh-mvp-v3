@@ -33,7 +33,7 @@ export function appDeps(
   config: Config,
   db: Db,
   overrides: Partial<AppDeps["pipeline"]> = {},
-  extra: Partial<Omit<AppDeps, "pipeline">> = {},
+  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean } = {},
 ): AppDeps {
   const pick = <K extends keyof AppDeps["pipeline"]>(key: K, make: () => AppDeps["pipeline"][K]): AppDeps["pipeline"][K] =>
     key in overrides ? (overrides[key] as AppDeps["pipeline"][K]) : make();
@@ -77,8 +77,8 @@ export function appDeps(
     },
     ...extra,
   };
-  // #261: wire the planner for on-demand console runs.
-  if (config.claude.apiKey) {
+  // #261: wire the planner for on-demand console runs. Skip if rule seeding failed.
+  if (config.claude.apiKey && !extra.ruleSeedFailed) {
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
     deps.runPlanner = async (tester, now) => {
@@ -143,7 +143,7 @@ const CHECKER_MAX_TOKENS = 256;
 const PLANNER_MAX_TOKENS = 16_000;
 
 /** The overnight memory pass over the same database, allowed numbers and clock as the app, on the coach's model. */
-export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger): MemoryKeeper {
+export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts?: { ruleSeedFailed?: boolean }): MemoryKeeper {
   const p = deps.pipeline;
   const checkerModel = config.claude.apiKey
     ? createClaudeModel({
@@ -178,7 +178,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger): Mem
     checker: checkerModel,
     allowedNumbers: p.allowedNumbers,
     routing: routingOf(p),
-    afterV2Pass: plannerModel && checkerModel
+    afterV2Pass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
           await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now }, tester);
         }
