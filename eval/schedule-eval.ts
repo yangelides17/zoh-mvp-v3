@@ -1,24 +1,29 @@
 #!/usr/bin/env tsx
 /**
- * #261: single planner eval. Seeds a database from Rob's lab fixtures (texts + tracker
- * through day 28) and v2 memory from rob-night-28.json, seeds rule defaults, then runs
- * the planner once at day 29's 3am. Prints the brief, needs, and every entry.
+ * #261: single planner eval. Seeds a database from Rob's v2 memory fixture
+ * (rob-night-28.json) + lab fixture texts and tracker through day 28, seeds
+ * rule defaults, then runs the planner once at day 29's 3am.
+ * Prints the brief, needs, and every entry.
  *
  * Usage: npm run schedule-eval
- * Cost: ~$0.30 (one planner run on Sonnet 5.5).
- * Requires ANTHROPIC_API_KEY in the environment.
+ * Cost: ~$0.30 (one planner run).
+ * Requires ANTHROPIC_API_KEY in .env or the environment.
  */
 
+import { existsSync } from "node:fs";
+import { execSync } from "node:child_process";
 import { eq } from "drizzle-orm";
 import fs from "node:fs";
 import path from "node:path";
+import { REPO_ROOT } from "./features.js";
+import { evalApiKey, missingKeyMessage } from "./cli.js";
 import { createReplayDb } from "./memory-lab/replay.js";
 import { loadScenarioIncremental, parseFixture, resolveDate, resolveTime, type Fixture } from "../src/synthetic/loader.js";
 import { createClaudeModel } from "../src/claude/replier.js";
 import { updateTester } from "../src/testers/testers.js";
 import { runPlanner } from "../src/schedule/planner.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
-import { activeRules, entriesInRange } from "../src/schedule/store.js";
+import { activeRules } from "../src/schedule/store.js";
 import { currentBrief } from "../src/schedule/brief.js";
 import { needsForDays } from "../src/schedule/needs.js";
 import { loadCurrentPlan } from "../src/coach/state.js";
@@ -28,16 +33,41 @@ import type { Db } from "../src/db/client.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { seedV2MemoryFromFixture } from "./harness-seed.js";
 
+// ---- .env loading (same as eval/run.ts, with worktree fallback) ----
+
+if (existsSync(`${REPO_ROOT}.env`)) {
+  process.loadEnvFile(`${REPO_ROOT}.env`);
+} else {
+  // Worktree: try the main checkout's .env
+  try {
+    const mainRoot = execSync("git worktree list --porcelain", { encoding: "utf8" })
+      .split("\n").find((l) => l.startsWith("worktree ") && !l.includes(".claude/worktrees"))
+      ?.slice("worktree ".length);
+    const mainEnv = mainRoot ? path.join(mainRoot, ".env") : undefined;
+    if (mainEnv && existsSync(mainEnv)) process.loadEnvFile(mainEnv);
+  } catch { /* no worktree list available */ }
+}
+
+const apiKey = evalApiKey(process.env);
+const keyProblem = missingKeyMessage(process.env);
+if (keyProblem) {
+  console.error(keyProblem);
+  process.exit(1);
+}
+
+// ---- Models (production defaults, not hard-coded) ----
+
+/** The coach's Sonnet model (same as config's CLAUDE_MODEL default). */
+const COACH_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
+/** The Haiku model for the v2 sensitive check (same as wiring.ts CHECKER_MODEL). */
+const CHECKER_MODEL = "claude-haiku-4-5-20251001";
+
+// ---- Fixtures ----
+
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "memory-lab/fixtures");
 const SCENARIO = "rob";
 const THROUGH_DAY = 28;
 const START_DATE = new Date("2026-10-05T00:00:00Z");
-
-const apiKey = process.env.ANTHROPIC_API_KEY;
-if (!apiKey) {
-  console.error("Set ANTHROPIC_API_KEY in the environment");
-  process.exit(1);
-}
 
 function loadFixtures(): Fixture[] {
   const pattern = new RegExp(`^${SCENARIO}\\.week(\\d+)\\.json$`);
@@ -57,7 +87,9 @@ const log: Logger = {
 } as unknown as Logger;
 
 async function main() {
-  console.log("--- Schedule Eval: Rob → planner run ---\n");
+  console.log("--- Schedule Eval: Rob → planner run ---");
+  console.log(`  Planner model: ${COACH_MODEL}`);
+  console.log(`  Checker model: ${CHECKER_MODEL}\n`);
 
   // 1. Create database and load texts + tracker from lab fixtures through day 28
   console.log("Loading fixtures (texts + tracker through day 28)...");
@@ -93,8 +125,8 @@ async function main() {
   const plannerNow = resolveTime(START_DATE, THROUGH_DAY + 1, "03:00", tester.timeZone);
   console.log(`\nRunning planner at ${plannerNow.toISOString()} (day ${THROUGH_DAY + 1} 3am)...\n`);
 
-  const plannerModel = createClaudeModel({ apiKey: apiKey!, model: "claude-sonnet-4-5-20250514", maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
-  const checkerModel = createClaudeModel({ apiKey: apiKey!, model: "claude-haiku-4-5-20251001", maxTokens: 256, timeoutMs: 15_000 });
+  const plannerModel = createClaudeModel({ apiKey: apiKey!, model: COACH_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
+  const checkerModel = createClaudeModel({ apiKey: apiKey!, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
 
   const result = await runPlanner({ db, log, model: plannerModel, checker: checkerModel, now: plannerNow }, tester);
 
