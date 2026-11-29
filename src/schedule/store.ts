@@ -4,6 +4,7 @@
  */
 
 import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { localClock, serviceDate, weekdayOf } from "../time.js";
 import type { Db } from "../db/client.js";
 import {
   memoryV2Entries,
@@ -52,8 +53,12 @@ export interface AddEntryInput {
   ruleId?: string;
   /** When ruleId is set, the local date this entry meets (auto-marks the need). */
   needDate?: string;
+  /** When ruleId is set, the resolved window (epoch ms) for validation. */
+  ruleWindow?: { from: number; to: number };
   pointers?: { kind: SchedulePointerKind; ref: string }[];
   reason: string;
+  /** Tester's IANA time zone, for local-time error messages. */
+  timeZone?: string;
   now: Date;
 }
 
@@ -79,6 +84,15 @@ export interface ChangeEntryInput {
 export interface StoreError {
   ok: false;
   error: string;
+}
+
+// ---- Formatting ----
+
+/** Format a Date for error messages: local time if timeZone is known, ISO otherwise. */
+function fmtTime(at: Date, tz?: string): string {
+  if (!tz) return at.toISOString();
+  const d = serviceDate(at, { timeZone: tz, quietHoursStart: "22:00", quietHoursEnd: "09:00" });
+  return `${weekdayOf(d).slice(0, 3)} ${d} ${localClock(at, tz)}`;
 }
 
 // ---- Write-time checks ----
@@ -140,23 +154,33 @@ async function checkPointers(
 /** Add a schedule entry with all write-time checks. */
 export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryResult | StoreError> {
   const { testerId, dueAt, purpose, why, createdBy, pointers, reason, now } = input;
+  const tz = input.timeZone;
   const tooLateAt = input.tooLateAt ?? new Date(dueAt.getTime() + DEFAULT_TOO_LATE_MS);
 
   // Check: due_at in the future
   if (dueAt.getTime() <= now.getTime()) {
-    return { ok: false, error: `due_at must be in the future (got ${dueAt.toISOString()}, now is ${now.toISOString()})` };
+    return { ok: false, error: `due_at must be in the future (got ${fmtTime(dueAt, tz)}, now is ${fmtTime(now, tz)})` };
   }
   // Check: due_at within 14 days
   if (dueAt.getTime() - now.getTime() > MAX_DAYS_AHEAD_MS) {
-    return { ok: false, error: `due_at must be within 14 days (got ${dueAt.toISOString()})` };
+    return { ok: false, error: `due_at must be within 14 days (got ${fmtTime(dueAt, tz)})` };
   }
   // Check: too_late_at after due_at
   if (tooLateAt.getTime() < dueAt.getTime()) {
-    return { ok: false, error: `too_late_at must be after due_at` };
+    return { ok: false, error: `too_late_at (${fmtTime(tooLateAt, tz)}) must be after due_at (${fmtTime(dueAt, tz)})` };
   }
   // Check: reason required
   if (!reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
+  }
+  // Check: due_at within the rule's window for that day
+  if (input.ruleId && input.ruleWindow) {
+    const w = input.ruleWindow;
+    if (dueAt.getTime() < w.from || dueAt.getTime() > w.to) {
+      const wFrom = fmtTime(new Date(w.from), tz) ?? new Date(w.from).toISOString();
+      const wTo = fmtTime(new Date(w.to), tz) ?? new Date(w.to).toISOString();
+      return { ok: false, error: `due_at (${fmtTime(dueAt, tz)}) is outside the rule's window (${wFrom} – ${wTo})` };
+    }
   }
   // Check: pointers resolve
   if (pointers?.length) {

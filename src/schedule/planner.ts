@@ -35,6 +35,16 @@ import { localDate } from "../coach/state.js";
 
 export const PLANNER_MAX_ROUNDS = 12;
 
+/** Sonnet 5.5 cost per API response. usage.input already excludes cache reads/writes. */
+export function plannerCost(usage: { input: number; cacheRead?: number; cacheWrite?: number; output: number }): number {
+  return (
+    usage.input * 3 / 1_000_000 +
+    (usage.cacheRead ?? 0) * 0.3 / 1_000_000 +
+    (usage.cacheWrite ?? 0) * 3.75 / 1_000_000 +
+    usage.output * 15 / 1_000_000
+  );
+}
+
 const PLANNER_INSTRUCTIONS = `You are the schedule planner for ZOH, a texting coach. Your job: understand this person's life and design the texts ZOH will send them over the coming days.
 
 PRECEDENCE (always, in every decision):
@@ -99,13 +109,16 @@ export async function runPlanner(
     ? `\n\nNOTE: Memory is as of ${tester.memoryV2Through} (the last good night's pass). Texts and tracker are current.`
     : "";
 
-  // Compute needs from rules for the next 7 days
+  // Compute needs from rules for the next 3 days (the portrait shows the 7-day schedule)
   const testerRules = await activeRules(db, tester.id);
   const plan = tester.phase === "active" ? await loadCurrentPlan(db, tester, date) : undefined;
   const dates: string[] = [];
-  for (let i = 0; i < 7; i++) dates.push(addDays(date, i));
+  for (let i = 0; i < 3; i++) dates.push(addDays(date, i));
   const needs = needsForDays(testerRules, plan, tester, dates);
   const needsText = formatNeeds(needs, tz);
+  // Window lookup for the store's rule-window check
+  const needWindowMap = new Map<string, { from: number; to: number }>();
+  for (const n of needs) needWindowMap.set(`${n.ruleId}:${n.date}`, { from: n.windowFrom, to: n.windowTo });
 
   // Full guidance per rule for the user message
   const guidanceText = testerRules.length > 0
@@ -130,7 +143,7 @@ export async function runPlanner(
     { name: "tracker_history", description: "Step day history for the last N days.", input_schema: { type: "object", properties: { days: { type: "number" } }, required: ["days"] } },
     { name: "past_entries", description: "Past schedule entries for the last N days.", input_schema: { type: "object", properties: { days: { type: "number" } }, required: ["days"] } },
     { name: "write_brief", description: "Write the situation brief. About 150 words, forward-looking, every claim citing its source ref. This is step 2 of your procedure.", input_schema: { type: "object", properties: { brief: { type: "string", description: "The brief text (~150 words)" }, refs: { type: "object", description: "What each claim cites: { 'claim summary': 'source ref (m:/e:/p:)' }" } }, required: ["brief", "refs"] } },
-    { name: "decline_need", description: "Decline an optional need with a reason (the need won't produce a text this day).", input_schema: { type: "object", properties: { rule_id: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, reason: { type: "string" } }, required: ["rule_id", "date", "reason"] } },
+    { name: "decline_need", description: "Decline one or more optional needs. Pass a single need's fields, or an `items` array for a batch.", input_schema: { type: "object", properties: { items: { type: "array", description: "Batch: array of {rule_id, date, reason}.", items: { type: "object", properties: { rule_id: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, reason: { type: "string" } }, required: ["rule_id", "date", "reason"] } }, rule_id: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, reason: { type: "string" } } } },
   ];
   const tools = [...discoveryTools, ...SCHEDULE_TOOLS];
 
@@ -145,12 +158,10 @@ export async function runPlanner(
       toolChoice: last ? "none" : "auto",
     });
 
-    // Track cost (Sonnet 5.5: $3/M input, $15/M output; cached input at $0.30/M)
+    // Track cost (Sonnet 5.5: $3/M input, $0.30/M cache read, $3.75/M cache write, $15/M output)
+    // usage.input already excludes cache reads and writes.
     if (response.usage) {
-      const freshInput = response.usage.input - (response.usage.cacheRead ?? 0);
-      const inputCost = freshInput * 3 / 1_000_000 + (response.usage.cacheRead ?? 0) * 0.3 / 1_000_000;
-      const outputCost = response.usage.output * 15 / 1_000_000;
-      totalCost += inputCost + outputCost;
+      totalCost += plannerCost(response.usage);
     }
 
     const calls = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
@@ -158,9 +169,9 @@ export async function runPlanner(
 
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const call of calls) {
-      const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId);
+      const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId, needWindowMap);
       if (call.name === "write_brief") briefText = (call.input as Record<string, string>).brief ?? "";
-      if (call.name === "add_wakeup" && typeof result === "string" && result.startsWith("Created")) entriesCreated++;
+      if (call.name === "add_wakeup" && typeof result === "string") entriesCreated += (result.match(/^Created /gm) ?? []).length;
       if (call.name === "change_wakeup" || call.name === "cancel_wakeup") entriesChanged++;
       results.push({ type: "tool_result", tool_use_id: call.id, content: typeof result === "string" ? result : JSON.stringify(result) });
     }
@@ -192,6 +203,7 @@ async function handlePlannerTool(
   now: Date,
   checker: ClaudeModel,
   runId: string,
+  needWindowMap: Map<string, { from: number; to: number }>,
 ): Promise<string> {
   const tz = tester.timeZone;
   switch (name) {
@@ -245,12 +257,14 @@ async function handlePlannerTool(
       return `Brief saved (${brief.split(/\s+/).length} words).`;
     }
     case "decline_need": {
-      const ruleId = input.rule_id as string;
-      const date = input.date as string;
-      const reason = input.reason as string;
-      if (!reason?.trim()) return "Error: a reason is required.";
-      await declineNeed(db, ruleId, tester.id, date, reason);
-      return `Need declined for ${date}: ${reason}`;
+      const items = (input.items as { rule_id: string; date: string; reason: string }[]) ?? [{ rule_id: input.rule_id as string, date: input.date as string, reason: input.reason as string }];
+      const out: string[] = [];
+      for (const item of items) {
+        if (!item.reason?.trim()) { out.push(`Error: a reason is required for ${item.date}`); continue; }
+        await declineNeed(db, item.rule_id, tester.id, item.date, item.reason);
+        out.push(`Declined ${item.date}: ${item.reason}`);
+      }
+      return out.join("\n");
     }
     case "list_schedule": {
       const days = (input.days as number) ?? 7;
@@ -260,24 +274,35 @@ async function handlePlannerTool(
       return entries.map((e) => `${e.id} ${localStamp(e.dueAt, tz)} [${e.status}] ${e.purpose} (why: ${e.why}${e.wrongIf ? `; wrong_if: ${e.wrongIf}` : ""})`).join("\n");
     }
     case "add_wakeup": {
-      const result = await addEntry(db, {
-        testerId: tester.id,
-        dueAt: parseLocalDateTime(input.due_at as string, tz),
-        tooLateAt: input.too_late_at ? parseLocalDateTime(input.too_late_at as string, tz) : undefined,
-        purpose: input.purpose as string,
-        why: input.why as string,
-        wrongIf: input.wrong_if as string | undefined,
-        ruleId: input.rule_id as string | undefined,
-        needDate: input.need_date as string | undefined,
-        createdBy: "planner",
-        pointers: input.pointers as { kind: "memory_entry" | "memory_page" | "message" | "plan" | "goal"; ref: string }[] | undefined,
-        reason: (input.reason as string) ?? "planner run",
-        now,
-      });
-      if ("ok" in result && !result.ok) return `Error: ${result.error}`;
-      const r = result as { entry: { id: string }; warnings: string[] };
-      const warn = r.warnings.length ? ` (${r.warnings.join("; ")})` : "";
-      return `Created entry ${r.entry.id}${warn}`;
+      type WakeupInput = Record<string, unknown>;
+      const items: WakeupInput[] = (input.entries as WakeupInput[]) ?? [input];
+      const out: string[] = [];
+      for (const item of items) {
+        const ruleId = item.rule_id as string | undefined;
+        const needDate = item.need_date as string | undefined;
+        const ruleWindow = ruleId && needDate ? needWindowMap.get(`${ruleId}:${needDate}`) : undefined;
+        const result = await addEntry(db, {
+          testerId: tester.id,
+          dueAt: parseLocalDateTime(item.due_at as string, tz),
+          tooLateAt: item.too_late_at ? parseLocalDateTime(item.too_late_at as string, tz) : undefined,
+          purpose: item.purpose as string,
+          why: item.why as string,
+          wrongIf: item.wrong_if as string | undefined,
+          ruleId,
+          needDate,
+          ruleWindow,
+          createdBy: "planner",
+          pointers: item.pointers as { kind: "memory_entry" | "memory_page" | "message" | "plan" | "goal"; ref: string }[] | undefined,
+          reason: (item.reason as string) ?? "planner run",
+          timeZone: tz,
+          now,
+        });
+        if ("ok" in result && !result.ok) { out.push(`Error: ${result.error}`); continue; }
+        const r = result as { entry: { id: string }; warnings: string[] };
+        const warn = r.warnings.length ? ` (${r.warnings.join("; ")})` : "";
+        out.push(`Created ${r.entry.id}${warn}`);
+      }
+      return out.join("\n");
     }
     case "change_wakeup": {
       const entryId = input.entry_id as string;
