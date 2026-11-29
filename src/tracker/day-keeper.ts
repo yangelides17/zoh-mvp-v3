@@ -11,7 +11,7 @@ import { daysToClose } from "../nudges/schedule.js";
 import { MAX_UNANSWERED } from "../nudges/scheduler.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { activePause, endPause, lastPauseEnd, pausedOn, pauseEnds, pausesSince } from "../testers/pauses.js";
-import { isJumping, onTesterClock, testerNow } from "../testers/clock.js";
+import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester } from "../testers/testers.js";
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { addDays, quietNow, serviceDate, zonedTime } from "../time.js";

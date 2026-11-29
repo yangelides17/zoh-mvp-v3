@@ -46,15 +46,12 @@ import {
 export const WENT_QUIET_FLAG = "went_quiet";
 export const DEFAULT_TICK_MS = 60_000;
 /** Whole local days without a text from them before the founders get a "went quiet" alert. */
-export const QUIET_ALERT_DAYS = 2;
 /** The founders' exact texts never go past this many unanswered texts from ZOH (spec #10, rule 1). */
 export const MAX_UNANSWERED = 3;
 /** The `nudges` moment for a founder's exact text. */
 export const EXACT_MOMENT = "team_exact";
 /** They texted this recently: a due manual nudge waits, so ZOH's reply carries it instead of a text on top. */
 export const MID_CONVERSATION_MS = 10 * 60_000;
-/** Pauses that ended this long ago can still cover yesterday, the oldest day a tick closes. */
-const PAUSE_LOOKBACK_MS = 3 * 24 * 60 * 60_000;
 
 export interface NudgeSchedulerDeps {
   db: Db;
