@@ -10,9 +10,9 @@ import { esc, hitRatePct, initials } from "./shared.js";
  * bottom on a phone), then one slim header line whose More holds the focus and settings, then the tab.
  */
 
-export const TABS = ["console", "texts", "memory", "progress"] as const;
+export const TABS = ["console", "texts", "memory", "progress", "schedule"] as const;
 export type Tab = (typeof TABS)[number];
-const TAB_LABELS: Record<Tab, string> = { console: "Console", texts: "Texts", memory: "Memory", progress: "Progress" };
+const TAB_LABELS: Record<Tab, string> = { console: "Console", texts: "Texts", memory: "Memory", progress: "Progress", schedule: "Schedule" };
 
 const ICON = (path: string) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 const TAB_ICONS: Record<Tab, string> = {
@@ -20,6 +20,7 @@ const TAB_ICONS: Record<Tab, string> = {
   texts: ICON(`<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>`),
   memory: ICON(`<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>`),
   progress: ICON(`<path d="M4 19h16M7 16v-4M12 16V7M17 16v-6"/>`),
+  schedule: ICON(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4V2M15 4V2"/>`),
 };
 
 export function asTab(value: unknown): Tab {

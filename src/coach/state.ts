@@ -35,11 +35,13 @@ import { mediaKind, type MediaKind } from "../media/storage.js";
 
 /** What counts as proof: photos and voice notes, and documents and videos since #163. */
 const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
-import { addDays, isStepDay, nextStepDay, ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, quietOn, serviceDate, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
+import { addDays, quietOn, serviceDate } from "../time.js";
+import { isStepDay, nextStepDay } from "../tracker/plan.js";
+import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
 // Loaded lazily to avoid circular import: state.ts → v2-store.ts → store.ts → tools.ts → state.ts
 const loadV2Store = () => import("../memory/v2-store.js");
-import { withDaySteps } from "../nudges/quiet.js";
-import { summarizeDays, type DaySummary } from "../nudges/streak.js";
+import { withDaySteps } from "../tracker/quiet.js";
+import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { DEFAULT_GOAL_CAP, goalStreaks, loadCheckins, loadGoalDays, loadTesterGoals, type GoalStreak } from "../testers/goals.js";

@@ -1,0 +1,482 @@
+/**
+ * #261: one write path for schedule entries and rules. Every writer (planner, wake-up, live
+ * replies, console) goes through here. Enforces all write-time checks from the spec.
+ */
+
+import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { localClock, serviceDate, weekdayOf } from "../time.js";
+import type { Db } from "../db/client.js";
+import {
+  memoryV2Entries,
+  memoryV2Pages,
+  messages,
+  plans,
+  testerGoals,
+  scheduleEntries,
+  schedulePointers,
+  scheduleLinks,
+  scheduleEvents,
+  scheduleNeeds,
+  rules,
+  SCHEDULE_POINTER_KINDS,
+  type ScheduleEntry,
+  type ScheduleEntryStatus,
+  type ScheduleCreatedBy,
+  type SchedulePointerKind,
+  type ScheduleLinkKind,
+  type ScheduleEventKind,
+} from "../db/schema.js";
+
+// ---- Constants ----
+
+/** Entries can't be more than 14 days out. */
+const MAX_DAYS_AHEAD_MS = 14 * 24 * 60 * 60_000;
+/** Default too_late_at: due_at + 2 hours. */
+const DEFAULT_TOO_LATE_MS = 2 * 60 * 60_000;
+/** Warn (but don't reject) when another pending entry is within this window. */
+const NEAR_ENTRY_MS = 30 * 60_000;
+/** Maximum pending entries per tester (a runaway stop). */
+const MAX_PENDING = 40;
+
+// ---- Types ----
+
+export interface AddEntryInput {
+  testerId: string;
+  dueAt: Date;
+  tooLateAt?: Date;
+  purpose: string;
+  why: string;
+  wrongIf?: string;
+  exactText?: string;
+  testerAsked?: boolean;
+  createdBy: ScheduleCreatedBy;
+  createdByRef?: string;
+  ruleId?: string;
+  /** When ruleId is set, the local date this entry meets (auto-marks the need). */
+  needDate?: string;
+  /** When ruleId is set, the resolved window (epoch ms) for validation. */
+  ruleWindow?: { from: number; to: number };
+  pointers?: { kind: SchedulePointerKind; ref: string }[];
+  reason: string;
+  /** Tester's IANA time zone, for local-time error messages. */
+  timeZone?: string;
+  now: Date;
+}
+
+export interface AddEntryResult {
+  entry: ScheduleEntry;
+  warnings: string[];
+}
+
+export interface ChangeEntryInput {
+  entryId: string;
+  dueAt?: Date;
+  tooLateAt?: Date;
+  purpose?: string;
+  why?: string;
+  wrongIf?: string;
+  status?: ScheduleEntryStatus;
+  outcome?: string;
+  reason: string;
+  by: string;
+  now: Date;
+}
+
+export interface StoreError {
+  ok: false;
+  error: string;
+}
+
+// ---- Formatting ----
+
+/** Format a Date for error messages: local time if timeZone is known, ISO otherwise. */
+function fmtTime(at: Date, tz?: string): string {
+  if (!tz) return at.toISOString();
+  const d = serviceDate(at, { timeZone: tz, quietHoursStart: "22:00", quietHoursEnd: "09:00" });
+  return `${weekdayOf(d).slice(0, 3)} ${d} ${localClock(at, tz)}`;
+}
+
+// ---- Pointer normalization ----
+
+/** Common model mistakes → valid pointer kinds. */
+const POINTER_ALIASES: Record<string, SchedulePointerKind> = {
+  entry: "memory_entry", page: "memory_page", mem_entry: "memory_entry", mem_page: "memory_page",
+  msg: "message", text: "message",
+};
+
+/** Normalize a pointer kind from the model; returns null if unrecognizable. */
+function normalizePointerKind(raw: string): SchedulePointerKind | null {
+  const lower = raw.trim().toLowerCase();
+  if ((SCHEDULE_POINTER_KINDS as readonly string[]).includes(lower)) return lower as SchedulePointerKind;
+  return POINTER_ALIASES[lower] ?? null;
+}
+
+// ---- Write-time checks ----
+
+/** Strip a ref prefix (e:, p:, m:) and return the raw hex prefix for UUID matching. */
+function refPrefix(ref: string, prefix: string): string {
+  return ref.trim().toLowerCase().replace(new RegExp(`^${prefix}:`), "");
+}
+
+/** Match a UUID column by its prefix (the planner uses short refs like e:e0924df3). */
+function uuidLike(column: import("drizzle-orm/pg-core").PgColumn, prefix: string) {
+  return sql`${column}::text like ${`${prefix}%`}`;
+}
+
+async function checkPointers(
+  db: Db,
+  testerId: string,
+  pointers: { kind: SchedulePointerKind; ref: string }[],
+): Promise<string | null> {
+  for (const p of pointers) {
+    switch (p.kind) {
+      case "memory_entry": {
+        const prefix = refPrefix(p.ref, "e");
+        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(and(uuidLike(memoryV2Entries.id, prefix), eq(memoryV2Entries.testerId, testerId))).limit(1);
+        if (!row) return `Pointer to memory entry ${p.ref} does not resolve`;
+        break;
+      }
+      case "memory_page": {
+        const prefix = refPrefix(p.ref, "p");
+        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(and(uuidLike(memoryV2Pages.id, prefix), eq(memoryV2Pages.testerId, testerId))).limit(1);
+        if (!row) return `Pointer to memory page ${p.ref} does not resolve`;
+        break;
+      }
+      case "message": {
+        const prefix = refPrefix(p.ref, "m");
+        const [row] = await db.select({ id: messages.id }).from(messages).where(uuidLike(messages.id, prefix)).limit(1);
+        if (!row) return `Pointer to message ${p.ref} does not resolve`;
+        break;
+      }
+      case "plan": {
+        const prefix = refPrefix(p.ref, "");
+        const [row] = await db.select({ id: plans.id }).from(plans).where(and(uuidLike(plans.id, prefix), eq(plans.testerId, testerId))).limit(1);
+        if (!row) return `Pointer to plan ${p.ref} does not resolve`;
+        break;
+      }
+      case "goal": {
+        // Goal refs use the slug, not a UUID.
+        const [row] = await db.select({ id: testerGoals.id }).from(testerGoals).where(and(eq(testerGoals.goalSlug, p.ref), eq(testerGoals.testerId, testerId))).limit(1);
+        if (!row) return `Pointer to goal ${p.ref} does not resolve`;
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+// ---- Entry CRUD ----
+
+/** Add a schedule entry with all write-time checks. */
+export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryResult | StoreError> {
+  const { testerId, dueAt, purpose, why, createdBy, pointers, reason, now } = input;
+  const tz = input.timeZone;
+  const tooLateAt = input.tooLateAt ?? new Date(dueAt.getTime() + DEFAULT_TOO_LATE_MS);
+
+  // Check: due_at in the future
+  if (dueAt.getTime() <= now.getTime()) {
+    return { ok: false, error: `due_at must be in the future (got ${fmtTime(dueAt, tz)}, now is ${fmtTime(now, tz)})` };
+  }
+  // Check: due_at within 14 days
+  if (dueAt.getTime() - now.getTime() > MAX_DAYS_AHEAD_MS) {
+    return { ok: false, error: `due_at must be within 14 days (got ${fmtTime(dueAt, tz)})` };
+  }
+  // Check: too_late_at after due_at
+  if (tooLateAt.getTime() < dueAt.getTime()) {
+    return { ok: false, error: `too_late_at (${fmtTime(tooLateAt, tz)}) must be after due_at (${fmtTime(dueAt, tz)})` };
+  }
+  // Check: reason required
+  if (!reason?.trim()) {
+    return { ok: false, error: `A reason is required for every change` };
+  }
+  // Check: due_at within the rule's window for that day
+  if (input.ruleId && input.ruleWindow) {
+    const w = input.ruleWindow;
+    if (dueAt.getTime() < w.from || dueAt.getTime() > w.to) {
+      const wFrom = fmtTime(new Date(w.from), tz) ?? new Date(w.from).toISOString();
+      const wTo = fmtTime(new Date(w.to), tz) ?? new Date(w.to).toISOString();
+      return { ok: false, error: `due_at (${fmtTime(dueAt, tz)}) is outside the rule's window (${wFrom} – ${wTo})` };
+    }
+  }
+  // Normalize and validate pointer kinds, then check they resolve
+  let normalizedPointers: { kind: SchedulePointerKind; ref: string }[] | undefined;
+  if (pointers?.length) {
+    normalizedPointers = [];
+    for (const p of pointers) {
+      const kind = normalizePointerKind(p.kind);
+      if (!kind) return { ok: false, error: `Invalid pointer kind "${p.kind}" (expected: ${SCHEDULE_POINTER_KINDS.join(", ")})` };
+      normalizedPointers.push({ kind, ref: p.ref });
+    }
+    const pErr = await checkPointers(db, testerId, normalizedPointers);
+    if (pErr) return { ok: false, error: pErr };
+  }
+  // Check: at most 40 pending per tester
+  const [pending] = await db
+    .select({ n: count() })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, testerId), eq(scheduleEntries.status, "pending")));
+  if ((pending?.n ?? 0) >= MAX_PENDING) {
+    return { ok: false, error: `At most ${MAX_PENDING} pending entries per tester (runaway stop)` };
+  }
+
+  // Insert the entry
+  const [entry] = await db
+    .insert(scheduleEntries)
+    .values({
+      testerId,
+      dueAt,
+      tooLateAt,
+      purpose,
+      why,
+      wrongIf: input.wrongIf ?? null,
+      exactText: input.exactText ?? null,
+      testerAsked: input.testerAsked ?? false,
+      createdBy,
+      createdByRef: input.createdByRef ?? null,
+      ruleId: input.ruleId ?? null,
+      status: "pending",
+      reviewedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+
+  // Insert pointers (already validated and normalized above)
+  if (normalizedPointers?.length) {
+    for (const p of normalizedPointers) {
+      await db.insert(schedulePointers).values({ entryId: entry!.id, kind: p.kind, ref: p.ref });
+    }
+  }
+
+  // Log the event
+  await logEvent(db, { entryId: entry!.id, ruleId: input.ruleId, at: now, kind: "created", by: createdBy, note: reason });
+
+  // Auto-mark the need met when a rule_id and date are provided
+  if (input.ruleId && input.needDate) {
+    await meetNeed(db, input.ruleId, testerId, input.needDate, entry!.id);
+  }
+
+  // Warning: near another pending entry
+  const warnings: string[] = [];
+  const nearStart = new Date(dueAt.getTime() - NEAR_ENTRY_MS);
+  const nearEnd = new Date(dueAt.getTime() + NEAR_ENTRY_MS);
+  const [near] = await db
+    .select({ n: count() })
+    .from(scheduleEntries)
+    .where(
+      and(
+        eq(scheduleEntries.testerId, testerId),
+        eq(scheduleEntries.status, "pending"),
+        ne(scheduleEntries.id, entry!.id),
+        gte(scheduleEntries.dueAt, nearStart),
+        lte(scheduleEntries.dueAt, nearEnd),
+      ),
+    );
+  if ((near?.n ?? 0) > 0) {
+    warnings.push(`Another pending entry is within 30 minutes; consider merging`);
+  }
+
+  return { entry: entry!, warnings };
+}
+
+/** Change a pending entry. */
+export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok: true } | StoreError> {
+  if (!input.reason?.trim()) {
+    return { ok: false, error: `A reason is required for every change` };
+  }
+  const set: Record<string, unknown> = { updatedAt: input.now };
+  if (input.dueAt !== undefined) set.dueAt = input.dueAt;
+  if (input.tooLateAt !== undefined) set.tooLateAt = input.tooLateAt;
+  if (input.purpose !== undefined) set.purpose = input.purpose;
+  if (input.why !== undefined) set.why = input.why;
+  if (input.wrongIf !== undefined) set.wrongIf = input.wrongIf;
+  if (input.status !== undefined) set.status = input.status;
+  if (input.outcome !== undefined) set.outcome = input.outcome;
+
+  await db.update(scheduleEntries).set(set).where(eq(scheduleEntries.id, input.entryId));
+  await logEvent(db, { entryId: input.entryId, at: input.now, kind: "changed", by: input.by, note: input.reason });
+  return { ok: true };
+}
+
+/** Cancel a pending entry. */
+export async function cancelEntry(db: Db, entryId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
+  if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  await db
+    .update(scheduleEntries)
+    .set({ status: "cancelled", outcome: reason, updatedAt: now })
+    .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
+  await logEvent(db, { entryId, at: now, kind: "cancelled", by, note: reason });
+  return { ok: true };
+}
+
+// ---- Rule additions ----
+
+export interface AddRuleInput {
+  testerId: string;
+  title: string;
+  guidance: string;
+  days: string | string[];
+  window: { from: string; to: string };
+  required?: boolean;
+  sourceMessageId?: string;
+  reason: string;
+  by: string;
+  now: Date;
+}
+
+/** Add a new scheduling rule for a tester, with the same checks as other writes. */
+export async function addRule(db: Db, input: AddRuleInput): Promise<{ ok: true; ruleId: string } | StoreError> {
+  if (!input.reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  if (!input.title?.trim()) return { ok: false, error: `A title is required` };
+  if (!input.guidance?.trim()) return { ok: false, error: `Guidance is required` };
+  const [rule] = await db.insert(rules).values({
+    testerId: input.testerId,
+    title: input.title,
+    guidance: input.guidance,
+    days: input.days,
+    window: input.window,
+    required: input.required ?? false,
+    phase: "active",
+    active: true,
+    customized: true,
+    sourceMessageId: input.sourceMessageId ?? null,
+  }).returning();
+  await logEvent(db, { ruleId: rule!.id, at: input.now, kind: "created", by: input.by, note: input.reason });
+  return { ok: true, ruleId: rule!.id };
+}
+
+// ---- Rule changes ----
+
+export interface ChangeRuleInput {
+  ruleId: string;
+  title?: string;
+  guidance?: string;
+  days?: string | string[];
+  window?: { from: string; to: string };
+  required?: boolean;
+  active?: boolean;
+  reason: string;
+  by: string;
+  now: Date;
+}
+
+/** Change a tester's rule and mark it customized. */
+export async function changeRule(db: Db, input: ChangeRuleInput): Promise<{ ok: true } | StoreError> {
+  if (!input.reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  const set: Record<string, unknown> = { customized: true, updatedAt: input.now };
+  if (input.title !== undefined) set.title = input.title;
+  if (input.guidance !== undefined) set.guidance = input.guidance;
+  if (input.days !== undefined) set.days = input.days;
+  if (input.window !== undefined) set.window = input.window;
+  if (input.required !== undefined) set.required = input.required;
+  if (input.active !== undefined) set.active = input.active;
+  await db.update(rules).set(set).where(eq(rules.id, input.ruleId));
+  await logEvent(db, { ruleId: input.ruleId, at: input.now, kind: "changed", by: input.by, note: input.reason });
+  return { ok: true };
+}
+
+/** Stop (deactivate) a rule. */
+export async function stopRule(db: Db, ruleId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
+  if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  await db.update(rules).set({ active: false, customized: true, updatedAt: now }).where(eq(rules.id, ruleId));
+  await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Stopped: ${reason}` });
+  return { ok: true };
+}
+
+// ---- Links ----
+
+export async function addLink(db: Db, entryId: string, otherId: string, kind: ScheduleLinkKind): Promise<void> {
+  await db.insert(scheduleLinks).values({ entryId, otherId, kind }).onConflictDoNothing();
+}
+
+// ---- Needs ----
+
+export async function meetNeed(db: Db, ruleId: string, testerId: string, date: string, entryId: string): Promise<void> {
+  await db
+    .insert(scheduleNeeds)
+    .values({ ruleId, testerId, date, entryId })
+    .onConflictDoUpdate({ target: [scheduleNeeds.ruleId, scheduleNeeds.testerId, scheduleNeeds.date], set: { entryId } });
+}
+
+export async function declineNeed(db: Db, ruleId: string, testerId: string, date: string, reason: string): Promise<void> {
+  await db
+    .insert(scheduleNeeds)
+    .values({ ruleId, testerId, date, declined: reason })
+    .onConflictDoUpdate({ target: [scheduleNeeds.ruleId, scheduleNeeds.testerId, scheduleNeeds.date], set: { declined: reason } });
+}
+
+// ---- Events ----
+
+interface LogEventInput {
+  entryId?: string;
+  ruleId?: string;
+  at: Date;
+  kind: ScheduleEventKind;
+  by: string;
+  note?: string;
+}
+
+async function logEvent(db: Db, input: LogEventInput): Promise<void> {
+  await db.insert(scheduleEvents).values({
+    entryId: input.entryId ?? null,
+    ruleId: input.ruleId ?? null,
+    at: input.at,
+    kind: input.kind,
+    by: input.by,
+    note: input.note ?? null,
+  });
+}
+
+// ---- Queries ----
+
+/** Pending entries for a tester, ordered by due_at. */
+export async function pendingEntries(db: Db, testerId: string, now?: Date): Promise<ScheduleEntry[]> {
+  return db
+    .select()
+    .from(scheduleEntries)
+    .where(
+      and(
+        eq(scheduleEntries.testerId, testerId),
+        eq(scheduleEntries.status, "pending"),
+        now ? gte(scheduleEntries.dueAt, now) : undefined,
+      ),
+    )
+    .orderBy(scheduleEntries.dueAt);
+}
+
+/** Entries for a tester within a date range. */
+export async function entriesInRange(db: Db, testerId: string, from: Date, to: Date): Promise<ScheduleEntry[]> {
+  return db
+    .select()
+    .from(scheduleEntries)
+    .where(
+      and(
+        eq(scheduleEntries.testerId, testerId),
+        gte(scheduleEntries.dueAt, from),
+        lte(scheduleEntries.dueAt, to),
+      ),
+    )
+    .orderBy(scheduleEntries.dueAt);
+}
+
+/** Pointers for an entry. */
+export async function entryPointers(db: Db, entryId: string) {
+  return db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entryId));
+}
+
+/** Events for an entry. */
+export async function entryEvents(db: Db, entryId: string) {
+  return db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, entryId)).orderBy(scheduleEvents.at);
+}
+
+/** Active rules for a tester. */
+export async function activeRules(db: Db, testerId: string) {
+  return db.select().from(rules).where(and(eq(rules.testerId, testerId), eq(rules.active, true)));
+}
+
+/** All rules for a tester (including inactive). */
+export async function allRules(db: Db, testerId: string) {
+  return db.select().from(rules).where(eq(rules.testerId, testerId));
+}
+
+export { MAX_PENDING, NEAR_ENTRY_MS, DEFAULT_TOO_LATE_MS, logEvent };

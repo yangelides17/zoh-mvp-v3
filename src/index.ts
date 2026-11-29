@@ -6,6 +6,7 @@ import type { ConsoleJobs } from "./console/jobs.js";
 import type { MemoryKeeper } from "./memory/keeper.js";
 import type { NudgeScheduler } from "./nudges/scheduler.js";
 import { appDeps, consoleJobsFor, memoryKeeperFor, nudgeSchedulerFor } from "./wiring.js";
+import { syncRuleDefaults } from "./schedule/seed.js";
 
 let config;
 try {
@@ -23,7 +24,17 @@ try {
   process.exit(1);
 }
 
-const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) });
+// #261: sync rule defaults from the seed file (idempotent, copies missing rules to all testers).
+// A failure here must never stop replies — log it, skip the planner, keep going.
+let ruleSeedFailed = false;
+try {
+  await syncRuleDefaults(db);
+} catch (err) {
+  console.error("Rule default seeding failed (planner will be disabled):", safeError(err));
+  ruleSeedFailed = true;
+}
+
+const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed });
 const { app, queue } = await buildApp(deps);
 let nudger: NudgeScheduler | undefined;
 let keeper: MemoryKeeper | undefined;
@@ -31,6 +42,7 @@ let consoleJobs: ConsoleJobs | undefined;
 
 const missing = missingSettings(config);
 if (missing.length) app.log.warn({ missing }, "Some settings are missing; those features stay off until they are set");
+if (ruleSeedFailed) app.log.error("Rule default seeding failed at startup; the nightly planner is disabled until the next deploy fixes it");
 
 let shuttingDown = false;
 async function shutdown(signal: string) {
@@ -65,7 +77,7 @@ nudger = nudgeSchedulerFor(deps, app.log, config.sendblue.number, config.goalCap
 nudger.start();
 
 // Coach memory: each tester's day is filed overnight (3 am their time); checked once a minute.
-keeper = memoryKeeperFor(config, deps, app.log);
+keeper = memoryKeeperFor(config, deps, app.log, { ruleSeedFailed });
 keeper.start();
 
 // Founder console: a one-line why on each alert, and weekly summaries Sunday 8 am Eastern; checked once a minute.

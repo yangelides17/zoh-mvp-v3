@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   goals,
+  memoryV2Changes,
   memoryV2Daily,
   memoryV2Entries,
   memoryV2EntryPeople,
@@ -9,6 +10,7 @@ import {
   memoryV2Links,
   memoryV2Pages,
   messages,
+  type MemoryV2ChangeKind,
   type MemoryV2Daily,
   type MemoryV2Entry,
   type MemoryV2EntryStatus,
@@ -21,8 +23,9 @@ import {
   type Message,
   type Tester,
 } from "../db/schema.js";
+import { localDate } from "../coach/state.js";
 import { memoryStart, sentTime } from "./store.js";
-import { addDays, zonedTime } from "../nudges/schedule.js";
+import { addDays, zonedTime } from "../time.js";
 
 /**
  * V2 memory data layer (#250). Every write path is here, with the store-layer checks the
@@ -41,6 +44,33 @@ const REQUIRED_KINDS: MemoryV2PageKind[] = ["root", "coaching", "people", "place
 
 /** Kinds that can't be deleted. */
 const PROTECTED_KINDS: MemoryV2PageKind[] = ["root", "coaching", "people", "places"];
+
+// ─── Changelog (#261) ─────────────────────────────────────────────────
+
+/**
+ * Record a change in memory_v2_changes so the planner's sweep can read it.
+ * Called from every write function below; covers both nightly and live writes.
+ */
+export async function recordV2Change(
+  db: Db,
+  testerId: string,
+  timeZone: string,
+  kind: MemoryV2ChangeKind,
+  summary: string,
+  at: Date,
+  refs?: { entryId?: string; pageId?: string },
+): Promise<void> {
+  const night = localDate(at, timeZone);
+  await db.insert(memoryV2Changes).values({
+    testerId,
+    night,
+    kind,
+    entryId: refs?.entryId ?? null,
+    pageId: refs?.pageId ?? null,
+    summary,
+    createdAt: at,
+  });
+}
 
 // ─── Refs ───────────────────────────────────────────────────────────────
 
@@ -137,6 +167,7 @@ export async function createV2Page(
   testerId: string,
   input: CreateV2PageInput,
   at: Date,
+  changelog?: ChangelogCtx,
 ): Promise<StoreResult<MemoryV2Page>> {
   const tier = REQUIRED_KINDS.includes(input.kind) ? (input.kind === "root" ? 0 : 1) : input.kind === "area" || input.kind === "project" ? 1 : 2;
   let parent: MemoryV2Page | undefined;
@@ -164,6 +195,10 @@ export async function createV2Page(
     })
     .returning();
   if (!page) throw new Error("createV2Page returned no row");
+  // #261: changelog
+  if (changelog) {
+    await recordV2Change(db, testerId, changelog.timeZone, "page_created", `${input.kind}: ${input.title}`, at, { pageId: page.id });
+  }
   return { ok: true, value: page };
 }
 
@@ -272,7 +307,12 @@ export interface CreateV2EntryInput {
   people?: string[]; // person page IDs
 }
 
-export async function addV2Entry(db: Db, input: CreateV2EntryInput, at: Date): Promise<MemoryV2Entry> {
+/** Optional context for recording a changelog row (#261). */
+export interface ChangelogCtx {
+  timeZone: string;
+}
+
+export async function addV2Entry(db: Db, input: CreateV2EntryInput, at: Date, changelog?: ChangelogCtx): Promise<MemoryV2Entry> {
   const status: MemoryV2EntryStatus = ["todo", "event", "followup"].includes(input.type) ? "open" : "current";
   const [entry] = await db
     .insert(memoryV2Entries)
@@ -300,6 +340,11 @@ export async function addV2Entry(db: Db, input: CreateV2EntryInput, at: Date): P
   }
   // Touch the page
   await db.update(memoryV2Pages).set({ updatedAt: at }).where(eq(memoryV2Pages.id, input.pageId));
+  // #261: changelog
+  if (changelog) {
+    const kind = input.replacesId ? "replaced" : "added";
+    await recordV2Change(db, input.testerId, changelog.timeZone, kind, input.text.slice(0, 200), at, { entryId: entry.id, pageId: input.pageId });
+  }
   return entry;
 }
 
@@ -309,6 +354,7 @@ export async function correctV2Entry(
   entry: MemoryV2Entry,
   patch: { text?: string; detail?: string; when?: string; asOf?: string; people?: string[] },
   at: Date,
+  changelog?: ChangelogCtx,
 ): Promise<MemoryV2Entry> {
   const updates: Record<string, unknown> = { updatedAt: at };
   if (patch.text !== undefined) updates.text = patch.text;
@@ -324,6 +370,10 @@ export async function correctV2Entry(
     }
   }
   await db.update(memoryV2Pages).set({ updatedAt: at }).where(eq(memoryV2Pages.id, entry.pageId));
+  // #261: changelog
+  if (changelog) {
+    await recordV2Change(db, entry.testerId, changelog.timeZone, "corrected", (patch.text ?? entry.text).slice(0, 200), at, { entryId: entry.id, pageId: entry.pageId });
+  }
   return updated;
 }
 
@@ -333,12 +383,14 @@ export async function replaceV2Entry(
   oldEntry: MemoryV2Entry,
   newInput: Omit<CreateV2EntryInput, "replacesId">,
   at: Date,
+  changelog?: ChangelogCtx,
 ): Promise<MemoryV2Entry> {
   // Dated types (todo/event/followup) can only be open|done|dropped — close as "dropped".
   // Non-dated types (fact/note/unsure) → "expired".
   const closeStatus = ["todo", "event", "followup"].includes(oldEntry.type) ? "dropped" : "expired";
   await db.update(memoryV2Entries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryV2Entries.id, oldEntry.id));
-  return addV2Entry(db, { ...newInput, replacesId: oldEntry.id }, at);
+  // Pass changelog so addV2Entry records a "replaced" row (not a separate "added").
+  return addV2Entry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
 }
 
 /** Close a dated entry (todo/event/followup): done or dropped. */
@@ -347,6 +399,7 @@ export async function closeV2Entry(
   entry: MemoryV2Entry,
   status: "done" | "dropped",
   at: Date,
+  changelog?: ChangelogCtx,
 ): Promise<StoreResult<MemoryV2Entry>> {
   if (!["todo", "event", "followup"].includes(entry.type)) {
     return { ok: false, error: `Only dated types (todo, event, followup) can be closed, not ${entry.type}.` };
@@ -361,6 +414,10 @@ export async function closeV2Entry(
     .returning();
   if (!updated) throw new Error("closeV2Entry found no row");
   await db.update(memoryV2Pages).set({ updatedAt: at }).where(eq(memoryV2Pages.id, entry.pageId));
+  // #261: changelog
+  if (changelog) {
+    await recordV2Change(db, entry.testerId, changelog.timeZone, "closed", `${entry.text.slice(0, 150)} → ${status}`, at, { entryId: entry.id, pageId: entry.pageId });
+  }
   return { ok: true, value: updated };
 }
 

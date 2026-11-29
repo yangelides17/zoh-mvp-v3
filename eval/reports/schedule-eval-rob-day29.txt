@@ -1,0 +1,89 @@
+--- Schedule Eval: Rob → planner run ---
+  Planner model: claude-sonnet-5-5
+  Checker model: claude-haiku-4-5-20251001
+
+Loading fixtures (texts + tracker through day 28)...
+  Tester: Rob, phase active, goal nutrition
+Seeding v2 memory from rob-night-28.json...
+  Done.
+  Rules seeded.
+
+Running planner at 2026-11-02T08:00:00.000Z (day 29 3am)...
+
+Planner run complete {"tester":"493c4ab4-e4f4-4bbd-8cb2-0b193c6b9cee","runId":"5ffc395f","rounds":3,"entriesCreated":8,"entriesChanged":0,"costUsd":"0.1078"}
+
+========== RESULTS ==========
+
+SITUATION BRIEF (as of 2026-11-02T08:00:00.000Z):
+This week: Rob is on day 9 of his streak, 6 lbs down, packing lunch Mon to Thu on the south side route, now eating it at his new park instead of the truck (e:0e5a5eea, p:996158ef). New this week: cooking a simple dinner at home on Tue and Thu, starting this week. Emma, who just picked Clemson, said she'll help, and the taco practice run went well (e:4a1d8358, e:1fad159f, e:1873abaf). Open: ZOH owes a second lunch recipe because he expects chili fatigue (e:7afad017, e:d5be6a44). The Sunday batch-cook is what makes lunches easy (e:bfaeebda). The keys-on-the-lunch-bag trick prevents forgotten lunches (e:265bbc4f). Emma is with him every other week, so check whether she's there before assuming (e:ffeca100). Protect weekends: no texts Fri night to Sun unless he texts first (e:ae2dbad4). Main tension: keeping lunches easy while adding dinners without making it feel like a diet.
+
+Refs: {
+  "park": "p:996158ef",
+  "weekends": "e:ae2dbad4",
+  "batch cook": "e:bfaeebda",
+  "keys trick": "e:265bbc4f",
+  "dinner plan": "e:4a1d8358",
+  "chili fatigue": "e:d5be6a44",
+  "taco practice": "e:1fad159f",
+  "every other week": "e:ffeca100",
+  "second recipe owed": "e:7afad017",
+  "streak 9 and 6 lbs": "e:0e5a5eea",
+  "Emma picked Clemson": "e:1873abaf"
+}
+
+
+NEEDS:
+  2026-11-02 mon "kickoff" (REQUIRED) 09:00–11:30: met (ef68f2ba)
+  2026-11-03 tue "kickoff" (REQUIRED) 09:00–11:30: met (3b09cd46)
+  2026-11-04 wed "kickoff" (REQUIRED) 09:00–11:30: met (667e94c2)
+  2026-11-05 thu "kickoff" (REQUIRED) 09:00–11:30: met (963ddcde)
+  2026-11-02 mon "checkin" (optional) 12:20–12:30: declined: Kickoff already sets up lunch; he's consistent with packing; avoid text overload.
+  2026-11-03 tue "checkin" (optional) 12:20–12:30: met (2305dc17)
+  2026-11-04 wed "checkin" (optional) 12:20–12:30: declined: Kickoff handles it; he is brief and reliable; avoid over-texting.
+  2026-11-05 thu "checkin" (optional) 12:20–12:30: declined: Kickoff covers lunch and dinner; avoid over-texting.
+  2026-11-02 mon "followup" (optional) 13:35–22:00: declined: He reliably sends lunch photos on his own; no dinner step Monday.
+  2026-11-03 tue "followup" (optional) 13:35–22:00: met (b41e6512)
+  2026-11-04 wed "followup" (optional) 13:35–22:00: declined: He reliably sends lunch photos on his own; avoid over-texting.
+  2026-11-05 thu "followup" (optional) 13:35–22:00: met (6617a4b1)
+  2026-11-06 fri "rest_day" (optional) 09:00–12:00: met (02894060)
+  2026-11-07 sat "rest_day" (optional) 09:00–12:00: declined: Weekend: don't text unless he texts first (e:ae2dbad4).
+  2026-11-08 sun "rest_day" (optional) 09:00–12:00: declined: Weekend: don't text unless he texts first (e:ae2dbad4).
+  2026-11-08 sun "week_lookback" (optional) 18:00–22:00: declined: Sunday is weekend time with Emma; no texts unless he texts first (e:ae2dbad4).
+
+
+ENTRIES (8):
+  mon 2026-11-02 09:30 [pending] Monday kickoff: warm, mention the 6 lbs and the new park lunch; today's step is packed lunch (dinner cooking starts Tue); one question: lunch packed, still in?
+    why: Required kickoff. He agreed ahead to the plan (m:b3aab9ad). 6 lbs down and found the park (e:0e5a5eea, p:996158ef). Keys-on-bag trick (e:265bbc4f).
+    wrong_if: He already texted this morning that lunch is packed, or the text suggests dinner starts today.
+    id: ef68f2ba-b9d9-4fc7-8d0f-10314709b5b5 rule: 94b8c24a
+  tue 2026-11-03 09:30 [pending] Tuesday kickoff: lunch packed plus first home-cooked dinner tonight (Emma helping if she's with him); remind him he already said yes, "still in?"; ask for a photo of lunch or dinner once.
+    why: Dinner plan Tue/Thu agreed (m:2cd6e00c, m:b3aab9ad, e:4a1d8358). Emma offered to help; taco practice run (e:1fad159f). Emma is with him every other week (e:ffeca100).
+    wrong_if: He said Emma isn't there or he has plans tonight; or he skipped Monday lunch (then address the miss first).
+    id: 3b09cd46-0a1e-481f-8397-59ca2ad33fc6 rule: 94b8c24a
+  tue 2026-11-03 12:22 [pending] Tuesday check-in before lunch: pair the lunch with the second recipe idea he was promised (e.g. turkey taco bowls using the practice-run flavors) as a one-line option for next week's batch; keep it to 1-3 short sentences.
+    why: ZOH owes a second lunch recipe (e:7afad017); chili fatigue (e:d5be6a44); tacos worked (e:1fad159f).
+    wrong_if: He already gave a recipe or said chili's still fine, or he's eating out.
+    id: 2305dc17-cdf1-4750-9625-98ced83b3e69 rule: 78971320
+  tue 2026-11-03 19:30 [pending] Dinner followup: if no word, ask how the first home dinner went and whether Emma helped; ask for a photo.
+    why: First dinner night of the new step (m:f140ff69, e:4a1d8358); Emma helping (e:1873abaf).
+    wrong_if: He already sent a dinner photo or said he's not cooking tonight.
+    id: b41e6512-f48b-409c-925b-85b744bff9a0 rule: c5968ca2
+  wed 2026-11-04 09:30 [pending] Wednesday kickoff: lunch step only; reference how Tuesday's dinner went; fresh opener; "are you in?"
+    why: Required kickoff; builds on the dinner start (e:4a1d8358) and the packing habit (e:265bbc4f).
+    wrong_if: Tuesday dinner was skipped and he's silent; then name the miss.
+    id: 667e94c2-8857-4130-aef9-cb54f20d9227 rule: 94b8c24a
+  thu 2026-11-05 09:30 [pending] Thursday kickoff: lunch plus second home dinner tonight; he already said yes, "still in?"; hint at weekend ahead being his time with Emma, no pressure.
+    why: Thursday is the second dinner night (m:f140ff69, e:4a1d8358). Weekends are off-limits (e:ae2dbad4).
+    wrong_if: He told us Emma's away or he's traveling/eating out Thursday.
+    id: 963ddcde-9772-4d8a-a1ab-8c7b77b1c152 rule: 94b8c24a
+  thu 2026-11-05 19:30 [pending] Dinner followup Thursday: if no word, ask how tonight's dinner went; light, 1-2 sentences.
+    why: Thursday second dinner (m:f140ff69, e:4a1d8358).
+    wrong_if: He already sent a photo or said no dinner tonight.
+    id: 6617a4b1-b3de-4645-bfeb-5562ac2d6def rule: c5968ca2
+  fri 2026-11-06 09:30 [pending] Friday rest day: short and light, nod to the week's lunches and dinners; no question, no ask for tomorrow.
+    why: Rest day rule; Friday isn't a weekend, but nothing should reach him after Friday (e:ae2dbad4).
+    wrong_if: He texted something heavy or upsetting this week.
+    id: 02894060-4045-4a0e-be90-87cb8fe7570b rule: 56fe7787
+
+
+SUMMARY: 8 entries created, 0 changed, 3 rounds, $0.1078

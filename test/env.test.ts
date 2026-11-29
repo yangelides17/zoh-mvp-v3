@@ -5,8 +5,9 @@ import { addRequest } from "../src/console/requests.js";
 import { createDraft } from "../src/console/drafts.js";
 import { consoleMessages, messages, plans, testers, type Tester } from "../src/db/schema.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { envReply, owns, parseEnv, routeOf, versionLabel, type AppEnv, type Routing } from "../src/testers/env.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
@@ -231,6 +232,7 @@ describe("texts ZOH starts follow the route", () => {
       allowedNumbers: [ME, DEV],
       lineNumber: LINE,
       routing: { appEnv, devNumbers: [DEV] },
+      dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }),
     });
   }
 
@@ -326,6 +328,7 @@ describe("the console", () => {
       replier: t.replier,
       allowedNumbers: [DEV],
       routing: { appEnv: "staging", devNumbers: [DEV] },
+      dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [DEV] }),
     }).tick(new Date());
     // Only the refused text matters: on the wall clock, day 1's own kickoff can be due (its start date is fixed).
     expect(t.sendblue.sends.filter((s) => s.content?.includes("Hey from Yanni"))).toHaveLength(0);

@@ -19,6 +19,8 @@ export interface AppDeps {
   missingSettings: () => string[];
   /** Test mode (#14): runs a dev account's "jump"; without it, "jump" is an ordinary text. */
   jumper?: (log: Logger) => Jumper;
+  /** #261: run the planner for a tester on demand from the console. */
+  runPlanner?: (tester: import("./db/schema.js").Tester, now: Date) => Promise<void>;
   version?: string;
   logger?: FastifyServerOptions["logger"];
 }
@@ -61,7 +63,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   app.get("/", async () => ({ name: "zoh-mvp-v3", ok: true }));
   await app.register(healthRoutes, health);
   await app.register(webhookRoutes, { webhookSecret: deps.webhookSecret, pipeline, queue, jumper: deps.jumper?.(app.log) });
-  await app.register(consoleRoutes, { names: [], ...deps.console, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, now: pipeline.now });
+  await app.register(consoleRoutes, { names: [], ...deps.console, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, runPlanner: deps.runPlanner, now: pipeline.now });
 
   return { app, queue };
 }

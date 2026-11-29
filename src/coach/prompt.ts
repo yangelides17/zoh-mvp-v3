@@ -1,5 +1,6 @@
 import type { Plan, PlanQuestion, StepDayStatus, Suggestion, Weekday } from "../db/schema.js";
-import { addDays, isStepDay, nextStepDay, serviceDate, weekdayOf } from "../nudges/schedule.js";
+import { addDays, serviceDate, weekdayOf } from "../time.js";
+import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
 import { approvedKind, approvedProposal, awaitingAnswer, checkinOwed, readyToRaise, suggestionRef } from "./next-steps.js";
@@ -59,6 +60,8 @@ export const PROMPT_BUDGET_CHARS = {
   team: 900,
   memory: 1350,
   memoryV2: 1350,
+  // #261: the planner's rules, read by the planner agent (not the reply coach).
+  planner: 2000,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */

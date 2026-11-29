@@ -18,7 +18,7 @@ import {
 } from "../db/schema.js";
 import { mediaKind } from "../media/storage.js";
 import { GOAL_SWITCH_FLAG } from "../coach/tools.js";
-import { addDays, zonedTime } from "../nudges/schedule.js";
+import { addDays, zonedTime } from "../time.js";
 
 /**
  * Coach memory's data (spec: GitHub issue "Coach memory"). Everything here is scoped to one

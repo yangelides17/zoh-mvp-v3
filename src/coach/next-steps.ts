@@ -1,5 +1,5 @@
 import type { MaintenanceCheckin, Suggestion, TesterGoal } from "../db/schema.js";
-import { addDays } from "../nudges/schedule.js";
+import { addDays } from "../time.js";
 
 /**
  * Next steps and maintenance check-ins (spec: GitHub issue "Step log and next step"). Pure: the

@@ -8,7 +8,7 @@ import type { Db } from "../db/client.js";
 import { memoryPages, stepDays, testers, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
-import { addDays, localClock, weekdayOf } from "../nudges/schedule.js";
+import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
@@ -403,6 +403,8 @@ export interface MemoryKeeperDeps {
   allowedNumbers: string[];
   /** Staging and production (#82): only numbers this app owns. Production-only when missing. */
   routing?: Routing;
+  /** #261: runs after the v2 pass for each v2 tester (the planner). Runs even if the v2 pass failed. */
+  afterV2Pass?: (tester: Tester, now: Date, v2Failed: boolean) => Promise<void>;
   now?: () => Date;
 }
 
@@ -457,6 +459,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
       }
     }
     // #250: V2 pass (only for v2 testers, with its own through marker and retry timer)
+    let v2Failed = false;
     if (tester.memoryVersion === "v2" && deps.model && deps.checker && (retryAfterV2.get(tester.id) ?? 0) <= now.getTime()) {
       const v2Days = daysDueV2(tester, now);
       for (const date of v2Days) {
@@ -467,8 +470,17 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         } catch (err) {
           deps.log.error({ ...ctx, date, err: safeError(err) }, "V2 memory pass failed; will retry in an hour");
           retryAfterV2.set(tester.id, now.getTime() + RETRY_AFTER_MS);
+          v2Failed = true;
           break;
         }
+      }
+    }
+    // #261: the planner runs after the v2 pass, even if the pass failed.
+    if (tester.memoryVersion === "v2" && deps.afterV2Pass) {
+      try {
+        await deps.afterV2Pass(tester, now, v2Failed);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Planner run failed");
       }
     }
     return written;

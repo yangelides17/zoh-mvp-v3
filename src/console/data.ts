@@ -25,8 +25,8 @@ import {
   type TesterGoal,
 } from "../db/schema.js";
 import { messageTime, switchReasons } from "../memory/store.js";
-import { addDays } from "../nudges/schedule.js";
-import { maintenanceStreak, type HitRate, type StreakRun } from "../nudges/streak.js";
+import { addDays } from "../time.js";
+import { maintenanceStreak, type HitRate, type StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
 import { stillOpen } from "../coach/next-steps.js";
 import { goalMetrics, loadTesterGoals } from "../testers/goals.js";

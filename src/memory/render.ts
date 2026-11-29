@@ -2,7 +2,7 @@ import type { Db } from "../db/client.js";
 import type { MemoryFact, MemoryPage, Tester } from "../db/schema.js";
 import { describePlan } from "../coach/tools.js";
 import { localDate } from "../coach/state.js";
-import { weekdayOf } from "../nudges/schedule.js";
+import { weekdayOf } from "../time.js";
 import {
   factRef,
   factsOf,

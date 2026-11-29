@@ -218,6 +218,13 @@
       "when": 1795555069559,
       "tag": "0030_big_swordsman",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795968648193,
+      "tag": "0031_jazzy_hammerhead",
+      "breakpoints": true
     }
   ]
 }

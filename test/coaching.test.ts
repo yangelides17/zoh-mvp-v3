@@ -12,7 +12,7 @@ import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { runKeeperTool } from "../src/memory/keeper.js";
 import { addFact, ensureCorePages, factRef } from "../src/memory/store.js";
-import { zonedTime } from "../src/nudges/schedule.js";
+import { zonedTime } from "../src/time.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
 import { ME, makeApp, type TestApp } from "./helpers.js";
 

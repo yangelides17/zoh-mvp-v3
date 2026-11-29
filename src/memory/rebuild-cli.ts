@@ -21,7 +21,7 @@ import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { updateTester } from "../testers/testers.js";
 import { daysDue, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
 import { renderV2Memory, writeV2Day } from "./v2-keeper.js";
-import { zonedTime } from "../nudges/schedule.js";
+import { zonedTime } from "../time.js";
 import { deleteV2Memory } from "./v2-store.js";
 
 /** Use the same models the live nightly keeper uses (CLAUDE_MODEL env var, default matches wiring.ts). */
