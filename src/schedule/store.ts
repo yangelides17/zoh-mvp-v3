@@ -83,6 +83,16 @@ export interface StoreError {
 
 // ---- Write-time checks ----
 
+/** Strip a ref prefix (e:, p:, m:) and return the raw hex prefix for UUID matching. */
+function refPrefix(ref: string, prefix: string): string {
+  return ref.trim().toLowerCase().replace(new RegExp(`^${prefix}:`), "");
+}
+
+/** Match a UUID column by its prefix (the planner uses short refs like e:e0924df3). */
+function uuidLike(column: import("drizzle-orm/pg-core").PgColumn, prefix: string) {
+  return sql`${column}::text like ${`${prefix}%`}`;
+}
+
 async function checkPointers(
   db: Db,
   testerId: string,
@@ -91,26 +101,31 @@ async function checkPointers(
   for (const p of pointers) {
     switch (p.kind) {
       case "memory_entry": {
-        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(and(eq(memoryV2Entries.id, p.ref), eq(memoryV2Entries.testerId, testerId))).limit(1);
+        const prefix = refPrefix(p.ref, "e");
+        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(and(uuidLike(memoryV2Entries.id, prefix), eq(memoryV2Entries.testerId, testerId))).limit(1);
         if (!row) return `Pointer to memory entry ${p.ref} does not resolve`;
         break;
       }
       case "memory_page": {
-        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(and(eq(memoryV2Pages.id, p.ref), eq(memoryV2Pages.testerId, testerId))).limit(1);
+        const prefix = refPrefix(p.ref, "p");
+        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(and(uuidLike(memoryV2Pages.id, prefix), eq(memoryV2Pages.testerId, testerId))).limit(1);
         if (!row) return `Pointer to memory page ${p.ref} does not resolve`;
         break;
       }
       case "message": {
-        const [row] = await db.select({ id: messages.id }).from(messages).where(eq(messages.id, p.ref)).limit(1);
+        const prefix = refPrefix(p.ref, "m");
+        const [row] = await db.select({ id: messages.id }).from(messages).where(uuidLike(messages.id, prefix)).limit(1);
         if (!row) return `Pointer to message ${p.ref} does not resolve`;
         break;
       }
       case "plan": {
-        const [row] = await db.select({ id: plans.id }).from(plans).where(and(eq(plans.id, p.ref), eq(plans.testerId, testerId))).limit(1);
+        const prefix = refPrefix(p.ref, "");
+        const [row] = await db.select({ id: plans.id }).from(plans).where(and(uuidLike(plans.id, prefix), eq(plans.testerId, testerId))).limit(1);
         if (!row) return `Pointer to plan ${p.ref} does not resolve`;
         break;
       }
       case "goal": {
+        // Goal refs use the slug, not a UUID.
         const [row] = await db.select({ id: testerGoals.id }).from(testerGoals).where(and(eq(testerGoals.goalSlug, p.ref), eq(testerGoals.testerId, testerId))).limit(1);
         if (!row) return `Pointer to goal ${p.ref} does not resolve`;
         break;
