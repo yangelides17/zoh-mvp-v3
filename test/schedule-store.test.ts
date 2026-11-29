@@ -229,3 +229,93 @@ describe("schedule store rule changes", () => {
     expect(result.ok).toBe(false);
   });
 });
+
+describe("schedule store window check", () => {
+  // Window 09:00–13:00 ET on 2026-12-01 → 14:00–18:00 UTC
+  const windowFrom = new Date("2026-12-01T14:00:00Z").getTime();
+  const windowTo = new Date("2026-12-01T18:00:00Z").getTime();
+
+  it("rejects an entry with rule_id whose due_at is outside the rule's window", async () => {
+    await syncRuleDefaults(db);
+    const testerRules = await db.select().from(rules).where(require("drizzle-orm").eq(rules.testerId, testerId));
+    const kickoff = testerRules.find((r: { title: string }) => r.title === "Kickoff");
+    if (!kickoff) return;
+    // due_at at 20:00 UTC (3:00 pm ET) is outside the 09:00–13:00 window
+    const result = await addEntry(db, {
+      testerId,
+      dueAt: new Date("2026-12-01T20:00:00Z"),
+      purpose: "Late kickoff",
+      why: "testing",
+      createdBy: "planner",
+      ruleId: kickoff.id,
+      needDate: "2026-12-01",
+      ruleWindow: { from: windowFrom, to: windowTo },
+      reason: "test",
+      timeZone: "America/New_York",
+      now: baseNow,
+    });
+    expect("ok" in result && !result.ok).toBe(true);
+    expect((result as { error: string }).error).toContain("outside the rule's window");
+  });
+
+  it("accepts an entry within the rule's window", async () => {
+    await syncRuleDefaults(db);
+    const testerRules = await db.select().from(rules).where(require("drizzle-orm").eq(rules.testerId, testerId));
+    const kickoff = testerRules.find((r: { title: string }) => r.title === "Kickoff");
+    if (!kickoff) return;
+    // due_at at 15:00 UTC (10:00 am ET) is within the window
+    const result = await addEntry(db, {
+      testerId,
+      dueAt: new Date("2026-12-01T15:00:00Z"),
+      purpose: "Good kickoff",
+      why: "testing",
+      createdBy: "planner",
+      ruleId: kickoff.id,
+      needDate: "2026-12-01",
+      ruleWindow: { from: windowFrom, to: windowTo },
+      reason: "test",
+      timeZone: "America/New_York",
+      now: baseNow,
+    });
+    expect("entry" in result).toBe(true);
+  });
+
+  it("window error shows times in the tester's local time", async () => {
+    const result = await addEntry(db, {
+      testerId,
+      dueAt: new Date("2026-12-01T20:00:00Z"),
+      purpose: "Late",
+      why: "testing",
+      createdBy: "planner",
+      ruleId: "00000000-0000-0000-0000-000000000001",
+      ruleWindow: { from: windowFrom, to: windowTo },
+      reason: "test",
+      timeZone: "America/New_York",
+      now: baseNow,
+    });
+    expect("ok" in result && !result.ok).toBe(true);
+    // Should show local times, not UTC
+    const err = (result as { error: string }).error;
+    expect(err).toContain("15:00"); // 3:00 pm ET = 15:00 (due_at)
+    expect(err).toContain("09:00"); // window from
+    expect(err).toContain("13:00"); // window to
+  });
+});
+
+describe("planner cost calculation", () => {
+  it("computes cost correctly with known token counts", async () => {
+    const { plannerCost } = await import("../src/schedule/planner.js");
+    // 10,000 input (fresh, excludes cache), 50,000 cache read, 20,000 cache write, 5,000 output
+    const cost = plannerCost({ input: 10_000, cacheRead: 50_000, cacheWrite: 20_000, output: 5_000 });
+    // Expected: 10000×3/1M + 50000×0.3/1M + 20000×3.75/1M + 5000×15/1M
+    //         = 0.03 + 0.015 + 0.075 + 0.075 = 0.195
+    expect(cost).toBeCloseTo(0.195, 6);
+  });
+
+  it("handles zero cache", async () => {
+    const { plannerCost } = await import("../src/schedule/planner.js");
+    const cost = plannerCost({ input: 1_000_000, output: 1_000_000 });
+    // 1M×3/1M + 1M×15/1M = 3 + 15 = 18
+    expect(cost).toBeCloseTo(18, 6);
+  });
+});
