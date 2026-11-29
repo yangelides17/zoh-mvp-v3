@@ -32,6 +32,7 @@ import {
   type Weekday,
 } from "../db/schema.js";
 import { saveFlag } from "../console/alerts.js";
+import { copyRulesForTester } from "../schedule/seed.js";
 
 // ---- Phone pattern: reserved 555-01xx range ----
 
@@ -415,6 +416,8 @@ export async function loadScenarioIncremental(
     })
     .returning();
   if (!testerRow) throw new Error("Failed to create synthetic tester");
+  // #261: copy rule defaults for synthetic testers (data only; the planner runs for them).
+  await copyRulesForTester(db, testerRow.id);
   // Mutable local copy: events update it (phase, name, goalSlug, etc.) and the closure reads it.
   const tester: Tester = { ...testerRow };
 

@@ -3,7 +3,7 @@
  * Called at startup; also when creating a new tester.
  */
 
-import { eq, isNull, and } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { ruleDefaults, rules, testers, type RuleDefault } from "../db/schema.js";
 import { RULE_DEFAULTS, type RuleDefaultDef } from "./rule-defaults.js";
@@ -77,7 +77,7 @@ export async function syncRuleDefaults(db: Db): Promise<RuleDefault[]> {
 export async function copyMissingRules(db: Db, defaults?: RuleDefault[]): Promise<void> {
   const defs = defaults ?? await db.select().from(ruleDefaults);
   if (defs.length === 0) return;
-  const allTesters = await db.select({ id: testers.id }).from(testers).where(isNull(testers.scenario));
+  const allTesters = await db.select({ id: testers.id }).from(testers);
   for (const tester of allTesters) {
     await copyRulesForTester(db, tester.id, defs);
   }

@@ -29,7 +29,7 @@ import { v2PageRef, v2EntryRef } from "../memory/v2-store.js";
 import { messageRef } from "../memory/store.js";
 import { searchMemory } from "../memory/store.js";
 import { needsForDays } from "./needs.js";
-import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
+import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
 import { loadCurrentPlan } from "../coach/state.js";
 import { localDate } from "../coach/state.js";
 
@@ -126,7 +126,7 @@ export async function runPlanner(
   const discoveryTools: Anthropic.Tool[] = [
     { name: "open_pages", description: "Read memory pages in full (p: refs). Shows every entry with its e: ref.", input_schema: { type: "object", properties: { pages: { type: "array", items: { type: "string" } } }, required: ["pages"] } },
     { name: "search_memory", description: "Search the person's memory.", input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
-    { name: "read_texts", description: "Read texts between two dates (ISO). Shows m: refs and local timestamps.", input_schema: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } }, required: ["from", "to"] } },
+    { name: "read_texts", description: "Read texts between two dates in the tester's local time (YYYY-MM-DDTHH:MM). Shows m: refs and local timestamps.", input_schema: { type: "object", properties: { from: { type: "string", description: "Start in tester's local time: YYYY-MM-DDTHH:MM" }, to: { type: "string", description: "End in tester's local time: YYYY-MM-DDTHH:MM" } }, required: ["from", "to"] } },
     { name: "tracker_history", description: "Step day history for the last N days.", input_schema: { type: "object", properties: { days: { type: "number" } }, required: ["days"] } },
     { name: "past_entries", description: "Past schedule entries for the last N days.", input_schema: { type: "object", properties: { days: { type: "number" } }, required: ["days"] } },
     { name: "write_brief", description: "Write the situation brief. About 150 words, forward-looking, every claim citing its source ref. This is step 2 of your procedure.", input_schema: { type: "object", properties: { brief: { type: "string", description: "The brief text (~150 words)" }, refs: { type: "object", description: "What each claim cites: { 'claim summary': 'source ref (m:/e:/p:)' }" } }, required: ["brief", "refs"] } },
@@ -217,8 +217,8 @@ async function handlePlannerTool(
       return results.map((r) => `${r.ref} ${r.text} (on ${r.where})`).join("\n");
     }
     case "read_texts": {
-      const from = new Date(input.from as string);
-      const to = new Date(input.to as string);
+      const from = parseLocalDateTime(input.from as string, tz);
+      const to = parseLocalDateTime(input.to as string, tz);
       const texts = await readTexts(db, tester, from, to, now);
       if (texts.length === 0) return "No texts in that range.";
       return texts.map((t) => formatText(t, tester)).join("\n");
@@ -262,8 +262,8 @@ async function handlePlannerTool(
     case "add_wakeup": {
       const result = await addEntry(db, {
         testerId: tester.id,
-        dueAt: new Date(input.due_at as string),
-        tooLateAt: input.too_late_at ? new Date(input.too_late_at as string) : undefined,
+        dueAt: parseLocalDateTime(input.due_at as string, tz),
+        tooLateAt: input.too_late_at ? parseLocalDateTime(input.too_late_at as string, tz) : undefined,
         purpose: input.purpose as string,
         why: input.why as string,
         wrongIf: input.wrong_if as string | undefined,
@@ -283,8 +283,8 @@ async function handlePlannerTool(
       const entryId = input.entry_id as string;
       const result = await changeEntry(db, {
         entryId,
-        dueAt: input.due_at ? new Date(input.due_at as string) : undefined,
-        tooLateAt: input.too_late_at ? new Date(input.too_late_at as string) : undefined,
+        dueAt: input.due_at ? parseLocalDateTime(input.due_at as string, tz) : undefined,
+        tooLateAt: input.too_late_at ? parseLocalDateTime(input.too_late_at as string, tz) : undefined,
         purpose: input.purpose as string | undefined,
         why: input.why as string | undefined,
         wrongIf: input.wrong_if as string | undefined,

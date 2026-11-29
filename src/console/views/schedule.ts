@@ -1,6 +1,7 @@
 /**
  * #261: the Schedule tab on a tester's console page.
  * Timeline of entries, situation brief, rules, needs, changelog.
+ * All times shown in the tester's local time with weekday.
  */
 
 import type { ScheduleEntry, PlannerBrief, Rule, RuleDefault, ScheduleNeed, MemoryV2Change, ScheduleEvent } from "../../db/schema.js";
@@ -15,15 +16,26 @@ export interface ScheduleTabData {
   needs: ScheduleNeed[];
   changelog: MemoryV2Change[];
   costUsd?: string;
+  timeZone: string;
+}
+
+/** Format a Date as "Mon Nov 30, 3:30 pm CT" in the tester's time zone. */
+function localStamp(at: Date, tz: string): string {
+  const dow = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(at);
+  const date = new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(at);
+  const time = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(at);
+  const tzAbbr = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "short" }).format(at).split(" ").pop() ?? "";
+  return `${dow} ${date}, ${time} ${tzAbbr}`;
 }
 
 export function scheduleTabHtml(data: ScheduleTabData, testerId: string): string {
+  const tz = data.timeZone;
   const sections: string[] = [];
 
   // Situation brief
   if (data.brief) {
     sections.push(`<section class="card">
-<h3>Situation brief <small>(as of ${esc(data.brief.at.toISOString().slice(0, 16))})</small></h3>
+<h3>Situation brief <small>(as of ${esc(localStamp(data.brief.at, tz))})</small></h3>
 <p>${esc(data.brief.brief)}</p>
 ${data.brief.costUsd ? `<p class="meta">Cost: $${esc(data.brief.costUsd)}</p>` : ""}
 ${Object.keys(data.brief.refs).length > 0 ? `<details><summary>Refs</summary><pre>${esc(JSON.stringify(data.brief.refs, null, 2))}</pre></details>` : ""}
@@ -35,18 +47,18 @@ ${Object.keys(data.brief.refs).length > 0 ? `<details><summary>Refs</summary><pr
     const rows = data.entries.map((e) => {
       const statusClass = e.status === "pending" ? "warn" : e.status === "sent" ? "ok" : "";
       return `<tr class="${statusClass}">
-<td>${esc(e.dueAt.toISOString().slice(0, 16))}</td>
+<td style="white-space:nowrap">${esc(localStamp(e.dueAt, tz))}</td>
 <td>${esc(e.status)}</td>
 <td>${esc(e.purpose)}</td>
 <td>${esc(e.createdBy)}</td>
-<td title="${esc(e.why)}">${esc(e.why.slice(0, 60))}</td>
-<td>${e.wrongIf ? esc(e.wrongIf.slice(0, 40)) : ""}</td>
-<td>${e.outcome ? esc(e.outcome.slice(0, 40)) : ""}</td>
+<td>${esc(e.why)}</td>
+<td>${e.wrongIf ? esc(e.wrongIf) : ""}</td>
+<td>${e.outcome ? esc(e.outcome) : ""}</td>
 </tr>`;
     });
     sections.push(`<section class="card">
 <h3>Schedule entries</h3>
-<table class="compact"><thead><tr><th>Due</th><th>Status</th><th>Purpose</th><th>By</th><th>Why</th><th>Wrong if</th><th>Outcome</th></tr></thead>
+<table class="compact" style="table-layout:auto"><thead><tr><th>Due</th><th>Status</th><th>Purpose</th><th>By</th><th>Why</th><th>Wrong if</th><th>Outcome</th></tr></thead>
 <tbody>${rows.join("")}</tbody></table>
 </section>`);
   } else {
@@ -104,7 +116,7 @@ ${Object.keys(data.brief.refs).length > 0 ? `<details><summary>Refs</summary><pr
   if (data.pastBriefs.length > 1) {
     sections.push(`<section class="card">
 <h3>Past briefs</h3>
-${data.pastBriefs.slice(1).map((b) => `<details><summary>${esc(b.at.toISOString().slice(0, 16))}${b.costUsd ? ` ($${esc(b.costUsd)})` : ""}</summary><p>${esc(b.brief)}</p></details>`).join("")}
+${data.pastBriefs.slice(1).map((b) => `<details><summary>${esc(localStamp(b.at, tz))}${b.costUsd ? ` ($${esc(b.costUsd)})` : ""}</summary><p>${esc(b.brief)}</p></details>`).join("")}
 </section>`);
   }
 
