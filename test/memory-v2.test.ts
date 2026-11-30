@@ -346,8 +346,8 @@ describe("daily summaries", () => {
 // ─── Bulk delete for rebuild ─────────────────────────────────────────
 
 describe("deleteMemory (rebuild)", () => {
-  it("deletes v2 rows", async () => {
-    // Create v2 memory
+  it("deletes memory rows", async () => {
+    // Create memory
     const { root } = await ensureRequiredPages(db, tester, at);
     await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "A fact", sourceMessageId: msgId }, at);
     await writeDaily(db, tester.id, "2025-10-06", "A day.", [msgId], at);
@@ -460,7 +460,7 @@ describe("rebuild snapshots", () => {
     const { takeSnapshot, saveSnapshot } = await import("../eval/memory-lab/snapshot.js");
     const { renderMemory } = await import("../src/memory/writer.js");
 
-    // Set up v2 memory
+    // Set up memory
     const { root } = await ensureRequiredPages(db, tester, at);
     await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Likes running", sourceMessageId: msgId }, at);
     await writeDaily(db, tester.id, "2025-10-06", "A good day.", [msgId], at);
@@ -468,7 +468,7 @@ describe("rebuild snapshots", () => {
     // Take snapshot and save it
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rebuild-snap-"));
     try {
-      const snapshot = await takeSnapshot(db, tester.id, true);
+      const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
       saveSnapshot(dir, 1, snapshot, rendered);
 
@@ -512,7 +512,7 @@ describe("rebuild snapshots", () => {
 
 // ─── V2 writer tool tests ───────────────────────────────────────────
 
-describe("v2 writer tools", () => {
+describe("nightly writer tools", () => {
   /** A fake checker that always says SAFE. */
   function safeChecker(): FakeClaudeModel {
     return new FakeClaudeModel("SAFE");
@@ -739,7 +739,7 @@ describe("writeDay", () => {
       sentAt: dayAt, createdAt: dayAt,
     }).returning();
 
-    // Set up a tester with a tracker goal but no v2 goal page
+    // Set up a tester with a tracker goal but no goal page
     await db.insert(testerGoals).values({
       testerId: tester.id, goalSlug: "exercise", role: "focus",
     });
@@ -778,7 +778,7 @@ describe("writeDay", () => {
 describe("keeper integration", () => {
   const noopLog = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger;
 
-  it("the keeper writes v2 pages and daily summary", async () => {
+  it("the keeper writes pages and daily summary", async () => {
     const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
     const [freshTester] = await db
       .insert(testers)
@@ -814,14 +814,14 @@ describe("keeper integration", () => {
     await keeper.tick();
 
     // V2 should have written something (required pages + daily summary)
-    const v2Pages = await getPages(db, freshTester!.id);
-    expect(v2Pages.length).toBeGreaterThan(0); // at least root, coaching, people, places
-    const v2Dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, freshTester!.id));
-    expect(v2Dailies.length).toBeGreaterThan(0);
+    const pages = await getPages(db, freshTester!.id);
+    expect(pages.length).toBeGreaterThan(0); // at least root, coaching, people, places
+    const dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, freshTester!.id));
+    expect(dailies.length).toBeGreaterThan(0);
   });
 });
 
-// ─── V2 forget tests ────────────────────────────────────────────────
+// ─── Forget tests ────────────────────────────────────────────────
 
 describe("v2 forget", () => {
   it("deletes entry and its replace chain, marks messages forgotten, records topic", async () => {
@@ -1039,7 +1039,7 @@ describe("v2 retry timer", () => {
       now: () => tickTime,
     });
 
-    // First tick: v2 fails → sets retryAfterV2
+    // First tick: v2 fails → sets retryAfter
     await keeper.tick();
 
     // V2 should have advanced through the no-message day but failed on the message day
@@ -1047,7 +1047,7 @@ describe("v2 retry timer", () => {
     expect(after1[0]!.memoryThrough).toBe("2025-10-05");
 
     // Second tick (immediately, before retry timer expires):
-    // v2 would need "2025-10-06" if it ran, but retryAfterV2 should block it.
+    // v2 would need "2025-10-06" if it ran, but retryAfter should block it.
     model.script(
       { tools: [{ name: "write_daily_summary", input: { text: "Should not be called" } }] },
       "Done.",
@@ -1102,7 +1102,7 @@ describe("save_preference avoidance detection", () => {
       preference: "I take melatonin every night at 10",
     }, { at, budget, sourceMessageId: msgId, checker });
 
-    // The preference is still saved to v1 (styleNotes), but the v2 entry is NOT written
+    // The preference is still saved to v1 (styleNotes), but the entry is NOT written
     expect(result.ok).toBe(true);
 
     // No v2 coaching entry for this preference (rejected, not avoidance)

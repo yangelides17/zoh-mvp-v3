@@ -29,7 +29,7 @@
       { "days_ago": 1, "status": "done" },
       { "days_ago": 2, "status": "done" }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         { "kind": "root", "title": "Rob", "about": "Sells HVAC parts, drives a truck. Atlanta, GA." },
         { "kind": "coaching", "title": "Coaching", "about": "How Rob likes to be coached" },

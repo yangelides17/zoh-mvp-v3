@@ -76,13 +76,13 @@ export async function dropStyleNote(db: Db, tester: Tester, text: string): Promi
 }
 
 /**
- * A founder removes one of their style requests (a stated preference): expired in v2 memory and
+ * A founder removes one of their style requests (a stated preference): expired in memory and
  * removed from the tester's styleNotes copy. Its source message is marked forgotten so the nightly
  * pass doesn't re-file it.
  */
 export async function removeStatedPreference(db: Db, tester: Tester, entry: MemoryEntry, by: string, at: Date): Promise<Tester> {
   if (entry.testerId !== tester.id || entry.origin !== "stated") throw new CoachingError("That isn't one of their style requests.");
-  // Expire the v2 entry (note type → expired status).
+  // Expire the entry (note type → expired status).
   await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
   await logCoachingChange(db, { testerId: tester.id, area: "style", action: "remove", from: entry.text, by, at });
   if (entry.sourceMessageId) {
@@ -92,11 +92,11 @@ export async function removeStatedPreference(db: Db, tester: Tester, entry: Memo
 }
 
 /**
- * A founder deletes a learned preference ZOH got wrong: expired in v2 memory so it won't be read.
+ * A founder deletes a learned preference ZOH got wrong: expired in memory so it won't be read.
  */
 export async function deleteLearnedPreference(db: Db, tester: Pick<Tester, "id">, entry: MemoryEntry, by: string, at: Date): Promise<void> {
   if (entry.testerId !== tester.id || entry.origin !== "inferred") throw new CoachingError("That isn't a learned preference.");
-  // Expire the v2 entry.
+  // Expire the entry.
   await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
   await logCoachingChange(db, { testerId: tester.id, area: "learned", action: "remove", from: entry.text, by, at });
 }

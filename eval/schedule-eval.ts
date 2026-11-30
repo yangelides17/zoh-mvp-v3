@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * #261: single planner eval. Seeds a database from Rob's v2 memory fixture
+ * #261: single planner eval. Seeds a database from Rob's memory fixture
  * (rob-night-28.json) + lab fixture texts and tracker through day 28, seeds
  * rule defaults, then runs the planner once at day 29's 3am.
  * Prints the brief, needs, and every entry.
@@ -31,7 +31,7 @@ import { addDays, localClock, serviceDate, weekdayOf } from "../src/time.js";
 import { scheduleNeeds, scheduleEntries, testers } from "../src/db/schema.js";
 import type { Db } from "../src/db/client.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { seedV2MemoryFromFixture } from "./harness-seed.js";
+import { seedMemoryFromFixture } from "./harness-seed.js";
 
 // ---- .env loading (same as eval/run.ts, with worktree fallback) ----
 
@@ -61,7 +61,7 @@ if (process.env.ANTHROPIC_BASE_URL) console.log(`  Base URL override: ${process.
 
 /** The coach's Sonnet model (same as config's CLAUDE_MODEL default). */
 const COACH_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
-/** The Haiku model for the v2 sensitive check (same as wiring.ts CHECKER_MODEL). */
+/** The Haiku model for the sensitive check (same as wiring.ts CHECKER_MODEL). */
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 
 // ---- Fixtures ----
@@ -109,9 +109,9 @@ async function main() {
   if (fresh) tester = fresh;
   console.log(`  Tester: ${tester.name}, phase ${tester.phase}, goal ${tester.goalSlug}`);
 
-  // 2. Seed v2 memory from the night-28 fixture (no v2 writer needed)
-  console.log("Seeding v2 memory from rob-night-28.json...");
-  await seedV2MemoryFromFixture(db, tester, "rob", cutoff);
+  // 2. Seed memory from the night-28 fixture (no nightly writer needed)
+  console.log("Seeding memory from rob-night-28.json...");
+  await seedMemoryFromFixture(db, tester, "rob", cutoff);
   tester = await updateTester(db, tester.id, { memoryThrough: resolveDate(START_DATE, THROUGH_DAY) });
   console.log("  Done.");
 

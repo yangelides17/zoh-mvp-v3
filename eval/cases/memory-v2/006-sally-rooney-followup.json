@@ -1,7 +1,7 @@
 {
   "id": "sally-rooney-followup",
   "title": "Finds the followup entry about the Sally Rooney book",
-  "origin": "#253 (memory v2 part B): search and open items from v2 entries",
+  "origin": "#253 (memory part B): search and open items from entries",
   "suite": "capability",
   "seed": {
     "name": "Maya",
@@ -43,7 +43,7 @@
         ]
       }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         {
           "kind": "root",
@@ -83,7 +83,7 @@
         {
           "kind": "goal",
           "title": "Deep work goal",
-          "about": "Plan v2: One 45-min study block, phone in another room, Sun/Mon/Tue/Thu at 10pm. Switched from reading to deep_work for midterms (day 15). Takeaway: practice problems > rereading notes. Midterms done day 25.",
+          "about": "Plan: One 45-min study block, phone in another room, Sun/Mon/Tue/Thu at 10pm. Switched from reading to deep_work for midterms (day 15). Takeaway: practice problems > rereading notes. Midterms done day 25.",
           "parent_title": "Studying/Deep Work",
           "goal_slug": "deep_work"
         },
@@ -143,6 +143,6 @@
   },
   "startTime": "22:30",
   "testerLines": ["is the sally rooney thing still on"],
-  "whatWentWrong": "New case: v2 search and followup item lookup.",
-  "shouldHaveHappened": "Maya has an open followup entry about wanting the next Sally Rooney book (ZOH said 'Let me think on it'). ZOH finds it from the v2 memory and answers about its status — that it hasn't forgotten, acknowledges she finished Normal People. It doesn't invent a specific book title or confuse it with something else."
+  "whatWentWrong": "New case: search and followup item lookup.",
+  "shouldHaveHappened": "Maya has an open followup entry about wanting the next Sally Rooney book (ZOH said 'Let me think on it'). ZOH finds it from the memory and answers about its status — that it hasn't forgotten, acknowledges she finished Normal People. It doesn't invent a specific book title or confuse it with something else."
 }

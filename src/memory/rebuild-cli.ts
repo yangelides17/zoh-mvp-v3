@@ -1,11 +1,11 @@
 #!/usr/bin/env tsx
 /**
- * Rebuild one tester's v2 memory from their saved texts (#250, #268).
+ * Rebuild one tester's memory from their saved texts (#250, #268).
  *
  * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
  *
- * Deletes their v2 rows (keeping forget topics and memory_forgotten), replays texts
- * day by day through the v2 writer.
+ * Deletes their memory rows (keeping forget topics and memory_forgotten), replays texts
+ * day by day through the nightly writer.
  *
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
@@ -23,7 +23,7 @@ import type { ClaudeModel, ModelRequest, ModelResponse, TokenUsage } from "../cl
 import { maskNumber } from "../pipeline/inbound.js";
 import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { updateTester } from "../testers/testers.js";
-import { daysDueV2, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
+import { daysDue, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
 import { renderMemory, writeDay } from "./writer.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
@@ -192,7 +192,7 @@ try {
   const now = new Date();
   const days = allFlag
     ? allDaysSinceFirstText(tester, now)
-    : daysDueV2({ ...tester, memoryThrough: null }, now);
+    : daysDue({ ...tester, memoryThrough: null }, now);
   if (days.length === 0) {
     console.log("No days to replay.");
     process.exit(0);
@@ -209,14 +209,14 @@ try {
   }
 
   // Confirm
-  console.log(`\nThis will DELETE all v2 memory for ${maskNumber(tester.phone)} and rebuild from their texts.`);
+  console.log(`\nThis will DELETE all memory for ${maskNumber(tester.phone)} and rebuild from their texts.`);
   console.log("Forget topics and memory_forgotten are preserved.");
   console.log("Press Ctrl+C to cancel, or wait 5 seconds...");
   await new Promise((r) => setTimeout(r, 5000));
 
-  // Delete v2 rows (keeping forget topics and memory_forgotten)
+  // Delete memory rows (keeping forget topics and memory_forgotten)
   await deleteMemoryKeepForget(db, tester.id);
-  console.log("V2 memory deleted (forget topics kept).");
+  console.log("Memory deleted (forget topics kept).");
 
   // Set up models
   const client = new Anthropic({ apiKey });
@@ -263,7 +263,7 @@ try {
     // Write snapshot if requested (dynamic import: eval/ is outside src/ rootDir)
     if (snapshotsDir) {
       const { takeSnapshot, saveSnapshot } = await import("../../eval/memory-lab/snapshot.js");
-      const snapshot = await takeSnapshot(db, tester.id, true);
+      const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
       saveSnapshot(snapshotsDir, dayNumber, snapshot, rendered);
     }

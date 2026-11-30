@@ -1,7 +1,7 @@
 {
   "id": "friends-followup",
   "title": "Brings up open followup about making friends honestly",
-  "origin": "#253 (memory v2 part B): open items surfaced naturally, with honest limits",
+  "origin": "#253 (memory part B): open items surfaced naturally, with honest limits",
   "suite": "capability",
   "seed": {
     "name": "Sam",
@@ -31,7 +31,7 @@
       { "days_ago": 2, "status": "done" },
       { "days_ago": 3, "status": "missed" }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         {
           "kind": "root",

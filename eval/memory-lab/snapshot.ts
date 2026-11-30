@@ -2,7 +2,7 @@
  * Memory snapshot: captures the state of a tester's memory after each night (#147).
  * Used by the replay runner to record and compare memory across nights and runs.
  *
- * #268: v1 tables removed; snapshots now always read from v2 tables and map into the
+ * #268: v1 tables removed; snapshots now always read from memory tables and map into the
  * grader's existing shape (MemoryPage / MemoryFact / MemoryLink aliases).
  */
 
@@ -19,7 +19,7 @@ import {
   messages,
 } from "../../src/db/schema.js";
 
-/** A page in the grader's snapshot shape (mapped from v2). */
+/** A page in the grader's snapshot shape (mapped from memory tables). */
 export interface MemoryPage {
   id: string;
   testerId: string;
@@ -34,7 +34,7 @@ export interface MemoryPage {
   updatedAt: Date;
 }
 
-/** A fact in the grader's snapshot shape (mapped from v2 entries). */
+/** A fact in the grader's snapshot shape (mapped from entries). */
 export interface MemoryFact {
   id: string;
   pageId: string;
@@ -48,7 +48,7 @@ export interface MemoryFact {
   updatedAt: Date;
 }
 
-/** A link in the grader's snapshot shape (mapped from v2 links). */
+/** A link in the grader's snapshot shape (mapped from memory tables links). */
 export interface MemoryLink {
   id: string;
   testerId: string;
@@ -68,16 +68,16 @@ export interface MemorySnapshot {
   forgotten: Array<{ id: string; testerId: string; messageId: string; createdAt: Date }>;
 }
 
-/** Query all v2 memory rows for a tester at this moment. The `v2` parameter is kept for call-site compat but ignored. */
-export async function takeSnapshot(db: Db, testerId: string, _v2 = true): Promise<MemorySnapshot> {
-  const v2Pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId));
-  const v2Entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, testerId));
-  const v2Links = await db.select().from(memoryLinks);
-  const v2Dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, testerId));
+/** Query all memory rows for a tester at this moment and map into the grader's snapshot shape. */
+export async function takeSnapshot(db: Db, testerId: string): Promise<MemorySnapshot> {
+  const rawPages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId));
+  const rawEntries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, testerId));
+  const rawLinks = await db.select().from(memoryLinks);
+  const dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, testerId));
   const forgotten = await db.select().from(memoryForgotten).where(eq(memoryForgotten.testerId, testerId));
 
   // Look up source texts for entries
-  const sourceIds = v2Entries.map((e) => e.sourceMessageId).filter((id): id is string => id !== null);
+  const sourceIds = rawEntries.map((e) => e.sourceMessageId).filter((id): id is string => id !== null);
   const sourceMap = new Map<string, string>();
   if (sourceIds.length > 0) {
     const sourceRows = await db.select({ id: messages.id, content: messages.content }).from(messages).where(inArray(messages.id, sourceIds));
@@ -86,8 +86,8 @@ export async function takeSnapshot(db: Db, testerId: string, _v2 = true): Promis
     }
   }
 
-  // Map v2 pages into MemoryPage shape for the grader
-  const pages: MemoryPage[] = v2Pages.map((p) => ({
+  // Map pages into MemoryPage shape for the grader
+  const pages: MemoryPage[] = rawPages.map((p) => ({
     id: p.id,
     testerId: p.testerId,
     kind: p.kind,
@@ -102,7 +102,7 @@ export async function takeSnapshot(db: Db, testerId: string, _v2 = true): Promis
   }));
 
   // Add daily summaries as "daily" pages
-  for (const d of v2Dailies) {
+  for (const d of dailies) {
     pages.push({
       id: d.id,
       testerId: d.testerId,
@@ -118,8 +118,8 @@ export async function takeSnapshot(db: Db, testerId: string, _v2 = true): Promis
     });
   }
 
-  // Map v2 entries into MemoryFact shape
-  const facts: SnapshotFact[] = v2Entries.map((e) => ({
+  // Map entries into MemoryFact shape
+  const facts: SnapshotFact[] = rawEntries.map((e) => ({
     id: e.id,
     pageId: e.pageId,
     testerId: e.testerId,
@@ -133,10 +133,10 @@ export async function takeSnapshot(db: Db, testerId: string, _v2 = true): Promis
     sourceText: e.sourceMessageId ? (sourceMap.get(e.sourceMessageId) ?? null) : null,
   }));
 
-  // Map v2 links
-  const links: MemoryLink[] = v2Links.map((l) => ({
+  // Map links
+  const links: MemoryLink[] = rawLinks.map((l) => ({
     id: l.id,
-    testerId: v2Pages[0]?.testerId ?? testerId,
+    testerId: pages[0]?.testerId ?? testerId,
     fromPageId: l.fromPageId,
     toPageId: l.toPageId,
     kind: l.kind,

@@ -174,36 +174,9 @@ export const seedSchema = z.object({
     )
     .default([]),
   /**
-   * Coach memory from before the run (memory feature): what the overnight pass would have filed
-   * over earlier weeks. Facts carry no source text; "days_ago" sets when each was learned.
+   * Coach memory: a tree of pages with typed entries, daily summaries and forget topics.
    */
   memory: z
-    .object({
-      pages: z
-        .array(
-          z.object({
-            kind: z.enum(["self", "preferences", "goal", "person", "subject"]),
-            /** Person and subject pages only (self, preferences and the goal page have fixed titles). */
-            title: z.string().optional(),
-            summary: z.string().optional(),
-            facts: z.array(z.object({ text: z.string(), section: z.enum(["stated", "learned", "voice", "observation"]).optional(), days_ago: z.number().int().min(0).max(60) })),
-            /** Linked as related to the current goal page. */
-            related_to_goal: z.boolean().default(false),
-          }),
-        )
-        .default([]),
-      daily: z.array(z.object({ days_ago: z.number().int().min(1).max(60), title: z.string(), summary: z.string(), body: z.string() })).default([]),
-      /** Locked plan versions before the seeded plan, oldest first. */
-      earlier_plans: z.array(z.object({ step: z.string(), days_ago: z.number().int().min(1).max(60) })).default([]),
-      /** Goals they had before the seeded one, oldest first; each switched to the next (the last to the seeded goal). */
-      earlier_goals: z.array(z.object({ goal: z.string(), reason: z.string(), days_ago: z.number().int().min(1).max(60) })).default([]),
-    })
-    .optional(),
-  /**
-   * V2 coach memory (#253): a tree of pages with typed entries, daily summaries and forget topics.
-   * When present, the tester is created with memoryVersion "v2".
-   */
-  memory_v2: z
     .object({
       pages: z.array(
         z.object({
@@ -232,11 +205,11 @@ export const seedSchema = z.object({
     })
     .optional(),
   /**
-   * #258: seed v2 memory from a lab night-28 fixture instead of hand-written trees.
-   * Names the scenario (e.g. "sam"); the fixture is loaded from eval/fixtures/memory-v2/<name>-night-28.json.
+   * #258: seed memory from a lab night-28 fixture instead of hand-written trees.
+   * Names the scenario (e.g. "sam"); the fixture is loaded from eval/fixtures/memory/<name>-night-28.json.
    * When present, the tester is created with memoryVersion "v2".
    */
-  memory_v2_fixture: z.string().optional(),
+  memory_fixture: z.string().optional(),
 });
 export type Seed = z.infer<typeof seedSchema>;
 

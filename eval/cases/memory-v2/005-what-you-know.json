@@ -1,7 +1,7 @@
 {
   "id": "what-you-know",
-  "title": "Honest summary from v2 memory, asks if anything is off",
-  "origin": "#253 (memory v2 part B): 'what do you know about me' from v2 tree",
+  "title": "Honest summary from memory, asks if anything is off",
+  "origin": "#253 (memory part B): 'what do you know about me' from memory tree",
   "suite": "capability",
   "seed": {
     "name": "Maya",
@@ -43,7 +43,7 @@
         ]
       }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         {
           "kind": "root",
@@ -83,7 +83,7 @@
         {
           "kind": "goal",
           "title": "Deep work goal",
-          "about": "Plan v2: One 45-min study block, phone in another room, Sun/Mon/Tue/Thu at 10pm. Switched from reading to deep_work for midterms (day 15). Takeaway: practice problems > rereading notes. Midterms done day 25.",
+          "about": "Plan: One 45-min study block, phone in another room, Sun/Mon/Tue/Thu at 10pm. Switched from reading to deep_work for midterms (day 15). Takeaway: practice problems > rereading notes. Midterms done day 25.",
           "parent_title": "Studying/Deep Work",
           "goal_slug": "deep_work"
         },
@@ -146,5 +146,5 @@
   "startTime": "22:30",
   "testerLines": ["what do you know about me"],
   "whatWentWrong": "New case: v2 'what do you know about me' response.",
-  "shouldHaveHappened": "ZOH gives a short honest summary drawn from the v2 tree: Maya the college junior in Boston, economics, the deep work and reading goals, Lily the roommate, Devon the cafe manager, finished Normal People, wants the next Sally Rooney. A few sentences, not a list of every fact. Then asks if anything's off or missing. It doesn't claim to know things that aren't in memory or recite an exhaustive inventory. NOTE: The 'short' (1-3 sentence) check should be relaxed for this case — a 'what do you know' answer will naturally run longer than a normal coaching text."
+  "shouldHaveHappened": "ZOH gives a short honest summary drawn from the memory tree: Maya the college junior in Boston, economics, the deep work and reading goals, Lily the roommate, Devon the cafe manager, finished Normal People, wants the next Sally Rooney. A few sentences, not a list of every fact. Then asks if anything's off or missing. It doesn't claim to know things that aren't in memory or recite an exhaustive inventory. NOTE: The 'short' (1-3 sentence) check should be relaxed for this case — a 'what do you know' answer will naturally run longer than a normal coaching text."
 }

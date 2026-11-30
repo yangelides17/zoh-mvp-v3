@@ -3748,11 +3748,11 @@
    "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > save_preference > description)"
   },
   {
-   "text": "Read v2 memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.",
+   "text": "Read memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > open_pages > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_pages > description)"
+   "change": "new"
   },
   {
    "text": "Include expired/done/dropped entries",
@@ -3762,11 +3762,11 @@
    "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_pages > description)"
   },
   {
-   "text": "Word search over v2 entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.",
+   "text": "Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > search_memory > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > search_memory > description)"
+   "change": "new"
   },
   {
    "text": "Open a file they sent before (an m: ref from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.",
@@ -4338,16 +4338,16 @@
   {
    "text": "(as of ${e.asOf})",
    "file": "src/memory/context.ts",
-   "where": "renderV2Entry > asOf",
+   "where": "renderEntry > asOf",
    "kind": "memory block",
-   "change": "new"
+   "change": "moved from src/memory/context.ts (renderV2Entry > asOf)"
   },
   {
    "text": "- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}",
    "file": "src/memory/context.ts",
-   "where": "renderV2Entry",
+   "where": "renderEntry",
    "kind": "memory block",
-   "change": "new"
+   "change": "moved from src/memory/context.ts (renderV2Entry)"
   },
   {
    "text": "${pageRef(goalPage.id)} ${goalPage.title} [goal, focus]",

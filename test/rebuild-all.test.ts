@@ -38,7 +38,7 @@ beforeEach(async () => {
 });
 
 describe("deleteMemoryKeepForget", () => {
-  it("deletes v2 pages/entries/daily but keeps forget topics", async () => {
+  it("deletes pages/entries/daily but keeps forget topics", async () => {
     const { root } = await ensureRequiredPages(db, (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!, now);
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100", content: "test", createdAt: now, updatedAt: now,
@@ -90,7 +90,7 @@ describe("isTesterActiveForPlanner", () => {
 });
 
 describe("post-rebuild: cancel broken pointers", () => {
-  it("a schedule entry pointing at a deleted v2 page can be cancelled", async () => {
+  it("a schedule entry pointing at a deleted page can be cancelled", async () => {
     const tester = (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!;
     const { root } = await ensureRequiredPages(db, tester, now);
 
@@ -108,7 +108,7 @@ describe("post-rebuild: cancel broken pointers", () => {
     expect("entry" in added).toBe(true);
     const entryId = (added as { entry: { id: string } }).entry.id;
 
-    // Delete v2 memory (simulating a rebuild)
+    // Delete memory (simulating a rebuild)
     await deleteMemoryKeepForget(db, testerId);
 
     // The page no longer exists

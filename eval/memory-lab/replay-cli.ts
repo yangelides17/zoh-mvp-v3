@@ -8,8 +8,7 @@
  *   --start <YYYY-MM-DD>   Monday start date (required)
  *   --through-day <N>      Replay only through day N (default: last day with texts)
  *   --runs <N>             Run N times for stability analysis (default: 1)
- *   --memory <version>     Memory version to test (default: "current")
- *   --dry-run              Print cost estimate and exit
+ *  *   --dry-run              Print cost estimate and exit
  */
 
 import path from "node:path";
@@ -54,10 +53,9 @@ function parseArgs(argv: string[]) {
 
   const throughDay = get("--through-day") ? Number(get("--through-day")) : undefined;
   const runs = get("--runs") ? Number(get("--runs")) : 1;
-  const memoryVersion = get("--memory") ?? "current";
   const dryRun = args.includes("--dry-run");
 
-  return { scenario, startDate, throughDay, runs, memoryVersion, dryRun };
+  return { scenario, startDate, throughDay, runs, dryRun };
 }
 
 /** Wrap the Anthropic SDK as a ClaudeModel. */
@@ -98,7 +96,7 @@ function makeModel(client: Anthropic, modelId: string): ClaudeModel {
 }
 
 async function main() {
-  const { scenario, startDate, throughDay, runs, memoryVersion, dryRun } = parseArgs(process.argv);
+  const { scenario, startDate, throughDay, runs, dryRun } = parseArgs(process.argv);
 
   const keeperModelName = "claude-sonnet-5-5";
   const graderModelName = "claude-haiku-5-5";
@@ -110,7 +108,6 @@ async function main() {
       scenario,
       startDate,
       throughDay,
-      memoryVersion,
       keeperModel: { create: async () => { throw new Error("dry run"); }, check: async () => {} },
       graderModel: { create: async () => { throw new Error("dry run"); }, check: async () => {} },
       keeperModelName,
@@ -143,14 +140,13 @@ async function main() {
   const client = new Anthropic({ apiKey });
   const keeperModel = makeModel(client, keeperModelName);
   const graderModel = makeModel(client, graderModelName);
-  // #250: Haiku checker for v2 sensitive check
-  const checkerModel = memoryVersion === "v2" ? makeModel(client, checkerModelName) : undefined;
+  // #250: Haiku checker for sensitive check
+  const checkerModel = makeModel(client, checkerModelName);
 
   const baseOpts = {
     scenario,
     startDate,
     throughDay,
-    memoryVersion,
     keeperModel,
     checkerModel,
     graderModel,
