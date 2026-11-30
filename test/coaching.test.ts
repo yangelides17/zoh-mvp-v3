@@ -56,6 +56,7 @@ async function seed(phase: Tester["phase"] = "active"): Promise<Tester> {
       phase,
       timeZone: TZ,
       timeZoneStatus: "assumed_eastern",
+      memoryVersion: "v1", // #268: these tests use v1 forget/preference paths; removed in PR B
       consentAt: at("2026-11-01", "10:00"),
       contextStartedAt: at("2026-11-01", "10:00"),
     })

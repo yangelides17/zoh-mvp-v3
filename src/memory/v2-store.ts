@@ -72,6 +72,11 @@ export async function recordV2Change(
   });
 }
 
+/** #268: deduplicate other_names on every write path. */
+function dedupNames(names: string[]): string[] {
+  return [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+}
+
 // ─── Refs ───────────────────────────────────────────────────────────────
 
 function prefixOf(ref: string, kind: "p" | "e" | "m"): string | undefined {
@@ -187,7 +192,7 @@ export async function createV2Page(
       kind: input.kind,
       title: input.title,
       about: input.about ?? "",
-      otherNames: input.otherNames ?? [],
+      otherNames: dedupNames(input.otherNames ?? []),
       status: input.status ?? "active",
       goalSlug: input.goalSlug,
       createdAt: at,
@@ -208,9 +213,10 @@ export async function updateV2Page(
   patch: Partial<Pick<MemoryV2Page, "title" | "about" | "status" | "otherNames">>,
   at: Date,
 ): Promise<MemoryV2Page> {
+  const fixedPatch = patch.otherNames ? { ...patch, otherNames: dedupNames(patch.otherNames) } : patch;
   const [updated] = await db
     .update(memoryV2Pages)
-    .set({ ...patch, updatedAt: at })
+    .set({ ...fixedPatch, updatedAt: at })
     .where(eq(memoryV2Pages.id, page.id))
     .returning();
   if (!updated) throw new Error("updateV2Page found no row");

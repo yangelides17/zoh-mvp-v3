@@ -12,7 +12,7 @@ beforeEach(async () => {
   ({ db } = await makeDb());
 });
 
-async function insertTester(phone: string, memoryVersion = "v1"): Promise<string> {
+async function insertTester(phone: string, memoryVersion = "v2"): Promise<string> {
   const [t] = await db.insert(testers).values({
     phone,
     timeZone: "America/New_York",
@@ -93,6 +93,17 @@ describe("schedule seeding", () => {
     await syncRuleDefaults(db);
     const testerRules = await db.select().from(rules).where(eq(rules.testerId, id));
     expect(testerRules.length).toBe(RULE_DEFAULTS.length);
+  });
+
+  it("#268: new tester defaults to memory v2", async () => {
+    const [t] = await db.insert(testers).values({
+      phone: "+19085550200",
+      timeZone: "America/New_York",
+      timeZoneStatus: "confirmed",
+      consentAt: new Date(),
+      contextStartedAt: new Date(),
+    }).returning();
+    expect(t!.memoryVersion).toBe("v2");
   });
 
   it("a seeding failure does not prevent new testers from being created", async () => {
