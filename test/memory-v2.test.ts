@@ -1114,4 +1114,35 @@ describe("save_preference avoidance detection", () => {
     const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
     expect(topics).toHaveLength(0);
   });
+
+  it("save_preference uses the tester's latest text when no sourceMessageId is passed", async () => {
+    const { coaching } = await ensureV2RequiredPages(db, tester, at);
+
+    // The beforeEach already created a message (msgId). Don't pass sourceMessageId.
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "save_preference", {
+      preference: "no emojis please",
+    }, { at, budget });
+
+    expect(result.ok).toBe(true);
+
+    // The preference should be saved on Coaching using the latest text as source
+    const coachingEntries = await getV2Entries(db, coaching.id);
+    const pref = coachingEntries.find((e) => e.text === "no emojis please");
+    expect(pref).toBeDefined();
+    expect(pref!.sourceMessageId).toBe(msgId);
+  });
+
+  it("save_preference returns an error when the tester has no texts at all", async () => {
+    // Create a tester with no messages
+    const noMsgTester = await makeTester({ phone: "+19085550199" });
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, noMsgTester, "save_preference", {
+      preference: "no emojis",
+    }, { at, budget });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("source message");
+  });
 });

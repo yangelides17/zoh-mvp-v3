@@ -3755,6 +3755,13 @@
    "change": "unchanged"
   },
   {
+   "text": "Cannot save preference: no source message found for this tester.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
    "text": "Dropped the learned preference it overrides: ${dropped.join(\"; \")}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > extra",

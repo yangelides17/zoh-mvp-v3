@@ -198,31 +198,33 @@ export async function runMemoryTool(
         const line = await markOverridden(db, tester, ref, preference, at);
         if (line) clashed.push(line.text);
       }
-      // Save the preference as an entry on Coaching
+      // Save the preference as an entry on Coaching.
+      // The source message is the text being answered, or the tester's most recent text.
       const sourceId = ctx.sourceMessageId ?? await findV2MessageForSource(db, tester);
-      if (sourceId) {
-        const doSensitiveCheck = await loadSensitiveCheck();
-        const { coaching } = await ensureV2RequiredPages(db, tester, at);
-        const fTopics = await getV2ForgetTopics(db, tester.id);
-        const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, preference, fTopics) : null;
-        if (rejection) {
-          const { classifyPreference } = await import("./v2-keeper.js");
-          const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
-          if (classification) {
-            await addV2Entry(db, {
-              pageId: coaching.id, testerId: tester.id, type: "note",
-              text: classification.neutral,
-              sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-            }, at, { timeZone: tester.timeZone });
-            await addV2ForgetTopic(db, tester.id, classification.topic, at);
-          }
-        } else {
+      if (!sourceId) {
+        return { ok: false, error: "Cannot save preference: no source message found for this tester." };
+      }
+      const doSensitiveCheck = await loadSensitiveCheck();
+      const { coaching } = await ensureV2RequiredPages(db, tester, at);
+      const fTopics = await getV2ForgetTopics(db, tester.id);
+      const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, preference, fTopics) : null;
+      if (rejection) {
+        const { classifyPreference } = await import("./v2-keeper.js");
+        const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
+        if (classification) {
           await addV2Entry(db, {
             pageId: coaching.id, testerId: tester.id, type: "note",
-            text: preference,
+            text: classification.neutral,
             sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
           }, at, { timeZone: tester.timeZone });
+          await addV2ForgetTopic(db, tester.id, classification.topic, at);
         }
+      } else {
+        await addV2Entry(db, {
+          pageId: coaching.id, testerId: tester.id, type: "note",
+          text: preference,
+          sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
+        }, at, { timeZone: tester.timeZone });
       }
       const extra = [
         dropped.length ? ` Dropped the learned preference it overrides: ${dropped.join("; ")}.` : "",
