@@ -1,7 +1,7 @@
-import { asc, eq, max } from "drizzle-orm";
+import { and, asc, eq, gte, max } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { goals, onboardingCalls, plans, PROOF_METHODS, stepDays, testers, WEEKDAYS, type CallBox, type OnboardingCall, type Tester } from "../db/schema.js";
+import { goals, messages, onboardingCalls, plans, PROOF_METHODS, stepDays, testers, WEEKDAYS, type CallBox, type OnboardingCall, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import type { MediaStore } from "../media/storage.js";
 import { localClock } from "../time.js";
@@ -65,58 +65,177 @@ export async function saveBox(db: Db, testerId: string, edit: CallBox, at: Date)
   return upsertCall(db, testerId, { box: { ...(call?.box ?? {}), ...edit }, touched }, at);
 }
 
-/** A new recording 1 replaces any earlier one: its transcript and notes start over. */
-export async function saveRecording(db: Db, media: MediaStore, testerId: string, file: { bytes: Uint8Array; contentType: string }, key: string, at: Date): Promise<OnboardingCall> {
+/** Recording 1 (before ZOH joins) or #284's recording 2 (from bringing ZOH in to the end of the call). */
+export type Which = 1 | 2;
+
+/** Each recording's columns: the same steps (stored, transcribed, read), side by side on the row. */
+const COLUMNS = {
+  1: { key: "recordingKey", type: "recordingType", status: "recordingStatus", detail: "recordingDetail", started: "transcribeStartedAt", finished: "transcribeFinishedAt", transcript: "transcript" },
+  2: { key: "rec2Key", type: "rec2Type", status: "rec2Status", detail: "rec2Detail", started: "rec2StartedAt", finished: "rec2FinishedAt", transcript: "rec2Transcript" },
+} as const satisfies Record<Which, Record<string, keyof OnboardingCall>>;
+
+/** A recording's columns read off a row. */
+export function recording(call: OnboardingCall, which: Which) {
+  const c = COLUMNS[which];
+  return { key: call[c.key], status: call[c.status], detail: call[c.detail], startedAt: call[c.started], finishedAt: call[c.finished], transcript: call[c.transcript] };
+}
+
+/** A new recording replaces any earlier one: its transcript and what was read from it start over. */
+export async function saveRecording(db: Db, media: MediaStore, testerId: string, file: { bytes: Uint8Array; contentType: string }, key: string, at: Date, which: Which = 1): Promise<OnboardingCall> {
   await media.put(key, file.bytes, file.contentType);
-  return upsertCall(
-    db,
-    testerId,
-    { recordingKey: key, recordingType: file.contentType, recordingStatus: "uploaded", recordingDetail: null, transcript: null, notes: null, suggested: null, transcribeStartedAt: null, transcribeFinishedAt: null },
-    at,
-  );
+  const c = COLUMNS[which];
+  const fresh = { [c.key]: key, [c.type]: file.contentType, [c.status]: "uploaded", [c.detail]: null, [c.transcript]: null, [c.started]: null, [c.finished]: null };
+  return upsertCall(db, testerId, which === 1 ? { ...fresh, notes: null, suggested: null } : { ...fresh, rec2Summary: null }, at);
 }
 
 export interface RecordingDeps {
   db: Db;
   media: MediaStore;
   transcriber: RecordingTranscriber;
-  /** Writes the call notes and the box's suggestions. */
+  /** Writes the call notes and the box's suggestions (recording 1), recording 2's summary and the card. */
   model: ClaudeModel;
   log: Logger;
   now?: () => Date;
 }
 
-/** Transcribes recording 1, then writes the call notes and suggestions. Never throws: a failure is saved on the row. */
-export async function processRecording(deps: RecordingDeps, testerId: string): Promise<void> {
+/**
+ * Transcribes a recording, then reads it: recording 1 into the call notes and suggestions; recording 2 into its
+ * summary, then the summary card (#284) unless a founder has edited the card. Never throws: a failure is saved.
+ */
+export async function processRecording(deps: RecordingDeps, testerId: string, which: Which = 1): Promise<void> {
   const { db } = deps;
   const clock = deps.now ?? (() => new Date());
+  const c = COLUMNS[which];
   const call = await getCall(db, testerId);
-  if (!call?.recordingKey) return;
-  const key = call.recordingKey;
+  const key = call?.[c.key];
+  if (!key) return;
   const [tester] = await db.select({ name: testers.name }).from(testers).where(eq(testers.id, testerId));
   // A newer upload replaced this one meanwhile: its own run carries on.
-  const stillThisOne = async () => (await getCall(db, testerId))?.recordingKey === key;
+  const stillThisOne = async () => (await getCall(db, testerId))?.[c.key] === key;
   const set = async (values: Partial<typeof onboardingCalls.$inferInsert>) => {
     if (await stillThisOne()) await db.update(onboardingCalls).set({ ...values, updatedAt: clock() }).where(eq(onboardingCalls.testerId, testerId));
   };
   try {
     const object = await deps.media.get(key);
     if (!object) throw new Error("the recording isn't in storage");
-    await set({ recordingStatus: "transcribing", recordingDetail: null, transcribeStartedAt: clock() });
+    await set({ [c.status]: "transcribing", [c.detail]: null, [c.started]: clock() });
     const transcript = await deps.transcriber.transcribe(object.bytes, (done, total) => {
-      void set({ recordingDetail: `${done} of ${total} part${total === 1 ? "" : "s"} done` });
+      void set({ [c.detail]: `${done} of ${total} part${total === 1 ? "" : "s"} done` });
     });
-    await set({ recordingStatus: "summarizing", recordingDetail: null, transcript, transcribeFinishedAt: clock() });
+    await set({ [c.status]: "summarizing", [c.detail]: null, [c.transcript]: transcript, [c.finished]: clock() });
+    if (which === 2) {
+      const summary = await writeRecording2Summary(deps.model, transcript, tester?.name ?? undefined);
+      if (!(await stillThisOne())) return;
+      await set({ rec2Status: "ready", rec2Summary: summary });
+      const now = (await getCall(db, testerId))!;
+      if (!now.cardEdited && !now.cardApprovedAt) await makeCard(deps, testerId, clock());
+      return;
+    }
     const goalRows = await db.select().from(goals).orderBy(asc(goals.sortOrder));
     const { notes, suggested } = await writeNotes(deps.model, transcript, goalRows, tester?.name ?? undefined);
     if (!(await stillThisOne())) return;
     const fresh = (await getCall(db, testerId))!;
     await set({ recordingStatus: "ready", notes, suggested, box: mergeSuggestions(fresh, suggested) });
   } catch (err) {
-    deps.log.error({ testerId, err: safeError(err) }, "Onboarding call recording failed");
-    await set({ recordingStatus: "failed", recordingDetail: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
+    deps.log.error({ testerId, which, err: safeError(err) }, "Onboarding call recording failed");
+    await set({ [c.status]: "failed", [c.detail]: (err instanceof Error ? err.message : String(err)).slice(0, 200) });
   }
 }
+
+const textOf = (response: Awaited<ReturnType<ClaudeModel["create"]>>) =>
+  response.content
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("")
+    .trim();
+
+export const RECORDING_2_INSTRUCTIONS = `You read the transcript of the second part of an onboarding call between a founder of ZOH (a texting coach) and a new person: from when ZOH joined by text to the end of the call. Speakers are labeled; the founder is the one asking about the person. Write a short summary for the founders in plain lines: what happened, anything new the person said about themselves, their goal or their week, and anything they said about ZOH or the onboarding. Only what was said; never invent. No preamble.`;
+
+async function writeRecording2Summary(model: ClaudeModel, transcript: string, name?: string): Promise<string> {
+  const response = await model.create({
+    system: [{ type: "text", text: RECORDING_2_INSTRUCTIONS }],
+    messages: [{ role: "user", content: [{ type: "text", text: `${name ? `Their name: ${name}\n\n` : ""}TRANSCRIPT\n${transcript}` }] }],
+    tools: [],
+  });
+  const summary = textOf(response);
+  if (!summary) throw new Error("the summary came back empty");
+  return summary;
+}
+
+/** The heading the card ends with: what's under it is deleted from memory, never filed. */
+export const NOT_TRUE = "Not true:";
+
+export const CARD_INSTRUCTIONS = `You write the summary card of one person's onboarding with ZOH (a texting coach), for the two founders to check and approve. Approving it decides what goes into the person's long-term memory. You get the transcript of recording 1 (the call before ZOH joined), recording 2 if there is one (the rest of the call), and every text since ZOH joined. Speakers in the transcripts are labeled; the founder is the one asking about the person.
+
+Write plain text only (no markdown symbols), one fact or point per line, in exactly these four parts, each starting with its heading on its own line:
+Summary: a few lines on how the onboarding went.
+What we learned: their goal and why it matters, their life and work, people they mentioned, places, their schedule and limits, what's in the way, what they've tried, how they learn best, and anything else that matters for coaching them.
+Their feedback: what they said about ZOH and about the onboarding itself (the call, the texts, the flow), in their words where they matter. Write "none given" if they said nothing.
+The plan: the plan as agreed (the step, when, how long, which days, how they'll show it) and the next step.
+Only what they said or agreed to; the founders' own words are context, not facts about the person. Never invent. End with the line "${NOT_TRUE}" and nothing under it.`;
+
+/** #284: the card from both transcripts and every text since the first step. Replaces any card not yet approved. */
+export async function makeCard(deps: Pick<RecordingDeps, "db" | "model" | "now">, testerId: string, at: Date): Promise<OnboardingCall | string> {
+  const { db } = deps;
+  const call = await getCall(db, testerId);
+  if (!call?.planLockedAt) return "The card comes once their plan is locked.";
+  if (call.cardApprovedAt) return "Already approved.";
+  const [tester] = await db.select().from(testers).where(eq(testers.id, testerId));
+  const since = call.confirmedAt ?? call.createdAt;
+  const texts = await db
+    .select()
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester!.phone), gte(messages.createdAt, since)))
+    .orderBy(asc(messages.createdAt));
+  const lines = texts.map((m) => `${m.direction === "inbound" ? "Them" : "ZOH"}: ${m.content || m.description || m.transcript || "(media)"}`);
+  const material = [
+    `Their name: ${tester!.name ?? "not given"}`,
+    `RECORDING 1 (before ZOH joined)\n${call.transcript ?? "(not uploaded)"}`,
+    `RECORDING 2 (after ZOH joined)\n${call.rec2Transcript ?? "(none: the founders said nothing useful happened off the texts)"}`,
+    `TEXTS SINCE ZOH JOINED\n${lines.join("\n") || "(none)"}`,
+  ].join("\n\n");
+  const response = await deps.model.create({ system: [{ type: "text", text: CARD_INSTRUCTIONS }], messages: [{ role: "user", content: [{ type: "text", text: material }] }], tools: [] });
+  let card = textOf(response);
+  if (!card) return "The card came back empty. Try again.";
+  if (!card.includes(NOT_TRUE)) card = `${card}\n\n${NOT_TRUE}`;
+  // Approved meanwhile: the founder's card stands.
+  if ((await getCall(db, testerId))?.cardApprovedAt) return "Already approved.";
+  return upsertCall(db, testerId, { card, cardMadeAt: at, cardEdited: false }, at);
+}
+
+/** A founder's edit of the card, kept as typed: "Make it again" asks before replacing it. */
+export async function saveCard(db: Db, testerId: string, card: string, at: Date): Promise<OnboardingCall | string> {
+  const call = await getCall(db, testerId);
+  if (!call?.card) return "There's no card yet.";
+  if (call.cardApprovedAt) return "Already approved.";
+  if (card.trim() === call.card.trim()) return call;
+  return upsertCall(db, testerId, { card: card.trim(), cardEdited: true }, at);
+}
+
+/** #284: approving completes onboarding. Nothing else happens now: that night's memory pass files the call. */
+export async function approveCard(db: Db, testerId: string, card: string, founder: string, at: Date): Promise<OnboardingCall | string> {
+  const call = await getCall(db, testerId);
+  if (!call?.card) return "There's no card yet.";
+  if (call.cardApprovedAt) return "Already approved.";
+  const text = card.trim() || call.card;
+  return upsertCall(db, testerId, { card: text, cardEdited: call.cardEdited || text !== call.card, cardApprovedAt: at, cardApprovedBy: founder }, at);
+}
+
+/** One recording's transcript in the pieces it was transcribed in (#282 joins them with "[Part n of m]" headers). */
+function splitPieces(transcript: string | null): string[] {
+  if (!transcript?.trim()) return [];
+  const parts = transcript.split(/^\[Part \d+ of \d+\]\n/m).map((p) => p.trim()).filter(Boolean);
+  return parts.length ? parts : [transcript.trim()];
+}
+
+/** #284: what the nightly pass files, in order: recording 1's pieces, then recording 2's, each with its label. */
+export function callPieces(call: Pick<OnboardingCall, "transcript" | "rec2Transcript">): { label: string; text: string }[] {
+  const label = (rec: string, list: string[]) => list.map((text, i) => ({ label: `${rec}${list.length > 1 ? `, part ${i + 1} of ${list.length}` : ""}`, text }));
+  return [...label("Recording 1 (before ZOH joined)", splitPieces(call.transcript)), ...label("Recording 2 (after ZOH joined)", splitPieces(call.rec2Transcript))];
+}
+
+/** #284: the founders approved the card and it isn't filed yet: the nightly pass's job. */
+export const toFile = (call: OnboardingCall | undefined): call is OnboardingCall => !!call?.cardApprovedAt && !call.filedAt;
 
 export const NOTES_INSTRUCTIONS = `You read the transcript of the first part of an onboarding call between a founder of ZOH (a texting coach) and a new person. Speakers are labeled; the founder is the one asking about the person. ZOH joins by text right after this part and must never ask what was already covered, so keep every detail.
 

@@ -1,16 +1,17 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
-import { and, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { testers, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
-import { writeV2Day } from "./v2-keeper.js";
+import { checkCallCard, fileCallPiece, writeV2Day } from "./v2-keeper.js";
+import { callPieces, getCall, toFile } from "../onboarding/call.js";
 import { mediaLabel, messageRef, messageTime } from "./store.js";
 
 /**
@@ -108,6 +109,20 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     return written;
   }
 
+  async function fileCall(tester: Tester, now: Date): Promise<void> {
+    const call = await getCall(deps.db, tester.id);
+    if (!toFile(call)) return;
+    const card = call.card!;
+    const pieces = callPieces(call);
+    for (let i = call.piecesFiled; i < pieces.length; i++) {
+      await fileCallPiece(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, pieces[i]!, now);
+      await deps.db.update(onboardingCalls).set({ piecesFiled: i + 1, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
+    }
+    await checkCallCard(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, now);
+    await deps.db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
+    deps.log.info({ contact: maskNumber(tester.phone), pieces: pieces.length }, "Onboarding call filed into memory");
+  }
+
   async function forTester(tester: Tester, now: Date): Promise<string[]> {
     const written: string[] = [];
     if (!deps.model || !deps.checker) return written;
@@ -125,6 +140,17 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         retryAfterV2.set(tester.id, now.getTime() + RETRY_AFTER_MS);
         failed = true;
         break;
+      }
+    }
+    // #284: an approved onboarding call is filed after the day's texts, one transcript piece at a time (resuming where
+    // a failure stopped), then checked against its card. Before the planner, so it sees the filed memory.
+    if (!failed) {
+      try {
+        await fileCall(tester, now);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Filing the onboarding call failed; will retry in an hour");
+        retryAfterV2.set(tester.id, now.getTime() + RETRY_AFTER_MS);
+        failed = true;
       }
     }
     // #267: the nightly planner runs once per local day after 3 am, once the memory pass

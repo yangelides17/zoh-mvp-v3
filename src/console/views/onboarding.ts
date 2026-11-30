@@ -1,5 +1,5 @@
 import { PROOF_METHODS, type Goal, type OnboardingCall, type Tester } from "../../db/schema.js";
-import { holdOn } from "../../onboarding/call.js";
+import { recording, type Which } from "../../onboarding/call.js";
 import { esc } from "./shared.js";
 
 /** Time zones offered in the box; the tester's own is added when it isn't one of these. */
@@ -15,36 +15,67 @@ const STATUS: Record<NonNullable<OnboardingCall["recordingStatus"]>, string> = {
 
 const STALLED_MS = 10 * 60_000;
 
-/** How long the transcript took, or has taken so far. */
-function elapsed(call: OnboardingCall, now: Date): string {
-  if (!call.transcribeStartedAt) return "";
-  const end = call.transcribeFinishedAt ?? now;
-  const s = Math.max(0, Math.round((end.getTime() - call.transcribeStartedAt.getTime()) / 1000));
-  return ` · ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s${call.transcribeFinishedAt ? "" : " so far"}`;
+/** How long a recording's transcript took, or has taken so far. */
+function elapsed(rec: { startedAt: Date | null; finishedAt: Date | null }, now: Date): string {
+  if (!rec.startedAt) return "";
+  const end = rec.finishedAt ?? now;
+  const s = Math.max(0, Math.round((end.getTime() - rec.startedAt.getTime()) / 1000));
+  return ` · ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s${rec.finishedAt ? "" : " so far"}`;
+}
+
+const isWorking = (status: OnboardingCall["recordingStatus"] | undefined) => status === "uploaded" || status === "transcribing" || status === "summarizing";
+
+/** One recording's line: its status, Try again when it failed or stalled, and its upload form. */
+function recordingRow(base: string, call: OnboardingCall | undefined, which: Which, now: Date): string {
+  const rec = call ? recording(call, which) : undefined;
+  const status = rec?.status;
+  // A read cut off by a restart (a deploy) stays "working" forever: no progress for 10 minutes offers Try again.
+  const stalled = isWorking(status) && now.getTime() - call!.updatedAt.getTime() > STALLED_MS;
+  const suffix = which === 2 ? "2" : "";
+  return `<div class="row"><strong>Recording ${which}</strong> <span class="muted">${status ? `${esc(STATUS[status])}${rec?.detail ? ` (${esc(rec.detail)})` : ""}${esc(elapsed(rec!, now))}` : "Not uploaded yet"}</span>
+${status === "failed" || stalled ? `<form class="inline" method="post" action="${base}/retry${suffix}"><button class="small">Try again</button></form>` : ""}</div>
+<form method="post" action="${base}/recording${suffix}" enctype="multipart/form-data" class="row"><input type="file" name="file" accept="audio/*,video/*" required><button class="small">${status ? "Replace" : "Upload"}</button></form>`;
+}
+
+/** #284: after the plan locks: recording 2 (or none), then the summary card to edit and approve. */
+function afterTheCall(base: string, call: OnboardingCall, now: Date, making: boolean): string {
+  const rec2 = recordingRow(base, call, 2, now);
+  const busy = making || isWorking(call.rec2Status);
+  const card = call.card
+    ? `<form method="post" action="${base}/card" class="stack" id="summary-card">
+<label>Summary card <span class="muted">(deleting a line leaves memory as it is; editing a line corrects memory; a line moved under "Not true:" is deleted from memory)</span>
+<textarea name="card" rows="18">${esc(call.card)}</textarea></label>
+<div class="row"><button class="small">Save</button><button class="small" formaction="${base}/card/make"${call.cardEdited ? ` onclick="return confirm('Make the card again? Your edits will be replaced.')"` : ""}>Make it again</button><button class="primary small" name="approve" value="1">Approve: onboarding complete</button></div>
+</form>`
+    : busy
+      ? `<p class="muted">Making the summary card…</p>`
+      : `<form method="post" action="${base}/card/make" class="row"><button class="small">No recording 2, make the summary</button></form>`;
+  return `<h3>After the call</h3><p class="muted">Upload recording 2 (from bringing ZOH in to the end of the call), or make the summary without it. Approving the card completes onboarding; that night's memory pass files the call.</p>${rec2}${card}`;
 }
 
 /**
- * #282: the onboarding panel on the Console tab. While they wait for the call and until their plan is locked by
- * text: recording 1 and the box (goal, first step, Confirm). Afterwards only the call's record (transcript and notes).
+ * #282/#284: the onboarding panel on the Console tab, until the summary card is approved (the call then lives in the
+ * Memory tab's Media section). Waiting for the call and until their plan is locked by text: recording 1 and the box
+ * (goal, first step, Confirm). Once the plan is locked: "After the call".
  */
-export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undefined, goals: Goal[], now: Date): string {
+export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undefined, goals: Goal[], now: Date, making = false): string {
   const base = `/console/testers/${esc(tester.id)}/onboarding`;
-  const live = tester.phase === "call" || holdOn(call);
-  if (!live && !call?.transcript) return "";
-  const status = call?.recordingStatus;
-  const working = status === "uploaded" || status === "transcribing" || status === "summarizing";
-  // A read cut off by a restart (a deploy) stays "working" forever: no progress for 10 minutes offers Try again.
-  const stalled = working && now.getTime() - call!.updatedAt.getTime() > STALLED_MS;
+  if (call?.cardApprovedAt) return "";
+  if (tester.phase !== "call" && !call?.confirmedAt) return "";
+  const working = isWorking(call?.recordingStatus) || isWorking(call?.rec2Status) || (making && !call?.card);
   const record = [
     call?.notes ? `<details><summary>Call notes (ZOH reads these)</summary><pre class="wrap">${esc(call.notes)}</pre></details>` : "",
-    call?.transcript ? `<details><summary>Transcript</summary><pre class="wrap">${esc(call.transcript)}</pre></details>` : "",
+    call?.transcript ? `<details><summary>Recording 1 transcript</summary><pre class="wrap">${esc(call.transcript)}</pre></details>` : "",
+    call?.rec2Summary ? `<details><summary>Recording 2 summary</summary><pre class="wrap">${esc(call.rec2Summary)}</pre></details>` : "",
+    call?.rec2Transcript ? `<details><summary>Recording 2 transcript</summary><pre class="wrap">${esc(call.rec2Transcript)}</pre></details>` : "",
   ].join("");
-  if (!live) return `<details class="card" id="onboarding"><summary><h2 style="display:inline">Onboarding call</h2></summary>${record}</details>`;
+  // While a recording or the card is being read or made, the page refreshes itself, unless a founder is typing.
+  const refresh = working
+    ? `<script>setTimeout(()=>{const f=document.querySelector('#onboarding form.stack');if(f&&(f.contains(document.activeElement)||f.dataset.dirty))return;location.reload()},10000);document.querySelector('#onboarding form.stack')?.addEventListener('input',e=>{e.currentTarget.dataset.dirty='1'})</script>`
+    : "";
+  if (call?.planLockedAt) return `<section class="card" id="onboarding"><h2>Onboarding call</h2>${recordingRow(base, call, 1, now)}${afterTheCall(base, call, now, making)}${record}</section>${refresh}`;
 
-  const recording = `<div class="row"><strong>Recording 1</strong> <span class="muted">${status ? `${esc(STATUS[status])}${call?.recordingDetail ? ` (${esc(call.recordingDetail)})` : ""}${call ? esc(elapsed(call, now)) : ""}` : "Not uploaded yet"}</span>
-${status === "failed" || stalled ? `<form class="inline" method="post" action="${base}/retry"><button class="small">Try again</button></form>` : ""}</div>
-<form method="post" action="${base}/recording" enctype="multipart/form-data" class="row"><input type="file" name="file" accept="audio/*,video/*" required><button class="small">${status ? "Replace" : "Upload"}</button></form>`;
-
+  const recording = recordingRow(base, call, 1, now);
   const box = call?.box ?? {};
   let panel: string;
   if (call?.confirmedAt) {
@@ -63,9 +94,5 @@ ${status === "failed" || stalled ? `<form class="inline" method="post" action="$
 <div class="row"><button class="small">Save</button><button class="primary small" name="confirm" value="1">Confirm and text the first step</button></div>
 </form>`;
   }
-  // While the recording is being read, the page refreshes itself, unless a founder is typing in the box.
-  const refresh = working
-    ? `<script>setTimeout(()=>{const f=document.querySelector('#onboarding form.stack');if(f&&(f.contains(document.activeElement)||f.dataset.dirty))return;location.reload()},10000);document.querySelector('#onboarding form.stack')?.addEventListener('input',e=>{e.currentTarget.dataset.dirty='1'})</script>`
-    : "";
   return `<section class="card" id="onboarding"><h2>Onboarding call${tester.phase === "call" ? ` <span class="chip warn">waiting for onboarding call</span>` : ""}</h2>${recording}${panel}${record}</section>${refresh}`;
 }

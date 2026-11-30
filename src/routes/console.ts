@@ -53,7 +53,7 @@ import { storeAttachment } from "../console/attachments.js";
 import type { TaskQueue } from "../pipeline/task-queue.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { RecordingTranscriber } from "../transcription/recordings.js";
-import { BOX_FIELDS, confirmCall, getCall, processRecording, saveBox, saveRecording } from "../onboarding/call.js";
+import { approveCard, BOX_FIELDS, confirmCall, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
 
 /**
@@ -208,7 +208,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     let content: string;
     if (tab === "console") {
       const data = await consoleTab(opts.db, id);
-      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock());
+      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id));
       content = panel + consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
@@ -394,13 +394,37 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     });
   const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding");
   const background = (work: () => Promise<void>) => (opts.queue ? opts.queue.run(work) : work());
-  const readRecording = (testerId: string) => {
+  const readRecording = (testerId: string, which: Which) => {
     const { media, onboarding } = opts;
     if (!media || !onboarding?.transcriber || !onboarding.model) return Promise.resolve();
-    return processRecording({ db: opts.db, media, transcriber: onboarding.transcriber, model: onboarding.model, log: app.log, now: clock }, testerId);
+    return processRecording({ db: opts.db, media, transcriber: onboarding.transcriber, model: onboarding.model, log: app.log, now: clock }, testerId, which);
+  };
+  // #284: testers whose card is being made right now, so the panel says so and refreshes.
+  const makingCard = new Set<string>();
+  const makeTheCard = (testerId: string) => {
+    const model = opts.onboarding?.model;
+    if (!model) return;
+    makingCard.add(testerId);
+    void background(async () => {
+      try {
+        await makeCard({ db: opts.db, model, now: clock }, testerId, clock());
+      } finally {
+        makingCard.delete(testerId);
+      }
+    });
+  };
+  // #284: recording 2 and the card come once their plan is locked by text.
+  const afterTheCall = async (tester: Tester, reply: FastifyReply, name: string) => {
+    if ((await getCall(opts.db, tester.id))?.planLockedAt) return undefined;
+    const why = "This comes after the call, once their plan is locked.";
+    return (await testerHtml(reply, tester.id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
   };
 
-  app.post("/console/testers/:id/onboarding/recording", callAction(async (tester, request, reply, name, now) => {
+  const uploadRecording = (which: Which) => callAction(async (tester, request, reply, name, now) => {
+    if (which === 2) {
+      const refused = await afterTheCall(tester, reply, name);
+      if (refused) return refused;
+    }
     if (!opts.media) return reply.code(503).send({ error: "recordings can't be uploaded here (no bucket set up)" });
     let file: { bytes: Uint8Array; contentType: string } | undefined;
     try {
@@ -417,14 +441,44 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       throw err;
     }
     if (!file) return (await testerHtml(reply, tester.id, "console", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
-    await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now);
-    void background(() => readRecording(tester.id));
+    await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now, which);
+    void background(() => readRecording(tester.id, which));
+    return toOnboarding(reply, tester.id);
+  });
+  const retryRecording = (which: Which) => callAction(async (tester, _request, reply) => {
+    void background(() => readRecording(tester.id, which));
+    return toOnboarding(reply, tester.id);
+  });
+  app.post("/console/testers/:id/onboarding/recording", uploadRecording(1));
+  app.post("/console/testers/:id/onboarding/retry", retryRecording(1));
+  app.post("/console/testers/:id/onboarding/recording2", uploadRecording(2));
+  app.post("/console/testers/:id/onboarding/retry2", retryRecording(2));
+
+  // #284: the summary card: made (or made again), saved as edited, approved.
+  app.post("/console/testers/:id/onboarding/card/make", callAction(async (tester, _request, reply, name) => {
+    const refused = await afterTheCall(tester, reply, name);
+    if (refused) return refused;
+    makeTheCard(tester.id);
     return toOnboarding(reply, tester.id);
   }));
-
-  app.post("/console/testers/:id/onboarding/retry", callAction(async (tester, _request, reply) => {
-    void background(() => readRecording(tester.id));
-    return toOnboarding(reply, tester.id);
+  app.post("/console/testers/:id/onboarding/card", callAction(async (tester, request, reply, name, now) => {
+    const refused = await afterTheCall(tester, reply, name);
+    if (refused) return refused;
+    const text = typeof request.body?.card === "string" ? request.body.card : "";
+    const done = request.body?.approve ? await approveCard(opts.db, tester.id, text, name, now) : await saveCard(opts.db, tester.id, text, now);
+    if (typeof done === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
+    return request.body?.approve ? back(reply, tester.id, "chat") : toOnboarding(reply, tester.id);
+  }));
+  // #284: a recording played back from the Memory tab's onboarding call item.
+  app.get("/console/testers/:id/onboarding/recording/:which", action(async (request, reply) => {
+    const { id } = request.params;
+    const which = (request.params as { which?: string }).which;
+    if (!isUuid(id) || (which !== "1" && which !== "2")) return reply.code(404).send({ error: "not found" });
+    const call = await getCall(opts.db, id);
+    const rec = call && recording(call, which === "1" ? 1 : 2);
+    const object = rec?.key && opts.media ? await opts.media.get(rec.key) : undefined;
+    if (!object) return reply.code(404).send({ error: "not found" });
+    return reply.header("cache-control", "private, max-age=300").type(object.contentType).send(Buffer.from(object.bytes));
   }));
 
   app.post("/console/testers/:id/onboarding/box", callAction(async (tester, request, reply, name, now) => {
