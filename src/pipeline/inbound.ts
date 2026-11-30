@@ -18,7 +18,7 @@ import type { SendblueClient } from "../sendblue/client.js";
 import type { Transcriber } from "../transcription/speaches.js";
 import { isAllowed } from "../config.js";
 import { safeError } from "../errors.js";
-import { alertFailure, alertTextedAfterStop } from "../console/alerts.js";
+import { alertFailure, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, OPT_OUT_CONFIRMATION, optOut } from "../testers/commands.js";
 import { jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
@@ -754,6 +754,8 @@ async function runCommands(
       }
     }
   }
+  // #282: the founders hear about someone new, who waits for them to set up the call.
+  if (tester.phase === "call") await alertWaitingForCall(db, tester.id, tester.contextStartedAt, at);
   return { handled: false, tester, inbound };
 }
 

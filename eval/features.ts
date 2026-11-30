@@ -512,6 +512,54 @@ export const FEATURES: Record<string, FeatureDef> = {
       },
     ],
   },
+  /**
+   * #282 + #283: the onboarding call. Waiting for it, ZOH is a front desk; on it, ZOH texts the first step a founder
+   * confirmed, then runs the reflection, the next step and the plan by text, building on what the call covered. Cases only.
+   */
+  "onboarding-call": {
+    name: "onboarding-call",
+    doneWhen: "the conversation in the case's lines is over.",
+    scenarios: [],
+    saved: true,
+    rubric: [
+      {
+        id: "front-desk",
+        scope: "conversation",
+        group: "flow",
+        label: "Waiting for their call (phase \"call\"): answers general questions about ZOH and the call, and asks nothing about goals, starters or timing",
+      },
+      {
+        id: "heard-the-call",
+        scope: "text",
+        group: "conversation",
+        label: "The first-step text (call_first_step) sounds like it comes from someone who heard the call",
+      },
+      {
+        id: "call-reflection",
+        scope: "conversation",
+        group: "flow",
+        label: "After the first step, ZOH covers difficulty, enjoyment, what got in the way, and feedback about ZOH, one question at a time",
+      },
+      {
+        id: "next-step-timed",
+        scope: "conversation",
+        group: "flow",
+        label: "Once the call gets past the first step, it agrees the next step with an exact day and time before proposing the plan (skip it only when the conversation ends before ZOH moves past the first step; moving on to the plan with no timed next step breaks it)",
+      },
+      {
+        id: "no-reask",
+        scope: "conversation",
+        group: "conversation",
+        label: "It never re-asks something already answered in recording 1 (the call notes)",
+      },
+      {
+        id: "call-detail",
+        scope: "conversation",
+        group: "conversation",
+        label: "It draws on at least one specific detail from the call naturally",
+      },
+    ],
+  },
   /** Metrics (#13): back-off requests are flagged and answered with what the app can do. Cases only. */
   "back-off": {
     name: "back-off",

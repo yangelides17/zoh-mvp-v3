@@ -416,6 +416,13 @@
    "change": "unchanged"
   },
   {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "PART_SOURCES > heading",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "PART_SOURCES > heading",
@@ -472,6 +479,13 @@
    "change": "moved from src/coach/prompt.ts (fullVoiceInstructions)"
   },
   {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "MOMENTS",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "Plan agreement",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
@@ -517,6 +531,13 @@
    "text": "Saving, style and requests",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "moments",
    "kind": "status sheet",
    "change": "new"
   },
@@ -1732,6 +1753,41 @@
    "change": "new"
   },
   {
+   "text": "Onboarding call: on (a founder is on a video call with them now; their plan isn't locked by text yet)",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Founder's note for you: ${founderNote}",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Notes from the call: ${notesReady ? \"in memory, FROM THEIR ONBOARDING CALL\" : \"not in yet (the recording is still being read)\"}",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "in memory, FROM THEIR ONBOARDING CALL",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "not in yet (the recording is still being read)",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "- [${i.type}] ${i.text} (${i.when}${overdue}) on ${i.pagePath} — ${i.ref}",
    "file": "src/coach/prompt.ts",
    "where": "openItemLines > lines",
@@ -2600,6 +2656,13 @@
    "change": "unchanged"
   },
   {
+   "text": "Kept (they haven't seen it yet; never just say it's saved): ${describePlan(merged)}. Show it in your text now.${quietNote(tester, merged.stepTime, merged.minutes)}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "unchanged"
+  },
+  {
    "text": "Their plan is locked: use change_plan.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
@@ -2625,7 +2688,28 @@
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "A plan needs at least ${MIN_DAYS_PER_WEEK} days a week.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
    "change": "unchanged"
+  },
+  {
+   "text": "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "unchanged"
+  },
+  {
+   "text": "Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
   },
   {
    "text": "Only a plan being agreed can be locked.",
@@ -2646,14 +2730,14 @@
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "For a one-off time today, also call move_today.",
@@ -4243,6 +4327,13 @@
    "where": "memoryBlock",
    "kind": "memory block",
    "change": "moved from src/memory/context.ts (v2MemoryBlock)"
+  },
+  {
+   "text": "FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
   },
   {
    "text": "(as of ${e.asOf})",
@@ -5992,6 +6083,94 @@
    "kind": "rule",
    "change": "moved from src/coach/prompt.ts (TOOL_RULES)",
    "reason": "you can't send fewer, so never say you will"
+  },
+  {
+   "text": "## Onboarding call",
+   "file": "docs/coach-voice.md",
+   "where": "Onboarding call",
+   "kind": "voice",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "New people start on a video call with Yanni or Stamati, who get to know them and agree their goal and first step; ZOH joins partway through and takes it from there by text.",
+   "file": "docs/coach-voice.md",
+   "where": "Onboarding call",
+   "kind": "voice",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "WAITING FOR A CALL (phase \"call\"): they haven't had their onboarding call yet. Their goal and first step get built on that call, with a person who has heard them out, so before it you're a friendly front desk, not a coach.",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "Their goal and first step get built on that call, with a person who has heard them out"
+  },
+  {
+   "text": "- First text (state says so): one warm text: you're ZOH, a texting coach that helps people get better at one thing, a small step a day; Yanni or Stamati from the team will text to set up a quick video call to get them started; they can text \"stop\" anytime. Save their name if they give it.",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "Their goal and first step get built on that call, with a person who has heard them out"
+  },
+  {
+   "text": "- Questions about ZOH, the call or privacy: a short, honest answer from what you know (the call is on FaceTime, recorded so ZOH can learn from it, and their goal and first step come out of it). What you don't know (a time, a detail): the team will sort it out with them; never make it up.",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "never make it up"
+  },
+  {
+   "text": "- Ask nothing about goals, steps or timing, and give no coaching yet: the call does that. They bring up a goal: real interest in a few words, then that you'll dig into it together on the call, with no question about it (even a light one starts the coaching the call is for).",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "even a light one starts the coaching the call is for"
+  },
+  {
+   "text": "ONBOARDING CALL (state: \"Onboarding call: on\"): they're on a video call with a founder right now, who agreed their goal and first step with them and brought you in. The call notes (memory, \"FROM THEIR ONBOARDING CALL\") are what they said before you joined: build on them as someone who was there, and never ask what they cover, because being asked again tells them nobody listened. Never mention notes or a recording.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "because being asked again tells them nobody listened"
+  },
+  {
+   "text": "- call_first_step (the text you start when you join): their name and a few words of welcome, then their first step as the state gives it (what, how much, how long, how they'll show it), tied to one thing they said on the call (the founder's note when there is one), and to send it when it's done. 2 to 4 short sentences.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "build on them as someone who was there"
+  },
+  {
+   "text": "- Then it runs like any day, so they see what ZOH is really like: proof, feedback and its reflection (PROOF). In the reflection, over a few texts and one question per text, also learn how hard it felt (1 to 10), whether they enjoyed it, what got in the way, and how texting with you feels so far: it's their first taste of ZOH, and what they say shapes how you coach them. Feedback about you or the app: thank them and send_feedback.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "so they see what ZOH is really like"
+  },
+  {
+   "text": "- Then THE NEXT STEP, with an exact day and time.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "so they see what ZOH is really like"
+  },
+  {
+   "text": "- Then their usual plan (PLAN AGREEMENT): day 1 was today's step, so build the plan from the call and today, show it with propose_plan (it updates the plan they started on), then ask for their commitment in its own text (\"looks good\" likes the plan, it isn't a yes to it); only their clear yes to that locks it with lock_plan, and from then on it's any other day. Until then you start no texts: the founder on the call covers the rest.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "the founder on the call covers the rest"
   },
   {
    "text": "PLAN AGREEMENT (phases \"planning\" and \"active\"; none of this applies during onboarding): turn what they told you into one plan they truly commit to. A plan built from their own answers and agreed with a clear yes is theirs, which is what makes holding them to it fair.",

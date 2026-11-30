@@ -30,6 +30,7 @@ import {
   type CoachingGuidance,
 } from "../db/schema.js";
 import { listGuidance } from "../coaching/guidance.js";
+import { getCall, holdOn } from "../onboarding/call.js";
 import { claimedRequest, listeningQuestions, notesForCoach, pendingRequests, REPLY_CARRIES, requestsClaimed } from "../console/requests.js";
 import { mediaKind, type MediaKind } from "../media/storage.js";
 
@@ -162,6 +163,8 @@ export interface CoachState {
   justFinished: boolean;
   /** #253: v2 open dated items (todo/event/followup), for the state block. Empty for v1. */
   openItems: { type: string; text: string; when: string; pagePath: string; ref: string }[];
+  /** #282: on while a founder's onboarding call is under way (confirmed, their plan not locked by text yet). */
+  onboardingCall?: { notesReady: boolean; founderNote?: string };
   now: Date;
 }
 
@@ -303,6 +306,10 @@ export async function loadCoachState(
             ref: v2EntryRef(e.id),
           }));
         })(),
+    onboardingCall: await (async () => {
+      const call = await getCall(db, tester.id);
+      return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
+    })(),
     now: opts.now,
   };
 }

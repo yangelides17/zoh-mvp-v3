@@ -3,7 +3,7 @@ import { maskNumber } from "../../pipeline/inbound.js";
 import type { GoalView, TesterHeader } from "../data.js";
 import { NAME_MAX } from "../../testers/testers.js";
 import { layout } from "./layout.js";
-import { esc, hitRatePct, initials } from "./shared.js";
+import { esc, hitRatePct, initials, phaseLabel } from "./shared.js";
 
 /**
  * A tester's page (#63), laid out as in #106: a tab rail (closed to icons until opened; along the
@@ -55,7 +55,7 @@ function headerHtml(h: TesterHeader): string {
     `<form class="row" method="post" action="/console/testers/${esc(t.id)}/name"><input name="name" value="${esc(t.name ?? "")}" maxlength="${NAME_MAX}" placeholder="Their first name" aria-label="Name" required><button class="small">Save name</button></form>`,
   ].join("");
   return `<details class="card hdr"><summary><span class="avatar">${esc(initials(t.name))}</span><h1>${esc(t.name ?? "Unnamed")}</h1>
-<span class="chip">${esc(t.phase)}</span>${status.map((s) => `<span class="chip${s === "synthetic" ? "" : " warn"}">${esc(s)}</span>`).join("")}<span class="muted">${esc(maskNumber(t.phone))}</span>
+<span class="chip">${esc(phaseLabel(t.phase))}</span>${status.map((s) => `<span class="chip${s === "synthetic" ? "" : " warn"}">${esc(s)}</span>`).join("")}<span class="muted">${esc(maskNumber(t.phone))}</span>
 ${stats}<span class="more-label muted">More</span></summary><div class="hdr-more">${more}</div></details>`;
 }
 

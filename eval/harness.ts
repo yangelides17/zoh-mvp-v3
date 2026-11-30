@@ -350,6 +350,22 @@ export async function advanceTo(app: EvalApp, hhmm: string, timeZone: string): P
   return app.sendblue.sent.slice(before).map((s) => ({ from: "zoh" as const, text: s.content, at: s.at.toISOString(), started: true }));
 }
 
+/** #282: a case line for the founder's Confirm on the onboarding call: ZOH writes and sends the first step. */
+export const FIRST_STEP_LINE = /^founder confirms the first step$/i;
+
+/** ZOH's first-step text on a seeded call (the seed's plan holds the step), as Confirm sends it. */
+export async function confirmFirstStep(app: EvalApp): Promise<TranscriptLine[]> {
+  const tester = await getTesterByPhone(app.db, app.phone);
+  if (!tester) throw new Error("The first step needs a seeded tester on a call");
+  const before = app.sendblue.sent.length;
+  await app.nudger.firstStep(tester, app.clock.now());
+  app.clock.advance(30_000);
+  return [
+    { from: "founder", text: "Yanni confirms the first step in the console", at: app.clock.now().toISOString() },
+    ...app.sendblue.sent.slice(before).map((s) => ({ from: "zoh" as const, text: s.content, at: s.at.toISOString(), started: true })),
+  ];
+}
+
 /** A case line from a founder in the console chat: "console Yanni: ...", or "console Yanni (do it)" for clicking Do it on the newest draft (#155). */
 export const CONSOLE_LINE = /^console (\w+)(?: \((do it)\))?(?:: ([\s\S]+))?$/i;
 
@@ -474,6 +490,17 @@ const SEED_STEP_MS = 60_000;
  * Puts a tester partway in: their row, saved answers, the conversation so far and, for an
  * active seed, a locked plan starting today. Returns that conversation as context lines.
  */
+/**
+ * #282: a brand-new tester, created a moment before their first text in the stage the case names: text onboarding
+ * (where every new number started before #282) or waiting for an onboarding call (every new number since).
+ */
+async function startNewTester(app: EvalApp, phase: "onboarding" | "call"): Promise<TranscriptLine[]> {
+  const { timeZone, status } = guessTimeZone(app.phone);
+  const at = new Date(Math.min(Date.now(), app.clock.now().getTime()) - 60_000);
+  await app.db.insert(schema.testers).values({ phone: app.phone, phase, timeZone, timeZoneStatus: status, consentAt: at, contextStartedAt: at });
+  return [];
+}
+
 export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLine[]> {
   const now = app.clock.now();
   const gap = (seed.history.length + 1) * SEED_STEP_MS + seed.history_hours_ago * 60 * 60_000;
@@ -578,11 +605,22 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
       reason: p.reason,
       minutes: p.minutes,
       startDate: localDate(now, timeZone, -p.started_days_ago),
-      commitment: "I'm in",
-      needsReview: true,
+      // #282: on an onboarding call the first plan has no commitment until their yes by text.
+      commitment: seed.call ? null : "I'm in",
+      needsReview: !seed.call,
       ...(p.temporary ? { endsOn: localDate(now, timeZone, p.temporary.ends_in_days), changeKind: "other" as const } : {}),
       lockedAt: p.temporary ? new Date(lockedAt.getTime() + 60_000) : lockedAt,
     }).returning();
+    if (seed.call) {
+      // #282: confirmed on the call, not locked by text yet: the hold is on and the call notes (if in) are in memory.
+      await app.db.insert(schema.onboardingCalls).values({
+        testerId: tester!.id,
+        notes: seed.call.notes ?? null,
+        box: { step: p.step, ...(seed.call.note ? { notes: seed.call.note } : {}) },
+        confirmedAt: lockedAt,
+        confirmedBy: "Yanni",
+      });
+    }
     if (seed.plan_review_alert) {
       await raiseAlert(app.db, { testerId: tester!.id, topic: "plan_review", key: `plan_review:${plan!.id}`, body: `Plan version ${plan!.version} to review`, planId: plan!.id, at: plan!.lockedAt ?? now });
     }
@@ -985,7 +1023,7 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
   const clock = new EvalClock(zonedDate(evalDay(plan.startDay), plan.startTime, plan.timeZone));
   const app = await startEvalApp({ config: evalConfig(opts.env, phone), phone, clock, replier: opts.replier, consoleCoach: opts.consoleCoach, memory: opts.memory });
   opts.onApp?.(app);
-  const context = plan.seed ? await seedTester(app, plan.seed) : [];
+  const context = plan.seed ? await seedTester(app, plan.seed) : await startNewTester(app, plan.regression?.startsOn ?? "onboarding");
   // #230: what ZOH can see about a seeded tester, from the coach's own status sheet, so the grader judges with it.
   const knew = plan.seed ? await readCoachSheet(app, clock.now()) : undefined;
   // What ZOH knew going in, so the grader judges a fact it later forgot against memory as it was.
@@ -1005,6 +1043,10 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
       const advance = ADVANCE_LINE.exec(text.trim());
       if (advance) {
         transcript.push(...(await advanceTo(app, advance[1]!, plan.timeZone)));
+        continue;
+      }
+      if (FIRST_STEP_LINE.test(text.trim())) {
+        transcript.push(...(await confirmFirstStep(app)));
         continue;
       }
       const founder = CONSOLE_LINE.exec(text.trim());
@@ -1059,7 +1101,10 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
 async function readCoachSheet(app: EvalApp, now: Date): Promise<string | undefined> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return undefined;
-  return buildStateBlock(await loadCoachState(app.db, tester, { now, isFirstText: false }));
+  const sheet = buildStateBlock(await loadCoachState(app.db, tester, { now, isFirstText: false }));
+  // #282: what the call covered sits in ZOH's memory block; the grader needs it to judge a re-asked question.
+  const [call] = await app.db.select({ notes: schema.onboardingCalls.notes }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
+  return call?.notes ? `${sheet}\n\nFROM THEIR ONBOARDING CALL (in ZOH's memory)\n${call.notes}` : sheet;
 }
 
 /**

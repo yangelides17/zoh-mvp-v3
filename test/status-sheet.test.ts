@@ -135,7 +135,9 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
 /** Which phases can show each moment, and the instructions each phase reads. */
 const PHASES: Record<Moment, ("onboarding" | "planning" | "active")[]> = {
   Onboarding: ["onboarding"],
-  "Plan agreement": ["onboarding", "planning"],
+  // #282: only once ZOH joins the call, after the first plan is in place.
+  "Onboarding call": ["active"],
+  "Plan agreement": ["onboarding", "planning", "active"],
   Nudges: ["onboarding", "planning", "active"],
   "Today's step": ["active"],
   Proof: ["active"],

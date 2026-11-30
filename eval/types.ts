@@ -146,6 +146,11 @@ export const seedSchema = z.object({
     .default([]),
   /** #69: the seeded plan's "Plan version N to review" alert, unseen, as locking it raises in production. */
   plan_review_alert: z.boolean().default(false),
+  /**
+   * #282: an onboarding call under way: a founder confirmed the seeded plan's step on the call and the plan isn't locked
+   * by text yet (the hold). `notes`: the call notes from recording 1 (missing: not in yet); `note`: the founder's line.
+   */
+  call: z.object({ notes: z.string().optional(), note: z.string().optional() }).optional(),
   /** Next steps on the seeded goal as the founders left them (next-step feature). */
   suggestions: z
     .array(
@@ -322,6 +327,12 @@ export const caseSchema = z.object({
   timeZone: z.string().default("America/New_York"),
   persona: z.enum(PERSONAS).optional(),
   seed: seedSchema.optional(),
+  /**
+   * #282: without a seed, where the brand-new tester starts. Since #282 every new number waits for an onboarding call
+   * ("call"); text onboarding ("onboarding", where every case before #282 started) stays the default so those cases
+   * keep testing it.
+   */
+  startsOn: z.enum(["onboarding", "call"]).default("onboarding"),
   suite: z.enum(SUITES).default("regression"),
 });
 export type RegressionCase = z.infer<typeof caseSchema>;

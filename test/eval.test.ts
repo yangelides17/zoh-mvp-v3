@@ -528,7 +528,7 @@ describe("eval: grader", () => {
   });
 
   it("labels ZOH texts and shows local time and the regression expectation", () => {
-    const prompt = graderUserPrompt({ plan: { ...plan, regression: { id: "r", title: "t", origin: "o", testerLines: ["Start"], whatWentWrong: "W", shouldHaveHappened: "S", areaCode: "212", startTime: "23:05", timeZone: "America/New_York", suite: "regression" } }, transcript });
+    const prompt = graderUserPrompt({ plan: { ...plan, regression: { id: "r", title: "t", origin: "o", testerLines: ["Start"], whatWentWrong: "W", shouldHaveHappened: "S", areaCode: "212", startTime: "23:05", timeZone: "America/New_York", startsOn: "onboarding", suite: "regression" } }, transcript });
     expect(prompt).toContain("[ZOH 1] (11:05 pm) Welcome!");
     expect(prompt).toContain("(Eastern)");
     expect(prompt).toContain("What should happen: S");

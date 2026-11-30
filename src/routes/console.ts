@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { and, asc, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import sharp from "sharp";
 import type { ConsoleConfig } from "../config.js";
@@ -39,7 +39,7 @@ import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, memoryV2Entries, SUGGESTION_KINDS, testers, type Tester } from "../db/schema.js";
+import { consoleMessages, goals, memoryV2Entries, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
@@ -51,6 +51,10 @@ import { MAX_UPLOAD_BYTES, type SendblueClient } from "../sendblue/client.js";
 import multipart from "@fastify/multipart";
 import { storeAttachment } from "../console/attachments.js";
 import type { TaskQueue } from "../pipeline/task-queue.js";
+import type { ClaudeModel } from "../claude/replier.js";
+import type { RecordingTranscriber } from "../transcription/recordings.js";
+import { BOX_FIELDS, confirmCall, getCall, processRecording, saveBox, saveRecording } from "../onboarding/call.js";
+import { onboardingPanelHtml } from "../console/views/onboarding.js";
 
 /**
  * The founder console (spec: GitHub issue "Founder console"): read every tester and decide on next
@@ -72,8 +76,19 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   build?: BuildInfo;
   /** #261: run the planner for a tester on demand. */
   runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
+  onboarding?: OnboardingDeps;
   now?: () => Date;
 }
+
+export interface OnboardingDeps {
+  transcriber?: RecordingTranscriber;
+  model?: ClaudeModel;
+  firstStep?: (tester: Tester, now: Date) => Promise<void>;
+}
+
+/** #282: a recording 1 upload, in memory then the bucket. 45 minutes of audio is 20 to 60 MB. */
+export const MAX_RECORDING_BYTES = 200 * 1024 * 1024;
 
 /** #168: a file from the chat box. */
 type UploadedFile = { bytes: Uint8Array; contentType: string; name: string };
@@ -193,7 +208,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     let content: string;
     if (tab === "console") {
       const data = await consoleTab(opts.db, id);
-      content = consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
+      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock());
+      content = panel + consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
       content = from
@@ -361,6 +377,79 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     }
     await updateTester(opts.db, id, { name: value });
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}`, 303);
+  }));
+
+  // #282: the onboarding call. Each answers on the tester's page; the slow work runs in the background.
+  const callAction = (handler: (tester: Tester, request: FastifyRequest<{ Params: Params; Body: Form }>, reply: FastifyReply, name: string, now: Date) => Promise<unknown>) =>
+    action(async (request, reply, name) => {
+      const { id } = request.params;
+      if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+      const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+      if (!tester) return reply.code(404).send({ error: "not found" });
+      if (!owns(routing, tester.phone, tester.route)) {
+        const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't run their onboarding call.`;
+        return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+      }
+      return handler(tester, request, reply, name, testerNow(tester, clock()));
+    });
+  const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding");
+  const background = (work: () => Promise<void>) => (opts.queue ? opts.queue.run(work) : work());
+  const readRecording = (testerId: string) => {
+    const { media, onboarding } = opts;
+    if (!media || !onboarding?.transcriber || !onboarding.model) return Promise.resolve();
+    return processRecording({ db: opts.db, media, transcriber: onboarding.transcriber, model: onboarding.model, log: app.log, now: clock }, testerId);
+  };
+
+  app.post("/console/testers/:id/onboarding/recording", callAction(async (tester, request, reply, name, now) => {
+    if (!opts.media) return reply.code(503).send({ error: "recordings can't be uploaded here (no bucket set up)" });
+    let file: { bytes: Uint8Array; contentType: string } | undefined;
+    try {
+      const part = await request.file({ limits: { fileSize: MAX_RECORDING_BYTES } });
+      if (part) {
+        const bytes = await part.toBuffer();
+        if (bytes.length) file = { bytes: new Uint8Array(bytes), contentType: part.mimetype || "application/octet-stream" };
+      }
+    } catch (err) {
+      if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
+        const why = `That recording is over ${MAX_RECORDING_BYTES / 1024 / 1024} MB. An audio-only recording (Voice Memos) is much smaller.`;
+        return (await testerHtml(reply, tester.id, "console", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+      }
+      throw err;
+    }
+    if (!file) return (await testerHtml(reply, tester.id, "console", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
+    await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now);
+    void background(() => readRecording(tester.id));
+    return toOnboarding(reply, tester.id);
+  }));
+
+  app.post("/console/testers/:id/onboarding/retry", callAction(async (tester, _request, reply) => {
+    void background(() => readRecording(tester.id));
+    return toOnboarding(reply, tester.id);
+  }));
+
+  app.post("/console/testers/:id/onboarding/box", callAction(async (tester, request, reply, name, now) => {
+    const form = request.body ?? {};
+    const current = (await getCall(opts.db, tester.id))?.box ?? {};
+    const minutes = Number.parseInt(form.minutes ?? "", 10);
+    const posted: CallBox = {
+      goalSlug: form.goalSlug?.trim() || undefined,
+      step: form.step?.trim() || undefined,
+      minutes: Number.isFinite(minutes) && minutes > 0 ? minutes : undefined,
+      timeZone: form.timeZone?.trim() || undefined,
+      proof: (PROOF_METHODS as readonly string[]).includes(form.proof ?? "") ? (form.proof as CallBox["proof"]) : undefined,
+      notes: form.notes?.trim() || undefined,
+    };
+    // Only what the founder changed is theirs: a field left as ZOH filled it can still take a newer suggestion.
+    const edit = Object.fromEntries(BOX_FIELDS.filter((f) => posted[f] !== current[f]).map((f) => [f, posted[f]])) as CallBox;
+    const saved = await saveBox(opts.db, tester.id, edit, now);
+    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
+    if (form.confirm) {
+      const confirmed = await confirmCall(opts.db, tester, name, now);
+      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "console", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
+      const firstStep = opts.onboarding?.firstStep;
+      if (firstStep) void background(() => firstStep(confirmed, now));
+    }
+    return toOnboarding(reply, tester.id);
   }));
 
   app.post<{ Body: Form }>("/console/name", async (request, reply) => {

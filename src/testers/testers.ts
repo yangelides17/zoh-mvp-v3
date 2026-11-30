@@ -11,6 +11,7 @@ import {
   memoryForgotten,
   messages,
   nudges,
+  onboardingCalls,
   pauses,
   planInputs,
   plans,
@@ -51,8 +52,9 @@ export type TesterPatch = Partial<
 >;
 
 /**
- * The tester for an allowed number, created on their first text (which is their consent).
- * `isTestUser` follows DEV_NUMBERS, so adding or removing a dev number takes effect on their next text.
+ * The tester for an allowed number, created on their first text (which is their consent), waiting for their
+ * onboarding call (#282). `isTestUser` follows DEV_NUMBERS, so adding or removing a dev number takes effect on
+ * their next text.
  */
 export async function getOrCreateTester(
   db: Db,
@@ -64,6 +66,7 @@ export async function getOrCreateTester(
     .insert(testers)
     .values({
       phone,
+      phase: "call",
       timeZone,
       timeZoneStatus: status,
       isTestUser: opts.isTestUser,
@@ -125,9 +128,11 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   await db.delete(nudges).where(eq(nudges.testerId, tester.id));
   await db.delete(pauses).where(eq(pauses.testerId, tester.id));
   await db.delete(plans).where(eq(plans.testerId, tester.id));
+  // #282: back to waiting for a call, so the onboarding call can be rehearsed from the start.
+  await db.delete(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
   return updateTester(db, tester.id, {
     name: null,
-    phase: "onboarding",
+    phase: "call",
     goalSlug: null,
     timeZone,
     timeZoneStatus: status,

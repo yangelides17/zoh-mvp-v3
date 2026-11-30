@@ -8,7 +8,6 @@
  *
  *   npm run grader-check -- <feature | all> [--runs 3] [--report eval/reports/<file>.json [--sample 4]] [--dry-run]
  */
-import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -16,7 +15,7 @@ import { z } from "zod";
 import { loadConfig } from "../src/config.js";
 import { budgetFor, currentBranch, overBudgetMessage, readLedger, recordSpend } from "./budget.js";
 import { createCompleter, type Completer } from "./claude.js";
-import { evalApiKey, graderModel, missingKeyMessage } from "./cli.js";
+import { evalApiKey, graderModel, loadEvalEnv, missingKeyMessage } from "./cli.js";
 import { EVAL_DAY, zonedDate } from "./clock.js";
 import { dollarsFor, estimateCost } from "./cost.js";
 import { FEATURES, REPO_ROOT, REPORTS_DIR, getFeature, readPages, rubricFor, type RubricRule } from "./features.js";
@@ -70,14 +69,17 @@ export async function loadKnown(feature: string, dir = KNOWN_DIR): Promise<Known
 }
 
 /** The example as a conversation to grade: a minute between lines, from its start time on the eval's Monday. */
-export function knownConversation(ex: KnownExample): { plan: ConversationPlan; context: TranscriptLine[]; transcript: TranscriptLine[] } {
+export function knownConversation(ex: KnownExample): { plan: ConversationPlan; context: TranscriptLine[]; transcript: TranscriptLine[]; knew?: string } {
   const start = zonedDate(EVAL_DAY, ex.startTime, ex.timeZone).getTime();
   const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
   const history = ex.seed?.history ?? [];
+  // #282: the call notes ZOH reads, as a real run shows the grader them.
+  const notes = ex.seed?.call?.notes;
   return {
     plan: { key: `known:${ex.id}`, kind: "scenario", id: ex.id, title: ex.why, persona: "scripted", areaCode: ex.areaCode, startTime: ex.startTime, timeZone: ex.timeZone, seed: ex.seed },
     context: history.map((l, i) => ({ from: l.from, text: l.text, at: at(i - history.length - 60) })),
     transcript: ex.transcript.map((l, i) => ({ ...l, at: at(i) })),
+    ...(notes ? { knew: `FROM THEIR ONBOARDING CALL (in ZOH's memory)\n${notes}` } : {}),
   };
 }
 
@@ -262,7 +264,7 @@ async function main(): Promise<number> {
   }
   const runs = Number(values.runs ?? 3);
   const sample = Number(values.sample ?? 4);
-  if (existsSync(`${REPO_ROOT}.env`)) process.loadEnvFile(`${REPO_ROOT}.env`);
+  loadEvalEnv(REPO_ROOT);
   const env = process.env;
   const dryRun = values["dry-run"] ?? false;
   const keyProblem = missingKeyMessage(env);

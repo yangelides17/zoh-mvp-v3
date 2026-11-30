@@ -4,7 +4,7 @@ import { TaskQueue } from "./pipeline/task-queue.js";
 import type { ConsoleConfig } from "./config.js";
 import type { ConsoleCoach } from "./console/chat.js";
 import { safeError } from "./errors.js";
-import { consoleRoutes } from "./routes/console.js";
+import { consoleRoutes, type OnboardingDeps } from "./routes/console.js";
 import { healthRoutes, type HealthRouteOptions } from "./routes/health.js";
 import { webhookRoutes } from "./routes/webhook.js";
 import type { Jumper } from "./testers/jump.js";
@@ -21,6 +21,8 @@ export interface AppDeps {
   jumper?: (log: Logger) => Jumper;
   /** #261: run the planner for a tester on demand from the console. */
   runPlanner?: (tester: import("./db/schema.js").Tester, now: Date) => Promise<void>;
+  /** #282: the onboarding call's recording reader and first-step text. */
+  onboarding?: OnboardingDeps;
   version?: string;
   logger?: FastifyServerOptions["logger"];
 }
@@ -63,7 +65,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   app.get("/", async () => ({ name: "zoh-mvp-v3", ok: true }));
   await app.register(healthRoutes, health);
   await app.register(webhookRoutes, { webhookSecret: deps.webhookSecret, pipeline, queue, jumper: deps.jumper?.(app.log) });
-  await app.register(consoleRoutes, { names: [], ...deps.console, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, runPlanner: deps.runPlanner, now: pipeline.now });
+  await app.register(consoleRoutes, { names: [], ...deps.console, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, runPlanner: deps.runPlanner, onboarding: deps.onboarding, now: pipeline.now });
 
   return { app, queue };
 }

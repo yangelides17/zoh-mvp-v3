@@ -1,7 +1,7 @@
 import { and, desc, eq, gte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
-import { messages, type Message, type Tester } from "../db/schema.js";
+import { messages, onboardingCalls, type Message, type Tester } from "../db/schema.js";
 import { addDays, zonedTime } from "../time.js";
 import { sentTime, stepPath, switchReasons } from "./store.js";
 // describePlan imported lazily to avoid a circular import through coach/tools.ts → coach/state.ts
@@ -110,6 +110,11 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
     for (const d of dailies) dailyLines.push(`${d.date}: ${d.summary}`);
     sections.push(dailyLines.join("\n"));
   }
+
+  // 5. #282: their onboarding call's notes. Memory entries need a text of theirs as the source, so the overnight pass
+  // can't file what was said on the call: it stays here, in full, on every reply.
+  const [call] = await db.select({ notes: onboardingCalls.notes }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  if (call?.notes) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
 
   return sections.join("\n\n");
 }

@@ -6,13 +6,12 @@
  *   npm run eval -- onboarding [--persona terse] [--runs 2]
  *   npm run eval -- curiosity --case brief-done --compare
  */
-import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { loadConfig } from "../src/config.js";
 import { fromStored, loadBaseline, producerChanges, producerFor, PRODUCER_LABELS, storeBaseline, type BaselineEntry } from "./baseline.js";
 import { addUsage, createCompleter } from "./claude.js";
-import { CASE_SIM_MODEL, HAIKU, USAGE, UsageError, evalApiKey, graderModel, missingKeyMessage, parseEvalArgs, type EvalArgs } from "./cli.js";
+import { CASE_SIM_MODEL, HAIKU, USAGE, UsageError, evalApiKey, graderModel, loadEvalEnv, missingKeyMessage, parseEvalArgs, type EvalArgs } from "./cli.js";
 import { budgetFor, currentBranch, overBudgetMessage, readLedger, recordSpend, RELEASE_BUDGET_USD } from "./budget.js";
 import { billedDollars, estimateCost, type Estimate } from "./cost.js";
 import { FEATURES, REPO_ROOT, REPORTS_DIR, getFeature, readPages, rubricFor, type FeatureDef, type RubricRule } from "./features.js";
@@ -63,20 +62,7 @@ async function main(): Promise<number> {
     return err.message ? 1 : 0;
   }
 
-  if (existsSync(`${REPO_ROOT}.env`)) {
-    process.loadEnvFile(`${REPO_ROOT}.env`);
-  } else {
-    // Worktree: try the main checkout's .env
-    try {
-      const { execSync } = await import("node:child_process");
-      const { join } = await import("node:path");
-      const mainRoot = execSync("git worktree list --porcelain", { encoding: "utf8" })
-        .split("\n").find((l: string) => l.startsWith("worktree ") && !l.includes(".claude/worktrees"))
-        ?.slice("worktree ".length);
-      const mainEnv = mainRoot ? join(mainRoot, ".env") : undefined;
-      if (mainEnv && existsSync(mainEnv)) process.loadEnvFile(mainEnv);
-    } catch { /* no worktree list available */ }
-  }
+  loadEvalEnv(REPO_ROOT);
   const env = process.env;
   const keyProblem = missingKeyMessage(env);
   if (keyProblem && !args.dryRun) {

@@ -1,3 +1,6 @@
+import { execSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { FEATURES } from "./features.js";
 import { PERSONAS } from "./types.js";
@@ -148,6 +151,27 @@ function positiveInt(raw: string | undefined, name: string, fallback: number): n
  */
 export function evalApiKey(env: NodeJS.ProcessEnv): string | undefined {
   return env.ANTHROPIC_API_KEY?.trim() || env.EVAL_ANTHROPIC_API_KEY?.trim() || undefined;
+}
+
+/**
+ * Loads the repo's .env; in a worktree (which has none), the main checkout's. Shared by the eval and the grader
+ * check, so both find the key from a build's worktree.
+ */
+export function loadEvalEnv(repoRoot: string): void {
+  if (existsSync(`${repoRoot}.env`)) {
+    process.loadEnvFile(`${repoRoot}.env`);
+    return;
+  }
+  try {
+    const mainRoot = execSync("git worktree list --porcelain", { encoding: "utf8" })
+      .split("\n")
+      .find((l) => l.startsWith("worktree ") && !l.includes(".claude/worktrees"))
+      ?.slice("worktree ".length);
+    const mainEnv = mainRoot ? join(mainRoot, ".env") : undefined;
+    if (mainEnv && existsSync(mainEnv)) process.loadEnvFile(mainEnv);
+  } catch {
+    /* no worktree list available */
+  }
 }
 
 /** The message to show when the key is missing, or undefined when it's there. */
