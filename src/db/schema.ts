@@ -1236,7 +1236,7 @@ export const scheduleNeeds = pgTable(
   ],
 );
 
-export const PLANNER_TRIGGERS = ["nightly", "console", "replan", "review"] as const;
+export const PLANNER_TRIGGERS = ["nightly", "console", "replan", "review", "rebuild"] as const;
 export type PlannerTrigger = (typeof PLANNER_TRIGGERS)[number];
 
 /** #261: one situation brief per planner run. The newest is current; history kept for the console. */

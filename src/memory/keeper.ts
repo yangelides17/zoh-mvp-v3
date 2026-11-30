@@ -477,9 +477,10 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         }
       }
     }
-    // #261 hotfix: the planner runs ONLY when the v2 pass processed days or failed trying.
-    // Never on a tick where nothing was due — that caused runaway per-minute planner runs.
-    if ((v2DaysProcessed > 0 || v2Failed) && deps.afterV2Pass) {
+    // #268: the nightly planner runs once per local day after 3 am, once the memory pass
+    // has tried (filed, nothing due, or failed). The dedup in afterV2Pass checks local 3 am,
+    // so we call it on every tick for v2 testers — it's a no-op if already ran or before 3 am.
+    if (tester.memoryVersion === "v2" && deps.afterV2Pass) {
       try {
         await deps.afterV2Pass(tester, now, v2Failed);
       } catch (err) {
