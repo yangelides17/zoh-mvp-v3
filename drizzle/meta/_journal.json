@@ -232,6 +232,13 @@
       "when": 1795992735464,
       "tag": "0032_large_morlocks",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796047471208,
+      "tag": "0033_early_devos",
+      "breakpoints": true
     }
   ]
 }

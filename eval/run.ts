@@ -63,7 +63,20 @@ async function main(): Promise<number> {
     return err.message ? 1 : 0;
   }
 
-  if (existsSync(`${REPO_ROOT}.env`)) process.loadEnvFile(`${REPO_ROOT}.env`);
+  if (existsSync(`${REPO_ROOT}.env`)) {
+    process.loadEnvFile(`${REPO_ROOT}.env`);
+  } else {
+    // Worktree: try the main checkout's .env
+    try {
+      const { execSync } = await import("node:child_process");
+      const { join } = await import("node:path");
+      const mainRoot = execSync("git worktree list --porcelain", { encoding: "utf8" })
+        .split("\n").find((l: string) => l.startsWith("worktree ") && !l.includes(".claude/worktrees"))
+        ?.slice("worktree ".length);
+      const mainEnv = mainRoot ? join(mainRoot, ".env") : undefined;
+      if (mainEnv && existsSync(mainEnv)) process.loadEnvFile(mainEnv);
+    } catch { /* no worktree list available */ }
+  }
   const env = process.env;
   const keyProblem = missingKeyMessage(env);
   if (keyProblem && !args.dryRun) {
