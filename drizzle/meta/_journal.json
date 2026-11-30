@@ -239,6 +239,13 @@
       "when": 1796047471208,
       "tag": "0033_early_devos",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796051302964,
+      "tag": "0034_overrated_katie_power",
+      "breakpoints": true
     }
   ]
 }

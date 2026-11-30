@@ -1,0 +1,1 @@
+ALTER TABLE "testers" ALTER COLUMN "memory_version" SET DEFAULT 'v2';
