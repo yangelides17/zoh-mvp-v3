@@ -64,8 +64,11 @@ export const messages = pgTable(
 export type Message = typeof messages.$inferSelect;
 export type NewMessage = typeof messages.$inferInsert;
 
-/** Onboarding questions, then agreeing the plan, then a locked plan. */
-export const TESTER_PHASES = ["onboarding", "planning", "active"] as const;
+/**
+ * #282: `call` waits for a founder's onboarding call (where every new number starts); `onboarding` is text
+ * onboarding's questions (kept, no longer used for new numbers), then agreeing the plan, then a locked plan.
+ */
+export const TESTER_PHASES = ["call", "onboarding", "planning", "active"] as const;
 export const TIME_ZONE_STATUSES = ["assumed_eastern", "needs_city", "confirmed"] as const;
 export const DEFAULT_QUIET_HOURS = { start: "22:00", end: "09:00" } as const;
 
@@ -120,7 +123,7 @@ export const testers = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    check("testers_phase_check", sql`${t.phase} in ('onboarding', 'planning', 'active')`),
+    check("testers_phase_check", sql`${t.phase} in ('call', 'onboarding', 'planning', 'active')`),
     check("testers_time_zone_status_check", sql`${t.timeZoneStatus} in ('assumed_eastern', 'needs_city', 'confirmed')`),
     check("testers_route_check", sql`${t.route} in ('production', 'staging')`),
   ],
@@ -1214,7 +1217,60 @@ export const memoryV2Changes = pgTable(
   ],
 );
 
+export const CALL_RECORDING_STATUSES = ["uploaded", "transcribing", "summarizing", "ready", "failed"] as const;
+export type CallRecordingStatus = (typeof CALL_RECORDING_STATUSES)[number];
+
+/** #282: what ZOH suggests from recording 1, and what a founder confirms in the box. */
+export interface CallBox {
+  goalSlug?: string;
+  step?: string;
+  minutes?: number;
+  timeZone?: string;
+  proof?: (typeof PROOF_METHODS)[number];
+  /** A line or two for ZOH, from a founder or suggested from the call. */
+  notes?: string;
+}
+
+/**
+ * #282: one tester's onboarding call. Recording 1 (in the bucket) becomes a transcript (Gemini) and call notes
+ * (Claude), which ZOH reads from then on. The box is what a founder confirms: ZOH's suggestions fill only fields
+ * the founder hasn't touched, and never after confirming. Confirmed with no `planLockedAt` yet is the onboarding
+ * hold: ZOH starts no text but the first step.
+ */
+export const onboardingCalls = pgTable(
+  "onboarding_calls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .unique()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    recordingKey: text("recording_key"),
+    recordingType: text("recording_type"),
+    recordingStatus: text("recording_status", { enum: CALL_RECORDING_STATUSES }),
+    /** Progress ("piece 2 of 3") or why it failed. */
+    recordingDetail: text("recording_detail"),
+    transcribeStartedAt: timestamp("transcribe_started_at", { withTimezone: true }),
+    transcribeFinishedAt: timestamp("transcribe_finished_at", { withTimezone: true }),
+    transcript: text("transcript"),
+    /** The detailed summary ZOH reads: the call notes. */
+    notes: text("notes"),
+    suggested: jsonb("suggested").$type<CallBox>(),
+    box: jsonb("box").$type<CallBox>().notNull().default({}),
+    /** Box fields a founder has edited: suggestions never overwrite them. */
+    touched: jsonb("touched").$type<(keyof CallBox)[]>().notNull().default([]),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    confirmedBy: text("confirmed_by"),
+    /** Their plan locked by text (#283): the hold lifts. */
+    planLockedAt: timestamp("plan_locked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("onboarding_calls_recording_status_check", sql`${t.recordingStatus} in ('uploaded', 'transcribing', 'summarizing', 'ready', 'failed')`)],
+);
+
 export type Tester = typeof testers.$inferSelect;
+export type OnboardingCall = typeof onboardingCalls.$inferSelect;
 export type NewTester = typeof testers.$inferInsert;
 export type Goal = typeof goals.$inferSelect;
 export type PlanInput = typeof planInputs.$inferSelect;

@@ -34,6 +34,7 @@ import { endPause, startPause } from "../testers/pauses.js";
 import { claimRequest, findRequest, recordAnswer } from "../console/requests.js";
 import { alertAnswer } from "../console/suggestions.js";
 import { optOut } from "../testers/commands.js";
+import { endHold } from "../onboarding/call.js";
 import { goalMetrics, setFocusGoal } from "../testers/goals.js";
 import {
   approvedKind,
@@ -626,6 +627,13 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     }
 
     case "propose_plan": {
+      // #283: on the onboarding call, the plan they started on (day 1 was the call's step) is the one being agreed.
+      if (state.onboardingCall && state.plan) {
+        const merged = mergePlan(state.plan, input as PlanFieldsInput);
+        if (typeof merged === "string") return { ok: false, error: merged };
+        await db.update(plans).set({ ...merged, updatedAt: at }).where(eq(plans.id, state.plan.id));
+        return saved(tester, `Kept (they haven't seen it yet; never just say it's saved): ${describePlan(merged)}. Show it in your text now.${quietNote(tester, merged.stepTime, merged.minutes)}`);
+      }
       if (tester.phase === "active") return { ok: false, error: "Their plan is locked: use change_plan." };
       if (tester.phase !== "planning" || !state.goal) return { ok: false, error: "Finish the onboarding questions first." };
       if (state.openRequired.length) {
@@ -646,6 +654,17 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
 
     case "lock_plan": {
       const { commitment, start } = input as z.infer<typeof schemas.lock_plan>;
+      // #283: on the onboarding call, their clear yes locks the plan they started on and ends the call's hold.
+      if (state.onboardingCall && state.plan) {
+        if (state.plan.days.length < MIN_DAYS_PER_WEEK) return { ok: false, error: `A plan needs at least ${MIN_DAYS_PER_WEEK} days a week.` };
+        if (!saidIt(commitment, state.lastTesterText)) {
+          return { ok: false, error: "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly." };
+        }
+        await db.update(plans).set({ commitment, needsReview: true, lockedAt: at, updatedAt: at }).where(eq(plans.id, state.plan.id));
+        await alertPlanReview(db, tester, state.plan.id, state.plan.version ?? 1, at);
+        await endHold(db, tester.id, at);
+        return saved(tester, `Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here.`);
+      }
       if (tester.phase !== "planning") return { ok: false, error: "Only a plan being agreed can be locked." };
       const draft = state.draft;
       if (!draft || draft.goalSlug !== state.goal?.slug) return { ok: false, error: "No plan to lock: show them one with propose_plan first." };

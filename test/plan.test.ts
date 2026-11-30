@@ -473,6 +473,6 @@ describe("stop and reset during plan agreement", () => {
 
     await text(DEV, "reset");
     expect(await allPlans()).toHaveLength(0);
-    expect(await tester(DEV)).toMatchObject({ phase: "onboarding", goalSlug: null });
+    expect(await tester(DEV)).toMatchObject({ phase: "call", goalSlug: null });
   });
 });

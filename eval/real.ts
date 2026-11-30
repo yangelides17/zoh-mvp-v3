@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { and, asc, desc, eq, gte, isNull, like } from "drizzle-orm";
 import { createDb } from "../src/db/client.js";
-import { memoryV2Pages, messages, planInputs, plans, testers, type Plan } from "../src/db/schema.js";
+import { memoryV2Pages, messages, planInputs, plans, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { maskNumber } from "../src/pipeline/inbound.js";
 import { CASES_DIR, getFeature } from "./features.js";
 import { caseSchema, type RegressionCase } from "./types.js";
@@ -104,7 +104,7 @@ const SHOULD: Record<SignalKind, string> = {
 };
 
 export interface ReplayInput {
-  tester: { name: string | null; phase: "onboarding" | "planning" | "active"; goalSlug: string | null; timeZone: string };
+  tester: { name: string | null; phase: Tester["phase"]; goalSlug: string | null; timeZone: string };
   /** Other people's names to mask (the people on their memory pages). */
   otherNames: string[];
   answers?: Partial<Record<"what" | "where" | "when" | "how_long" | "tracks_with", string | null>>;

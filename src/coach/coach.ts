@@ -31,7 +31,7 @@ import {
 import { memoryBlock, usesMemory } from "../memory/context.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
-import { buildStateBlock, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, type Part } from "./prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, type Part } from "./prompt.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 
@@ -172,6 +172,7 @@ export function createCoach(opts: CoachOptions): Replier {
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
     if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
+    if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
     const { core, moments } = instructionsFor(phase, parts, opts.voice);
     return moments ? [core, moments] : [core];
   };
@@ -269,7 +270,7 @@ export function createCoach(opts: CoachOptions): Replier {
       let fallbackText = "";
       // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: only the
       // web tools change, and only once a round used some of the reply's searches or pages (their caps go down).
-      const ownTools = [...toolsFor(initial), ...(opts.watcher ? [WATCH_VIDEO_TOOL] : [])];
+      const ownTools = [...toolsFor(initial), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // Onboarding keeps its condensed prompt so its rules stay sharp; afterwards, the core and what this moment needs.
       const reach = { media: !!media };
       parts = partsFor(state, reach);
@@ -290,7 +291,8 @@ export function createCoach(opts: CoachOptions): Replier {
         try {
           response = await ask({
             ...request(instructions(initial.phase, parts), state, memory, messages),
-            tools: [...ownTools, ...webTools(web)],
+            // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
+            tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
             toolChoice: last ? "none" : "auto",
             ...(signal ? { signal } : {}),
             ...(onActivity ? { onActivity } : {}),
@@ -554,10 +556,14 @@ function joinPaused(paused: ModelResponse, next: ModelResponse): ModelResponse {
 const grown = (had: readonly Part[], now: readonly Part[]): Part[] => PARTS.filter((p) => had.includes(p) || now.includes(p));
 
 /** #200: what a reply or text ZOH started read, for the log. */
-const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => (phase === "onboarding" ? ["onboarding"] : ["core", ...parts]);
+const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => (phase === "onboarding" || phase === "call" ? [phase] : ["core", ...parts]);
+
+/** #282: waiting for the call, ZOH only saves their name, passes feedback on, or stops. */
+const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
 
 /** The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. */
 function toolsFor(tester: Tester): Anthropic.Tool[] {
+  if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
   const base = tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal");
   const memory = V2_MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   return [...base, ...memory];

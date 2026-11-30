@@ -17,6 +17,7 @@ import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
 import { createSendblueClient, type SendblueClient } from "./sendblue/client.js";
 import { createSpeachesTranscriber, SPEACHES_WAKE_RETRY_MS } from "./transcription/speaches.js";
+import { createGeminiRecordingTranscriber } from "./transcription/recordings.js";
 import { createJumper } from "./testers/jump.js";
 import { ReplyLines } from "./pipeline/conversation.js";
 import type { BuildInfo } from "./testers/env.js";
@@ -95,6 +96,18 @@ export function appDeps(
       } finally { releaseLock(tester.id); }
     };
   }
+  // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
+  // Confirm has the nudge scheduler write and send the first step (its claim keeps it to one text).
+  deps.onboarding ??= {
+    ...(config.gemini.apiKey ? { transcriber: createGeminiRecordingTranscriber({ apiKey: config.gemini.apiKey, model: config.gemini.transcribeModel }) } : {}),
+    ...(config.claude.apiKey
+      ? { model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CALL_NOTES_MAX_TOKENS, effort: "medium", timeoutMs: 180_000 }) }
+      : {}),
+    firstStep: async (tester, now) => {
+      const log = { info: () => {}, warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
+      await nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap).firstStep(tester, now);
+    },
+  };
   // Test mode (#14): a jump runs one tester's nudge tick, memory pass and summary, as the app's own would.
   deps.jumper ??= (log) => {
     const p = deps.pipeline;
@@ -143,6 +156,9 @@ export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: strin
     now: p.now,
   });
 }
+
+/** #282: detailed call notes from a 45-minute transcript, with thinking. */
+const CALL_NOTES_MAX_TOKENS = 12_000;
 
 /** #250: Haiku model for the v2 sensitive check. */
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";

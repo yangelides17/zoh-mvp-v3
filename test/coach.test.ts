@@ -26,7 +26,7 @@ import { flags, messages, planInputs, type Tester } from "../src/db/schema.js";
 import { FALLBACK_REPLY, SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
 import { OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
 import { getTesterByPhone, updateTester } from "../src/testers/testers.js";
-import { DEV, FakeClaudeModel, ME, WESTERN, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { DEV, FakeClaudeModel, ME, WESTERN, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
 
 // #75: exactly the spec's 10 lines, in order; "Something else" stays hidden.
 const GOAL_LINES = [
@@ -68,6 +68,8 @@ beforeEach(async () => {
   const { db } = await makeDb();
   model = new FakeClaudeModel();
   t = await makeApp({ replier: createCoach({ db, model }) });
+  // #282: these tests are about text onboarding, which new numbers no longer start in.
+  await onTextOnboarding(db, ME, WESTERN, DEV);
 });
 afterEach(async () => {
   await t.close();

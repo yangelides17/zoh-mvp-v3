@@ -322,6 +322,12 @@ export const caseSchema = z.object({
   timeZone: z.string().default("America/New_York"),
   persona: z.enum(PERSONAS).optional(),
   seed: seedSchema.optional(),
+  /**
+   * #282: without a seed, where the brand-new tester starts. Since #282 every new number waits for an onboarding call
+   * ("call"); text onboarding ("onboarding", where every case before #282 started) stays the default so those cases
+   * keep testing it.
+   */
+  startsOn: z.enum(["onboarding", "call"]).default("onboarding"),
   suite: z.enum(SUITES).default("regression"),
 });
 export type RegressionCase = z.infer<typeof caseSchema>;

@@ -21,11 +21,13 @@ import { maskNumber, toTurns, type Logger } from "../pipeline/inbound.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { isJumping, onTesterClock, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
+import { callHold } from "../onboarding/call.js";
 import { summarizeDays } from "../tracker/streak.js";
 import { addDays, quietNow, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import {
   CARRYING_MOMENTS,
   daysToClose,
+  FIRST_STEP_MOMENT,
   dueNudge,
   LOOKBACK_KIND,
   MAX_UNANSWERED,
@@ -72,6 +74,8 @@ export interface NudgeScheduler {
   tick(now?: Date): Promise<Map<string, NudgeDecision>>;
   /** One tester at `now` on their clock, outside the ticks (a jump, #14: the ticks skip them meanwhile). */
   tickTester(tester: Tester, now: Date): Promise<NudgeDecision>;
+  /** #282: the text ZOH starts when a founder confirms the onboarding call's first step: written and sent now. */
+  firstStep(tester: Tester, now: Date): Promise<void>;
   start(intervalMs?: number): void;
   /** Stops the timer and waits for a running tick. */
   stop(): Promise<void>;
@@ -119,6 +123,11 @@ export function createNudgeScheduler(deps: NudgeSchedulerDeps): NudgeScheduler {
     tickTester(tester, now) {
       return forTester(deps, tester, now);
     },
+    async firstStep(tester, now) {
+      // The number is this app's (#82): the console only confirms numbers it owns, but check where it sends.
+      if (!owns(deps.routing ?? PRODUCTION_ONLY, tester.phone, tester.route)) return;
+      await send(deps, tester, { kind: FIRST_STEP_MOMENT, moment: FIRST_STEP_MOMENT, date: serviceDate(now, tester) }, now);
+    },
     start(intervalMs = DEFAULT_TICK_MS) {
       if (timer) return;
       if (!deps.sendblue || !deps.replier?.nudge) {
@@ -163,6 +172,10 @@ async function lastSent(db: Db, testerId: string, moment: string): Promise<strin
 
 async function forTester(deps: NudgeSchedulerDeps, stored: Tester, now: Date): Promise<NudgeDecision> {
   const { db } = deps;
+  // #282: waiting for their onboarding call, or on it until their plan is locked by text: ZOH starts nothing (the
+  // first step goes from the console's Confirm), and the founders follow up by hand.
+  if (stored.phase === "call") return { action: "none", reason: "waiting for their onboarding call" };
+  if (await callHold(db, stored.id)) return { action: "none", reason: "onboarding call under way" };
   // #48: each day's quiet hours fit around that day's step, for everything below (nudges, the team's texts).
   const tester = await withDaySteps(db, stored, now);
   const date = serviceDate(now, tester);

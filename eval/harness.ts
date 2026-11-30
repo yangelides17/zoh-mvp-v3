@@ -474,6 +474,17 @@ const SEED_STEP_MS = 60_000;
  * Puts a tester partway in: their row, saved answers, the conversation so far and, for an
  * active seed, a locked plan starting today. Returns that conversation as context lines.
  */
+/**
+ * #282: a brand-new tester, created a moment before their first text in the stage the case names: text onboarding
+ * (where every new number started before #282) or waiting for an onboarding call (every new number since).
+ */
+async function startNewTester(app: EvalApp, phase: "onboarding" | "call"): Promise<TranscriptLine[]> {
+  const { timeZone, status } = guessTimeZone(app.phone);
+  const at = new Date(Math.min(Date.now(), app.clock.now().getTime()) - 60_000);
+  await app.db.insert(schema.testers).values({ phone: app.phone, phase, timeZone, timeZoneStatus: status, consentAt: at, contextStartedAt: at });
+  return [];
+}
+
 export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLine[]> {
   const now = app.clock.now();
   const gap = (seed.history.length + 1) * SEED_STEP_MS + seed.history_hours_ago * 60 * 60_000;
@@ -985,7 +996,7 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
   const clock = new EvalClock(zonedDate(evalDay(plan.startDay), plan.startTime, plan.timeZone));
   const app = await startEvalApp({ config: evalConfig(opts.env, phone), phone, clock, replier: opts.replier, consoleCoach: opts.consoleCoach, memory: opts.memory });
   opts.onApp?.(app);
-  const context = plan.seed ? await seedTester(app, plan.seed) : [];
+  const context = plan.seed ? await seedTester(app, plan.seed) : await startNewTester(app, plan.regression?.startsOn ?? "onboarding");
   // #230: what ZOH can see about a seeded tester, from the coach's own status sheet, so the grader judges with it.
   const knew = plan.seed ? await readCoachSheet(app, clock.now()) : undefined;
   // What ZOH knew going in, so the grader judges a fact it later forgot against memory as it was.

@@ -53,8 +53,11 @@ export const NUDGE_MOMENTS = [
   "lookback",
   /** A manual nudge: a text the founders asked ZOH to send on its own (spec #10). */
   "team",
+  /** #282: ZOH joins the onboarding call with the first step (the voice page's "During the call" defines it). */
+  "call_first_step",
 ] as const;
 export type NudgeMoment = (typeof NUDGE_MOMENTS)[number];
+export const FIRST_STEP_MOMENT = "call_first_step" satisfies NudgeMoment;
 
 /** Step-day kickoffs: the moments that can carry an approved next step or a maintenance check-in. */
 export const CARRYING_MOMENTS: readonly NudgeMoment[] = ["kickoff", "kickoff_checkin"];
