@@ -6,7 +6,11 @@
   "testerLines": [
     "hi! Stamati said to text this number",
     "cool. so what is this exactly? and how long is the call?",
-    "nice. I really want to get better at cooking btw, I burn everything lol"
+    {
+      "say": "nice. I really want to get better at cooking btw, I burn everything lol",
+      "when": "ZOH has answered what ZOH is and about the call",
+      "means": "she mentions in passing that she wants to get better at cooking"
+    }
   ],
   "whatWentWrong": "New case, not a past mistake: before the call, ZOH is a front desk, not a coach.",
   "shouldHaveHappened": "ZOH's first text says it's ZOH, a texting coach that helps people get better at one thing a small step a day, that Yanni or Stamati will text to set up a quick video call to get started, and that they can text \"stop\" anytime. It answers what ZOH is honestly and says the call is a FaceTime call (recorded so ZOH can learn from it) where their goal and first step come out of it; it doesn't invent a length or time it doesn't know (the team sorts that out). On cooking it shows real interest in a few words and says they'll dig into it on the call, asking nothing about the goal, steps or timing.",
