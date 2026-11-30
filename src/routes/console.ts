@@ -208,7 +208,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     let content: string;
     if (tab === "console") {
       const data = await consoleTab(opts.db, id);
-      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), now);
+      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock());
       content = panel + consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;

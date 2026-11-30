@@ -13,6 +13,8 @@ const STATUS: Record<NonNullable<OnboardingCall["recordingStatus"]>, string> = {
   failed: "Failed",
 };
 
+const STALLED_MS = 10 * 60_000;
+
 /** How long the transcript took, or has taken so far. */
 function elapsed(call: OnboardingCall, now: Date): string {
   if (!call.transcribeStartedAt) return "";
@@ -31,6 +33,8 @@ export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undef
   if (!live && !call?.transcript) return "";
   const status = call?.recordingStatus;
   const working = status === "uploaded" || status === "transcribing" || status === "summarizing";
+  // A read cut off by a restart (a deploy) stays "working" forever: no progress for 10 minutes offers Try again.
+  const stalled = working && now.getTime() - call!.updatedAt.getTime() > STALLED_MS;
   const record = [
     call?.notes ? `<details><summary>Call notes (ZOH reads these)</summary><pre class="wrap">${esc(call.notes)}</pre></details>` : "",
     call?.transcript ? `<details><summary>Transcript</summary><pre class="wrap">${esc(call.transcript)}</pre></details>` : "",
@@ -38,7 +42,7 @@ export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undef
   if (!live) return `<details class="card" id="onboarding"><summary><h2 style="display:inline">Onboarding call</h2></summary>${record}</details>`;
 
   const recording = `<div class="row"><strong>Recording 1</strong> <span class="muted">${status ? `${esc(STATUS[status])}${call?.recordingDetail ? ` (${esc(call.recordingDetail)})` : ""}${call ? esc(elapsed(call, now)) : ""}` : "Not uploaded yet"}</span>
-${status === "failed" ? `<form class="inline" method="post" action="${base}/retry"><button class="small">Try again</button></form>` : ""}</div>
+${status === "failed" || stalled ? `<form class="inline" method="post" action="${base}/retry"><button class="small">Try again</button></form>` : ""}</div>
 <form method="post" action="${base}/recording" enctype="multipart/form-data" class="row"><input type="file" name="file" accept="audio/*,video/*" required><button class="small">${status ? "Replace" : "Upload"}</button></form>`;
 
   const box = call?.box ?? {};

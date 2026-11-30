@@ -126,7 +126,14 @@ export function createNudgeScheduler(deps: NudgeSchedulerDeps): NudgeScheduler {
     async firstStep(tester, now) {
       // The number is this app's (#82): the console only confirms numbers it owns, but check where it sends.
       if (!owns(deps.routing ?? PRODUCTION_ONLY, tester.phone, tester.route)) return;
-      await send(deps, tester, { kind: FIRST_STEP_MOMENT, moment: FIRST_STEP_MOMENT, date: serviceDate(now, tester) }, now);
+      const date = serviceDate(now, tester);
+      await send(deps, tester, { kind: FIRST_STEP_MOMENT, moment: FIRST_STEP_MOMENT, date }, now);
+      // No tick retries this one (the hold is on), so a text that didn't go out is the founders' to send.
+      const [slot] = await deps.db
+        .select({ status: nudges.status })
+        .from(nudges)
+        .where(and(eq(nudges.testerId, tester.id), eq(nudges.date, date), eq(nudges.kind, FIRST_STEP_MOMENT)));
+      if (slot?.status !== "sent") await alertFailure(deps.db, tester.id, "The first-step text didn't go out: text them the first step yourself", now);
     },
     start(intervalMs = DEFAULT_TICK_MS) {
       if (timer) return;

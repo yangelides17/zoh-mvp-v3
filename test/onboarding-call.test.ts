@@ -207,6 +207,18 @@ describe("recording 1", () => {
     await form("retry", {});
     expect((await call())!.recordingStatus).toBe("ready");
   });
+
+  it("a read cut off by a restart offers Try again once it's made no progress for 10 minutes", async () => {
+    await text("hi");
+    await upload();
+    const id = (await tester()).id;
+    await t.db.update(onboardingCalls).set({ recordingStatus: "transcribing", updatedAt: new Date(now.getTime() - 9 * 60_000) }).where(eq(onboardingCalls.testerId, id));
+    expect(await page()).not.toContain("Try again");
+    await t.db.update(onboardingCalls).set({ updatedAt: new Date(now.getTime() - 11 * 60_000) }).where(eq(onboardingCalls.testerId, id));
+    expect(await page()).toContain("Try again");
+    await form("retry", {});
+    expect((await call())!.recordingStatus).toBe("ready");
+  });
 });
 
 describe("confirming the first step", () => {
@@ -221,6 +233,7 @@ describe("confirming the first step", () => {
     expect(await call()).toMatchObject({ confirmedBy: "Yanni", planLockedAt: null });
     // The first-step text: written for its own moment, with the founder's note and the call's rules loaded.
     expect(sent().at(-1)).toContain("white cross");
+    expect(await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")))).toEqual([]);
     const req = coachModel.requests.at(-1)!;
     expect(JSON.stringify(req.messages)).toContain("Write the call_first_step text now");
     const state = coachModel.stateOf();
@@ -240,6 +253,31 @@ describe("confirming the first step", () => {
     const again = await form("box", { ...BOX, confirm: "1" });
     expect(again.body).toContain("Already confirmed.");
     expect(sent().length).toBe(texts);
+  });
+
+  it("lands whole or not at all: a step that can't be saved leaves them waiting, and Confirm works once it's cleared", async () => {
+    await text("hi");
+    const me = await tester();
+    // A day row already there for today makes day 1's insert fail, after the plan's.
+    await t.db.insert(stepDays).values({ testerId: me.id, date: "2026-11-10", step: "old", stepKind: "first", updatedAt: now });
+    await form("box", { ...BOX, confirm: "1" });
+    expect(await t.db.select().from(plans).where(eq(plans.testerId, me.id))).toEqual([]);
+    expect((await call())!.confirmedAt).toBeNull();
+    expect((await tester()).phase).toBe("call");
+    await t.db.delete(stepDays).where(eq(stepDays.testerId, me.id));
+    await form("box", { ...BOX, confirm: "1" });
+    expect((await tester()).phase).toBe("active");
+    expect(sent().at(-1)).toContain("white cross");
+  });
+
+  it("a first-step text that can't be written tells the founders to send it by hand", async () => {
+    await text("hi");
+    const texts = sent().length;
+    coachModel.script(new Error("Claude is down"));
+    await form("box", { ...BOX, confirm: "1" });
+    expect(sent().length).toBe(texts);
+    const alerts = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, (await tester()).id), eq(consoleMessages.topic, "failure")));
+    expect(alerts.map((a) => a.body)).toEqual([expect.stringContaining("first-step text didn't go out")]);
   });
 
   it("call notes that arrive after a manual confirm reach ZOH from its next reply, with no text of their own", async () => {

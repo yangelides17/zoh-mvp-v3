@@ -188,31 +188,34 @@ export async function confirmCall(db: Db, tester: Tester, founder: string, at: D
   if (!goal) return "That goal isn't on the list.";
   const timeZone = box.timeZone && validZone(box.timeZone) ? box.timeZone : tester.timeZone;
   const today = localDate(at, timeZone);
-  const [row] = await db.select({ v: max(plans.version) }).from(plans).where(eq(plans.testerId, tester.id));
-  const [plan] = await db
-    .insert(plans)
-    .values({
-      testerId: tester.id,
-      goalSlug: goal.slug,
-      status: "locked",
-      version: (row?.v ?? 0) + 1,
-      step,
-      stepTime: localClock(at, timeZone),
-      days: [...WEEKDAYS],
-      proof: box.proof ?? "photo",
-      reason: "Agreed on the onboarding call",
-      minutes: box.minutes ?? null,
-      startDate: today,
-      lockedAt: at,
-      createdAt: at,
-      updatedAt: at,
-    })
-    .returning();
-  // Locking is their yes to day 1's step, as when a plan locks by text.
-  await db.insert(stepDays).values({ testerId: tester.id, date: today, step, stepKind: "first", planId: plan!.id, agreedAt: at, updatedAt: at });
-  await setFocusGoal(db, tester.id, goal.slug, at, "remove");
-  await upsertCall(db, tester.id, { confirmedAt: at, confirmedBy: founder }, at);
-  return updateTester(db, tester.id, { phase: "active", goalSlug: goal.slug, timeZone, timeZoneStatus: box.timeZone ? "confirmed" : tester.timeZoneStatus });
+  // All or nothing: a half-done confirm would read "Already confirmed" while they still wait, with no first step.
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ v: max(plans.version) }).from(plans).where(eq(plans.testerId, tester.id));
+    const [plan] = await tx
+      .insert(plans)
+      .values({
+        testerId: tester.id,
+        goalSlug: goal.slug,
+        status: "locked",
+        version: (row?.v ?? 0) + 1,
+        step,
+        stepTime: localClock(at, timeZone),
+        days: [...WEEKDAYS],
+        proof: box.proof ?? "photo",
+        reason: "Agreed on the onboarding call",
+        minutes: box.minutes ?? null,
+        startDate: today,
+        lockedAt: at,
+        createdAt: at,
+        updatedAt: at,
+      })
+      .returning();
+    // Locking is their yes to day 1's step, as when a plan locks by text.
+    await tx.insert(stepDays).values({ testerId: tester.id, date: today, step, stepKind: "first", planId: plan!.id, agreedAt: at, updatedAt: at });
+    await setFocusGoal(tx, tester.id, goal.slug, at, "remove");
+    await upsertCall(tx, tester.id, { confirmedAt: at, confirmedBy: founder }, at);
+    return updateTester(tx, tester.id, { phase: "active", goalSlug: goal.slug, timeZone, timeZoneStatus: box.timeZone ? "confirmed" : tester.timeZoneStatus });
+  });
 }
 
 /** #283: their plan locked by text: the hold lifts and ZOH's regular texts start. */
