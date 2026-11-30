@@ -12,12 +12,11 @@ beforeEach(async () => {
   ({ db } = await makeDb());
 });
 
-async function insertTester(phone: string, memoryVersion = "v2"): Promise<string> {
+async function insertTester(phone: string): Promise<string> {
   const [t] = await db.insert(testers).values({
     phone,
     timeZone: "America/New_York",
     timeZoneStatus: "confirmed",
-    memoryVersion,
     consentAt: new Date("2026-11-01T12:00:00Z"),
     contextStartedAt: new Date("2026-11-01T12:00:00Z"),
   }).returning();
@@ -33,9 +32,9 @@ describe("schedule seeding", () => {
     expect(rows.length).toBe(RULE_DEFAULTS.length);
   });
 
-  it("copies every default to all testers (not only v2)", async () => {
-    const id1 = await insertTester("+19085550100", "v1");
-    const id2 = await insertTester("+19085550101", "v2");
+  it("copies every default to all testers", async () => {
+    const id1 = await insertTester("+19085550100");
+    const id2 = await insertTester("+19085550101");
     await syncRuleDefaults(db);
 
     const rules1 = await db.select().from(rules).where(eq(rules.testerId, id1));
@@ -95,16 +94,6 @@ describe("schedule seeding", () => {
     expect(testerRules.length).toBe(RULE_DEFAULTS.length);
   });
 
-  it("#268: new tester defaults to memory v2", async () => {
-    const [t] = await db.insert(testers).values({
-      phone: "+19085550200",
-      timeZone: "America/New_York",
-      timeZoneStatus: "confirmed",
-      consentAt: new Date(),
-      contextStartedAt: new Date(),
-    }).returning();
-    expect(t!.memoryVersion).toBe("v2");
-  });
 
   it("a seeding failure does not prevent new testers from being created", async () => {
     // Simulate: rule_defaults table exists but seeding failed (table is empty).

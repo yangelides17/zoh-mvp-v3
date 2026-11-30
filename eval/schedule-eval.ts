@@ -100,9 +100,6 @@ async function main() {
   const inc = await loadScenarioIncremental(db, fixtures, START_DATE);
   let tester = inc.tester;
 
-  // Set to v2
-  tester = await updateTester(db, tester.id, { memoryVersion: "v2" });
-
   // Insert all fixture data through day 28's end (day 29's 3am)
   const cutoff = resolveTime(START_DATE, THROUGH_DAY + 1, "03:00", tester.timeZone);
   await inc.insertThrough(cutoff);

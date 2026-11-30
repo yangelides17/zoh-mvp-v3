@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { and, asc, desc, eq, gte, isNull, like } from "drizzle-orm";
 import { createDb } from "../src/db/client.js";
-import { memoryPages, messages, planInputs, plans, testers, type Plan } from "../src/db/schema.js";
+import { memoryV2Pages, messages, planInputs, plans, testers, type Plan } from "../src/db/schema.js";
 import { maskNumber } from "../src/pipeline/inbound.js";
 import { CASES_DIR, getFeature } from "./features.js";
 import { caseSchema, type RegressionCase } from "./types.js";
@@ -236,7 +236,7 @@ async function main(): Promise<number> {
     const locked = await db.select().from(plans).where(and(eq(plans.testerId, t.id), eq(plans.status, "locked"))).orderBy(desc(plans.lockedAt));
     const plan = locked.find((p) => p.lockedAt && p.lockedAt < target.createdAt);
     const inputs = t.goalSlug ? (await db.select().from(planInputs).where(and(eq(planInputs.testerId, t.id), eq(planInputs.goalSlug, t.goalSlug))))[0] : undefined;
-    const people = await db.select({ title: memoryPages.title }).from(memoryPages).where(and(eq(memoryPages.testerId, t.id), eq(memoryPages.kind, "person")));
+    const people = await db.select({ title: memoryV2Pages.title }).from(memoryV2Pages).where(and(eq(memoryV2Pages.testerId, t.id), eq(memoryV2Pages.kind, "person")));
     const dir = `${CASES_DIR}${feature}/`;
     const existing = await readdir(dir).catch(() => [] as string[]);
     const n = String(existing.filter((f) => /^\d{3}-/.test(f)).length + 1).padStart(3, "0");

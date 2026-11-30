@@ -14,8 +14,6 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
 import { appDeps, memoryKeeperFor, nudgeSchedulerFor } from "../src/wiring.js";
 import type { MemoryKeeper } from "../src/memory/keeper.js";
-import { renderPage } from "../src/memory/render.js";
-import { addFact, createPage, ensureCorePages, ensureGoalPages, getPages, link } from "../src/memory/store.js";
 import { ensureV2RequiredPages, createV2Page, addV2Entry, writeV2Daily, addV2ForgetTopic, updateV2Page } from "../src/memory/v2-store.js";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
@@ -505,7 +503,6 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
       consentAt: contextStart,
       contextStartedAt: contextStart,
       ...(seed.quiet_hours ? { quietHoursStart: seed.quiet_hours.start, quietHoursEnd: seed.quiet_hours.end, quietHoursChosen: true } : {}),
-      ...(seed.memory_v2 || seed.memory_v2_fixture ? { memoryVersion: "v2" as const } : {}),
       styleNotes: (seed.memory?.pages ?? [])
         .flatMap((p) => (p.kind === "preferences" ? p.facts.filter((f) => f.section === "stated").map((f) => f.text) : []))
         .join("; "),
@@ -679,7 +676,6 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
     const shown = line.document ? `[document ${line.document.name}: ${line.document.text}] ${line.text}` : line.text;
     context.push({ from: line.from, text: shown, at: at.toISOString() });
   }
-  if (seed.memory) await seedMemory(app, tester!, seed.memory, now);
   if (seed.memory_v2) await seedV2Memory(app, tester!, seed.memory_v2, now);
   if (seed.memory_v2_fixture) await seedV2MemoryFromFixture(app, tester!, seed.memory_v2_fixture, now);
   // #168: a founder's file, as the grader needs it to judge the line ZOH writes about it.
@@ -776,41 +772,6 @@ function memoryDays(seed: Seed): number {
   // V2 memory doesn't use days_ago; use 30 as a safe upper bound when present (matches 28-day plans).
   const v2Days = seed.memory_v2 || seed.memory_v2_fixture ? 30 : 0;
   return Math.max(v1Days, v2Days);
-}
-
-/** Files a seed's memory the way the overnight pass would have, dated on the eval clock. */
-async function seedMemory(app: EvalApp, tester: schema.Tester, memory: NonNullable<Seed["memory"]>, now: Date): Promise<void> {
-  const daysAgo = (n: number) => new Date(now.getTime() - n * DAY_MS);
-  const goals = [...memory.earlier_goals.map((g) => g.goal), tester.goalSlug];
-  for (const [i, g] of memory.earlier_goals.entries()) {
-    await app.db
-      .insert(schema.flags)
-      .values({ testerId: tester.id, kind: "goal_switch", detail: `${g.goal} → ${goals[i + 1]}: ${g.reason}`, createdAt: daysAgo(g.days_ago) });
-  }
-  const { self, preferences } = await ensureCorePages(app.db, tester, daysAgo(memoryDays({ memory } as Seed) + 1));
-  const goalPages = await ensureGoalPages(app.db, tester, now);
-  const current = goalPages.find((p) => p.goalSlug === tester.goalSlug);
-  for (const p of memory.pages) {
-    const page =
-      p.kind === "self" ? self
-      : p.kind === "preferences" ? preferences
-      : p.kind === "goal" ? current
-      : await createPage(app.db, tester.id, { kind: p.kind, title: p.title ?? "(untitled)", summary: p.summary ?? "" }, daysAgo(Math.min(...p.facts.map((f) => f.days_ago))));
-    if (!page) continue;
-    if (p.kind === "person" || p.kind === "subject") {
-      await link(app.db, tester.id, self.id, page.id, "related");
-      if (p.related_to_goal && current) await link(app.db, tester.id, page.id, current.id, "related");
-    }
-    for (const f of p.facts) {
-      await addFact(app.db, page, { text: f.text, sourceMessageId: null, section: f.section ?? "", day: localDate(daysAgo(f.days_ago), tester.timeZone) }, daysAgo(f.days_ago));
-    }
-  }
-  for (const d of memory.daily) {
-    const at = daysAgo(d.days_ago - 1);
-    await createPage(app.db, tester.id, { kind: "daily", date: localDate(daysAgo(d.days_ago), tester.timeZone), title: d.title, summary: d.summary, body: d.body }, at);
-  }
-  // Memory is filed through yesterday, so the run's overnight pass (if any) only files the run's own day.
-  await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
 }
 
 /** #253: seeds v2 memory — the page tree, entries, dailies and forget topics — from a case's memory_v2 field. */
@@ -1182,12 +1143,12 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
   return [...(lines.length ? lines : ["Nothing flagged, paused or changed."]), style].join("\n");
 }
 
-/** The tester's memory as the coach would read it: every page, core pages first, daily docs last. */
+/** The tester's memory as the coach would read it (v2 rendering). */
 export async function readMemory(app: EvalApp): Promise<string> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return "(no tester)";
-  const order = ["self", "preferences", "goal", "person", "subject", "daily"];
-  const pages = (await getPages(app.db, tester.id)).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  const { renderV2Memory } = await import("../src/memory/v2-keeper.js");
+  const v2 = await renderV2Memory(app.db, tester);
   // ZOH also sees its step-day record (streak, misses) in every reply; show it so counts can be checked.
   const days = await app.db
     .select()
@@ -1195,8 +1156,7 @@ export async function readMemory(app: EvalApp): Promise<string> {
     .where(eq(schema.stepDays.testerId, tester.id))
     .orderBy(desc(schema.stepDays.date));
   const record = `Step days on record, newest first: ${days.map((d) => `${d.date} ${d.status ?? "open"}`).join(", ") || "none"}`;
-  if (pages.length === 0) return `(no memory pages)\n${record}`;
-  return [...(await Promise.all(pages.map((p) => renderPage(app.db, tester, p)))), record].join("\n\n");
+  return `${v2 || "(no v2 memory)"}\n\n${record}`;
 }
 
 /** JSON-friendly, with the (fake) number masked like everywhere else. */

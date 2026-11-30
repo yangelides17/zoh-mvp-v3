@@ -4,7 +4,7 @@ import {
   FULL_VOICE_INTRO,
   fullVoiceInstructions,
   instructionsFor,
-  MEMORY,
+  MEMORY_V2,
   moments,
   PARTS,
   partsFor,
@@ -160,8 +160,8 @@ describe("which parts each reply loads (#200)", () => {
 
   it("the core holds saving and style (pause, stop), the team, and memory once the plan is locked", () => {
     const active = instructionsFor("active", []).core;
-    for (const always of [TOOL_RULES, TEAM, MEMORY]) expect(active).toContain(always);
-    expect(instructionsFor("planning", []).core).not.toContain(MEMORY);
+    for (const always of [TOOL_RULES, TEAM, MEMORY_V2]) expect(active).toContain(always);
+    expect(instructionsFor("planning", []).core).not.toContain(MEMORY_V2);
     // The core is the same for every reply in a phase, whatever loads after it, so its cache is shared.
     expect(instructionsFor("active", ["proof"]).core).toBe(active);
   });
@@ -177,8 +177,8 @@ describe("no reply reads more than before (#200)", () => {
   it("with every part loaded, it's the whole page and every rule section, nothing dropped", () => {
     const page = splitVoicePage(loadVoiceDoc());
     const lines = (text: string) => text.split("\n").filter(Boolean).sort();
-    // memoryV2 is an alternative to memory (used for v2 testers); planner is read by the planner agent, not the reply coach.
-    const whole = [FULL_VOICE_INTRO, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "memoryV2" && k !== "planner").map((k) => page.rules[k])].join("\n");
+    // planner is read by the planner agent, not the reply coach.
+    const whole = [FULL_VOICE_INTRO, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "planner").map((k) => page.rules[k])].join("\n");
     expect(lines(before)).toEqual(lines(whole));
     expect(partsFor(state(), { media: true }).length).toBeLessThan(PARTS.length);
   });

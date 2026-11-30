@@ -8,9 +8,7 @@ import {
   flags,
   jumps,
   maintenanceCheckins,
-  memoryFacts,
   memoryForgotten,
-  memoryPages,
   messages,
   nudges,
   pauses,
@@ -46,9 +44,7 @@ export type TesterPatch = Partial<
     | "stoppedAt"
     | "autoTextsPausedAt"
     | "contextStartedAt"
-    | "memoryThrough"
     | "memorySince"
-    | "memoryVersion"
     | "memoryV2Through"
     | "route"
   >
@@ -117,11 +113,9 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   const moved = tester.clockOffsetMs;
   if (moved) await moveHistoryBack(db, tester, moved);
   const { timeZone, status } = guessTimeZone(tester.phone);
-  await db.delete(memoryFacts).where(eq(memoryFacts.testerId, tester.id));
   // #158: a fresh start: the team's guidance and its history go too.
   await db.delete(coachingGuidance).where(eq(coachingGuidance.testerId, tester.id));
   await db.delete(coachingChanges).where(eq(coachingChanges.testerId, tester.id));
-  await db.delete(memoryPages).where(eq(memoryPages.testerId, tester.id));
   await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
   await db.delete(planInputs).where(eq(planInputs.testerId, tester.id));
   await db.delete(testerGoals).where(eq(testerGoals.testerId, tester.id));
@@ -143,8 +137,6 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
     stoppedAt: null,
     autoTextsPausedAt: null,
     contextStartedAt: new Date(at.getTime() - moved),
-    memoryThrough: null,
-    memorySince: null,
     clockOffsetMs: 0,
   });
 }

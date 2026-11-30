@@ -271,8 +271,9 @@ describe("texts ZOH starts follow the route", () => {
     const dev = await devTester("staging");
     await t.db.insert(messages).values({ direction: "inbound", contactNumber: dev.phone, content: "done", createdAt: at("2026-11-02", "19:30") });
     const model = new FakeClaudeModel();
+    const checker = new FakeClaudeModel("SAFE");
     const keeper = (appEnv: AppEnv) =>
-      createMemoryKeeper({ db: t.db, log: silent, model, allowedNumbers: [DEV], routing: { appEnv, devNumbers: [DEV] } });
+      createMemoryKeeper({ db: t.db, log: silent, model, checker, allowedNumbers: [DEV], routing: { appEnv, devNumbers: [DEV] } });
     expect((await keeper("production").tick(at("2026-11-03", "03:00"))).size).toBe(0);
     expect(model.requests).toHaveLength(0);
     await keeper("staging").tick(at("2026-11-03", "03:00"));
