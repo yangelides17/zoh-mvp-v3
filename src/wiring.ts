@@ -82,12 +82,16 @@ export function appDeps(
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
     deps.runPlanner = async (tester, now) => {
-      const { acquireLock, releaseLock, checkRunCount } = await import("./schedule/planner-guard.js");
+      const { acquireLock, releaseLock, recordRunStart, recordRunEnd } = await import("./schedule/planner-guard.js");
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger;
       if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
+      const runId = await recordRunStart(db, tester.id, "console", now);
       try {
-        await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
-        await checkRunCount(db, tester.id, now, tester.timeZone, log);
+        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
+        await recordRunEnd(db, runId, "succeeded", new Date(), result.costUsd);
+      } catch (err) {
+        await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
+        throw err;
       } finally { releaseLock(tester.id); }
     };
   }
@@ -185,14 +189,22 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     routing: routingOf(p),
     afterV2Pass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
-          const { acquireLock, releaseLock, nightlyAlreadyRanToday, checkRunCount, isTesterActiveForPlanner, isPastMemoryRunAt } = await import("./schedule/planner-guard.js");
-          if (!isPastMemoryRunAt(now, tester.timeZone)) return; // before 3 am local — not time yet
+          const { acquireLock, releaseLock, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt, recordRunStart, recordRunEnd } = await import("./schedule/planner-guard.js");
+          if (!isPastMemoryRunAt(now, tester.timeZone)) return;
           if (!(await isTesterActiveForPlanner(p.db, tester, now))) return;
-          if (await nightlyAlreadyRanToday(p.db, tester.id, now, tester.timeZone)) return;
-          if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping nightly"); return; }
+          const check = await nightlyAllowed(p.db, tester.id, now, tester.timeZone);
+          if (!check.allowed) {
+            await alertIfExhausted(p.db, tester.id, now, tester.timeZone, log);
+            return;
+          }
+          if (!acquireLock(tester.id)) return;
+          const runId = await recordRunStart(p.db, tester.id, "nightly", now);
           try {
-            await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly" }, tester);
-            await checkRunCount(p.db, tester.id, now, tester.timeZone, log);
+            const result = await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly" }, tester);
+            await recordRunEnd(p.db, runId, "succeeded", new Date(), result.costUsd);
+          } catch (err) {
+            await recordRunEnd(p.db, runId, "failed", new Date(), undefined, String(err));
+            log.error({ tester: tester.id, err: String(err) }, "Nightly planner run failed");
           } finally { releaseLock(tester.id); }
         }
       : undefined,

@@ -1261,6 +1261,30 @@ export const plannerBriefs = pgTable(
   (t) => [index("planner_briefs_tester_at_idx").on(t.testerId, t.at)],
 );
 
+export const PLANNER_RUN_STATUSES = ["started", "succeeded", "failed"] as const;
+export type PlannerRunStatus = (typeof PLANNER_RUN_STATUSES)[number];
+
+/** #268: each planner run attempt, including failures. The dedup counts these, not briefs. */
+export const plannerRuns = pgTable(
+  "planner_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    trigger: text("trigger", { enum: PLANNER_TRIGGERS }).notNull(),
+    status: text("status", { enum: PLANNER_RUN_STATUSES }).notNull().default("started"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    costUsd: text("cost_usd"),
+    error: text("error"),
+  },
+  (t) => [
+    index("planner_runs_tester_started_idx").on(t.testerId, t.startedAt),
+  ],
+);
+export type PlannerRun = typeof plannerRuns.$inferSelect;
+
 export const MEMORY_V2_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
 export type MemoryV2ChangeKind = (typeof MEMORY_V2_CHANGE_KINDS)[number];
 
