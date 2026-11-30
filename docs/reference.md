@@ -53,6 +53,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   `GEMINI_API_KEY` (#163: Gemini watches videos; a separate key per app, prepaid credits with
   auto-reload and a monthly limit in Google AI Studio; without it the coach is told it can't watch
   videos) and optional `GEMINI_MODEL` (default `gemini-3.8-flash`). `/health?deep=1` pings Gemini.
+  #282: the same key transcribes onboarding-call recordings (`GEMINI_TRANSCRIBE_MODEL`, default
+  `gemini-3.5-transcribe`): cut by ffmpeg into pieces of 25 minutes or less (Gemini's limit with speaker labels is
+  30) and sent at once, so call audio goes to Google as tester videos do. Voice notes stay on Speaches.
   Model: `claude-sonnet-5-5`. Staging has its own `DATABASE_URL`, `BUCKET_*`, `SPEACHES_*`,
   `CONSOLE_PASSWORD` and `CONSOLE_SESSION_SECRET` (and may have its own `SENDBLUE_WEBHOOK_SECRET`);
   the same Sendblue keys and number; `ALLOWED_NUMBERS`/`DEV_NUMBERS` founders only (with `*`, staging
@@ -78,6 +81,13 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   is Opus (`EVAL_STRONG_MODEL` overrides), about $0.30 a conversation.
 
 ## Decisions to carry forward (beyond `docs/coach-voice.md`)
+- Onboarding calls (#282, #283, Nov 30): every new number starts in the `call` stage (a front desk: questions about
+  ZOH and the call, no coaching, nothing ZOH starts; founders get an alert). A founder confirms the goal and first
+  step in the console's onboarding panel, with or without recording 1 read: that locks a first plan (day 1 = the
+  step), and ZOH texts it. Until the tester locks their plan by text, ZOH starts no text at all (the hold; founders
+  follow up by hand). The call notes sit in ZOH's memory block on every reply: memory entries need one of their
+  texts as the source, so the overnight pass can't file them. Text onboarding stays in the code, unused for new
+  numbers; eval cases with no seed still start there (`startsOn`).
 - Staging and production (#82, Nov 1): branches `feature/*` → `dev` (default branch, deploys staging)
   → `main` (production) through a release: `/release` writes plain-language notes, opens the `dev` →
   `main` PR and a "Worth a look" list (suggestions, never blockers); on "ship" it merges, tags

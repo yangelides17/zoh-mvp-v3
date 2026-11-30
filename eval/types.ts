@@ -146,6 +146,11 @@ export const seedSchema = z.object({
     .default([]),
   /** #69: the seeded plan's "Plan version N to review" alert, unseen, as locking it raises in production. */
   plan_review_alert: z.boolean().default(false),
+  /**
+   * #282: an onboarding call under way: a founder confirmed the seeded plan's step on the call and the plan isn't locked
+   * by text yet (the hold). `notes`: the call notes from recording 1 (missing: not in yet); `note`: the founder's line.
+   */
+  call: z.object({ notes: z.string().optional(), note: z.string().optional() }).optional(),
   /** Next steps on the seeded goal as the founders left them (next-step feature). */
   suggestions: z
     .array(

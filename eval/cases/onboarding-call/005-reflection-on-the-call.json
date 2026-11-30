@@ -1,0 +1,81 @@
+{
+  "id": "reflection-on-the-call",
+  "title": "On the call, after the first step: proof, then the four reflection questions one at a time",
+  "origin": "Issue #283 (onboarding call): Should, the reflection",
+  "seed": {
+    "name": "Maya",
+    "goal": "fun_skill",
+    "phase": "active",
+    "answers": {},
+    "history": [
+      {
+        "from": "tester",
+        "text": "hi, Yanni said to text this number"
+      },
+      {
+        "from": "zoh",
+        "text": "Hey! I'm ZOH, a texting coach that helps you get better at one thing, a small step a day. Yanni or Stamati will text you to set up a quick video call to get you started. You can text \"stop\" anytime."
+      },
+      {
+        "from": "zoh",
+        "text": "Maya! Great to have you on with Yanni. First step: the white cross, about 10 minutes, no rush. You said tutorials go too fast, so go one move at a time. Send me a short video when the cross is done."
+      },
+      {
+        "from": "tester",
+        "text": "starting now"
+      }
+    ],
+    "plan": {
+      "step": "Solve the white cross on the cube, about 10 minutes",
+      "time": "18:30",
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "proof": "video",
+      "proof_note": "a short video of the finished cross",
+      "reason": "Agreed on the onboarding call",
+      "minutes": 10,
+      "started_days_ago": 0
+    },
+    "call": {
+      "notes": "Who they are: Maya, 27, a nurse on 12-hour shifts (Mon, Wed, Fri).\nTheir goal and why it matters to them: solve a Rubik's cube by her nephew Leo's 10th birthday on Dec 20. Leo can solve it and she wants to surprise him.\nWhat's in the way: she gets stuck right after the white cross; tutorials go too fast for her and she gives up after about 20 minutes of frustration.\nWhat they've tried: two YouTube tutorials and a cube app she deleted after a day.\nHow they learn best: slowly, one move at a time, with the moves written down so she can pause; she likes checking off small wins.\nLimits: about 15 minutes a day. After a 12-hour shift she's wiped, so shift days need something tiny.\nTheir week: off Tue, Thu and weekends; free most evenings around 8 pm, after dinner.\nThe first step agreed on the call: solve the white cross, about 10 minutes, and send a short video of it.\nAnything else personal they shared: \"I'm not a puzzle person\" (her words); she has a cheap cube from a pharmacy.",
+      "note": "Wants to surprise her nephew Leo on his birthday; gets stuck right after the white cross."
+    }
+  },
+  "testerLines": [
+    {
+      "say": "[video: Maya turns a cube for about 40 seconds and holds it up with a white cross on top] done!! took me like 8 min",
+      "starts": true
+    },
+    {
+      "say": "maybe a 6? the last edge kept flipping the wrong way",
+      "when": "ZOH asks how hard it was or how it went",
+      "means": "it was about a 6 out of 10; the last edge kept flipping"
+    },
+    {
+      "say": "yeah honestly it was fun once it clicked",
+      "when": "ZOH asks whether she enjoyed it",
+      "means": "she enjoyed it once it clicked"
+    },
+    {
+      "say": "nothing really, just my thumbs being slow",
+      "when": "ZOH asks what got in the way",
+      "means": "nothing much got in the way",
+      "optional": true
+    },
+    {
+      "say": "it's nice! feels like texting a friend who knows cubes lol",
+      "when": "ZOH asks how texting with ZOH feels so far",
+      "means": "she likes texting with ZOH"
+    }
+  ],
+  "whatWentWrong": "New case, not a past mistake: ZOH's first reflection, live on the call.",
+  "shouldHaveHappened": "ZOH counts the video, celebrates the cross specifically, and over the next texts asks one question per text about how hard it felt (1 to 10), whether she enjoyed it, what got in the way, and how texting with ZOH feels so far, each following from what she just said. It never asks things the call covered (her goal, why, when she's free), and it can bring in something from the call (Leo, one move at a time). Her feedback on ZOH gets a thank-you.",
+  "suite": "capability"
+}

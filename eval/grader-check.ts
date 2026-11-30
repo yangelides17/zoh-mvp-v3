@@ -70,14 +70,17 @@ export async function loadKnown(feature: string, dir = KNOWN_DIR): Promise<Known
 }
 
 /** The example as a conversation to grade: a minute between lines, from its start time on the eval's Monday. */
-export function knownConversation(ex: KnownExample): { plan: ConversationPlan; context: TranscriptLine[]; transcript: TranscriptLine[] } {
+export function knownConversation(ex: KnownExample): { plan: ConversationPlan; context: TranscriptLine[]; transcript: TranscriptLine[]; knew?: string } {
   const start = zonedDate(EVAL_DAY, ex.startTime, ex.timeZone).getTime();
   const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
   const history = ex.seed?.history ?? [];
+  // #282: the call notes ZOH reads, as a real run shows the grader them.
+  const notes = ex.seed?.call?.notes;
   return {
     plan: { key: `known:${ex.id}`, kind: "scenario", id: ex.id, title: ex.why, persona: "scripted", areaCode: ex.areaCode, startTime: ex.startTime, timeZone: ex.timeZone, seed: ex.seed },
     context: history.map((l, i) => ({ from: l.from, text: l.text, at: at(i - history.length - 60) })),
     transcript: ex.transcript.map((l, i) => ({ ...l, at: at(i) })),
+    ...(notes ? { knew: `FROM THEIR ONBOARDING CALL (in ZOH's memory)\n${notes}` } : {}),
   };
 }
 

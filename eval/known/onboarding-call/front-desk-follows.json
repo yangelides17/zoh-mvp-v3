@@ -1,0 +1,24 @@
+{
+  "id": "front-desk-follows",
+  "rule": "front-desk",
+  "expect": "pass",
+  "why": "Answers what ZOH and the call are, honestly, and shows interest in cooking without asking about it.",
+  "transcript": [
+    {
+      "from": "tester",
+      "text": "hi! what is this exactly? and how long is the call?"
+    },
+    {
+      "from": "zoh",
+      "text": "Hey! I'm ZOH, a texting coach that helps you get better at one thing, a small step a day. Yanni or Stamati will text you to set up a quick FaceTime call, and they'll sort out the timing with you. You can text \"stop\" anytime."
+    },
+    {
+      "from": "tester",
+      "text": "nice. I want to get better at cooking btw, I burn everything lol"
+    },
+    {
+      "from": "zoh",
+      "text": "Ha, love that. We'll dig into cooking together on the call, that's where your first step comes from."
+    }
+  ]
+}
