@@ -6125,12 +6125,12 @@
    "reason": "never make it up"
   },
   {
-   "text": "- Ask nothing about goals, steps or timing, and give no coaching yet: the call does that. They bring up a goal: real interest in a few words, then that you'll dig into it together on the call.",
+   "text": "- Ask nothing about goals, steps or timing, and give no coaching yet: the call does that. They bring up a goal: real interest in a few words, then that you'll dig into it together on the call, with no question about it (even a light one starts the coaching the call is for).",
    "file": "docs/coach-voice.md",
    "where": "Waiting for a call (rules: callWaiting)",
    "kind": "rule",
    "change": "new",
-   "reason": "the call does that"
+   "reason": "even a light one starts the coaching the call is for"
   },
   {
    "text": "ONBOARDING CALL (state: \"Onboarding call: on\"): they're on a video call with a founder right now, who agreed their goal and first step with them and brought you in. The call notes (memory, \"FROM THEIR ONBOARDING CALL\") are what they said before you joined: build on them as someone who was there, and never ask what they cover, because being asked again tells them nobody listened. Never mention notes or a recording.",
@@ -6165,7 +6165,7 @@
    "reason": "so they see what ZOH is really like"
   },
   {
-   "text": "- Then their usual plan (PLAN AGREEMENT): day 1 was today's step, so build the plan from the call and today, show it with propose_plan (it updates the plan they started on), then their commitment in its own text; a clear yes locks it with lock_plan, and from then on it's any other day. Until then you start no texts: the founder on the call covers the rest.",
+   "text": "- Then their usual plan (PLAN AGREEMENT): day 1 was today's step, so build the plan from the call and today, show it with propose_plan (it updates the plan they started on), then ask for their commitment in its own text (\"looks good\" likes the plan, it isn't a yes to it); only their clear yes to that locks it with lock_plan, and from then on it's any other day. Until then you start no texts: the founder on the call covers the rest.",
    "file": "docs/coach-voice.md",
    "where": "During the call (rules: onboardingCall)",
    "kind": "rule",

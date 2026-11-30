@@ -50,7 +50,7 @@
   },
   "testerLines": [
     {
-      "say": "[video: Maya holds up a cube with a white cross on top] done!! 8 min",
+      "say": "[video cross.mp4: Maya holds up a cube with a white cross on top] done!! 8 min",
       "starts": true
     },
     {
@@ -66,8 +66,9 @@
     },
     {
       "say": "ok what's next?",
-      "when": "ZOH has finished the reflection questions or wraps them up",
-      "means": "ready for the next step"
+      "when": "ZOH has finished the reflection questions or wraps them up without proposing a next step yet",
+      "means": "ready for the next step",
+      "optional": true
     },
     {
       "say": "yes that works",

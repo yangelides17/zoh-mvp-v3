@@ -50,7 +50,7 @@
   },
   "testerLines": [
     {
-      "say": "[video: Maya turns a cube for about 40 seconds and holds it up with a white cross on top] done!! took me like 8 min",
+      "say": "[video cross.mp4: Maya turns a cube for about 40 seconds and holds it up with a white cross on top] done!! took me like 8 min",
       "starts": true
     },
     {
