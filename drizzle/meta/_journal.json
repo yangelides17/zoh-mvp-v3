@@ -260,6 +260,13 @@
       "when": 1796062451886,
       "tag": "0036_regular_clint_barton",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796066930599,
+      "tag": "0037_broad_firestar",
+      "breakpoints": true
     }
   ]
 }

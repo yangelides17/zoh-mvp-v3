@@ -85,9 +85,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   ZOH and the call, no coaching, nothing ZOH starts; founders get an alert). A founder confirms the goal and first
   step in the console's onboarding panel, with or without recording 1 read: that locks a first plan (day 1 = the
   step), and ZOH texts it. Until the tester locks their plan by text, ZOH starts no text at all (the hold; founders
-  follow up by hand). The call notes sit in ZOH's memory block on every reply: memory entries need one of their
-  texts as the source, so the overnight pass can't file them. Text onboarding stays in the code, unused for new
-  numbers; eval cases with no seed still start there (`startsOn`).
+  follow up by hand). Text onboarding stays in the code, unused for new numbers; eval cases with no seed still
+  start there (`startsOn`).
+- After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
+  card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
+  memory pass files the call from both raw transcripts, piece by piece, with the card winning where they differ,
+  then checks the card: missing "What we learned" lines are filed and what's under "Not true:" is deleted (as
+  forget does). A line merely deleted from the card stays in memory. A memory entry's source is now one of their
+  texts or the onboarding call (`source_call_id`, exactly one of the two). ZOH reads the call notes on every reply
+  until the call is filed; a card never approved means the call never reaches the memory pages. The call shows as
+  one item in the Memory tab's Media section and stays there.
 - Staging and production (#82, Nov 1): branches `feature/*` → `dev` (default branch, deploys staging)
   → `main` (production) through a release: `/release` writes plain-language notes, opens the `dev` →
   `main` PR and a "Worth a look" list (suggestions, never blockers); on "ship" it merges, tags

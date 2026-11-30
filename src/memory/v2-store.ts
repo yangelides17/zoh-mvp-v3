@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   goals,
+  memoryForgotten,
   memoryV2Changes,
   memoryV2Daily,
   memoryV2Entries,
@@ -307,7 +308,9 @@ export interface CreateV2EntryInput {
   when?: string;
   asOf?: string;
   origin?: MemoryV2Origin;
-  sourceMessageId: string;
+  /** Where it came from: one of their texts, or (#284) their onboarding call. Exactly one. */
+  sourceMessageId?: string;
+  sourceCallId?: string;
   replacesId?: string;
   learnedOn?: string;
   people?: string[]; // person page IDs
@@ -333,6 +336,7 @@ export async function addV2Entry(db: Db, input: CreateV2EntryInput, at: Date, ch
       asOf: input.asOf,
       origin: input.origin ?? "stated",
       sourceMessageId: input.sourceMessageId,
+      sourceCallId: input.sourceCallId,
       replacesId: input.replacesId,
       learnedOn: input.learnedOn,
       createdAt: at,
@@ -487,6 +491,24 @@ export async function getV2ReplacesChain(db: Db, entryId: string): Promise<strin
     current = child.id;
   }
   return [...chain, ...forward];
+}
+
+/**
+ * Deletes an entry with its whole history (what it replaced and what replaced it), as "forget" does. A text it came
+ * from is marked forgotten, so the overnight pass never files it again; an entry from the onboarding call (#284) has
+ * no text to mark, since the call is filed only once. Returns the texts marked.
+ */
+export async function deleteV2EntryWithHistory(db: Db, testerId: string, entryId: string): Promise<string[]> {
+  const marked: string[] = [];
+  for (const id of [entryId, ...(await getV2ReplacesChain(db, entryId))]) {
+    const [e] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, id)).limit(1);
+    if (e?.sourceMessageId) {
+      await db.insert(memoryForgotten).values({ testerId, messageId: e.sourceMessageId }).onConflictDoNothing();
+      marked.push(e.sourceMessageId);
+    }
+    await db.delete(memoryV2Entries).where(eq(memoryV2Entries.id, id));
+  }
+  return marked;
 }
 
 // ─── Links ──────────────────────────────────────────────────────────────

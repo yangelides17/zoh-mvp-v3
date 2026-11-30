@@ -11,6 +11,8 @@ import { messageTime } from "./store.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
   addV2Entry,
+  deleteV2EntryWithHistory,
+  V2_REF_LENGTH,
   addV2Link,
   closeV2Entry,
   correctV2Entry,
@@ -168,6 +170,7 @@ const schemas = {
   correct_title: z.object({ page: ref, title: text(100) }).strict(),
   correct_about: z.object({ page: ref, about: text(500) }).strict(),
   write_daily_summary: z.object({ text: text(2000) }).strict(),
+  delete_entry: z.object({ entry: ref, why: text(300) }).strict(),
 };
 
 type V2KeeperToolName = keyof typeof schemas;
@@ -202,6 +205,14 @@ export const V2_KEEPER_TOOLS: Anthropic.Tool[] = [
   { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
 ];
 
+/** #284: the onboarding call's passes. No daily summary (the call isn't a day of texts). */
+const CALL_PIECE_TOOLS = V2_KEEPER_TOOLS.filter((t) => t.name !== "write_daily_summary");
+/** #284: the card check can also delete what the founders marked "Not true", as forget does. */
+const CARD_CHECK_TOOLS: Anthropic.Tool[] = [
+  ...CALL_PIECE_TOOLS,
+  { name: "delete_entry", description: "Delete an entry the approved card lists under \"Not true:\" (it's wrong). Only on opened pages.", input_schema: obj({ entry: str("e: ref"), why: str("The card's line it matches") }, ["entry", "why"]) },
+];
+
 function str(description?: string) {
   return description ? { type: "string", description } : { type: "string" };
 }
@@ -227,6 +238,8 @@ interface V2DayContext {
   checker: ClaudeModel;
   /** Forget topics for this tester. */
   forgetTopics: string[];
+  /** #284: filing their onboarding call: sources cite it (c: ref), and there's no daily summary. */
+  callId?: string;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
@@ -236,8 +249,15 @@ function isWritable(ctx: V2DayContext, pageId: string): boolean {
   return ctx.openedPages.has(pageId) || ctx.createdPages.has(pageId);
 }
 
-/** Validate a source ref is from an inbound message on this day. */
-async function validateSource(ctx: V2DayContext, sourceRef: string): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
+/** #284: how the writer cites the onboarding call as a source. */
+export const callRef = (id: string) => `c:${id.slice(0, V2_REF_LENGTH)}`;
+
+/** Validate a source ref is from an inbound message on this day, or (#284) the call being filed. */
+async function validateSource(ctx: V2DayContext, sourceRef: string): Promise<{ ok: true; messageId?: string; callId?: string } | { ok: false; error: string }> {
+  if (ctx.callId) {
+    if (sourceRef.trim().toLowerCase() === callRef(ctx.callId)) return { ok: true, callId: ctx.callId };
+    return { ok: false, error: `${sourceRef} isn't this call: cite it as ${callRef(ctx.callId)}.` };
+  }
   const prefix = sourceRef.trim().toLowerCase().replace(/^m:/, "");
   // Check if any day message ID starts with this prefix
   for (const id of ctx.dayMessageIds) {
@@ -300,7 +320,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       const entry = await addV2Entry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
         detail: input.detail, when: input.when, asOf: input.as_of, origin: "stated",
-        sourceMessageId: src.messageId, learnedOn: ctx.date, people,
+        sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
       }, ctx.at, cl);
       return { ok: true, message: `Added ${v2EntryRef(entry.id)} to ${v2PageRef(page.id)}: ${entry.text}` };
     }
@@ -335,7 +355,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       const newEntry = await replaceV2Entry(ctx.db, entry, {
         pageId: entry.pageId, testerId: ctx.tester.id, type: entry.type, text: input.text,
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
-        origin: "stated", sourceMessageId: src.messageId, learnedOn: ctx.date, people,
+        origin: "stated", sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
       }, ctx.at, { timeZone: ctx.tester.timeZone });
       return { ok: true, message: `Replaced ${v2EntryRef(entry.id)} → ${v2EntryRef(newEntry.id)}: ${newEntry.text}` };
     }
@@ -405,6 +425,7 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
 
     case "write_daily_summary": {
       const input = parsed.data as z.infer<typeof schemas.write_daily_summary>;
+      if (ctx.callId) return { ok: false, error: "No daily summary for the onboarding call." };
       if (ctx.wroteDaily) return { ok: false, error: "Today's daily summary is already written." };
       // Sensitive check
       const rejection = await sensitiveCheck(ctx.checker, input.text, ctx.forgetTopics);
@@ -413,6 +434,17 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       await writeV2Daily(ctx.db, ctx.tester.id, ctx.date, input.text, allMsgIds, ctx.at);
       ctx.wroteDaily = true;
       return { ok: true, message: "Daily summary saved. Stop now unless something is still unfiled." };
+    }
+
+    case "delete_entry": {
+      // #284: offered only in the card check, for what the founders put under "Not true".
+      if (!ctx.callId) return { ok: false, error: "delete_entry is only for the onboarding call's card." };
+      const input = parsed.data as z.infer<typeof schemas.delete_entry>;
+      const entry = await findV2Entry(ctx.db, ctx.tester.id, input.entry);
+      if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
+      await deleteV2EntryWithHistory(ctx.db, ctx.tester.id, entry.id);
+      return { ok: true, message: `Deleted ${v2EntryRef(entry.id)}: ${entry.text}` };
     }
   }
 }
@@ -603,6 +635,78 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
 /**
  * Files one day for one v2 tester. Returns true if the day had inbound texts.
  */
+/** The writer's tool loop: rounds of tool calls until it stops or runs out of rounds. Shared by days and (#284) the call. */
+async function runWriterRounds(ctx: V2DayContext, writerModel: ClaudeModel, system: Anthropic.TextBlockParam[], claudeMessages: Anthropic.MessageParam[], tools: Anthropic.Tool[]): Promise<void> {
+  for (let round = 1; round <= V2_KEEPER_MAX_ROUNDS; round++) {
+    const last = round === V2_KEEPER_MAX_ROUNDS;
+    const response = await writerModel.create({ system, messages: claudeMessages, tools, toolChoice: last ? "none" : "auto" });
+    const calls = response.content.filter((b) => b.type === "tool_use");
+    if (calls.length === 0 || last) break;
+    const results: Anthropic.ToolResultBlockParam[] = [];
+    for (const call of calls) {
+      // Bug 2: tool errors (DB, validation, sensitive check) are returned to the writer, never end the night.
+      let outcome: ToolOutcome;
+      try {
+        outcome = await runV2KeeperTool(ctx, call.name, call.input);
+      } catch (err) {
+        outcome = { ok: false, error: `Internal error: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      results.push({ type: "tool_result", tool_use_id: call.id, ...(outcome.ok ? { content: outcome.message } : { content: outcome.error, is_error: true }) });
+    }
+    claudeMessages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
+    claudeMessages.push({ role: "user", content: results });
+  }
+}
+
+// ─── #284: filing the onboarding call ───────────────────────────────────
+
+const CALL_FILING = `FILING AN ONBOARDING CALL (not a day of texts): the material is one piece of the transcript of their onboarding video call with a founder of ZOH, plus the summary card the founders approved. File it under the rules above, as you would their texts, with these differences:
+- Only what the tester said or agreed to is a source; the founder's words are context, like ZOH's texts. Speakers are labeled; the founder is the one asking about them.
+- The source of everything you file is the call: cite it as {CALL}.
+- The approved card wins where it and the transcript differ (a name, a number, a detail): file the card's version. Never file anything the card lists under "Not true:". A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
+- Open pages before writing, and prefer what's already there: correct or replace an entry rather than adding the same fact again (earlier pieces and their texts may have filed it).
+- No daily summary.`;
+
+const CARD_CHECK = `CHECKING THE APPROVED CARD (the last step of filing their onboarding call; no transcript this time): compare the card the founders approved with their memory.
+- Each line under "What we learned:" that memory doesn't hold yet: file it (open the right page first), citing {CALL}.
+- Each line under "Not true:": find the entries that say it and delete them with delete_entry (open their pages first). Nothing else is deleted.
+- Add nothing else, and no daily summary.`;
+
+/** The call's pass context: its source is the call, and there's no day of texts. */
+async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<V2DayContext> {
+  await ensureV2RequiredPages(db, tester, at);
+  return {
+    db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
+    wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getV2ForgetTopics(db, tester.id), callId,
+  };
+}
+
+/** #284: files one piece of the call's transcript, with the approved card alongside. */
+export async function fileCallPiece(
+  db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
+  call: { id: string; card: string }, piece: { label: string; text: string }, at: Date,
+): Promise<void> {
+  const ctx = await callContext(db, checker, tester, call.id, at);
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: V2_KEEPER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await v2ContextBlock(db, tester, ctx.date) },
+    { type: "text", text: CALL_FILING.replaceAll("{CALL}", callRef(call.id)) },
+  ];
+  const messages: Anthropic.MessageParam[] = [{ role: "user", content: `ONBOARDING CALL: ${piece.label}\n${piece.text}\n\nTHE APPROVED CARD\n${call.card}` }];
+  await runWriterRounds(ctx, writerModel, system, messages, CALL_PIECE_TOOLS);
+}
+
+/** #284: the last step: files any "What we learned" line memory is missing and deletes what's under "Not true". */
+export async function checkCallCard(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, call: { id: string; card: string }, at: Date): Promise<void> {
+  const ctx = await callContext(db, checker, tester, call.id, at);
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: V2_KEEPER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await v2ContextBlock(db, tester, ctx.date) },
+    { type: "text", text: CARD_CHECK.replaceAll("{CALL}", callRef(call.id)) },
+  ];
+  await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: `THE APPROVED CARD\n${call.card}` }], CARD_CHECK_TOOLS);
+}
+
 export async function writeV2Day(
   db: Db,
   writerModel: ClaudeModel,
@@ -635,25 +739,7 @@ export async function writeV2Day(
     { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
   ];
 
-  for (let round = 1; round <= V2_KEEPER_MAX_ROUNDS; round++) {
-    const last = round === V2_KEEPER_MAX_ROUNDS;
-    const response = await writerModel.create({ system, messages: claudeMessages, tools: V2_KEEPER_TOOLS, toolChoice: last ? "none" : "auto" });
-    const calls = response.content.filter((b) => b.type === "tool_use");
-    if (calls.length === 0 || last) break;
-    const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const call of calls) {
-      // Bug 2: tool errors (DB, validation, sensitive check) are returned to the writer, never end the night.
-      let outcome: ToolOutcome;
-      try {
-        outcome = await runV2KeeperTool(ctx, call.name, call.input);
-      } catch (err) {
-        outcome = { ok: false, error: `Internal error: ${err instanceof Error ? err.message : String(err)}` };
-      }
-      results.push({ type: "tool_result", tool_use_id: call.id, ...(outcome.ok ? { content: outcome.message } : { content: outcome.error, is_error: true }) });
-    }
-    claudeMessages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
-    claudeMessages.push({ role: "user", content: results });
-  }
+  await runWriterRounds(ctx, writerModel, system, claudeMessages, V2_KEEPER_TOOLS);
 
   // End-of-pass: check for missing goal pages
   const missing = await missingGoalPages(db, tester);

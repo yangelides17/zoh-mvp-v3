@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { clearCoaching, dropStyleNote, markOverridden } from "../coaching/coaching.js";
-import { memoryForgotten, memoryV2Entries, type Message, type Tester } from "../db/schema.js";
+import { memoryForgotten, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
@@ -25,7 +25,7 @@ import {
   getV2DailiesWithMessages,
   getV2Entries,
   getV2ForgetTopics,
-  getV2ReplacesChain,
+  deleteV2EntryWithHistory,
   updateV2DailySummary,
   v2EntryRef,
   v2PageRef,
@@ -299,15 +299,7 @@ export async function runMemoryTool(
         for (const ref of facts ?? []) {
           const entry = await findV2Entry(db, tester.id, ref);
           if (!entry) continue;
-          const chain = await getV2ReplacesChain(db, entry.id);
-          for (const id of [entry.id, ...chain]) {
-            const [e] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, id)).limit(1);
-            if (e?.sourceMessageId) {
-              await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-              forgottenMsgIds.push(e.sourceMessageId);
-            }
-            await db.delete(memoryV2Entries).where(eq(memoryV2Entries.id, id));
-          }
+          forgottenMsgIds.push(...(await deleteV2EntryWithHistory(db, tester.id, entry.id)));
           removed.push(entry.text);
         }
         for (const ref of pages ?? []) {
@@ -364,15 +356,7 @@ ${v2Memory}`;
             for (const ref of identified.entries ?? []) {
               const entry = await findV2Entry(db, tester.id, ref);
               if (!entry) continue;
-              const chain = await getV2ReplacesChain(db, entry.id);
-              for (const id of [entry.id, ...chain]) {
-                const [e] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, id)).limit(1);
-                if (e?.sourceMessageId) {
-                  await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-                  forgottenMsgIds.push(e.sourceMessageId);
-                }
-                await db.delete(memoryV2Entries).where(eq(memoryV2Entries.id, id));
-              }
+              forgottenMsgIds.push(...(await deleteV2EntryWithHistory(db, tester.id, entry.id)));
             }
             // Delete identified pages
             for (const ref of identified.pages ?? []) {

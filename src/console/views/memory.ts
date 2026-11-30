@@ -1,4 +1,4 @@
-import type { MemoryV2Page, MemoryV2PageKind } from "../../db/schema.js";
+import type { MemoryV2Page, MemoryV2PageKind, OnboardingCall } from "../../db/schema.js";
 import type { MediaItem, MemoryCard, MemoryPageView, MemoryTabData } from "../memory-view.js";
 import { dayAndTime, esc, proofHtml, when } from "./shared.js";
 
@@ -66,12 +66,32 @@ function mediaItem(item: MediaItem, testerId: string, timeZone: string): string 
   return `<div class="card media-item" data-id="${esc(item.message.id)}" data-search="${esc(item.search)}"><div class="muted">${esc(dayAndTime(item.at, timeZone))}${sent}</div>${proofHtml(item.message)}<div class="row muted">${links.join(" · ")}</div></div>`;
 }
 
+/**
+ * #284: their onboarding call, one item: both recordings (audio and full transcript), the call notes and the approved
+ * card. The search box finds words in the transcripts. It stays after onboarding.
+ */
+function callItem(call: OnboardingCall, testerId: string, timeZone: string): string {
+  const base = `/console/testers/${esc(testerId)}/onboarding/recording`;
+  const rec = (which: 1 | 2, key: string | null, transcript: string | null) =>
+    key || transcript
+      ? `<details><summary>Recording ${which}</summary>${key ? `<audio controls preload="none" src="${base}/${which}"></audio>` : ""}${transcript ? `<pre class="wrap">${esc(transcript)}</pre>` : ""}</details>`
+      : "";
+  const search = [call.transcript, call.rec2Transcript, call.notes, call.card].filter(Boolean).join(" ").toLowerCase();
+  const filed = call.filedAt ? `Filed into memory ${esc(when(call.filedAt))}` : "Filed into memory tonight";
+  return `<div class="card media-item call-item" data-search="${esc(search)}"><div class="muted">${esc(dayAndTime(call.confirmedAt ?? call.createdAt, timeZone))} <span class="chip">Onboarding call</span> · ${filed}</div>
+${rec(1, call.recordingKey, call.transcript)}${rec(2, call.rec2Key, call.rec2Transcript)}
+${call.notes ? `<details><summary>Call notes</summary><pre class="wrap">${esc(call.notes)}</pre></details>` : ""}
+<details open><summary>Summary card</summary><pre class="wrap">${esc(call.card ?? "")}</pre></details></div>`;
+}
+
 export function memoryTabHtml(data: MemoryTabData, testerId: string): string {
-  if (!data.cards.length && !data.media.length) return `<p class="empty">Nothing in memory yet.</p>`;
+  if (!data.cards.length && !data.media.length && !data.call) return `<p class="empty">Nothing in memory yet.</p>`;
+  const mediaCount = data.media.length + (data.call ? 1 : 0);
+  const items = [...(data.call ? [callItem(data.call, testerId, data.timeZone)] : []), ...data.media.map((m) => mediaItem(m, testerId, data.timeZone))];
   const counts = (kinds: MemoryV2PageKind[]) => data.cards.filter((c) => !kinds.length || kinds.includes(c.page.kind)).length;
   const chips = [
     ...CHIPS.map(([id, label, kinds], i) => `<button type="button" class="chip-btn${i === 0 ? " on" : ""}" data-chip="${id}">${esc(label)} <span class="muted">${counts(kinds)}</span></button>`),
-    `<button type="button" class="chip-btn" data-chip="media">Media <span class="muted">${data.media.length}</span></button>`,
+    `<button type="button" class="chip-btn" data-chip="media">Media <span class="muted">${mediaCount}</span></button>`,
     `<button type="button" class="chip-btn" data-chip="timeline">Timeline</button>`,
   ].join("");
   return `<section id="memory" class="memory">
@@ -80,7 +100,7 @@ export function memoryTabHtml(data: MemoryTabData, testerId: string): string {
 <div class="grid mem-grid">${data.cards.map((c) => card(c, testerId)).join("")}</div>
 <p class="empty mem-none" hidden>Nothing matches.</p>
 <div class="mem-timeline" hidden>${timeline()}</div></section>
-<section class="mem-media"><h3>Media</h3>${data.media.length ? `<div class="grid">${data.media.map((m) => mediaItem(m, testerId, data.timeZone)).join("")}</div>` : `<p class="empty">Nothing sent yet.</p>`}</section>`;
+<section class="mem-media"><h3>Media</h3>${items.length ? `<div class="grid">${items.join("")}</div>` : `<p class="empty">Nothing sent yet.</p>`}</section>`;
 }
 
 function pageLink(p: MemoryV2Page, testerId: string): string {

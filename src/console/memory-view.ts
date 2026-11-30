@@ -1,7 +1,8 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import type { Db } from "../db/client.js";
-import { messages, stepDays, type MemoryV2Entry, type MemoryV2Page, type Message, type Tester } from "../db/schema.js";
+import { messages, stepDays, type MemoryV2Entry, type MemoryV2Page, type Message, type OnboardingCall, type Tester } from "../db/schema.js";
+import { getCall } from "../onboarding/call.js";
 import { messageTime } from "../memory/store.js";
 import { findV2Page, getV2Children, getV2Entries, getV2Pages } from "../memory/v2-store.js";
 
@@ -36,6 +37,8 @@ export interface MemoryTabData {
   cards: MemoryCard[];
   /** Everything they sent with media, newest first (#98). */
   media: MediaItem[];
+  /** #284: their onboarding call once its card is approved (both recordings, transcripts, notes, the card). */
+  call?: OnboardingCall;
   /** Their zone and local today, for the timeline and the media times. */
   timeZone: string;
   today: string;
@@ -70,7 +73,8 @@ export async function memoryCards(db: Db, tester: Tester, now: Date): Promise<Me
       return { message, at, day, stepDay: stepDates.has(day), search };
     })
     .sort((a, b) => b.at.getTime() - a.at.getTime());
-  return { cards, media, timeZone: tester.timeZone, today: localDate(now, tester.timeZone) };
+  const call = await getCall(db, tester.id);
+  return { cards, media, ...(call?.cardApprovedAt ? { call } : {}), timeZone: tester.timeZone, today: localDate(now, tester.timeZone) };
 }
 
 export interface MemoryPageView {

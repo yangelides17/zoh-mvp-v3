@@ -371,7 +371,7 @@ describe("locking the plan by text (#283)", () => {
     expect(decision.get(me.id)).toMatchObject({ action: "send", nudge: { moment: "kickoff" } });
   });
 
-  it("the panel shows the box while they're being onboarded, and only the call's record afterwards", async () => {
+  it("the panel shows the box while they're being onboarded, and after the lock (#284) moves on to after the call", async () => {
     await text("hi");
     await upload();
     expect(await page()).toContain("Confirm and text the first step");
@@ -380,9 +380,9 @@ describe("locking the plan by text (#283)", () => {
     const state = await stateAfter("I'm in");
     await runTool(t.db, state, "lock_plan", { commitment: "I'm in", start: "today" }, now);
     const html = await page();
-    expect(html).not.toContain("Recording 1");
+    expect(html).not.toContain("Confirm and text the first step");
     expect(html).not.toContain("ZOH texted the first step");
-    expect(html).toContain("Onboarding call");
+    expect(html).toContain("After the call");
     expect(html).toContain("I get stuck after the white cross");
   });
 });

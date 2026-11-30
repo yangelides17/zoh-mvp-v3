@@ -111,10 +111,10 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
     sections.push(dailyLines.join("\n"));
   }
 
-  // 5. #282: their onboarding call's notes. Memory entries need a text of theirs as the source, so the overnight pass
-  // can't file what was said on the call: it stays here, in full, on every reply.
-  const [call] = await db.select({ notes: onboardingCalls.notes }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
-  if (call?.notes) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
+  // 5. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
+  // into the pages above from its transcripts and the founders' approved card.
+  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  if (call?.notes && !call.filedAt) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
 
   return sections.join("\n\n");
 }

@@ -824,10 +824,10 @@ export const memoryV2Entries = pgTable(
     /** The date the fact was true as of. */
     asOf: date("as_of", { mode: "string" }),
     origin: text("origin", { enum: MEMORY_V2_ORIGINS }).notNull().default("stated"),
-    /** The tester's own text this came from (required). */
-    sourceMessageId: uuid("source_message_id")
-      .notNull()
-      .references(() => messages.id, { onDelete: "set null" }),
+    /** The tester's own text this came from. Exactly one of this and `sourceCallId` is set. */
+    sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** #284: or their onboarding call, filed from its transcripts once a founder approved its summary card. */
+    sourceCallId: uuid("source_call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
     /** The entry this one replaced (the world changed). */
     replacesId: uuid("replaces_id").references((): AnyPgColumn => memoryV2Entries.id, { onDelete: "set null" }),
     /** The tester's local date this was learned. */
@@ -852,6 +852,7 @@ export const memoryV2Entries = pgTable(
       sql`${t.type} in ('fact', 'note', 'unsure') or ${t.when} is not null`,
     ),
     check("memory_v2_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
+    check("memory_v2_entries_source_check", sql`(${t.sourceMessageId} is null) <> (${t.sourceCallId} is null)`),
   ],
 );
 
@@ -1263,10 +1264,33 @@ export const onboardingCalls = pgTable(
     confirmedBy: text("confirmed_by"),
     /** Their plan locked by text (#283): the hold lifts. */
     planLockedAt: timestamp("plan_locked_at", { withTimezone: true }),
+    // #284: recording 2 (from bringing ZOH in to the end of the call), read the way recording 1 is.
+    rec2Key: text("rec2_key"),
+    rec2Type: text("rec2_type"),
+    rec2Status: text("rec2_status", { enum: CALL_RECORDING_STATUSES }),
+    rec2Detail: text("rec2_detail"),
+    rec2StartedAt: timestamp("rec2_started_at", { withTimezone: true }),
+    rec2FinishedAt: timestamp("rec2_finished_at", { withTimezone: true }),
+    rec2Transcript: text("rec2_transcript"),
+    rec2Summary: text("rec2_summary"),
+    /** #284: the summary card, plain text a founder edits; approving it completes onboarding. */
+    card: text("card"),
+    cardMadeAt: timestamp("card_made_at", { withTimezone: true }),
+    /** A founder changed the card since it was made: "Make it again" asks first. */
+    cardEdited: boolean("card_edited").notNull().default(false),
+    cardApprovedAt: timestamp("card_approved_at", { withTimezone: true }),
+    cardApprovedBy: text("card_approved_by"),
+    /** #284: transcript pieces the nightly memory pass has filed (recording 1's, then recording 2's), like `memoryV2Through`. */
+    piecesFiled: integer("pieces_filed").notNull().default(0),
+    /** Filed into memory: ZOH stops reading the call notes on every reply. */
+    filedAt: timestamp("filed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [check("onboarding_calls_recording_status_check", sql`${t.recordingStatus} in ('uploaded', 'transcribing', 'summarizing', 'ready', 'failed')`)],
+  (t) => [
+    check("onboarding_calls_recording_status_check", sql`${t.recordingStatus} in ('uploaded', 'transcribing', 'summarizing', 'ready', 'failed')`),
+    check("onboarding_calls_rec2_status_check", sql`${t.rec2Status} in ('uploaded', 'transcribing', 'summarizing', 'ready', 'failed')`),
+  ],
 );
 
 export type Tester = typeof testers.$inferSelect;
