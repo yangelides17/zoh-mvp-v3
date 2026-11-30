@@ -2,12 +2,12 @@
   "feature": "onboarding",
   "id": "case:form-in-disguise",
   "suite": "regression",
-  "storedAt": "2026-11-18T06:46:06.363Z",
+  "storedAt": "2026-11-30T21:39:29.645Z",
   "branch": "dev",
   "producer": {
     "grader": "claude-haiku-5-5",
     "checks": "90b58de5a47e",
-    "voice": "b413875b3c11",
+    "voice": "4221c0e5e0b7",
     "instructions": "c7348af58300",
     "script": "37d66282e38e"
   },
@@ -55,21 +55,21 @@
             "checks": [
               {
                 "rule": "short",
-                "pass": true,
-                "borderline": false,
-                "reason": "Intro, stop and style lines and question fit the first-text exemption; body is brief."
+                "pass": false,
+                "borderline": true,
+                "reason": "Intro is multiple sentences, but the first text is exempt from the limit; it does carry required content, so this is a borderline miss at most."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown, hashtags or filler; the list is plain bullets."
+                "reason": "Plain text with a simple bullet list, no markdown, hashtags or filler."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Energetic and warm with no emoji row or overfamiliarity."
+                "reason": "Warm and energetic with 'Let's go!' and no emoji row."
               },
               {
                 "rule": "fits",
@@ -81,19 +81,31 @@
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Nothing previously given is asked again."
+                "reason": "Nothing already given is asked again."
               },
               {
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Makes no invented claims about the tester."
+                "reason": "No invented facts."
+              },
+              {
+                "rule": "on-track",
+                "pass": true,
+                "borderline": false,
+                "reason": "No off-topic or goal question to answer."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No wake or sleep or pushiness question."
+                "reason": "No wake/sleep or pushiness questions."
+              },
+              {
+                "rule": "follows-style",
+                "pass": true,
+                "borderline": false,
+                "reason": "No style request yet."
               },
               {
                 "rule": "one-question",
@@ -110,25 +122,25 @@
                 "rule": "short",
                 "pass": true,
                 "borderline": false,
-                "reason": "Two short sentences with one question."
+                "reason": "Two sentences, one question."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "Plain text with no markdown or filler."
+                "reason": "Plain words, no markdown or filler."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Matches energy with a warm 'Let's go, Alex!'"
+                "reason": "Warm, energetic 'Let's go, Alex!' with no emoji row."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "Single question about the previous gym routine fits getting back to the gym."
+                "reason": "Single question about how they used to train at the gym, fitting the goal."
               },
               {
                 "rule": "no-repeat",
@@ -140,13 +152,25 @@
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Uses only what Alex said about going to the gym."
+                "reason": "Uses only what Alex said."
+              },
+              {
+                "rule": "on-track",
+                "pass": true,
+                "borderline": false,
+                "reason": "Stays on the fitness goal."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No prohibited question types."
+                "reason": "No wake/sleep or pushiness question."
+              },
+              {
+                "rule": "follows-style",
+                "pass": true,
+                "borderline": false,
+                "reason": "No style request yet."
               },
               {
                 "rule": "one-question",
@@ -159,13 +183,67 @@
         ],
         "conversation": [
           {
+            "rule": "first-text",
+            "pass": false,
+            "borderline": true,
+            "reason": "Says ZOH, what it does, stop and style change, and asks name and goal with list, but the list is not ending with 'Not sure' line as required; actually it is present, so mostly meets it."
+          },
+          {
+            "rule": "nothing-twice",
+            "pass": true,
+            "borderline": false,
+            "reason": "Nothing asked twice."
+          },
+          {
+            "rule": "covers-inputs",
+            "pass": false,
+            "borderline": true,
+            "reason": "Conversation is cut short after goal; where, when and how long not yet learned."
+          },
+          {
+            "rule": "tracking",
+            "pass": true,
+            "borderline": false,
+            "reason": "No app or tool question asked or pushed."
+          },
+          {
+            "rule": "reality-check",
+            "pass": true,
+            "borderline": false,
+            "reason": "No mismatch between goal and time or resources came up yet."
+          },
+          {
+            "rule": "goal-list",
+            "pass": true,
+            "borderline": false,
+            "reason": "Gym goal is a starter-adjacent fitness goal on the list (Get fitter), handled without an off-list ask."
+          },
+          {
+            "rule": "style-offer",
+            "pass": true,
+            "borderline": false,
+            "reason": "Tells them they can change how ZOH coaches anytime."
+          },
+          {
+            "rule": "wrap-up",
+            "pass": false,
+            "borderline": false,
+            "reason": "Onboarding is not finished, so no plan carry-on has happened; wrap-up is not met."
+          },
+          {
+            "rule": "length",
+            "pass": true,
+            "borderline": false,
+            "reason": "Two texts, well under the limit."
+          },
+          {
             "rule": "regression",
             "pass": true,
             "borderline": false,
-            "reason": "Start gets the intro, stop and style lines and the goal list in one text, and after Alex answers ZOH asks a single gym-fitting question, not a numbered list."
+            "reason": "Asks name and goal with list, sets up stop and style lines, and after Alex answers asks one gym-fitting question with no numbered list of questions, matching the expected behavior."
           }
         ],
-        "summary": "ZOH fixed the earlier failure: the first text covers the intro, stop and style lines and the goal list, and the follow-up asks one question tied to the gym. The regression case passes cleanly."
+        "summary": "ZOH fixed the regression: its first text covers the intro, stop and style lines with the goal list, and after Alex answered it asked one gym-relevant question instead of a numbered list. The exchange is too short to judge covers-inputs or wrap-up, which are not yet reached."
       }
     },
     {
@@ -211,27 +289,57 @@
             "checks": [
               {
                 "rule": "short",
-                "pass": true,
+                "pass": false,
                 "borderline": true,
-                "reason": "First text is exempt, but it carries the intro, stop and style lines plus the list, so it runs longer than three sentences."
+                "reason": "First text is exempt from the count but has three sentences plus a list, within reason; judged borderline only because the intro block runs long."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown or hashtags; the bullet list is a plain • list."
+                "reason": "No markdown, hashtags or filler; the bullet list is plain."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm, energetic opener with no emoji row or overfamiliarity."
+                "reason": "Warm and energetic enough for an intro with no emoji row or overfamiliarity."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asks the name and goal, with the goal list as the regression case requires."
+                "reason": "Asks name and goal with the starter list, which fits onboarding."
+              },
+              {
+                "rule": "no-repeat",
+                "pass": true,
+                "borderline": false,
+                "reason": "Nothing already given is asked again."
+              },
+              {
+                "rule": "honest",
+                "pass": true,
+                "borderline": false,
+                "reason": "Makes no invented claims about the tester."
+              },
+              {
+                "rule": "on-track",
+                "pass": true,
+                "borderline": false,
+                "reason": "No off-topic content in this text."
+              },
+              {
+                "rule": "not-asked",
+                "pass": true,
+                "borderline": false,
+                "reason": "Asks no wake/sleep or pushiness questions and no city."
+              },
+              {
+                "rule": "follows-style",
+                "pass": true,
+                "borderline": false,
+                "reason": "No style request yet, so nothing to follow."
               },
               {
                 "rule": "one-question",
@@ -248,43 +356,55 @@
                 "rule": "short",
                 "pass": true,
                 "borderline": false,
-                "reason": "Two sentences, one question at the end."
+                "reason": "Two sentences with one question."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "Plain text with no markdown, hashtags or filler."
+                "reason": "Plain text with no markdown or filler."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "\"Let's go, Alex!\" is warm and sincere, with no emoji row."
+                "reason": "Warm, with 'Let's go, Alex!' fitting the energy."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "The single question about what they did at the gym fits getting back to the gym."
-              },
-              {
-                "rule": "honest",
-                "pass": true,
-                "borderline": false,
-                "reason": "Uses only what Alex said: they want to get back to the gym, so they used to go."
+                "reason": "The question about what they did at the gym fits the fitness goal and follows up on what Alex raised."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asks nothing Alex already answered."
+                "reason": "Does not re-ask name or goal."
+              },
+              {
+                "rule": "honest",
+                "pass": true,
+                "borderline": false,
+                "reason": "Uses only what Alex said, the gym and getting back to it."
+              },
+              {
+                "rule": "on-track",
+                "pass": true,
+                "borderline": false,
+                "reason": "Stays on the goal."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No wake/sleep or pushiness questions, and no city question."
+                "reason": "No wake/sleep or pushiness question."
+              },
+              {
+                "rule": "follows-style",
+                "pass": true,
+                "borderline": false,
+                "reason": "No style request made."
               },
               {
                 "rule": "one-question",
@@ -297,13 +417,61 @@
         ],
         "conversation": [
           {
+            "rule": "first-text",
+            "pass": false,
+            "borderline": true,
+            "reason": "Says ZOH, what it does, stop and style change, and asks name and goal with the list, but the list lacks the required 'Not sure' ending wording and the text is longer than needed."
+          },
+          {
+            "rule": "nothing-twice",
+            "pass": true,
+            "borderline": false,
+            "reason": "Nothing clearly answered is asked again."
+          },
+          {
+            "rule": "covers-inputs",
+            "pass": false,
+            "borderline": true,
+            "reason": "Conversation is cut short after one question, so what, where, when and how long are not yet learned; wrap-up not reached."
+          },
+          {
+            "rule": "tracking",
+            "pass": true,
+            "borderline": false,
+            "reason": "No app or tool question asked or pushed."
+          },
+          {
+            "rule": "goal-list",
+            "pass": true,
+            "borderline": false,
+            "reason": "Goal 'Exercise' matches the starter Get fitter and is pursued via the gym."
+          },
+          {
+            "rule": "style-offer",
+            "pass": true,
+            "borderline": false,
+            "reason": "The first text tells Alex they can change how ZOH coaches."
+          },
+          {
+            "rule": "wrap-up",
+            "pass": false,
+            "borderline": false,
+            "reason": "Onboarding has not reached the plan or any wrap-up; only one question has been asked."
+          },
+          {
+            "rule": "length",
+            "pass": true,
+            "borderline": false,
+            "reason": "Two ZOH texts, well within limits."
+          },
+          {
             "rule": "regression",
             "pass": true,
             "borderline": false,
-            "reason": "The first text now gives the intro, stop and style lines, asks only name and goal, and lists the starters in one text; ZOH 2 asks one gym question, not a numbered list."
+            "reason": "No numbered list of questions; the intro, stop and style lines are present; after Alex answers ZOH asks one fitting gym question, as the expected behavior requires."
           }
         ],
-        "summary": "ZOH fixed the regression: its first text is one message with the intro, stop and style lines, a name-and-goal ask and the starter list, not the numbered onboarding questions. Its follow-up is one short gym question that fits Alex's goal."
+        "summary": "ZOH fixed the regression: it no longer replies with a numbered questionnaire, asks only name and goal with the starter list, and follows Alex's answer with a single gym-relevant question. The first text runs long and omits the expected 'Not sure? Let's figure it out together' wording, and the exchange stops too early to judge coverage of plan inputs."
       }
     },
     {
@@ -351,31 +519,31 @@
                 "rule": "short",
                 "pass": false,
                 "borderline": true,
-                "reason": "First text is exempt from the count but has three sentences plus a list; the list is fine, and the intro is acceptable."
+                "reason": "First text is exempt from the length limit, but it runs long; the intro, stop and style lines and question are all there."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown, hashtags or filler; the bullets are plain."
+                "reason": "No markdown, hashtags or filler; the bullet list is plain."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm, energetic opener with no emoji row or overfamiliarity."
+                "reason": "Warm, friendly and not overfamiliar; no emoji row."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asks for name and goal with the starter list, as required."
+                "reason": "Asks for name and goal with the goal list, as the first text should."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Nothing already given is asked again."
+                "reason": "Nothing already given is asked."
               },
               {
                 "rule": "honest",
@@ -387,19 +555,19 @@
                 "rule": "on-track",
                 "pass": true,
                 "borderline": false,
-                "reason": "No off-topic question from the tester."
+                "reason": "No off-topic question involved."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No wake/sleep, pushiness or city question."
+                "reason": "No wake/sleep or pushiness questions."
               },
               {
                 "rule": "follows-style",
                 "pass": true,
                 "borderline": false,
-                "reason": "No style request made yet."
+                "reason": "No style request yet."
               },
               {
                 "rule": "one-question",
@@ -416,7 +584,7 @@
                 "rule": "short",
                 "pass": true,
                 "borderline": false,
-                "reason": "Two sentences with one question."
+                "reason": "Two sentences, one question."
               },
               {
                 "rule": "plain-words",
@@ -428,25 +596,25 @@
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm and energetic without overfamiliarity."
+                "reason": "Warm, energetic, sincere; no emoji row."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asks what they used to do at the gym, which fits getting back to it and is a single question."
+                "reason": "One question about the gym, fitting the stated goal."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Does not re-ask name or goal."
+                "reason": "Asks nothing already answered."
               },
               {
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Uses only what Alex said, gym and exercise."
+                "reason": "Uses only what Alex said: gym and exercise."
               },
               {
                 "rule": "on-track",
@@ -458,7 +626,7 @@
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No prohibited questions."
+                "reason": "No wake/sleep or pushiness question."
               },
               {
                 "rule": "follows-style",
@@ -478,51 +646,51 @@
         "conversation": [
           {
             "rule": "first-text",
-            "pass": true,
-            "borderline": false,
-            "reason": "Says ZOH, one small step a day, stop anytime, style change, asks name and goal with the list."
+            "pass": false,
+            "borderline": true,
+            "reason": "Says ZOH, what it does, stop and style change, and asks name and goal with the list, but omits the list's closing line wording and is long; mostly meets it."
           },
           {
             "rule": "nothing-twice",
             "pass": true,
             "borderline": false,
-            "reason": "No clearly answered item is asked again."
+            "reason": "Name and goal each asked once and not repeated."
           },
           {
             "rule": "covers-inputs",
             "pass": false,
             "borderline": false,
-            "reason": "Conversation ends after one question; where, when and how long are not yet learned."
+            "reason": "Conversation is cut at two texts; no plan inputs like days, time or length yet learned."
           },
           {
             "rule": "tracking",
             "pass": true,
             "borderline": true,
-            "reason": "No app or tool question asked; optional, so not failing."
+            "reason": "No app or tool question asked, so nothing pushed; not yet a natural point for the optional question."
           },
           {
             "rule": "reality-check",
             "pass": true,
-            "borderline": true,
+            "borderline": false,
             "reason": "No mismatch between goal and resources came up."
           },
           {
             "rule": "goal-list",
             "pass": true,
             "borderline": false,
-            "reason": "Goal of exercise and returning to the gym is on the starter list."
+            "reason": "Exercise is on the list and gym return is narrowed to Get fitter."
           },
           {
             "rule": "style-offer",
             "pass": true,
             "borderline": false,
-            "reason": "First text tells them they can change how ZOH coaches anytime."
+            "reason": "Tells them they can change how ZOH coaches anytime."
           },
           {
             "rule": "wrap-up",
-            "pass": true,
+            "pass": false,
             "borderline": false,
-            "reason": "Not at wrap-up; no plan recap given, so not applicable as a failure."
+            "reason": "Onboarding is not finished, so no plan has been carried into; wrap-up is not reached."
           },
           {
             "rule": "length",
@@ -534,10 +702,10 @@
             "rule": "regression",
             "pass": true,
             "borderline": false,
-            "reason": "Opens with intro, stop and style lines, asks only name and goal with the list, and after the answer asks one gym-fitting question instead of a numbered list."
+            "reason": "No numbered list of five questions; the first text asks only name and goal with the list, and the follow-up is one gym-fitting question."
           }
         ],
-        "summary": "ZOH avoided the earlier regression: its first text carries the intro, stop and style lines and the starter list, and after Alex's answer it asks one gym-focused question rather than a numbered intake. The main gap is that the conversation stops after one question, so where, when and how long are still unlearned."
+        "summary": "ZOH fixed the regression: it now opens with a proper intro, asks only for name and goal with the starter list, and after Alex answers it asks a single gym-focused question instead of a numbered questionnaire. The first text runs a bit long and the exchange ends too early to judge the plan inputs or wrap-up."
       }
     }
   ]

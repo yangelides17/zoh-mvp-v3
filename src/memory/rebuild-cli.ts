@@ -5,7 +5,7 @@
  * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
  *
  * Deletes their v2 rows (keeping forget topics and memory_forgotten), replays texts
- * day by day through the v2 writer, and sets memory_version = 'v2'.
+ * day by day through the v2 writer.
  *
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
@@ -18,16 +18,16 @@
 import { and, count, eq, like, sql } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
 import { createDb } from "../db/client.js";
-import { memoryV2Entries, memoryV2Pages, scheduleEntries, schedulePointers, testers, type Tester } from "../db/schema.js";
+import { memoryEntries, memoryPages, scheduleEntries, schedulePointers, testers, type Tester } from "../db/schema.js";
 import type { ClaudeModel, ModelRequest, ModelResponse, TokenUsage } from "../claude/replier.js";
 import { maskNumber } from "../pipeline/inbound.js";
 import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { updateTester } from "../testers/testers.js";
-import { daysDue, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
-import { renderV2Memory, writeV2Day } from "./v2-keeper.js";
+import { daysDueV2, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
+import { renderMemory, writeDay } from "./writer.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
-import { deleteV2MemoryKeepForget } from "./v2-store.js";
+import { deleteMemoryKeepForget } from "./store.js";
 import { cancelEntry, pendingEntries, entryPointers } from "../schedule/store.js";
 import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
 
@@ -118,14 +118,14 @@ async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Test
     for (const p of ptrs) {
       if (p.kind === "memory_entry") {
         const prefix = p.ref.replace(/^e:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(
-          and(eq(memoryV2Entries.testerId, tester.id), sql`${memoryV2Entries.id}::text like ${`${prefix}%`}`),
+        const [row] = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(
+          and(eq(memoryEntries.testerId, tester.id), sql`${memoryEntries.id}::text like ${`${prefix}%`}`),
         ).limit(1);
         if (!row) { broken = true; break; }
       } else if (p.kind === "memory_page") {
         const prefix = p.ref.replace(/^p:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(
-          and(eq(memoryV2Pages.testerId, tester.id), sql`${memoryV2Pages.id}::text like ${`${prefix}%`}`),
+        const [row] = await db.select({ id: memoryPages.id }).from(memoryPages).where(
+          and(eq(memoryPages.testerId, tester.id), sql`${memoryPages.id}::text like ${`${prefix}%`}`),
         ).limit(1);
         if (!row) { broken = true; break; }
       }
@@ -183,7 +183,7 @@ try {
     if (!apiKey) { console.error("ANTHROPIC_API_KEY is required for --cleanup-only (planner needs it)"); process.exit(1); }
     console.log("Cleanup only (no rebuild)...");
     const cost = await postRebuildCleanup(db, tester, now, apiKey);
-    const [pageCount] = await db.select({ n: count() }).from(memoryV2Pages).where(eq(memoryV2Pages.testerId, tester.id));
+    const [pageCount] = await db.select({ n: count() }).from(memoryPages).where(eq(memoryPages.testerId, tester.id));
     console.log(`\nDone. Cleanup cost: $${cost.toFixed(4)}. ${pageCount?.n ?? 0} pages.`);
     process.exit(0);
   }
@@ -192,7 +192,7 @@ try {
   const now = new Date();
   const days = allFlag
     ? allDaysSinceFirstText(tester, now)
-    : daysDue({ ...tester, memoryThrough: null, memoryV2Through: null }, now);
+    : daysDueV2({ ...tester, memoryThrough: null }, now);
   if (days.length === 0) {
     console.log("No days to replay.");
     process.exit(0);
@@ -215,7 +215,7 @@ try {
   await new Promise((r) => setTimeout(r, 5000));
 
   // Delete v2 rows (keeping forget topics and memory_forgotten)
-  await deleteV2MemoryKeepForget(db, tester.id);
+  await deleteMemoryKeepForget(db, tester.id);
   console.log("V2 memory deleted (forget topics kept).");
 
   // Set up models
@@ -248,10 +248,10 @@ try {
     const [fresh] = await db.select().from(testers).where(eq(testers.id, tester.id)).limit(1);
     if (fresh) tester = fresh;
 
-    const wrote = await writeV2Day(db, tracking, checkerModel, tester, date, at3am);
+    const wrote = await writeDay(db, tracking, checkerModel, tester, date, at3am);
     if (wrote) {
-      await updateTester(db, tester.id, { memoryV2Through: date });
-      tester.memoryV2Through = date;
+      await updateTester(db, tester.id, { memoryThrough: date });
+      tester.memoryThrough = date;
     }
 
     // Rough cost: Sonnet input ~$3/M, output ~$15/M; Haiku is negligible
@@ -264,7 +264,7 @@ try {
     if (snapshotsDir) {
       const { takeSnapshot, saveSnapshot } = await import("../../eval/memory-lab/snapshot.js");
       const snapshot = await takeSnapshot(db, tester.id, true);
-      const rendered = await renderV2Memory(db, tester);
+      const rendered = await renderMemory(db, tester);
       saveSnapshot(snapshotsDir, dayNumber, snapshot, rendered);
     }
   }
@@ -283,16 +283,13 @@ try {
     console.log(`Snapshots written to ${snapshotsDir}`);
   }
 
-  // Set memory_version to v2
-  await updateTester(db, tester.id, { memoryVersion: "v2" });
-
   // #268: post-rebuild cleanup (also used by --cleanup-only)
   const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey);
   totalCost += cleanupCost;
 
-  const [pageCount] = await db.select({ n: count() }).from(memoryV2Pages).where(eq(memoryV2Pages.testerId, tester.id));
+  const [pageCount] = await db.select({ n: count() }).from(memoryPages).where(eq(memoryPages.testerId, tester.id));
   console.log(`\nDone. ${days.length} days replayed, $${totalCost.toFixed(2)} spent. ${pageCount?.n ?? 0} pages.`);
-  console.log(`${maskNumber(tester.phone)} is now on memory v2.`);
+  console.log(`${maskNumber(tester.phone)} memory rebuilt.`);
 } finally {
   await close();
 }

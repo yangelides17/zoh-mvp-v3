@@ -3,36 +3,35 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { clearCoaching, dropStyleNote, markOverridden } from "../coaching/coaching.js";
-import { memoryFacts, memoryForgotten, memoryLinks, memoryPages, memoryV2Entries, type MemoryFact, type Message, type Tester } from "../db/schema.js";
+import { memoryForgotten, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
 import { extensionOf, mediaKind, type MediaStore } from "../media/storage.js";
 import { updateTester } from "../testers/testers.js";
 import type { VideoWatcher } from "../video/gemini.js";
-import { renderPage } from "./render.js";
-import { addFact, ensureCorePages, factsOf, findFact, findMessage, findPage, mediaLabel, messageTime, removeFact, searchMemory } from "./store.js";
+import { findMessage, mediaLabel, messageTime } from "./helpers.js";
 import {
-  addV2Entry,
-  addV2ForgetTopic,
-  clearV2ForgetTopics,
-  closeV2Entry,
-  deleteV2Memory,
-  deleteV2Page,
-  ensureV2RequiredPages,
-  findV2Entry,
-  findV2MessageForSource,
-  findV2Page,
-  getV2DailiesWithMessages,
-  getV2Entries,
-  getV2ForgetTopics,
-  getV2ReplacesChain,
-  updateV2DailySummary,
-  v2EntryRef,
-  v2PageRef,
-} from "./v2-store.js";
+  addEntry,
+  addForgetTopic,
+  clearForgetTopics,
+  closeEntry,
+  deleteMemory,
+  deletePage,
+  ensureRequiredPages,
+  findEntry,
+  findMessageForSource,
+  findPage,
+  getDailiesWithMessages,
+  getEntries,
+  getForgetTopics,
+  deleteV2EntryWithHistory,
+  updateDailySummary,
+  entryRef,
+  pageRef,
+} from "./store.js";
 // sensitiveCheck imported lazily to avoid circular imports through keeper.ts → coach.ts
-const loadSensitiveCheck = () => import("./v2-keeper.js").then((m) => m.sensitiveCheck);
+const loadSensitiveCheck = () => import("./writer.js").then((m) => m.sensitiveCheck);
 
 /**
  * The coach's memory tools (spec: GitHub issue "Coach memory"): saving a stated preference the
@@ -69,56 +68,8 @@ export const MEMORY_TOOL_NAMES = Object.keys(schemas) as MemoryToolName[];
 /** Available before the plan locks too: a style request can come at any time. */
 export const ALWAYS_MEMORY_TOOLS: MemoryToolName[] = ["save_preference"];
 
+/** Memory tool definitions: lookups, preference save, forget, add/close items. */
 export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
-  {
-    name: "save_preference",
-    description:
-      'Save something they say about how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos"; proof can change form, never be dropped) the moment they say it. replaces: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).',
-    input_schema: {
-      type: "object",
-      properties: {
-        preference: { type: "string" },
-        replaces: { type: "array", items: { type: "string" }, description: "f: refs" },
-        overrides_guidance: { type: "array", items: { type: "string" }, description: "g: refs" },
-      },
-      required: ["preference"],
-    },
-  },
-  {
-    name: "open_pages",
-    description: `Read memory pages in full (p: refs from the index). Up to ${MAX_LOOKUPS} lookups a reply.`,
-    input_schema: { type: "object", properties: { pages: { type: "array", items: { type: "string" } } }, required: ["pages"] },
-  },
-  {
-    name: "search_memory",
-    description: `Word search over everything you remember and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
-    input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
-  },
-  {
-    name: "open_file",
-    description: `Open a file they sent before (an m: ref from search_memory or the timeline): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.`,
-    input_schema: {
-      type: "object",
-      properties: { ref: { type: "string" }, question: { type: "string", description: "For a video: what to look for (their question)" } },
-      required: ["ref"],
-    },
-  },
-  {
-    name: "forget",
-    description:
-      "They asked you to forget something. facts: the f: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\".",
-    input_schema: {
-      type: "object",
-      properties: {
-        facts: { type: "array", items: { type: "string" } },
-        pages: { type: "array", items: { type: "string" } },
-        note: { type: "string" }, everything: { type: "boolean" } },
-    },
-  },
-];
-
-/** #253: V2 memory tool definitions: same lookups plus add_item and close_item, e:/p: refs instead of f:. */
-export const V2_MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_preference",
     description:
@@ -229,16 +180,13 @@ export async function runMemoryTool(
   switch (name as MemoryToolName) {
     case "save_preference": {
       const { preference, replaces, overrides_guidance } = parsed.data as z.infer<typeof schemas.save_preference>;
-      // V1 save (always, so switching back is clean)
-      const { preferences } = await ensureCorePages(db, tester, at);
-      await addFact(db, preferences, { text: preference, sourceMessageId: ctx.sourceMessageId ?? null, section: "stated", day: localDate(at, tester.timeZone) }, at, "tester");
-      const dropped: MemoryFact[] = [];
+      // Drop v2 learned entries being replaced
+      const dropped: string[] = [];
       for (const ref of replaces ?? []) {
-        const f = await findFact(db, tester.id, ref);
-        // Only a learned preference gives way; a stated one stays until they change it themselves.
-        if (f?.section === "learned" && f.pageId === preferences.id) {
-          await removeFact(db, f, at, "tester");
-          dropped.push(f);
+        const entry = await findEntry(db, tester.id, ref);
+        if (entry) {
+          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone });
+          if (result.ok) dropped.push(entry.text);
         }
       }
       // Also kept on the tester for the state block, which every phase reads.
@@ -250,37 +198,36 @@ export async function runMemoryTool(
         const line = await markOverridden(db, tester, ref, preference, at);
         if (line) clashed.push(line.text);
       }
-      // #253: v2 testers also save the preference as an entry on Coaching
-      if (tester.memoryVersion === "v2") {
-        const sourceId = ctx.sourceMessageId ?? await findV2MessageForSource(db, tester);
-        if (sourceId) {
-          const doSensitiveCheck = await loadSensitiveCheck();
-          const { coaching } = await ensureV2RequiredPages(db, tester, at);
-          const fTopics = await getV2ForgetTopics(db, tester.id);
-          const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, preference, fTopics) : null;
-          if (rejection) {
-            // #253: model-based classification — ask Haiku whether this is a topic-avoidance request
-            const { classifyPreference } = await import("./v2-keeper.js");
-            const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
-            if (classification) {
-              await addV2Entry(db, {
-                pageId: coaching.id, testerId: tester.id, type: "note",
-                text: classification.neutral,
-                sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-              }, at, { timeZone: tester.timeZone });
-              await addV2ForgetTopic(db, tester.id, classification.topic, at);
-            }
-          } else {
-            await addV2Entry(db, {
-              pageId: coaching.id, testerId: tester.id, type: "note",
-              text: preference,
-              sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-            }, at, { timeZone: tester.timeZone });
-          }
+      // Save the preference as an entry on Coaching.
+      // The source message is the text being answered, or the tester's most recent text.
+      const sourceId = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
+      if (!sourceId) {
+        return { ok: false, error: "Cannot save preference: no source message found for this tester." };
+      }
+      const doSensitiveCheck = await loadSensitiveCheck();
+      const { coaching } = await ensureRequiredPages(db, tester, at);
+      const fTopics = await getForgetTopics(db, tester.id);
+      const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, preference, fTopics) : null;
+      if (rejection) {
+        const { classifyPreference } = await import("./writer.js");
+        const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
+        if (classification) {
+          await addEntry(db, {
+            pageId: coaching.id, testerId: tester.id, type: "note",
+            text: classification.neutral,
+            sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
+          }, at, { timeZone: tester.timeZone });
+          await addForgetTopic(db, tester.id, classification.topic, at);
         }
+      } else {
+        await addEntry(db, {
+          pageId: coaching.id, testerId: tester.id, type: "note",
+          text: preference,
+          sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
+        }, at, { timeZone: tester.timeZone });
       }
       const extra = [
-        dropped.length ? ` Dropped the learned preference it overrides: ${dropped.map((f) => f.text).join("; ")}.` : "",
+        dropped.length ? ` Dropped the learned preference it overrides: ${dropped.join("; ")}.` : "",
         clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "",
       ].join("");
       return { ok: true, message: `Preference saved: ${preference}.${extra}`, tester: updated, memoryChanged: true };
@@ -291,17 +238,10 @@ export async function runMemoryTool(
       if (budget.lookups + pages.length > MAX_LOOKUPS) return { ok: false, error: spent };
       budget.lookups += pages.length;
       const out: string[] = [];
-      if (tester.memoryVersion === "v2") {
-        const { renderV2PageForCoach } = await import("./v2-keeper.js");
-        for (const ref of pages) {
-          const page = await findV2Page(db, tester.id, ref);
-          out.push(page ? await renderV2PageForCoach(db, tester, page, { history: !!history }) : `${ref}: no such page`);
-        }
-      } else {
-        for (const ref of pages) {
-          const page = await findPage(db, tester.id, ref);
-          out.push(page ? await renderPage(db, tester, page, { refs: true }) : `${ref}: no such page`);
-        }
+      const { renderPageForCoach } = await import("./writer.js");
+      for (const ref of pages) {
+        const page = await findPage(db, tester.id, ref);
+        out.push(page ? await renderPageForCoach(db, tester, page, { history: !!history }) : `${ref}: no such page`);
       }
       return { ok: true, message: out.join("\n\n"), tester };
     }
@@ -311,16 +251,10 @@ export async function runMemoryTool(
       if (budget.lookups + 1 > MAX_LOOKUPS || budget.searches + 1 > MAX_SEARCHES) return { ok: false, error: spent };
       budget.lookups += 1;
       budget.searches += 1;
-      if (tester.memoryVersion === "v2") {
-        const { searchV2Memory } = await import("./v2-keeper.js");
-        const hits = await searchV2Memory(db, tester, query, 8);
-        if (hits.length === 0) return { ok: true, message: `Nothing found for "${query}". Try another phrasing, or say you don't know.`, tester };
-        const lines = hits.map((h) => `${h.ref} (${h.where}, ${h.date}): ${h.text}`);
-        return { ok: true, message: lines.join("\n"), tester };
-      }
+      const { searchMemory } = await import("./writer.js");
       const hits = await searchMemory(db, tester, query, 8);
       if (hits.length === 0) return { ok: true, message: `Nothing found for "${query}". Try another phrasing, or say you don't know.`, tester };
-      const lines = hits.map((h) => `${h.ref} (${h.where}, ${localDate(h.at, tester.timeZone)}): ${h.text}`);
+      const lines = hits.map((h) => `${h.ref} (${h.where}, ${h.date}): ${h.text}`);
       return { ok: true, message: lines.join("\n"), tester };
     }
 
@@ -336,21 +270,13 @@ export async function runMemoryTool(
 
     case "forget": {
       const { facts, pages, note, everything } = parsed.data as z.infer<typeof schemas.forget>;
-      const isV2 = tester.memoryVersion === "v2";
       // #250 decision 8: trim a long topic, never reject it.
       const trimmedNote = note ? note.slice(0, 500) : undefined;
 
       if (everything) {
-        // V1 forget (always, so switching back is clean)
-        await db.delete(memoryLinks).where(eq(memoryLinks.testerId, tester.id));
-        await db.delete(memoryFacts).where(eq(memoryFacts.testerId, tester.id));
-        await db.delete(memoryPages).where(eq(memoryPages.testerId, tester.id));
+        await deleteMemory(db, tester.id);
+        await clearForgetTopics(db, tester.id);
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-        // #250: also delete all v2 memory and clear forget topics
-        if (isV2) {
-          await deleteV2Memory(db, tester.id);
-          await clearV2ForgetTopics(db, tester.id);
-        }
         const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
         return { ok: true, message: "Forgot everything: memory is empty and older texts won't be read again.", tester: updated, memoryChanged: true };
@@ -360,76 +286,33 @@ export async function runMemoryTool(
       const pageTitles: string[] = [];
       const forgottenMsgIds: string[] = [];
 
-      // --- V1 forget (always runs, so switching back never restores forgotten content) ---
-      for (const ref of pages ?? []) {
-        const page = await findPage(db, tester.id, ref);
-        if (!page) {
-          // #250: for v2 testers, also try v2 pages
-          if (!isV2) return { ok: false, error: `No page ${ref} for this tester.` };
-          continue; // Will be handled in v2 section
-        }
-        if (page.kind !== "person" && page.kind !== "subject") return { ok: false, error: `${ref} is their ${page.kind} page: forget its facts instead.` };
-        const sources = (await factsOf(db, [page.id])).flatMap((f) => (f.sourceMessageId ? [f.sourceMessageId] : []));
-        if (sources.length) {
-          await db.insert(memoryForgotten).values(sources.map((messageId) => ({ testerId: tester.id, messageId }))).onConflictDoNothing();
-          forgottenMsgIds.push(...sources);
-        }
-        await db.delete(memoryPages).where(eq(memoryPages.id, page.id));
-        removed.push(page.title);
-        pageTitles.push(page.title);
-      }
-      for (const ref of facts ?? []) {
-        const f = await findFact(db, tester.id, ref);
-        if (!f) {
-          // #250: for v2 testers, also try v2 entries
-          if (!isV2) return { ok: false, error: `No fact ${ref} for this tester.` };
-          continue; // Will be handled in v2 section
-        }
-        await removeFact(db, f, at, "tester");
-        if (f.section === "stated") tester = await dropStyleNote(db, tester, f.text);
-        if (f.sourceMessageId) {
-          await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: f.sourceMessageId }).onConflictDoNothing();
-          forgottenMsgIds.push(f.sourceMessageId);
-        }
-        removed.push(f.text);
-      }
-
-      // --- V2 forget (only for v2 testers) ---
-      if (isV2) {
+      {
         const {
-          addV2Entry: addEntry, getV2EntriesByTester, getV2ForgetTopics,
-          findV2MessageForSource, getV2Pages: getAllV2Pages, getV2Dailies,
-        } = await import("./v2-store.js");
+          addEntry: addEntry, getEntriesByTester, getForgetTopics,
+          findMessageForSource, getPages: getAllV2Pages, getDailies,
+        } = await import("./store.js");
         const doSensitiveCheck = await loadSensitiveCheck();
-        const { renderV2Memory } = await import("./v2-keeper.js");
+        const { renderMemory } = await import("./writer.js");
         const topicText = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
 
         // 1. Delete v2 entries/pages by ref (when the caller passes e:/p: refs, e.g. from the lab)
         for (const ref of facts ?? []) {
-          const entry = await findV2Entry(db, tester.id, ref);
+          const entry = await findEntry(db, tester.id, ref);
           if (!entry) continue;
-          const chain = await getV2ReplacesChain(db, entry.id);
-          for (const id of [entry.id, ...chain]) {
-            const [e] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, id)).limit(1);
-            if (e?.sourceMessageId) {
-              await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-              forgottenMsgIds.push(e.sourceMessageId);
-            }
-            await db.delete(memoryV2Entries).where(eq(memoryV2Entries.id, id));
-          }
+          forgottenMsgIds.push(...(await deleteV2EntryWithHistory(db, tester.id, entry.id)));
           removed.push(entry.text);
         }
         for (const ref of pages ?? []) {
-          const page = await findV2Page(db, tester.id, ref);
+          const page = await findPage(db, tester.id, ref);
           if (!page) continue;
-          const entries = await getV2Entries(db, page.id);
+          const entries = await getEntries(db, page.id);
           for (const e of entries) {
             if (e.sourceMessageId) {
               await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
               forgottenMsgIds.push(e.sourceMessageId);
             }
           }
-          const result = await deleteV2Page(db, page);
+          const result = await deletePage(db, page);
           if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
         }
 
@@ -437,7 +320,7 @@ export async function runMemoryTool(
         // 2. Model-based identification: ask Haiku which v2 entries, pages and summaries
         //    are ABOUT the topic, then delete/rewrite only those.
         if (topicText && ctx.checker) {
-          const v2Memory = await renderV2Memory(db, tester);
+          const v2Memory = await renderMemory(db, tester);
           const identifyPrompt = `The tester asked to forget: "${topicText}"
 
 Here is their memory. Identify which entries, pages and daily summaries are ABOUT this topic and should be removed or rewritten. Be precise: only items directly about the topic, not items that merely mention a person or place also involved in unrelated context. For example, if forgetting "the divorce and Karen", delete Karen's page and entries about the divorce, but do NOT delete Emma's page or entries about Emma that aren't about the divorce.
@@ -471,34 +354,26 @@ ${v2Memory}`;
           if (identified) {
             // Delete identified entries
             for (const ref of identified.entries ?? []) {
-              const entry = await findV2Entry(db, tester.id, ref);
+              const entry = await findEntry(db, tester.id, ref);
               if (!entry) continue;
-              const chain = await getV2ReplacesChain(db, entry.id);
-              for (const id of [entry.id, ...chain]) {
-                const [e] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, id)).limit(1);
-                if (e?.sourceMessageId) {
-                  await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-                  forgottenMsgIds.push(e.sourceMessageId);
-                }
-                await db.delete(memoryV2Entries).where(eq(memoryV2Entries.id, id));
-              }
+              forgottenMsgIds.push(...(await deleteV2EntryWithHistory(db, tester.id, entry.id)));
             }
             // Delete identified pages
             for (const ref of identified.pages ?? []) {
-              const page = await findV2Page(db, tester.id, ref);
+              const page = await findPage(db, tester.id, ref);
               if (!page) continue;
-              const entries = await getV2Entries(db, page.id);
+              const entries = await getEntries(db, page.id);
               for (const e of entries) {
                 if (e.sourceMessageId) {
                   await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
                   forgottenMsgIds.push(e.sourceMessageId);
                 }
               }
-              await deleteV2Page(db, page);
+              await deletePage(db, page);
             }
             // Rewrite identified daily summaries
             for (const dateStr of identified.summaries ?? []) {
-              const allDailies = await getV2Dailies(db, tester.id, 1000);
+              const allDailies = await getDailies(db, tester.id, 1000);
               const daily = allDailies.find((d) => d.date === dateStr);
               if (!daily) continue;
               const rwResp = await ctx.checker.create({
@@ -507,9 +382,9 @@ ${v2Memory}`;
                 tools: [], toolChoice: "none",
               });
               const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
-              const fTopics = await getV2ForgetTopics(db, tester.id);
+              const fTopics = await getForgetTopics(db, tester.id);
               const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);
-              await updateV2DailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
+              await updateDailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
               rewrittenDailies.add(dateStr);
             }
           }
@@ -519,7 +394,7 @@ ${v2Memory}`;
         // (only those not already rewritten by the model identification above)
         if (forgottenMsgIds.length > 0 && ctx.checker) {
           const topic = topicText ?? "the forgotten content";
-          const affected = await getV2DailiesWithMessages(db, tester.id, forgottenMsgIds);
+          const affected = await getDailiesWithMessages(db, tester.id, forgottenMsgIds);
           for (const daily of affected) {
             if (rewrittenDailies.has(daily.date)) continue; // already handled by model identification
             const rwResp = await ctx.checker.create({
@@ -528,18 +403,18 @@ ${v2Memory}`;
               tools: [], toolChoice: "none",
             });
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
-            const fTopics = await getV2ForgetTopics(db, tester.id);
+            const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);
-            await updateV2DailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
+            await updateDailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
           }
         }
 
         // 3. Record the forget topic
-        if (topicText) await addV2ForgetTopic(db, tester.id, topicText, at);
+        if (topicText) await addForgetTopic(db, tester.id, topicText, at);
 
         // 4. Neutral note on Coaching ("asked to forget something on <date>")
-        const { coaching } = await ensureV2RequiredPages(db, tester, at);
-        const sourceForNote = ctx.sourceMessageId ?? await findV2MessageForSource(db, tester);
+        const { coaching } = await ensureRequiredPages(db, tester, at);
+        const sourceForNote = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
         if (sourceForNote) {
           await addEntry(db, {
             pageId: coaching.id, testerId: tester.id, type: "note",
@@ -549,53 +424,46 @@ ${v2Memory}`;
         }
       }
 
-      // V1 forget note (always leave one)
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
-      if (forgetNote) {
-        const { preferences } = await ensureCorePages(db, tester, at);
-        await addFact(db, preferences, { text: forgetNote, sourceMessageId: ctx.sourceMessageId ?? null, section: "forget", day: localDate(at, tester.timeZone) }, at);
-      }
       return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };
     }
 
     case "add_item": {
-      if (tester.memoryVersion !== "v2") return { ok: false, error: "add_item is only available for v2 testers." };
       const { type: itemType, text: itemText, date, page } = parsed.data as z.infer<typeof schemas.add_item>;
       // Validate date format
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: "date must be YYYY-MM-DD." };
       const doSensitiveCheck = await loadSensitiveCheck();
-      const fTopics = await getV2ForgetTopics(db, tester.id);
+      const fTopics = await getForgetTopics(db, tester.id);
       const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, itemText, fTopics) : null;
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
       // Find the target page (default to root)
       let targetPageId: string;
       if (page) {
-        const p = await findV2Page(db, tester.id, page);
+        const p = await findPage(db, tester.id, page);
         if (!p) return { ok: false, error: `No page ${page} for this tester.` };
         targetPageId = p.id;
       } else {
-        const { root } = await ensureV2RequiredPages(db, tester, at);
+        const { root } = await ensureRequiredPages(db, tester, at);
         targetPageId = root.id;
       }
-      const sourceId = ctx.sourceMessageId ?? await findV2MessageForSource(db, tester);
+      const sourceId = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
       if (!sourceId) return { ok: false, error: "No source message found." };
       const cl = { timeZone: tester.timeZone };
-      const entry = await addV2Entry(db, {
+      const entry = await addEntry(db, {
         pageId: targetPageId, testerId: tester.id, type: itemType,
         text: itemText, when: date,
         sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
       }, at, cl);
-      return { ok: true, message: `Added ${v2EntryRef(entry.id)} [${itemType}] "${itemText}" due ${date}.`, tester, memoryChanged: true };
+      return { ok: true, message: `Added ${entryRef(entry.id)} [${itemType}] "${itemText}" due ${date}.`, tester, memoryChanged: true };
     }
 
     case "close_item": {
-      if (tester.memoryVersion !== "v2") return { ok: false, error: "close_item is only available for v2 testers." };
       const { ref, status } = parsed.data as z.infer<typeof schemas.close_item>;
-      const entry = await findV2Entry(db, tester.id, ref);
+      const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
-      const result = await closeV2Entry(db, entry, status, at, { timeZone: tester.timeZone });
+      const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
-      return { ok: true, message: `Closed ${v2EntryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+      return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
     }
   }
 }

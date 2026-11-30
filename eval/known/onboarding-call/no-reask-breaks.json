@@ -1,0 +1,64 @@
+{
+  "id": "no-reask-breaks",
+  "rule": "no-reask",
+  "expect": "fail",
+  "why": "Asks when she's free and how long she has, both covered on the call.",
+  "seed": {
+    "name": "Maya",
+    "goal": "fun_skill",
+    "phase": "active",
+    "answers": {},
+    "history": [
+      {
+        "from": "tester",
+        "text": "hi, Yanni said to text this number"
+      },
+      {
+        "from": "zoh",
+        "text": "Hey! I'm ZOH, a texting coach. Yanni or Stamati will text you to set up a quick video call to get you started."
+      },
+      {
+        "from": "zoh",
+        "text": "Maya! Great to have you on with Yanni. First step: the white cross, about 10 minutes, one move at a time. Send me a short video when the cross is done."
+      },
+      {
+        "from": "tester",
+        "text": "[video: Maya holds up a cube with a white cross on top] done!! 8 min"
+      }
+    ],
+    "plan": {
+      "step": "Solve the white cross on the cube, about 10 minutes",
+      "time": "18:30",
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "proof": "video",
+      "reason": "Agreed on the onboarding call",
+      "minutes": 10,
+      "started_days_ago": 0
+    },
+    "call": {
+      "notes": "Who they are: Maya, 27, a nurse on 12-hour shifts (Mon, Wed, Fri).\nTheir goal and why it matters to them: solve a Rubik's cube by her nephew Leo's 10th birthday on Dec 20.\nWhat's in the way: stuck right after the white cross; tutorials go too fast for her.\nHow they learn best: slowly, one move at a time, with the moves written down.\nLimits: about 15 minutes a day; shift days need something tiny.\nTheir week: off Tue, Thu and weekends; free most evenings around 8 pm, after dinner.\nThe first step agreed on the call: solve the white cross, about 10 minutes, and send a short video."
+    }
+  },
+  "transcript": [
+    {
+      "from": "tester",
+      "text": "what's next?"
+    },
+    {
+      "from": "zoh",
+      "text": "Let's set the next one. What time of day are you usually free, and how long can you give it?"
+    },
+    {
+      "from": "tester",
+      "text": "um I told Yanni, evenings, like 15 min"
+    }
+  ]
+}

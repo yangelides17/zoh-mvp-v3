@@ -5,8 +5,6 @@ import { buildStateBlock, TODAYS_STEP } from "../src/coach/prompt.js";
 import { dayStep, loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, messages, plans, stepDays, suggestions, testers, type Tester } from "../src/db/schema.js";
-import { renderPage } from "../src/memory/render.js";
-import { ensureGoalPages } from "../src/memory/store.js";
 import { zonedTime } from "../src/time.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
@@ -305,13 +303,6 @@ describe("destination", () => {
     expect(now).not.toContain("A new streak starts");
   });
 
-  it("the goal page's step path shows it", async () => {
-    await setup({ destination: "run a mile without stopping by Nov 14" });
-    const [page] = await ensureGoalPages(t.db, await me(), at(MON, "12:00"));
-    const text = await renderPage(t.db, await me(), page!);
-    expect(text).toContain("v1 (Nov 1): 1 min easy jog, 2 min walk, 3 rounds around the block (headed for: run a mile without stopping by Nov 14) (current)");
-    expect(text).toContain("Current plan: headed for: run a mile without stopping by Nov 14;");
-  });
 });
 
 describe("locking a plan writes day 1's step", () => {

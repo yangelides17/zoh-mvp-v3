@@ -1,8 +1,10 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import type { Db } from "../db/client.js";
-import { memoryPages, messages, stepDays, type MemoryFact, type MemoryPage, type Message, type Tester } from "../db/schema.js";
-import { factsOf, getPages, messageTime, pathThrough, relatedPages } from "../memory/store.js";
+import { messages, stepDays, type MemoryEntry, type MemoryPage, type Message, type OnboardingCall, type Tester } from "../db/schema.js";
+import { getCall } from "../onboarding/call.js";
+import { messageTime } from "../memory/helpers.js";
+import { findPage, getChildren, getEntries, getPages } from "../memory/store.js";
 
 /**
  * Memory for the founders (#63): cards to browse and a page to read, Sentience-style. Read only, and
@@ -11,21 +13,13 @@ import { factsOf, getPages, messageTime, pathThrough, relatedPages } from "../me
 
 export interface MemoryCard {
   page: MemoryPage;
-  /** The summary, or the first facts (a daily doc: its body). */
+  /** Entry count on this page. */
+  entryCount: number;
+  /** The about line, or the first entries' text. */
   preview: string;
-  /** Lower-cased title, summary, facts and body, for the search box. */
+  /** Lower-cased title, about, entries, for the search box. */
   search: string;
 }
-
-/** Fact sections, in reading order, with the heading founders see. */
-export const SECTION_HEADINGS: [section: string, heading: string][] = [
-  ["", "Notes"],
-  ["voice", "How they text"],
-  ["stated", "They said"],
-  ["learned", "Patterns"],
-  ["observation", "Observations"],
-  ["forget", "Asked to forget (never brought up)"],
-];
 
 /** #98: one photo, voice note, video or file they sent. */
 export interface MediaItem {
@@ -43,22 +37,26 @@ export interface MemoryTabData {
   cards: MemoryCard[];
   /** Everything they sent with media, newest first (#98). */
   media: MediaItem[];
+  /** #284: their onboarding call once its card is approved (both recordings, transcripts, notes, the card). */
+  call?: OnboardingCall;
   /** Their zone and local today, for the timeline and the media times. */
   timeZone: string;
   today: string;
 }
 
-/** Every page as a card, most recently updated first. */
+/** Every v2 page as a card, most recently updated first. */
 export async function memoryCards(db: Db, tester: Tester, now: Date): Promise<MemoryTabData> {
   const pages = await getPages(db, tester.id);
-  const facts = await factsOf(db, pages.map((p) => p.id));
-  const byPage = new Map<string, MemoryFact[]>();
-  for (const f of facts) byPage.set(f.pageId, [...(byPage.get(f.pageId) ?? []), f]);
+  const entriesByPage = new Map<string, MemoryEntry[]>();
+  for (const page of pages) {
+    const entries = await getEntries(db, page.id);
+    entriesByPage.set(page.id, entries);
+  }
   const cards = pages.map((page) => {
-    const mine = (byPage.get(page.id) ?? []).filter((f) => f.section !== "forget");
-    const preview = page.summary || (page.kind === "daily" ? page.body : mine.map((f) => f.text).join(" · "));
-    const search = [page.title, page.summary, page.body, ...mine.map((f) => f.text)].join(" ").toLowerCase();
-    return { page, preview, search };
+    const entries = (entriesByPage.get(page.id) ?? []).filter((e) => e.status === "current" || e.status === "open");
+    const preview = page.about || entries.map((e) => e.text).join(" · ");
+    const search = [page.title, page.about, ...entries.map((e) => e.text)].join(" ").toLowerCase();
+    return { page, entryCount: entries.length, preview, search };
   });
   cards.sort((a, b) => b.page.updatedAt.getTime() - a.page.updatedAt.getTime());
   const sent = await db
@@ -75,30 +73,21 @@ export async function memoryCards(db: Db, tester: Tester, now: Date): Promise<Me
       return { message, at, day, stepDay: stepDates.has(day), search };
     })
     .sort((a, b) => b.at.getTime() - a.at.getTime());
-  return { cards, media, timeZone: tester.timeZone, today: localDate(now, tester.timeZone) };
+  const call = await getCall(db, tester.id);
+  return { cards, media, ...(call?.cardApprovedAt ? { call } : {}), timeZone: tester.timeZone, today: localDate(now, tester.timeZone) };
 }
 
 export interface MemoryPageView {
   page: MemoryPage;
-  sections: { heading: string; facts: MemoryFact[] }[];
-  related: MemoryPage[];
-  /** The "leads to" path through this page, start first; just this page when it's on none. */
-  path: MemoryPage[];
+  entries: MemoryEntry[];
+  children: MemoryPage[];
 }
 
-/** One page, only if it's this tester's. */
+/** One v2 page, only if it's this tester's. */
 export async function memoryPageView(db: Db, testerId: string, pageId: string): Promise<MemoryPageView | undefined> {
-  const [page] = await db
-    .select()
-    .from(memoryPages)
-    .where(and(eq(memoryPages.id, pageId), eq(memoryPages.testerId, testerId)));
+  const page = await findPage(db, testerId, pageId);
   if (!page) return undefined;
-  const facts = await factsOf(db, [page.id]);
-  const known = new Set(SECTION_HEADINGS.map(([s]) => s));
-  const sections = [
-    ...SECTION_HEADINGS.map(([section, heading]) => ({ heading, facts: facts.filter((f) => f.section === section) })),
-    // Sections added later still show, under their own name.
-    ...[...new Set(facts.map((f) => f.section).filter((s) => !known.has(s)))].map((s) => ({ heading: s, facts: facts.filter((f) => f.section === s) })),
-  ].filter((s) => s.facts.length);
-  return { page, sections, related: await relatedPages(db, page), path: await pathThrough(db, page) };
+  const entries = await getEntries(db, page.id);
+  const children = await getChildren(db, page.id);
+  return { page, entries, children };
 }

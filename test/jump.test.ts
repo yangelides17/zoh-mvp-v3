@@ -329,7 +329,7 @@ describe("after a jump", () => {
     await text("reset");
     const tester = await fresh(dev);
     expect(tester.clockOffsetMs).toBe(0);
-    expect(tester.phase).toBe("onboarding");
+    expect(tester.phase).toBe("call");
     // Rows the database stamps itself carry the wall clock, which can be past the test's fixed date: the jump is 5 days, so this still catches it.
     const now = Math.max(real.getTime(), Date.now());
     const future = (d: Date | null) => d !== null && d.getTime() > now + 60_000;

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import { addEntry, changeEntry, cancelEntry, changeRule, stopRule, addRule, pendingEntries } from "../src/schedule/store.js";
-import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryV2Pages, memoryV2Entries, messages } from "../src/db/schema.js";
+import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, messages } from "../src/db/schema.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 let db: Db;
@@ -74,14 +74,14 @@ describe("schedule store write-time checks", () => {
   });
 
   it("normalizes 'entry' to 'memory_entry' and checks the right table", async () => {
-    const { ensureV2RequiredPages } = await import("../src/memory/v2-store.js");
+    const { ensureRequiredPages } = await import("../src/memory/store.js");
     const [t] = await db.select().from(testers).limit(1);
-    const { root } = await ensureV2RequiredPages(db, t!, baseNow);
+    const { root } = await ensureRequiredPages(db, t!, baseNow);
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100", content: "hi", createdAt: baseNow, updatedAt: baseNow,
     }).returning();
-    const { addV2Entry } = await import("../src/memory/v2-store.js");
-    const memEntry = await addV2Entry(db, { pageId: root.id, testerId: t!.id, type: "fact", text: "test", sourceMessageId: msg!.id }, baseNow);
+    const { addEntry: addMemEntry } = await import("../src/memory/store.js");
+    const memEntry = await addMemEntry(db, { pageId: root.id, testerId: t!.id, type: "fact", text: "test", sourceMessageId: msg!.id }, baseNow);
     const result = await addEntry(db, {
       ...validInput(),
       pointers: [{ kind: "entry" as any, ref: memEntry.id }],

@@ -76,7 +76,7 @@ describe("DEV_COMMANDS", () => {
 
     await text("reset");
 
-    expect(await getTesterByPhone(t.db, DEV)).toMatchObject({ name: null, phase: "onboarding", goalSlug: null });
+    expect(await getTesterByPhone(t.db, DEV)).toMatchObject({ name: null, phase: "call", goalSlug: null });
   });
 
   it("the off line on staging doesn't point to staging", () => {

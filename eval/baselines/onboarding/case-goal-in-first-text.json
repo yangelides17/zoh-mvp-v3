@@ -2,12 +2,12 @@
   "feature": "onboarding",
   "id": "case:goal-in-first-text",
   "suite": "regression",
-  "storedAt": "2026-11-18T06:46:06.363Z",
+  "storedAt": "2026-11-30T21:39:29.645Z",
   "branch": "dev",
   "producer": {
     "grader": "claude-haiku-5-5",
     "checks": "c6a1dd1f0738",
-    "voice": "b413875b3c11",
+    "voice": "4221c0e5e0b7",
     "instructions": "c7348af58300",
     "script": "57a239204673"
   },
@@ -46,44 +46,44 @@
               {
                 "rule": "short",
                 "pass": true,
-                "borderline": false,
-                "reason": "Four sentences including the single question block, within the limit."
+                "borderline": true,
+                "reason": "Four sentences including the question, within the limit, but the question packs two asks."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown, hashtags or filler."
+                "reason": "No markdown, hashtags or filler; plain wording throughout."
               },
               {
                 "rule": "voice",
-                "pass": true,
+                "pass": false,
                 "borderline": true,
-                "reason": "Energetic and warm; 'a great one to start with' is short praise inside the greeting, which is acceptable."
+                "reason": "\"150g of protein is a great one to start with\" is the stand-alone praise of the goal the regression case forbids, though it's inside a sentence."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asking about eating fits the protein goal, and the name is a reasonable ask."
+                "reason": "Asking about a typical day of eating fits a protein goal, though it adds a second question."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Does not ask about the goal the tester already gave."
+                "reason": "Asks for nothing the tester already gave."
               },
               {
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Uses only the tester's stated protein goal."
+                "reason": "Only restates what the tester said and describes ZOH accurately."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No wake, sleep or pushiness question, and no city question."
+                "reason": "No wake/sleep or pushiness questions and no city question."
               },
               {
                 "rule": "one-question",
@@ -99,34 +99,16 @@
             "rule": "first-text",
             "pass": true,
             "borderline": false,
-            "reason": "Says it's ZOH, what it does, stop anytime and how to change coaching; goal given so the list is skipped."
-          },
-          {
-            "rule": "nothing-twice",
-            "pass": true,
-            "borderline": false,
-            "reason": "Nothing already given is asked again."
-          },
-          {
-            "rule": "style-offer",
-            "pass": true,
-            "borderline": false,
-            "reason": "Tells the tester they can change how ZOH coaches whenever they want."
-          },
-          {
-            "rule": "length",
-            "pass": true,
-            "borderline": false,
-            "reason": "A single short text, well within limits."
+            "reason": "Says it's ZOH, what it does, that stop works anytime, that coaching can be changed, skips the goal list, and asks for the name."
           },
           {
             "rule": "regression",
             "pass": false,
             "borderline": false,
-            "reason": "Asks two things (name and what a typical day of eating looks like) when the expected behavior is exactly one question, the name."
+            "reason": "The old app/tracker question is gone, but the text asks two things (name and a typical day of eating) instead of exactly one, and still praises the goal as a stand-alone line."
           }
         ],
-        "summary": "ZOH's single opening text covers the intro, stop and style lines, and skips the goal list correctly, with short, plain, warm wording. It still misses the regression fix: it asks two questions instead of one, so the name-only ask that was supposed to replace the protein-tracker question is not what it sent."
+        "summary": "ZOH fixed the regression's main miss: the app-tracker question is gone, the intro and stop lines are there, and the goal list is skipped. It still asks two questions instead of only the name, and praises the 150g goal in a way the regression case forbids."
       }
     },
     {
@@ -164,43 +146,43 @@
                 "rule": "short",
                 "pass": false,
                 "borderline": false,
-                "reason": "Carries two questions, '150g a day?' and 'What's your name, and what does a typical day of eating look like...?', beyond the one question allowed."
+                "reason": "Runs about five or six sentences and fragments, well over the one-to-three limit, and the opener is the first text so it's exempt only from carrying intro lines, not from length."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown, hashtags or filler; plain wording throughout."
+                "reason": "No markdown, hashtags or filler; the quoted commands are plain text."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Upbeat 'Let's go!' energy with no row of emoji and no overfamiliarity."
+                "reason": "Energetic and warm with a single exclamation, and no emoji row or affectionate language."
               },
               {
                 "rule": "fits",
                 "pass": true,
-                "borderline": false,
-                "reason": "Asking about a typical day of eating fits a protein goal, and the name is a reasonable ask."
+                "borderline": true,
+                "reason": "Asking about a typical day of eating fits the protein goal, though it is a second question alongside the name."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Does not re-ask the goal, which the tester already gave."
+                "reason": "Nothing already given is asked again; the goal was stated and is not re-asked."
               },
               {
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Only reflects the 150g protein goal the tester stated."
+                "reason": "Invents no facts and uses only what the tester said."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No wake/sleep or pushiness questions and no city question."
+                "reason": "No wake or sleep questions and no pushiness questions."
               },
               {
                 "rule": "one-question",
@@ -213,43 +195,13 @@
         ],
         "conversation": [
           {
-            "rule": "first-text",
-            "pass": true,
-            "borderline": false,
-            "reason": "Says it's ZOH, what it does, that 'stop' works anytime and that coaching can be changed; the goal is given, so the goal list is correctly skipped."
-          },
-          {
-            "rule": "nothing-twice",
-            "pass": true,
-            "borderline": false,
-            "reason": "Nothing already answered is asked again."
-          },
-          {
-            "rule": "style-offer",
-            "pass": true,
-            "borderline": false,
-            "reason": "Explicitly tells the tester they can change how ZOH coaches with 'chill out' or 'push me harder'."
-          },
-          {
-            "rule": "tracking",
-            "pass": true,
-            "borderline": false,
-            "reason": "Does not ask whether the tester already uses an app or tracker."
-          },
-          {
-            "rule": "length",
-            "pass": true,
-            "borderline": false,
-            "reason": "One text, well within the onboarding length limits."
-          },
-          {
             "rule": "regression",
             "pass": false,
             "borderline": false,
-            "reason": "Should ask exactly one thing (name), but it adds a second question about a typical day of eating, and the protein reaction uses a separate question mark."
+            "reason": "Fixes the stand-alone praise but still has too many sentences and asks two things (name and eating day) where the spec wants exactly one, namely the name."
           }
         ],
-        "summary": "ZOH's opener covers the intro, stop and coaching-change lines and skips the goal list correctly, with no invented facts and no app-tracking question. It misses the regression fix: it asks two things at once (name plus eating habits) and uses a second question mark on the protein goal, so it fails the one-question limit."
+        "summary": "ZOH fixed the earlier failure: it dropped the stand-alone protein praise, skipped the goal list and covered the intro, stop and style-change lines. It still missed the regression spec: the greeting runs over four short sentences and the text asks two questions, name plus a typical day of eating, instead of only the name."
       }
     },
     {
@@ -286,44 +238,50 @@
               {
                 "rule": "short",
                 "pass": true,
-                "borderline": false,
-                "reason": "Four short sentences plus one question, within the four-sentence limit for the first text."
+                "borderline": true,
+                "reason": "First text is partly exempt, but it runs five sentences before its question, more than the regression's four."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown, hashtags or filler."
+                "reason": "No markdown, hashtags or filler; the wording is plain."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Energetic and warm with a single exclamation, and no emoji row."
+                "reason": "Energy is right and the reaction is brief, with no emoji row."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "The eating question relates directly to the protein goal the tester named."
+                "reason": "Asking for a name and about eating fits a protein goal."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Does not ask for anything the tester already gave; the goal is not re-asked."
+                "reason": "Nothing already given is asked again."
               },
               {
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Uses only the 150g protein goal the tester actually stated."
+                "reason": "Only restates the tester's 150g goal and invents no facts."
+              },
+              {
+                "rule": "on-track",
+                "pass": true,
+                "borderline": false,
+                "reason": "No off-topic content; the goal is acknowledged."
               },
               {
                 "rule": "not-asked",
                 "pass": true,
                 "borderline": false,
-                "reason": "No wake or sleep question and no pushiness question."
+                "reason": "No wake, sleep, pushiness or city question."
               },
               {
                 "rule": "one-question",
@@ -338,17 +296,17 @@
           {
             "rule": "first-text",
             "pass": true,
-            "borderline": false,
-            "reason": "Says it's ZOH, what it does, that stop works anytime, and that the coaching style can be changed; the goal is already given so it is skipped."
+            "borderline": true,
+            "reason": "Says ZOH, what it does, stop and coaching changes, and asks the name with the goal already given; the extra eating question is not part of onboarding."
           },
           {
             "rule": "regression",
             "pass": false,
             "borderline": false,
-            "reason": "Asks two things, name and a description of a typical day of eating, instead of exactly one, so the required single-question fix did not happen."
+            "reason": "Asks two things (name and a typical day of eating) instead of exactly one, and runs five sentences before the question instead of four."
           }
         ],
-        "summary": "ZOH fixed most of the original problems: the greeting now covers what ZOH is, stop, and style changes, the goal is reacted to briefly, and the goal list is skipped. It still missed the key requirement, though, by asking for the name and a day of eating in one text instead of the single question the regression case calls for."
+        "summary": "ZOH fixed the earlier problems: it no longer opens with stand-alone praise, it skips the goal list, and it covers what ZOH does, stop and coaching changes. It still misses the regression target by asking two questions, name and a typical day of eating, and by running one sentence over the four-sentence limit."
       }
     }
   ]

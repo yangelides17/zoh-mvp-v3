@@ -64,8 +64,11 @@ export const messages = pgTable(
 export type Message = typeof messages.$inferSelect;
 export type NewMessage = typeof messages.$inferInsert;
 
-/** Onboarding questions, then agreeing the plan, then a locked plan. */
-export const TESTER_PHASES = ["onboarding", "planning", "active"] as const;
+/**
+ * #282: `call` waits for a founder's onboarding call (where every new number starts); `onboarding` is text
+ * onboarding's questions (kept, no longer used for new numbers), then agreeing the plan, then a locked plan.
+ */
+export const TESTER_PHASES = ["call", "onboarding", "planning", "active"] as const;
 export const TIME_ZONE_STATUSES = ["assumed_eastern", "needs_city", "confirmed"] as const;
 export const DEFAULT_QUIET_HOURS = { start: "22:00", end: "09:00" } as const;
 
@@ -106,8 +109,6 @@ export const testers = pgTable(
     autoTextsPausedAt: timestamp("auto_texts_paused_at", { withTimezone: true }),
     /** The coach never sees messages from before this (moved by "reset"). */
     contextStartedAt: timestamp("context_started_at", { withTimezone: true }).notNull(),
-    /** The last local day the overnight memory pass has written; null until its first run. */
-    memoryThrough: date("memory_through", { mode: "string" }),
     /** Set by "forget everything": memory never reads or searches texts from before this. */
     memorySince: timestamp("memory_since", { withTimezone: true }),
     /** Test mode (#14): how far a dev account's clock is ahead of real time, moved by "jump"; 0 for everyone else. */
@@ -116,18 +117,15 @@ export const testers = pgTable(
     route: text("route", { enum: ["production", "staging"] }).notNull().default("production"),
     /** Synthetic testers (#142): the fixture scenario name; null for real testers. */
     scenario: text("scenario"),
-    /** #250/#268: v2 is now the only memory system. Column kept until PR B drops it. */
-    memoryVersion: text("memory_version").notNull().default("v2"),
-    /** #250: the last local day the v2 nightly pass has written; separate from memoryThrough so both track independently. */
-    memoryV2Through: date("memory_v2_through", { mode: "string" }),
+    /** The last local day the nightly memory pass has written; null until its first run. */
+    memoryThrough: date("memory_through", { mode: "string" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    check("testers_phase_check", sql`${t.phase} in ('onboarding', 'planning', 'active')`),
+    check("testers_phase_check", sql`${t.phase} in ('call', 'onboarding', 'planning', 'active')`),
     check("testers_time_zone_status_check", sql`${t.timeZoneStatus} in ('assumed_eastern', 'needs_city', 'confirmed')`),
     check("testers_route_check", sql`${t.route} in ('production', 'staging')`),
-    check("testers_memory_version_check", sql`${t.memoryVersion} in ('v1', 'v2')`),
   ],
 );
 
@@ -724,100 +722,9 @@ export const nudges = pgTable(
   ],
 );
 
-export const MEMORY_PAGE_KINDS = ["self", "preferences", "goal", "person", "subject", "daily"] as const;
-export type MemoryPageKind = (typeof MEMORY_PAGE_KINDS)[number];
-export const MEMORY_LINK_KINDS = ["related", "leads_to"] as const;
-export type MemoryLinkKind = (typeof MEMORY_LINK_KINDS)[number];
 
 /**
  * Coach memory (spec: GitHub issue "Coach memory"): one small wiki per tester. Their own page,
- * preferences, a page per goal, people and subjects in their life, and one daily doc per day they
- * texted. Facts live in `memory_facts`; a daily doc's text is its body.
- */
-export const memoryPages = pgTable(
-  "memory_pages",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    testerId: uuid("tester_id")
-      .notNull()
-      .references(() => testers.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: MEMORY_PAGE_KINDS }).notNull(),
-    /** Descriptive enough to make sense on its own in the index. */
-    title: text("title").notNull(),
-    /** One line saying who or what this is. */
-    summary: text("summary").notNull().default(""),
-    /** A daily doc's text; empty on other pages. */
-    body: text("body").notNull().default(""),
-    /** Goal pages only. */
-    goalSlug: text("goal_slug").references(() => goals.slug),
-    /** "past" for a goal they've moved on from. */
-    status: text("status", { enum: ["active", "past"] }).notNull().default("active"),
-    /** Daily docs only: their local date. */
-    date: date("date", { mode: "string" }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [
-    index("memory_pages_tester_updated_idx").on(t.testerId, t.updatedAt),
-    uniqueIndex("memory_pages_one_daily_idx").on(t.testerId, t.date).where(sql`${t.kind} = 'daily'`),
-    uniqueIndex("memory_pages_one_core_idx").on(t.testerId, t.kind).where(sql`${t.kind} in ('self', 'preferences')`),
-    uniqueIndex("memory_pages_one_goal_idx").on(t.testerId, t.goalSlug).where(sql`${t.kind} = 'goal'`),
-    check("memory_pages_kind_check", sql`${t.kind} in ('self', 'preferences', 'goal', 'person', 'subject', 'daily')`),
-    check("memory_pages_status_check", sql`${t.status} in ('active', 'past')`),
-  ],
-);
-
-/**
- * One fact on a page, pointing to the text it came from. On the preferences page, `section` says
- * whether it's stated, learned or an observation, and `label` groups observations of one pattern.
- */
-export const memoryFacts = pgTable(
-  "memory_facts",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    pageId: uuid("page_id")
-      .notNull()
-      .references(() => memoryPages.id, { onDelete: "cascade" }),
-    testerId: uuid("tester_id")
-      .notNull()
-      .references(() => testers.id, { onDelete: "cascade" }),
-    section: text("section").notNull().default(""),
-    label: text("label"),
-    text: text("text").notNull(),
-    /** The text it came from; null only for facts carried over from before memory (style notes). */
-    sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
-    /** The tester's local day it was learned. */
-    day: date("day", { mode: "string" }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [index("memory_facts_page_idx").on(t.pageId), index("memory_facts_tester_idx").on(t.testerId)],
-);
-
-/** "related" links read both ways; "leads_to" is a path (goal → next goal) walked forward or back. */
-export const memoryLinks = pgTable(
-  "memory_links",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    testerId: uuid("tester_id")
-      .notNull()
-      .references(() => testers.id, { onDelete: "cascade" }),
-    fromPageId: uuid("from_page_id")
-      .notNull()
-      .references(() => memoryPages.id, { onDelete: "cascade" }),
-    toPageId: uuid("to_page_id")
-      .notNull()
-      .references(() => memoryPages.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: MEMORY_LINK_KINDS }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [
-    unique("memory_links_unique").on(t.fromPageId, t.toPageId, t.kind),
-    index("memory_links_tester_idx").on(t.testerId),
-    check("memory_links_kind_check", sql`${t.kind} in ('related', 'leads_to')`),
-  ],
-);
-
 /** Texts behind a forgotten fact: memory search skips them from then on. */
 export const memoryForgotten = pgTable(
   "memory_forgotten",
@@ -837,23 +744,23 @@ export const memoryForgotten = pgTable(
 // --- Memory v2 tables (#250) ---
 
 export const MEMORY_V2_PAGE_KINDS = ["root", "coaching", "people", "places", "area", "project", "goal", "person", "place"] as const;
-export type MemoryV2PageKind = (typeof MEMORY_V2_PAGE_KINDS)[number];
+export type MemoryPageKind = (typeof MEMORY_V2_PAGE_KINDS)[number];
 export const MEMORY_V2_PAGE_STATUSES = ["active", "paused", "done", "past"] as const;
-export type MemoryV2PageStatus = (typeof MEMORY_V2_PAGE_STATUSES)[number];
+export type MemoryPageStatus = (typeof MEMORY_V2_PAGE_STATUSES)[number];
 
 /**
  * #250: the v2 memory tree. At most 3 tiers (0-2). Root, Coaching, People and Places are required
  * (one each per tester, created by code). Person pages sit under People, place pages under Places,
  * goal pages under an area. The tree is the only structure code walks.
  */
-export const memoryV2Pages = pgTable(
-  "memory_v2_pages",
+export const memoryPages = pgTable(
+  "memory_pages",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     testerId: uuid("tester_id")
       .notNull()
       .references(() => testers.id, { onDelete: "cascade" }),
-    parentId: uuid("parent_id").references((): AnyPgColumn => memoryV2Pages.id, { onDelete: "cascade" }),
+    parentId: uuid("parent_id").references((): AnyPgColumn => memoryPages.id, { onDelete: "cascade" }),
     tier: integer("tier").notNull(),
     kind: text("kind", { enum: MEMORY_V2_PAGE_KINDS }).notNull(),
     title: text("title").notNull(),
@@ -868,43 +775,43 @@ export const memoryV2Pages = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("memory_v2_pages_tester_idx").on(t.testerId),
+    index("memory_pages_tester_idx").on(t.testerId),
     // Exactly one root per tester
-    uniqueIndex("memory_v2_pages_one_root_idx").on(t.testerId).where(sql`${t.kind} = 'root'`),
+    uniqueIndex("memory_pages_one_root_idx").on(t.testerId).where(sql`${t.kind} = 'root'`),
     // Exactly one coaching per tester
-    uniqueIndex("memory_v2_pages_one_coaching_idx").on(t.testerId).where(sql`${t.kind} = 'coaching'`),
+    uniqueIndex("memory_pages_one_coaching_idx").on(t.testerId).where(sql`${t.kind} = 'coaching'`),
     // Exactly one people per tester
-    uniqueIndex("memory_v2_pages_one_people_idx").on(t.testerId).where(sql`${t.kind} = 'people'`),
+    uniqueIndex("memory_pages_one_people_idx").on(t.testerId).where(sql`${t.kind} = 'people'`),
     // Exactly one places per tester
-    uniqueIndex("memory_v2_pages_one_places_idx").on(t.testerId).where(sql`${t.kind} = 'places'`),
+    uniqueIndex("memory_pages_one_places_idx").on(t.testerId).where(sql`${t.kind} = 'places'`),
     // One goal page per tester and goal
-    uniqueIndex("memory_v2_pages_one_goal_idx").on(t.testerId, t.goalSlug).where(sql`${t.kind} = 'goal'`),
-    check("memory_v2_pages_kind_check", sql`${t.kind} in ('root', 'coaching', 'people', 'places', 'area', 'project', 'goal', 'person', 'place')`),
-    check("memory_v2_pages_status_check", sql`${t.status} in ('active', 'paused', 'done', 'past')`),
-    check("memory_v2_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 2`),
+    uniqueIndex("memory_pages_one_goal_idx").on(t.testerId, t.goalSlug).where(sql`${t.kind} = 'goal'`),
+    check("memory_pages_kind_check", sql`${t.kind} in ('root', 'coaching', 'people', 'places', 'area', 'project', 'goal', 'person', 'place')`),
+    check("memory_pages_status_check", sql`${t.status} in ('active', 'paused', 'done', 'past')`),
+    check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 2`),
     // Root has no parent; everyone else does
-    check("memory_v2_pages_parent_check", sql`(${t.kind} = 'root' and ${t.parentId} is null) or (${t.kind} != 'root' and ${t.parentId} is not null)`),
+    check("memory_pages_parent_check", sql`(${t.kind} = 'root' and ${t.parentId} is null) or (${t.kind} != 'root' and ${t.parentId} is not null)`),
   ],
 );
 
 export const MEMORY_V2_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup"] as const;
-export type MemoryV2EntryType = (typeof MEMORY_V2_ENTRY_TYPES)[number];
+export type MemoryEntryType = (typeof MEMORY_V2_ENTRY_TYPES)[number];
 export const MEMORY_V2_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
-export type MemoryV2EntryStatus = (typeof MEMORY_V2_ENTRY_STATUSES)[number];
+export type MemoryEntryStatus = (typeof MEMORY_V2_ENTRY_STATUSES)[number];
 export const MEMORY_V2_ORIGINS = ["stated", "inferred"] as const;
-export type MemoryV2Origin = (typeof MEMORY_V2_ORIGINS)[number];
+export type MemoryOrigin = (typeof MEMORY_V2_ORIGINS)[number];
 
 /**
  * #250: typed entries on v2 pages. Six types with status and optional dates.
  * A changed fact is a new entry that replaces the old one (replaces_id); corrections edit in place.
  */
-export const memoryV2Entries = pgTable(
-  "memory_v2_entries",
+export const memoryEntries = pgTable(
+  "memory_entries",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     pageId: uuid("page_id")
       .notNull()
-      .references(() => memoryV2Pages.id, { onDelete: "cascade" }),
+      .references(() => memoryPages.id, { onDelete: "cascade" }),
     testerId: uuid("tester_id")
       .notNull()
       .references(() => testers.id, { onDelete: "cascade" }),
@@ -917,75 +824,76 @@ export const memoryV2Entries = pgTable(
     /** The date the fact was true as of. */
     asOf: date("as_of", { mode: "string" }),
     origin: text("origin", { enum: MEMORY_V2_ORIGINS }).notNull().default("stated"),
-    /** The tester's own text this came from (required). */
-    sourceMessageId: uuid("source_message_id")
-      .notNull()
-      .references(() => messages.id, { onDelete: "set null" }),
+    /** The tester's own text this came from. Exactly one of this and `sourceCallId` is set. */
+    sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** #284: or their onboarding call, filed from its transcripts once a founder approved its summary card. */
+    sourceCallId: uuid("source_call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
     /** The entry this one replaced (the world changed). */
-    replacesId: uuid("replaces_id").references((): AnyPgColumn => memoryV2Entries.id, { onDelete: "set null" }),
+    replacesId: uuid("replaces_id").references((): AnyPgColumn => memoryEntries.id, { onDelete: "set null" }),
     /** The tester's local date this was learned. */
     learnedOn: date("learned_on", { mode: "string" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("memory_v2_entries_page_idx").on(t.pageId),
-    index("memory_v2_entries_tester_idx").on(t.testerId),
-    check("memory_v2_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup')`),
-    check("memory_v2_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped')`),
+    index("memory_entries_page_idx").on(t.pageId),
+    index("memory_entries_tester_idx").on(t.testerId),
+    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup')`),
+    check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped')`),
     // Valid type/status pairs: fact/note/unsure → current|expired; todo/event/followup → open|done|dropped
     check(
-      "memory_v2_entries_type_status_check",
+      "memory_entries_type_status_check",
       sql`(${t.type} in ('fact', 'note', 'unsure') and ${t.status} in ('current', 'expired'))
           or (${t.type} in ('todo', 'event', 'followup') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
     // Dated types require a when
     check(
-      "memory_v2_entries_when_check",
+      "memory_entries_when_check",
       sql`${t.type} in ('fact', 'note', 'unsure') or ${t.when} is not null`,
     ),
-    check("memory_v2_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
+    check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
+    check("memory_entries_source_check", sql`(${t.sourceMessageId} is null) <> (${t.sourceCallId} is null)`),
   ],
 );
 
 /** #250: people linked to an entry (person pages, never locations). */
-export const memoryV2EntryPeople = pgTable(
-  "memory_v2_entry_people",
+export const memoryEntryPeople = pgTable(
+  "memory_entry_people",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     entryId: uuid("entry_id")
       .notNull()
-      .references(() => memoryV2Entries.id, { onDelete: "cascade" }),
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
     pageId: uuid("page_id")
       .notNull()
-      .references(() => memoryV2Pages.id, { onDelete: "cascade" }),
+      .references(() => memoryPages.id, { onDelete: "cascade" }),
   },
   (t) => [
-    unique("memory_v2_entry_people_unique").on(t.entryId, t.pageId),
-    index("memory_v2_entry_people_entry_idx").on(t.entryId),
+    unique("memory_entry_people_unique").on(t.entryId, t.pageId),
+    index("memory_entry_people_entry_idx").on(t.entryId),
   ],
 );
 
 export const MEMORY_V2_LINK_KINDS = ["related", "leads_to"] as const;
-export type MemoryV2LinkKind = (typeof MEMORY_V2_LINK_KINDS)[number];
+export type MemoryLinkKind = (typeof MEMORY_V2_LINK_KINDS)[number];
 
 /** #250: hint links between v2 pages. Shown to the model, never followed by code. */
-export const memoryV2Links = pgTable(
-  "memory_v2_links",
+export const memoryLinks = pgTable(
+  "memory_links",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     fromPageId: uuid("from_page_id")
       .notNull()
-      .references(() => memoryV2Pages.id, { onDelete: "cascade" }),
+      .references(() => memoryPages.id, { onDelete: "cascade" }),
     toPageId: uuid("to_page_id")
       .notNull()
-      .references(() => memoryV2Pages.id, { onDelete: "cascade" }),
+      .references(() => memoryPages.id, { onDelete: "cascade" }),
     kind: text("kind", { enum: MEMORY_V2_LINK_KINDS }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    unique("memory_v2_links_unique").on(t.fromPageId, t.toPageId, t.kind),
-    check("memory_v2_links_kind_check", sql`${t.kind} in ('related', 'leads_to')`),
+    unique("memory_links_unique").on(t.fromPageId, t.toPageId, t.kind),
+    check("memory_links_kind_check", sql`${t.kind} in ('related', 'leads_to')`),
   ],
 );
 
@@ -993,8 +901,8 @@ export const memoryV2Links = pgTable(
  * #250: one daily summary per tester and local date. A log beside the tree (decision 7).
  * Forget rewrites any summary whose day included a forgotten message.
  */
-export const memoryV2Daily = pgTable(
-  "memory_v2_daily",
+export const memoryDaily = pgTable(
+  "memory_daily",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     testerId: uuid("tester_id")
@@ -1008,8 +916,8 @@ export const memoryV2Daily = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    unique("memory_v2_daily_tester_date_unique").on(t.testerId, t.date),
-    index("memory_v2_daily_tester_idx").on(t.testerId),
+    unique("memory_daily_tester_date_unique").on(t.testerId, t.date),
+    index("memory_daily_tester_idx").on(t.testerId),
   ],
 );
 
@@ -1017,8 +925,8 @@ export const memoryV2Daily = pgTable(
  * #250: topics a tester asked to forget. The sensitive check reads these so a forgotten
  * topic is never refiled when it comes up again. Never shown to the coach, never rendered.
  */
-export const memoryV2ForgetTopics = pgTable(
-  "memory_v2_forget_topics",
+export const memoryForgetTopics = pgTable(
+  "memory_forget_topics",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     testerId: uuid("tester_id")
@@ -1027,7 +935,7 @@ export const memoryV2ForgetTopics = pgTable(
     topic: text("topic").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull(),
   },
-  (t) => [index("memory_v2_forget_topics_tester_idx").on(t.testerId)],
+  (t) => [index("memory_forget_topics_tester_idx").on(t.testerId)],
 );
 
 /**
@@ -1286,11 +1194,11 @@ export const plannerRuns = pgTable(
 export type PlannerRun = typeof plannerRuns.$inferSelect;
 
 export const MEMORY_V2_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
-export type MemoryV2ChangeKind = (typeof MEMORY_V2_CHANGE_KINDS)[number];
+export type MemoryChangeKind = (typeof MEMORY_V2_CHANGE_KINDS)[number];
 
 /** #261: the nightly changelog from the v2 memory store. The planner's sweep reads it. */
-export const memoryV2Changes = pgTable(
-  "memory_v2_changes",
+export const memoryChanges = pgTable(
+  "memory_changes",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     testerId: uuid("tester_id")
@@ -1299,18 +1207,94 @@ export const memoryV2Changes = pgTable(
     /** The local date of the change (the night being processed, or today for live changes). */
     night: date("night", { mode: "string" }).notNull(),
     kind: text("kind", { enum: MEMORY_V2_CHANGE_KINDS }).notNull(),
-    entryId: uuid("entry_id").references(() => memoryV2Entries.id, { onDelete: "set null" }),
-    pageId: uuid("page_id").references(() => memoryV2Pages.id, { onDelete: "set null" }),
+    entryId: uuid("entry_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    pageId: uuid("page_id").references(() => memoryPages.id, { onDelete: "set null" }),
     summary: text("summary").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("memory_v2_changes_tester_night_idx").on(t.testerId, t.night),
-    check("memory_v2_changes_kind_check", sql`${t.kind} in ('added', 'replaced', 'closed', 'corrected', 'page_created')`),
+    index("memory_changes_tester_night_idx").on(t.testerId, t.night),
+    check("memory_changes_kind_check", sql`${t.kind} in ('added', 'replaced', 'closed', 'corrected', 'page_created')`),
+  ],
+);
+
+export const CALL_RECORDING_STATUSES = ["uploaded", "transcribing", "summarizing", "ready", "failed"] as const;
+export type CallRecordingStatus = (typeof CALL_RECORDING_STATUSES)[number];
+
+/** #282: what ZOH suggests from recording 1, and what a founder confirms in the box. */
+export interface CallBox {
+  goalSlug?: string;
+  step?: string;
+  minutes?: number;
+  timeZone?: string;
+  proof?: (typeof PROOF_METHODS)[number];
+  /** A line or two for ZOH, from a founder or suggested from the call. */
+  notes?: string;
+}
+
+/**
+ * #282: one tester's onboarding call. Recording 1 (in the bucket) becomes a transcript (Gemini) and call notes
+ * (Claude), which ZOH reads from then on. The box is what a founder confirms: ZOH's suggestions fill only fields
+ * the founder hasn't touched, and never after confirming. Confirmed with no `planLockedAt` yet is the onboarding
+ * hold: ZOH starts no text but the first step.
+ */
+export const onboardingCalls = pgTable(
+  "onboarding_calls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .unique()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    recordingKey: text("recording_key"),
+    recordingType: text("recording_type"),
+    recordingStatus: text("recording_status", { enum: CALL_RECORDING_STATUSES }),
+    /** Progress ("piece 2 of 3") or why it failed. */
+    recordingDetail: text("recording_detail"),
+    transcribeStartedAt: timestamp("transcribe_started_at", { withTimezone: true }),
+    transcribeFinishedAt: timestamp("transcribe_finished_at", { withTimezone: true }),
+    transcript: text("transcript"),
+    /** The detailed summary ZOH reads: the call notes. */
+    notes: text("notes"),
+    suggested: jsonb("suggested").$type<CallBox>(),
+    box: jsonb("box").$type<CallBox>().notNull().default({}),
+    /** Box fields a founder has edited: suggestions never overwrite them. */
+    touched: jsonb("touched").$type<(keyof CallBox)[]>().notNull().default([]),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    confirmedBy: text("confirmed_by"),
+    /** Their plan locked by text (#283): the hold lifts. */
+    planLockedAt: timestamp("plan_locked_at", { withTimezone: true }),
+    // #284: recording 2 (from bringing ZOH in to the end of the call), read the way recording 1 is.
+    rec2Key: text("rec2_key"),
+    rec2Type: text("rec2_type"),
+    rec2Status: text("rec2_status", { enum: CALL_RECORDING_STATUSES }),
+    rec2Detail: text("rec2_detail"),
+    rec2StartedAt: timestamp("rec2_started_at", { withTimezone: true }),
+    rec2FinishedAt: timestamp("rec2_finished_at", { withTimezone: true }),
+    rec2Transcript: text("rec2_transcript"),
+    rec2Summary: text("rec2_summary"),
+    /** #284: the summary card, plain text a founder edits; approving it completes onboarding. */
+    card: text("card"),
+    cardMadeAt: timestamp("card_made_at", { withTimezone: true }),
+    /** A founder changed the card since it was made: "Make it again" asks first. */
+    cardEdited: boolean("card_edited").notNull().default(false),
+    cardApprovedAt: timestamp("card_approved_at", { withTimezone: true }),
+    cardApprovedBy: text("card_approved_by"),
+    /** #284: transcript pieces the nightly memory pass has filed (recording 1's, then recording 2's), like `memoryThrough`. */
+    piecesFiled: integer("pieces_filed").notNull().default(0),
+    /** Filed into memory: ZOH stops reading the call notes on every reply. */
+    filedAt: timestamp("filed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("onboarding_calls_recording_status_check", sql`${t.recordingStatus} in ('uploaded', 'transcribing', 'summarizing', 'ready', 'failed')`),
+    check("onboarding_calls_rec2_status_check", sql`${t.rec2Status} in ('uploaded', 'transcribing', 'summarizing', 'ready', 'failed')`),
   ],
 );
 
 export type Tester = typeof testers.$inferSelect;
+export type OnboardingCall = typeof onboardingCalls.$inferSelect;
 export type NewTester = typeof testers.$inferInsert;
 export type Goal = typeof goals.$inferSelect;
 export type PlanInput = typeof planInputs.$inferSelect;
@@ -1321,22 +1305,19 @@ export type StepDay = typeof stepDays.$inferSelect;
 export type Takeaway = typeof takeaways.$inferSelect;
 export type NewStepDay = typeof stepDays.$inferInsert;
 export type Nudge = typeof nudges.$inferSelect;
-export type MemoryPage = typeof memoryPages.$inferSelect;
-export type MemoryFact = typeof memoryFacts.$inferSelect;
-export type MemoryLink = typeof memoryLinks.$inferSelect;
 export type TesterGoal = typeof testerGoals.$inferSelect;
 export type MaintenanceCheckin = typeof maintenanceCheckins.$inferSelect;
 export type Suggestion = typeof suggestions.$inferSelect;
 export type ConsoleMessage = typeof consoleMessages.$inferSelect;
-export type MemoryV2Page = typeof memoryV2Pages.$inferSelect;
-export type MemoryV2Entry = typeof memoryV2Entries.$inferSelect;
-export type MemoryV2Link = typeof memoryV2Links.$inferSelect;
-export type MemoryV2Daily = typeof memoryV2Daily.$inferSelect;
+export type MemoryPage = typeof memoryPages.$inferSelect;
+export type MemoryEntry = typeof memoryEntries.$inferSelect;
+export type MemoryLink = typeof memoryLinks.$inferSelect;
+export type MemoryDaily = typeof memoryDaily.$inferSelect;
 export type Jump = typeof jumps.$inferSelect;
 export type ScheduleEntry = typeof scheduleEntries.$inferSelect;
 export type RuleDefault = typeof ruleDefaults.$inferSelect;
 export type Rule = typeof rules.$inferSelect;
 export type ScheduleNeed = typeof scheduleNeeds.$inferSelect;
 export type PlannerBrief = typeof plannerBriefs.$inferSelect;
-export type MemoryV2Change = typeof memoryV2Changes.$inferSelect;
+export type MemoryChange = typeof memoryChanges.$inferSelect;
 export type ScheduleEvent = typeof scheduleEvents.$inferSelect;

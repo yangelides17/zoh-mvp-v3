@@ -4,7 +4,7 @@ import type { ClaudeModel } from "../claude/replier.js";
 import { localDate } from "../coach/state.js";
 import { describePlan } from "../coach/tools.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, memoryPages, messages, plans, stepDays, takeaways, testers, type Plan, type Tester } from "../db/schema.js";
+import { consoleMessages, messages, plans, stepDays, takeaways, testers, type Plan, type Tester } from "../db/schema.js";
 import { evidenceText, learnings } from "../coach/week.js";
 import { safeError } from "../errors.js";
 import { addDays, localClock } from "../time.js";
@@ -242,24 +242,22 @@ export async function weeklySummary(db: Db, tester: Tester, sunday: string, now:
   return `${facts}\n${read}`;
 }
 
-/** The week as the summary reads it: each day's step, and the memory pass's daily docs. */
+/** The week as the summary reads it: each day's step, and the v2 daily summaries. */
 async function weekRecord(db: Db, tester: Tester, n: WeekNumbers): Promise<string> {
+  const { getDailies } = await import("../memory/store.js");
   const days = await db
     .select()
     .from(stepDays)
     .where(and(eq(stepDays.testerId, tester.id), gte(stepDays.date, n.from)))
     .orderBy(asc(stepDays.date));
-  const docs = await db
-    .select()
-    .from(memoryPages)
-    .where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "daily"), gte(memoryPages.date, n.from)))
-    .orderBy(asc(memoryPages.date));
+  const allDailies = await getDailies(db, tester.id, 100);
+  const docs = allDailies.filter((d) => d.date >= n.from).sort((a, b) => a.date.localeCompare(b.date));
   const open = await suggestionsForCoach(db, tester.id);
   const lines = [
     "Step days:",
     ...days.filter((d) => d.date <= n.to).map((d) => `- ${d.date}: ${d.status ?? "open"}${d.step ? `, step: ${d.step}` : ""}${d.note ? `, ${d.note}` : ""}${d.proofSeen ? ` (proof: ${d.proofSeen})` : ""}`),
     "Daily notes:",
-    ...docs.filter((d) => d.date! <= n.to).map((d) => `- ${d.date}: ${d.title}. ${d.summary} ${d.body}`.trim()),
+    ...docs.filter((d) => d.date <= n.to).map((d) => `- ${d.date}: ${d.summary}`.trim()),
   ];
   if (open.length) lines.push("Next steps already approved:", ...open.map((s) => `- ${s.decidedProposal ?? s.proposal}`));
   return lines.join("\n");

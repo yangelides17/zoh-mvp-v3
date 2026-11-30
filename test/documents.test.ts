@@ -7,7 +7,6 @@ import { messages, testers } from "../src/db/schema.js";
 import { MAX_DOCUMENT_PAGES, readDocument } from "../src/media/documents.js";
 import type { AudioRewrapper } from "../src/media/rewrap.js";
 import { MediaTooBigError, mediaKind, type MediaFetcher } from "../src/media/storage.js";
-import { searchMemory } from "../src/memory/store.js";
 import { serviceDate } from "../src/time.js";
 import { proofHtml } from "../src/console/views/shared.js";
 import { fakeFetchMedia, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
@@ -87,7 +86,6 @@ describe("#163: a document reaches the coach", () => {
     const tester = (await t.db.select().from(testers))[0]!;
     const now = new Date();
     expect((await loadProof(t.db, tester, serviceDate(now, tester), now)).today).toBe(1);
-    expect((await searchMemory(t.db, tester, "lighthouse")).map((h) => h.where)).toContain("their document");
   });
 
   it("gives the coach a Word file's words in full", async () => {

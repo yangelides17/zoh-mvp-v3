@@ -14,9 +14,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
 import { appDeps, memoryKeeperFor, nudgeSchedulerFor } from "../src/wiring.js";
 import type { MemoryKeeper } from "../src/memory/keeper.js";
-import { renderPage } from "../src/memory/render.js";
-import { addFact, createPage, ensureCorePages, ensureGoalPages, getPages, link } from "../src/memory/store.js";
-import { ensureV2RequiredPages, createV2Page, addV2Entry, writeV2Daily, addV2ForgetTopic, updateV2Page } from "../src/memory/v2-store.js";
+import { ensureRequiredPages, createPage, addEntry, writeDaily, addForgetTopic, updatePage } from "../src/memory/store.js";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { stepLog, type ConsoleCoach } from "../src/console/chat.js";
@@ -352,6 +350,22 @@ export async function advanceTo(app: EvalApp, hhmm: string, timeZone: string): P
   return app.sendblue.sent.slice(before).map((s) => ({ from: "zoh" as const, text: s.content, at: s.at.toISOString(), started: true }));
 }
 
+/** #282: a case line for the founder's Confirm on the onboarding call: ZOH writes and sends the first step. */
+export const FIRST_STEP_LINE = /^founder confirms the first step$/i;
+
+/** ZOH's first-step text on a seeded call (the seed's plan holds the step), as Confirm sends it. */
+export async function confirmFirstStep(app: EvalApp): Promise<TranscriptLine[]> {
+  const tester = await getTesterByPhone(app.db, app.phone);
+  if (!tester) throw new Error("The first step needs a seeded tester on a call");
+  const before = app.sendblue.sent.length;
+  await app.nudger.firstStep(tester, app.clock.now());
+  app.clock.advance(30_000);
+  return [
+    { from: "founder", text: "Yanni confirms the first step in the console", at: app.clock.now().toISOString() },
+    ...app.sendblue.sent.slice(before).map((s) => ({ from: "zoh" as const, text: s.content, at: s.at.toISOString(), started: true })),
+  ];
+}
+
 /** A case line from a founder in the console chat: "console Yanni: ...", or "console Yanni (do it)" for clicking Do it on the newest draft (#155). */
 export const CONSOLE_LINE = /^console (\w+)(?: \((do it)\))?(?:: ([\s\S]+))?$/i;
 
@@ -476,6 +490,17 @@ const SEED_STEP_MS = 60_000;
  * Puts a tester partway in: their row, saved answers, the conversation so far and, for an
  * active seed, a locked plan starting today. Returns that conversation as context lines.
  */
+/**
+ * #282: a brand-new tester, created a moment before their first text in the stage the case names: text onboarding
+ * (where every new number started before #282) or waiting for an onboarding call (every new number since).
+ */
+async function startNewTester(app: EvalApp, phase: "onboarding" | "call"): Promise<TranscriptLine[]> {
+  const { timeZone, status } = guessTimeZone(app.phone);
+  const at = new Date(Math.min(Date.now(), app.clock.now().getTime()) - 60_000);
+  await app.db.insert(schema.testers).values({ phone: app.phone, phase, timeZone, timeZoneStatus: status, consentAt: at, contextStartedAt: at });
+  return [];
+}
+
 export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLine[]> {
   const now = app.clock.now();
   const gap = (seed.history.length + 1) * SEED_STEP_MS + seed.history_hours_ago * 60 * 60_000;
@@ -505,7 +530,6 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
       consentAt: contextStart,
       contextStartedAt: contextStart,
       ...(seed.quiet_hours ? { quietHoursStart: seed.quiet_hours.start, quietHoursEnd: seed.quiet_hours.end, quietHoursChosen: true } : {}),
-      ...(seed.memory_v2 || seed.memory_v2_fixture ? { memoryVersion: "v2" as const } : {}),
       styleNotes: (seed.memory?.pages ?? [])
         .flatMap((p) => (p.kind === "preferences" ? p.facts.filter((f) => f.section === "stated").map((f) => f.text) : []))
         .join("; "),
@@ -581,11 +605,22 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
       reason: p.reason,
       minutes: p.minutes,
       startDate: localDate(now, timeZone, -p.started_days_ago),
-      commitment: "I'm in",
-      needsReview: true,
+      // #282: on an onboarding call the first plan has no commitment until their yes by text.
+      commitment: seed.call ? null : "I'm in",
+      needsReview: !seed.call,
       ...(p.temporary ? { endsOn: localDate(now, timeZone, p.temporary.ends_in_days), changeKind: "other" as const } : {}),
       lockedAt: p.temporary ? new Date(lockedAt.getTime() + 60_000) : lockedAt,
     }).returning();
+    if (seed.call) {
+      // #282: confirmed on the call, not locked by text yet: the hold is on and the call notes (if in) are in memory.
+      await app.db.insert(schema.onboardingCalls).values({
+        testerId: tester!.id,
+        notes: seed.call.notes ?? null,
+        box: { step: p.step, ...(seed.call.note ? { notes: seed.call.note } : {}) },
+        confirmedAt: lockedAt,
+        confirmedBy: "Yanni",
+      });
+    }
     if (seed.plan_review_alert) {
       await raiseAlert(app.db, { testerId: tester!.id, topic: "plan_review", key: `plan_review:${plan!.id}`, body: `Plan version ${plan!.version} to review`, planId: plan!.id, at: plan!.lockedAt ?? now });
     }
@@ -679,7 +714,6 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
     const shown = line.document ? `[document ${line.document.name}: ${line.document.text}] ${line.text}` : line.text;
     context.push({ from: line.from, text: shown, at: at.toISOString() });
   }
-  if (seed.memory) await seedMemory(app, tester!, seed.memory, now);
   if (seed.memory_v2) await seedV2Memory(app, tester!, seed.memory_v2, now);
   if (seed.memory_v2_fixture) await seedV2MemoryFromFixture(app, tester!, seed.memory_v2_fixture, now);
   // #168: a founder's file, as the grader needs it to judge the line ZOH writes about it.
@@ -778,41 +812,6 @@ function memoryDays(seed: Seed): number {
   return Math.max(v1Days, v2Days);
 }
 
-/** Files a seed's memory the way the overnight pass would have, dated on the eval clock. */
-async function seedMemory(app: EvalApp, tester: schema.Tester, memory: NonNullable<Seed["memory"]>, now: Date): Promise<void> {
-  const daysAgo = (n: number) => new Date(now.getTime() - n * DAY_MS);
-  const goals = [...memory.earlier_goals.map((g) => g.goal), tester.goalSlug];
-  for (const [i, g] of memory.earlier_goals.entries()) {
-    await app.db
-      .insert(schema.flags)
-      .values({ testerId: tester.id, kind: "goal_switch", detail: `${g.goal} → ${goals[i + 1]}: ${g.reason}`, createdAt: daysAgo(g.days_ago) });
-  }
-  const { self, preferences } = await ensureCorePages(app.db, tester, daysAgo(memoryDays({ memory } as Seed) + 1));
-  const goalPages = await ensureGoalPages(app.db, tester, now);
-  const current = goalPages.find((p) => p.goalSlug === tester.goalSlug);
-  for (const p of memory.pages) {
-    const page =
-      p.kind === "self" ? self
-      : p.kind === "preferences" ? preferences
-      : p.kind === "goal" ? current
-      : await createPage(app.db, tester.id, { kind: p.kind, title: p.title ?? "(untitled)", summary: p.summary ?? "" }, daysAgo(Math.min(...p.facts.map((f) => f.days_ago))));
-    if (!page) continue;
-    if (p.kind === "person" || p.kind === "subject") {
-      await link(app.db, tester.id, self.id, page.id, "related");
-      if (p.related_to_goal && current) await link(app.db, tester.id, page.id, current.id, "related");
-    }
-    for (const f of p.facts) {
-      await addFact(app.db, page, { text: f.text, sourceMessageId: null, section: f.section ?? "", day: localDate(daysAgo(f.days_ago), tester.timeZone) }, daysAgo(f.days_ago));
-    }
-  }
-  for (const d of memory.daily) {
-    const at = daysAgo(d.days_ago - 1);
-    await createPage(app.db, tester.id, { kind: "daily", date: localDate(daysAgo(d.days_ago), tester.timeZone), title: d.title, summary: d.summary, body: d.body }, at);
-  }
-  // Memory is filed through yesterday, so the run's overnight pass (if any) only files the run's own day.
-  await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
-}
-
 /** #253: seeds v2 memory — the page tree, entries, dailies and forget topics — from a case's memory_v2 field. */
 async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable<Seed["memory_v2"]>, now: Date): Promise<void> {
   const at = new Date(now.getTime() - 30 * DAY_MS); // pages created ~30 days ago
@@ -832,10 +831,10 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   const sourceId = sourceMsg!.id;
 
   // 2. Create the four required pages (root, Coaching, People, Places).
-  const required = await ensureV2RequiredPages(app.db, tester, at);
+  const required = await ensureRequiredPages(app.db, tester, at);
 
   // Build a map from page title to page for parent lookups.
-  const pageByTitle = new Map<string, schema.MemoryV2Page>();
+  const pageByTitle = new Map<string, schema.MemoryPage>();
   pageByTitle.set(required.root.title, required.root);
   pageByTitle.set("Coaching", required.coaching);
   pageByTitle.set("People", required.people);
@@ -851,11 +850,11 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
         : required.places;
       // Update about and other_names if the case provided them.
       if (p.about || p.other_names.length > 0) {
-        await updateV2Page(app.db, page, { about: p.about || undefined, otherNames: p.other_names.length > 0 ? p.other_names : undefined }, at);
+        await updatePage(app.db, page, { about: p.about || undefined, otherNames: p.other_names.length > 0 ? p.other_names : undefined }, at);
       }
       // Add entries on the required page.
       for (const e of p.entries) {
-        const entry = await addV2Entry(app.db, {
+        const entry = await addEntry(app.db, {
           pageId: page.id,
           testerId: tester.id,
           type: e.type,
@@ -864,10 +863,10 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
           when: e.when,
           sourceMessageId: sourceId,
         }, at);
-        // Honour non-default status (e.g. an entry seeded as "open" for followups gets that from addV2Entry,
+        // Honour non-default status (e.g. an entry seeded as "open" for followups gets that from addEntry,
         // but "expired" or "done" need an explicit update).
         if (e.status !== "current" && e.status !== "open") {
-          await app.db.update(schema.memoryV2Entries).set({ status: e.status }).where(eq(schema.memoryV2Entries.id, entry.id));
+          await app.db.update(schema.memoryEntries).set({ status: e.status }).where(eq(schema.memoryEntries.id, entry.id));
         }
       }
     }
@@ -877,7 +876,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   for (const p of v2.pages) {
     if (p.kind !== "area" && p.kind !== "project") continue;
     const parentId = p.parent_title ? pageByTitle.get(p.parent_title)?.id ?? required.root.id : required.root.id;
-    const result = await createV2Page(app.db, tester.id, {
+    const result = await createPage(app.db, tester.id, {
       kind: p.kind,
       title: p.title,
       about: p.about,
@@ -889,7 +888,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
     if (!result.ok) throw new Error(`seedV2Memory area/project: ${result.error}`);
     pageByTitle.set(p.title, result.value);
     for (const e of p.entries) {
-      const entry = await addV2Entry(app.db, {
+      const entry = await addEntry(app.db, {
         pageId: result.value.id,
         testerId: tester.id,
         type: e.type,
@@ -899,7 +898,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
         sourceMessageId: sourceId,
       }, at);
       if (e.status !== "current" && e.status !== "open") {
-        await app.db.update(schema.memoryV2Entries).set({ status: e.status }).where(eq(schema.memoryV2Entries.id, entry.id));
+        await app.db.update(schema.memoryEntries).set({ status: e.status }).where(eq(schema.memoryEntries.id, entry.id));
       }
     }
   }
@@ -913,7 +912,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
       : undefined; // goal needs an area parent
     const parentId = p.parent_title ? pageByTitle.get(p.parent_title)?.id ?? defaultParent?.id : defaultParent?.id;
     if (!parentId) throw new Error(`seedV2Memory: ${p.kind} page "${p.title}" needs a parent (parent_title or a default)`);
-    const result = await createV2Page(app.db, tester.id, {
+    const result = await createPage(app.db, tester.id, {
       kind: p.kind,
       title: p.title,
       about: p.about,
@@ -925,7 +924,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
     if (!result.ok) throw new Error(`seedV2Memory ${p.kind}: ${result.error}`);
     pageByTitle.set(p.title, result.value);
     for (const e of p.entries) {
-      const entry = await addV2Entry(app.db, {
+      const entry = await addEntry(app.db, {
         pageId: result.value.id,
         testerId: tester.id,
         type: e.type,
@@ -935,23 +934,23 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
         sourceMessageId: sourceId,
       }, at);
       if (e.status !== "current" && e.status !== "open") {
-        await app.db.update(schema.memoryV2Entries).set({ status: e.status }).where(eq(schema.memoryV2Entries.id, entry.id));
+        await app.db.update(schema.memoryEntries).set({ status: e.status }).where(eq(schema.memoryEntries.id, entry.id));
       }
     }
   }
 
   // 6. Daily summaries.
   for (const d of v2.daily) {
-    await writeV2Daily(app.db, tester.id, d.date, d.summary, [sourceId], at);
+    await writeDaily(app.db, tester.id, d.date, d.summary, [sourceId], at);
   }
 
   // 7. Forget topics.
   for (const topic of v2.forget_topics) {
-    await addV2ForgetTopic(app.db, tester.id, topic, at);
+    await addForgetTopic(app.db, tester.id, topic, at);
   }
 
   // 8. Mark v2 memory as filed through yesterday.
-  await app.db.update(schema.testers).set({ memoryV2Through: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
+  await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
 }
 
 /**
@@ -1024,7 +1023,7 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
   const clock = new EvalClock(zonedDate(evalDay(plan.startDay), plan.startTime, plan.timeZone));
   const app = await startEvalApp({ config: evalConfig(opts.env, phone), phone, clock, replier: opts.replier, consoleCoach: opts.consoleCoach, memory: opts.memory });
   opts.onApp?.(app);
-  const context = plan.seed ? await seedTester(app, plan.seed) : [];
+  const context = plan.seed ? await seedTester(app, plan.seed) : await startNewTester(app, plan.regression?.startsOn ?? "onboarding");
   // #230: what ZOH can see about a seeded tester, from the coach's own status sheet, so the grader judges with it.
   const knew = plan.seed ? await readCoachSheet(app, clock.now()) : undefined;
   // What ZOH knew going in, so the grader judges a fact it later forgot against memory as it was.
@@ -1044,6 +1043,10 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
       const advance = ADVANCE_LINE.exec(text.trim());
       if (advance) {
         transcript.push(...(await advanceTo(app, advance[1]!, plan.timeZone)));
+        continue;
+      }
+      if (FIRST_STEP_LINE.test(text.trim())) {
+        transcript.push(...(await confirmFirstStep(app)));
         continue;
       }
       const founder = CONSOLE_LINE.exec(text.trim());
@@ -1098,7 +1101,10 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
 async function readCoachSheet(app: EvalApp, now: Date): Promise<string | undefined> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return undefined;
-  return buildStateBlock(await loadCoachState(app.db, tester, { now, isFirstText: false }));
+  const sheet = buildStateBlock(await loadCoachState(app.db, tester, { now, isFirstText: false }));
+  // #282: what the call covered sits in ZOH's memory block; the grader needs it to judge a re-asked question.
+  const [call] = await app.db.select({ notes: schema.onboardingCalls.notes }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
+  return call?.notes ? `${sheet}\n\nFROM THEIR ONBOARDING CALL (in ZOH's memory)\n${call.notes}` : sheet;
 }
 
 /**
@@ -1182,12 +1188,12 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
   return [...(lines.length ? lines : ["Nothing flagged, paused or changed."]), style].join("\n");
 }
 
-/** The tester's memory as the coach would read it: every page, core pages first, daily docs last. */
+/** The tester's memory as the coach would read it (v2 rendering). */
 export async function readMemory(app: EvalApp): Promise<string> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return "(no tester)";
-  const order = ["self", "preferences", "goal", "person", "subject", "daily"];
-  const pages = (await getPages(app.db, tester.id)).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  const { renderMemory } = await import("../src/memory/writer.js");
+  const v2 = await renderMemory(app.db, tester);
   // ZOH also sees its step-day record (streak, misses) in every reply; show it so counts can be checked.
   const days = await app.db
     .select()
@@ -1195,8 +1201,7 @@ export async function readMemory(app: EvalApp): Promise<string> {
     .where(eq(schema.stepDays.testerId, tester.id))
     .orderBy(desc(schema.stepDays.date));
   const record = `Step days on record, newest first: ${days.map((d) => `${d.date} ${d.status ?? "open"}`).join(", ") || "none"}`;
-  if (pages.length === 0) return `(no memory pages)\n${record}`;
-  return [...(await Promise.all(pages.map((p) => renderPage(app.db, tester, p)))), record].join("\n\n");
+  return `${v2 || "(no v2 memory)"}\n\n${record}`;
 }
 
 /** JSON-friendly, with the (fake) number masked like everywhere else. */

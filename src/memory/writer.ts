@@ -3,42 +3,44 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryV2Pages, stepDays, testerGoals, type MemoryV2Page, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryPages, stepDays, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
-import { messageTime } from "./store.js";
+import { messageTime } from "./helpers.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
-  addV2Entry,
-  addV2Link,
-  closeV2Entry,
-  correctV2Entry,
-  createV2Page,
-  ensureV2RequiredPages,
-  findV2Entry,
-  findV2Page,
+  addEntry,
+  deleteV2EntryWithHistory,
+  REF_LENGTH,
+  addLink,
+  closeEntry,
+  correctEntry,
+  createPage,
+  ensureRequiredPages,
+  findEntry,
+  findPage,
   getGoalTitle,
-  getV2Children,
-  getV2Dailies,
-  getV2Entries,
-  getV2EntryPeople,
-  getV2GoalPage,
-  getV2GoalSlugs,
-  getV2Links,
-  getV2OpenDated,
-  getV2Pages,
-  replaceV2Entry,
-  updateV2Page,
-  v2AllMessageIdsOn,
-  v2EntryRef,
-  v2MessageRef,
-  v2PageRef,
-  v2TextsOn,
-  writeV2Daily,
-  getV2ForgetTopics,
-  type CreateV2PageInput,
-} from "./v2-store.js";
+  getChildren,
+  getDailies,
+  getEntries,
+  getEntryPeople,
+  getGoalPage,
+  getGoalSlugs,
+  getLinks,
+  getOpenDated,
+  getPages,
+  replaceEntry,
+  updatePage,
+  allMessageIdsOn,
+  entryRef,
+  messageRef,
+  pageRef,
+  textsOn,
+  writeDaily,
+  getForgetTopics,
+  type CreatePageInput,
+} from "./store.js";
 
 /**
  * The v2 nightly writer (#250). Runs at 3 am like today's keeper but writes into the v2
@@ -46,9 +48,9 @@ import {
  */
 
 /** Claude calls per day written. */
-export const V2_KEEPER_MAX_ROUNDS = 12;
+export const WRITER_MAX_ROUNDS = 12;
 /** Output budget per call. */
-export const V2_KEEPER_MAX_TOKENS = 8000;
+export const WRITER_MAX_TOKENS = 8000;
 
 // ─── Sensitive check ────────────────────────────────────────────────────
 
@@ -168,11 +170,12 @@ const schemas = {
   correct_title: z.object({ page: ref, title: text(100) }).strict(),
   correct_about: z.object({ page: ref, about: text(500) }).strict(),
   write_daily_summary: z.object({ text: text(2000) }).strict(),
+  delete_entry: z.object({ entry: ref, why: text(300) }).strict(),
 };
 
-type V2KeeperToolName = keyof typeof schemas;
+type WriterToolName = keyof typeof schemas;
 
-export const V2_KEEPER_TOOLS: Anthropic.Tool[] = [
+export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "open_pages", description: "Read pages in full (p: refs). Must open a page before writing to it.", input_schema: obj({ pages: { type: "array", items: str("p: ref") } }, ["pages"]) },
   {
     name: "add_entry",
@@ -202,6 +205,14 @@ export const V2_KEEPER_TOOLS: Anthropic.Tool[] = [
   { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
 ];
 
+/** #284: the onboarding call's passes. No daily summary (the call isn't a day of texts). */
+const CALL_PIECE_TOOLS = WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary");
+/** #284: the card check can also delete what the founders marked "Not true", as forget does. */
+const CARD_CHECK_TOOLS: Anthropic.Tool[] = [
+  ...CALL_PIECE_TOOLS,
+  { name: "delete_entry", description: "Delete an entry the approved card lists under \"Not true:\" (it's wrong). Only on opened pages.", input_schema: obj({ entry: str("e: ref"), why: str("The card's line it matches") }, ["entry", "why"]) },
+];
+
 function str(description?: string) {
   return description ? { type: "string", description } : { type: "string" };
 }
@@ -211,7 +222,7 @@ function obj(properties: Record<string, unknown>, required: string[]): Anthropic
 
 // ─── Writer context ─────────────────────────────────────────────────────
 
-interface V2DayContext {
+interface WriterDayContext {
   db: Db;
   tester: Tester;
   date: string;
@@ -227,17 +238,26 @@ interface V2DayContext {
   checker: ClaudeModel;
   /** Forget topics for this tester. */
   forgetTopics: string[];
+  /** #284: filing their onboarding call: sources cite it (c: ref), and there's no daily summary. */
+  callId?: string;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
 
 /** Check that a page has been opened or created this pass. */
-function isWritable(ctx: V2DayContext, pageId: string): boolean {
+function isWritable(ctx: WriterDayContext, pageId: string): boolean {
   return ctx.openedPages.has(pageId) || ctx.createdPages.has(pageId);
 }
 
-/** Validate a source ref is from an inbound message on this day. */
-async function validateSource(ctx: V2DayContext, sourceRef: string): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
+/** #284: how the writer cites the onboarding call as a source. */
+export const callRef = (id: string) => `c:${id.slice(0, REF_LENGTH)}`;
+
+/** Validate a source ref is from an inbound message on this day, or (#284) the call being filed. */
+async function validateSource(ctx: WriterDayContext, sourceRef: string): Promise<{ ok: true; messageId?: string; callId?: string } | { ok: false; error: string }> {
+  if (ctx.callId) {
+    if (sourceRef.trim().toLowerCase() === callRef(ctx.callId)) return { ok: true, callId: ctx.callId };
+    return { ok: false, error: `${sourceRef} isn't this call: cite it as ${callRef(ctx.callId)}.` };
+  }
   const prefix = sourceRef.trim().toLowerCase().replace(/^m:/, "");
   // Check if any day message ID starts with this prefix
   for (const id of ctx.dayMessageIds) {
@@ -247,39 +267,39 @@ async function validateSource(ctx: V2DayContext, sourceRef: string): Promise<{ o
 }
 
 /** Resolve person page refs to IDs. */
-async function resolvePersonPages(ctx: V2DayContext, refs: string[] | undefined): Promise<string[] | undefined> {
+async function resolvePersonPages(ctx: WriterDayContext, refs: string[] | undefined): Promise<string[] | undefined> {
   if (!refs?.length) return undefined;
   const ids: string[] = [];
   for (const r of refs) {
-    const p = await findV2Page(ctx.db, ctx.tester.id, r);
+    const p = await findPage(ctx.db, ctx.tester.id, r);
     if (p?.kind === "person") ids.push(p.id);
   }
   return ids.length > 0 ? ids : undefined;
 }
 
-export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput: unknown): Promise<ToolOutcome> {
+export async function runWriterTool(ctx: WriterDayContext, name: string, rawInput: unknown): Promise<ToolOutcome> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
-  const parsed = schemas[name as V2KeeperToolName].safeParse(rawInput ?? {});
+  const parsed = schemas[name as WriterToolName].safeParse(rawInput ?? {});
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ") };
   }
 
-  switch (name as V2KeeperToolName) {
+  switch (name as WriterToolName) {
     case "open_pages": {
       const { pages } = parsed.data as z.infer<typeof schemas.open_pages>;
       const out: string[] = [];
       for (const r of pages) {
-        const page = await findV2Page(ctx.db, ctx.tester.id, r);
+        const page = await findPage(ctx.db, ctx.tester.id, r);
         if (!page) { out.push(`${r}: no such page`); continue; }
         ctx.openedPages.add(page.id);
-        out.push(await renderV2PageFull(ctx.db, ctx.tester, page));
+        out.push(await renderPageFull(ctx.db, ctx.tester, page));
       }
       return { ok: true, message: out.join("\n\n") };
     }
 
     case "add_entry": {
       const input = parsed.data as z.infer<typeof schemas.add_entry>;
-      const page = await findV2Page(ctx.db, ctx.tester.id, input.page);
+      const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
       if (!isWritable(ctx, page.id)) return { ok: false, error: `Page ${input.page} hasn't been opened this pass. Call open_pages first.` };
       // Source validation
@@ -297,17 +317,17 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
 
       const people = await resolvePersonPages(ctx, input.people);
       const cl = { timeZone: ctx.tester.timeZone };
-      const entry = await addV2Entry(ctx.db, {
+      const entry = await addEntry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
         detail: input.detail, when: input.when, asOf: input.as_of, origin: "stated",
-        sourceMessageId: src.messageId, learnedOn: ctx.date, people,
+        sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
       }, ctx.at, cl);
-      return { ok: true, message: `Added ${v2EntryRef(entry.id)} to ${v2PageRef(page.id)}: ${entry.text}` };
+      return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}` };
     }
 
     case "correct_entry": {
       const input = parsed.data as z.infer<typeof schemas.correct_entry>;
-      const entry = await findV2Entry(ctx.db, ctx.tester.id, input.entry);
+      const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       // Sensitive check on new text
@@ -316,13 +336,13 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       const people = await resolvePersonPages(ctx, input.people);
-      await correctV2Entry(ctx.db, entry, { text: input.text, detail: input.detail, when: input.when, asOf: input.as_of, people }, ctx.at, { timeZone: ctx.tester.timeZone });
-      return { ok: true, message: `Corrected ${v2EntryRef(entry.id)}` };
+      await correctEntry(ctx.db, entry, { text: input.text, detail: input.detail, when: input.when, asOf: input.as_of, people }, ctx.at, { timeZone: ctx.tester.timeZone });
+      return { ok: true, message: `Corrected ${entryRef(entry.id)}` };
     }
 
     case "replace_entry": {
       const input = parsed.data as z.infer<typeof schemas.replace_entry>;
-      const entry = await findV2Entry(ctx.db, ctx.tester.id, input.entry);
+      const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const src = await validateSource(ctx, input.source);
@@ -332,26 +352,26 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       const people = await resolvePersonPages(ctx, input.people);
-      const newEntry = await replaceV2Entry(ctx.db, entry, {
+      const newEntry = await replaceEntry(ctx.db, entry, {
         pageId: entry.pageId, testerId: ctx.tester.id, type: entry.type, text: input.text,
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
-        origin: "stated", sourceMessageId: src.messageId, learnedOn: ctx.date, people,
+        origin: "stated", sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
       }, ctx.at, { timeZone: ctx.tester.timeZone });
-      return { ok: true, message: `Replaced ${v2EntryRef(entry.id)} → ${v2EntryRef(newEntry.id)}: ${newEntry.text}` };
+      return { ok: true, message: `Replaced ${entryRef(entry.id)} → ${entryRef(newEntry.id)}: ${newEntry.text}` };
     }
 
     case "close_entry": {
       const input = parsed.data as z.infer<typeof schemas.close_entry>;
-      const entry = await findV2Entry(ctx.db, ctx.tester.id, input.entry);
+      const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
-      const result = await closeV2Entry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
+      const result = await closeEntry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
-      return { ok: true, message: `Closed ${v2EntryRef(entry.id)} as ${input.status}` };
+      return { ok: true, message: `Closed ${entryRef(entry.id)} as ${input.status}` };
     }
 
     case "create_page": {
       const input = parsed.data as z.infer<typeof schemas.create_page>;
-      const parent = await findV2Page(ctx.db, ctx.tester.id, input.parent);
+      const parent = await findPage(ctx.db, ctx.tester.id, input.parent);
       if (!parent) return { ok: false, error: `No page ${input.parent} for this tester.` };
       // Sensitive check on title and about
       const toCheck = [input.title, input.about].filter(Boolean).join(" ");
@@ -363,56 +383,68 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
         const goalTitle = await getGoalTitle(ctx.db, input.goal_slug);
         if (!goalTitle) return { ok: false, error: `No goal with slug "${input.goal_slug}". Use the exact slug from the TRACKER GOALS list.` };
       }
-      const pageInput: CreateV2PageInput = {
+      const pageInput: CreatePageInput = {
         kind: input.kind, title: input.title, about: input.about,
         otherNames: input.other_names, goalSlug: input.goal_slug, parentId: parent.id,
       };
-      const result = await createV2Page(ctx.db, ctx.tester.id, pageInput, ctx.at, { timeZone: ctx.tester.timeZone });
+      const result = await createPage(ctx.db, ctx.tester.id, pageInput, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       ctx.createdPages.add(result.value.id);
-      return { ok: true, message: `Created ${v2PageRef(result.value.id)} ${result.value.title}` };
+      return { ok: true, message: `Created ${pageRef(result.value.id)} ${result.value.title}` };
     }
 
     case "add_other_name": {
       const input = parsed.data as z.infer<typeof schemas.add_other_name>;
-      const page = await findV2Page(ctx.db, ctx.tester.id, input.page);
+      const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
       const names = [...page.otherNames, input.name];
-      await updateV2Page(ctx.db, page, { otherNames: names }, ctx.at);
-      return { ok: true, message: `Added other name "${input.name}" to ${v2PageRef(page.id)}` };
+      await updatePage(ctx.db, page, { otherNames: names }, ctx.at);
+      return { ok: true, message: `Added other name "${input.name}" to ${pageRef(page.id)}` };
     }
 
     case "correct_title": {
       const input = parsed.data as z.infer<typeof schemas.correct_title>;
-      const page = await findV2Page(ctx.db, ctx.tester.id, input.page);
+      const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
       // Keep the old title as an other_name
       const otherNames = page.otherNames.includes(page.title) ? page.otherNames : [...page.otherNames, page.title];
-      await updateV2Page(ctx.db, page, { title: input.title, otherNames }, ctx.at);
+      await updatePage(ctx.db, page, { title: input.title, otherNames }, ctx.at);
       return { ok: true, message: `Corrected title: ${page.title} → ${input.title} (old kept as other name)` };
     }
 
     case "correct_about": {
       const input = parsed.data as z.infer<typeof schemas.correct_about>;
-      const page = await findV2Page(ctx.db, ctx.tester.id, input.page);
+      const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
       // Sensitive check
       const rejection = await sensitiveCheck(ctx.checker, input.about, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
-      await updateV2Page(ctx.db, page, { about: input.about }, ctx.at);
-      return { ok: true, message: `Corrected About for ${v2PageRef(page.id)}` };
+      await updatePage(ctx.db, page, { about: input.about }, ctx.at);
+      return { ok: true, message: `Corrected About for ${pageRef(page.id)}` };
     }
 
     case "write_daily_summary": {
       const input = parsed.data as z.infer<typeof schemas.write_daily_summary>;
+      if (ctx.callId) return { ok: false, error: "No daily summary for the onboarding call." };
       if (ctx.wroteDaily) return { ok: false, error: "Today's daily summary is already written." };
       // Sensitive check
       const rejection = await sensitiveCheck(ctx.checker, input.text, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
-      const allMsgIds = await v2AllMessageIdsOn(ctx.db, ctx.tester, ctx.date);
-      await writeV2Daily(ctx.db, ctx.tester.id, ctx.date, input.text, allMsgIds, ctx.at);
+      const allMsgIds = await allMessageIdsOn(ctx.db, ctx.tester, ctx.date);
+      await writeDaily(ctx.db, ctx.tester.id, ctx.date, input.text, allMsgIds, ctx.at);
       ctx.wroteDaily = true;
       return { ok: true, message: "Daily summary saved. Stop now unless something is still unfiled." };
+    }
+
+    case "delete_entry": {
+      // #284: offered only in the card check, for what the founders put under "Not true".
+      if (!ctx.callId) return { ok: false, error: "delete_entry is only for the onboarding call's card." };
+      const input = parsed.data as z.infer<typeof schemas.delete_entry>;
+      const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
+      if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
+      await deleteV2EntryWithHistory(ctx.db, ctx.tester.id, entry.id);
+      return { ok: true, message: `Deleted ${entryRef(entry.id)}: ${entry.text}` };
     }
   }
 }
@@ -420,47 +452,47 @@ export async function runV2KeeperTool(ctx: V2DayContext, name: string, rawInput:
 // ─── Page rendering ─────────────────────────────────────────────────────
 
 /** Render a v2 page in full for the writer (About, entries with refs, children, links). */
-async function renderV2PageFull(db: Db, tester: Tester, page: MemoryV2Page): Promise<string> {
+async function renderPageFull(db: Db, tester: Tester, page: MemoryPage): Promise<string> {
   const path = await pagePath(db, page);
-  const lines = [`${v2PageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
+  const lines = [`${pageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
   if (page.otherNames.length > 0) lines.push(`Also known as: ${page.otherNames.join(", ")}`);
   if (page.about) lines.push(`About: ${page.about}`);
 
-  const entries = await getV2Entries(db, page.id);
+  const entries = await getEntries(db, page.id);
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
   if (current.length > 0) {
     for (const e of current) {
-      const people = await getV2EntryPeople(db, e.id);
-      const ppl = people.length > 0 ? ` [people: ${people.map((p) => v2PageRef(p.id)).join(", ")}]` : "";
+      const people = await getEntryPeople(db, e.id);
+      const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
       const when = e.when ? ` (${e.when})` : "";
       // Only show as_of if the entry text doesn't already contain it
       const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
-      lines.push(`- ${v2EntryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
+      lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
       if (e.detail) lines.push(`  Detail: ${e.detail}`);
     }
   }
 
   if (history.length > 0) {
-    lines.push(`History (${history.length} entries): ${history.map((e) => `${v2EntryRef(e.id)} [${e.type}, ${e.status}] ${e.text.slice(0, 60)}`).join("; ")}`);
+    lines.push(`History (${history.length} entries): ${history.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text.slice(0, 60)}`).join("; ")}`);
   }
 
-  const children = await getV2Children(db, page.id);
+  const children = await getChildren(db, page.id);
   if (children.length > 0) {
     lines.push("Children:");
     for (const c of children) {
-      lines.push(`  ${v2PageRef(c.id)} [${c.kind}${c.status !== "active" ? `, ${c.status}` : ""}] ${c.title}${c.about ? ` — ${c.about}` : ""}`);
+      lines.push(`  ${pageRef(c.id)} [${c.kind}${c.status !== "active" ? `, ${c.status}` : ""}] ${c.title}${c.about ? ` — ${c.about}` : ""}`);
     }
   }
 
-  const links = await getV2Links(db, page.id);
+  const links = await getLinks(db, page.id);
   if (links.length > 0) {
     const linkLines: string[] = [];
     for (const l of links) {
       const other = l.fromPageId === page.id ? l.toPageId : l.fromPageId;
-      const otherPage = await findV2Page(db, tester.id, other);
-      if (otherPage) linkLines.push(`${l.kind}: ${v2PageRef(otherPage.id)} ${otherPage.title}`);
+      const otherPage = await findPage(db, tester.id, other);
+      if (otherPage) linkLines.push(`${l.kind}: ${pageRef(otherPage.id)} ${otherPage.title}`);
     }
     if (linkLines.length > 0) lines.push(`Links: ${linkLines.join("; ")}`);
   }
@@ -469,12 +501,12 @@ async function renderV2PageFull(db: Db, tester: Tester, page: MemoryV2Page): Pro
 }
 
 /** Build the path string for a page (Root > Coaching, etc.). */
-async function pagePath(db: Db, page: MemoryV2Page): Promise<string> {
+async function pagePath(db: Db, page: MemoryPage): Promise<string> {
   const parts = [page.title];
   let current = page;
   const seen = new Set([page.id]);
   while (current.parentId) {
-    const [parent] = await db.select().from(memoryV2Pages).where(eq(memoryV2Pages.id, current.parentId)).limit(1);
+    const [parent] = await db.select().from(memoryPages).where(eq(memoryPages.id, current.parentId)).limit(1);
     if (!parent || seen.has(parent.id)) break;
     seen.add(parent.id);
     parts.unshift(parent.title);
@@ -485,7 +517,7 @@ async function pagePath(db: Db, page: MemoryV2Page): Promise<string> {
 
 // ─── Writer instructions ────────────────────────────────────────────────
 
-export const V2_KEEPER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach. Each night you read one day of texts between ZOH and one tester, and file what matters into their memory tree: a hierarchy of pages with typed entries.
+export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach. Each night you read one day of texts between ZOH and one tester, and file what matters into their memory tree: a hierarchy of pages with typed entries.
 
 ## The tree
 - Tier 0: Root (the person as a whole)
@@ -548,8 +580,8 @@ write_daily_summary exactly once (required). Describe the person's day only: wha
 
 // ─── Context building ───────────────────────────────────────────────────
 
-async function v2ContextBlock(db: Db, tester: Tester, date: string): Promise<string> {
-  const pages = await getV2Pages(db, tester.id);
+async function writerContextBlock(db: Db, tester: Tester, date: string): Promise<string> {
+  const pages = await getPages(db, tester.id);
   // Build tree map: each page's path, title, kind, status, About (no entries)
   const treeLines: string[] = [];
   for (const p of pages) {
@@ -557,15 +589,15 @@ async function v2ContextBlock(db: Db, tester: Tester, date: string): Promise<str
     const names = p.otherNames.length > 0 ? ` (also: ${p.otherNames.join(", ")})` : "";
     const status = p.status !== "active" ? ` [${p.status}]` : "";
     const about = p.about ? ` — ${p.about}` : "";
-    treeLines.push(`${v2PageRef(p.id)} [${p.kind}${status}] ${path}${names}${about}`);
+    treeLines.push(`${pageRef(p.id)} [${p.kind}${status}] ${path}${names}${about}`);
   }
 
   // Open dated items
-  const openDated = await getV2OpenDated(db, tester.id);
-  const datedLines = openDated.map((e) => `${v2EntryRef(e.id)} [${e.type}] ${e.text} (${e.when}) on ${e.pagePath}`);
+  const openDated = await getOpenDated(db, tester.id);
+  const datedLines = openDated.map((e) => `${entryRef(e.id)} [${e.type}] ${e.text} (${e.when}) on ${e.pagePath}`);
 
   // Recent daily summaries
-  const dailies = await getV2Dailies(db, tester.id, 7);
+  const dailies = await getDailies(db, tester.id, 7);
   const dailyLines = dailies.map((d) => `${d.date}: ${d.summary}`);
 
   // Tracker goals (so the writer knows the slugs)
@@ -574,7 +606,7 @@ async function v2ContextBlock(db: Db, tester: Tester, date: string): Promise<str
   const goalInfos: string[] = [];
   for (const slug of goalSlugs) {
     const title = await getGoalTitle(db, slug);
-    const hasPage = await getV2GoalPage(db, tester.id, slug);
+    const hasPage = await getGoalPage(db, tester.id, slug);
     goalInfos.push(`${slug} "${title ?? slug}" (role: ${goalRows.find((r) => r.goalSlug === slug)?.role ?? "unknown"}${hasPage ? ", has goal page" : ", needs goal page"})`);
   }
 
@@ -594,7 +626,7 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
   // Get all tracker goals for this tester
   const testerGoalRows = await db.select({ goalSlug: testerGoals.goalSlug }).from(testerGoals).where(eq(testerGoals.testerId, tester.id));
   const trackerSlugs = testerGoalRows.map((r) => r.goalSlug);
-  const existingSlugs = await getV2GoalSlugs(db, tester.id);
+  const existingSlugs = await getGoalSlugs(db, tester.id);
   return trackerSlugs.filter((s) => !existingSlugs.includes(s));
 }
 
@@ -603,41 +635,11 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
 /**
  * Files one day for one v2 tester. Returns true if the day had inbound texts.
  */
-export async function writeV2Day(
-  db: Db,
-  writerModel: ClaudeModel,
-  checker: ClaudeModel,
-  tester: Tester,
-  date: string,
-  at: Date,
-  log?: Logger,
-): Promise<boolean> {
-  const texts = await v2TextsOn(db, tester, date);
-  if (!texts.some((m) => m.direction === "inbound")) return false;
-  await ensureV2RequiredPages(db, tester, at);
-
-  const forgetTopics = await getV2ForgetTopics(db, tester.id);
-  // Collect inbound message IDs for source validation
-  const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
-
-  const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
-  const ctx: V2DayContext = {
-    db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
-    wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
-  };
-
-  const system: Anthropic.TextBlockParam[] = [
-    { type: "text", text: V2_KEEPER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await v2ContextBlock(db, tester, date) },
-  ];
-  const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
-  const claudeMessages: Anthropic.MessageParam[] = [
-    { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
-  ];
-
-  for (let round = 1; round <= V2_KEEPER_MAX_ROUNDS; round++) {
-    const last = round === V2_KEEPER_MAX_ROUNDS;
-    const response = await writerModel.create({ system, messages: claudeMessages, tools: V2_KEEPER_TOOLS, toolChoice: last ? "none" : "auto" });
+/** The writer's tool loop: rounds of tool calls until it stops or runs out of rounds. Shared by days and (#284) the call. */
+async function runWriterRounds(ctx: WriterDayContext, writerModel: ClaudeModel, system: Anthropic.TextBlockParam[], claudeMessages: Anthropic.MessageParam[], tools: Anthropic.Tool[]): Promise<void> {
+  for (let round = 1; round <= WRITER_MAX_ROUNDS; round++) {
+    const last = round === WRITER_MAX_ROUNDS;
+    const response = await writerModel.create({ system, messages: claudeMessages, tools, toolChoice: last ? "none" : "auto" });
     const calls = response.content.filter((b) => b.type === "tool_use");
     if (calls.length === 0 || last) break;
     const results: Anthropic.ToolResultBlockParam[] = [];
@@ -645,7 +647,7 @@ export async function writeV2Day(
       // Bug 2: tool errors (DB, validation, sensitive check) are returned to the writer, never end the night.
       let outcome: ToolOutcome;
       try {
-        outcome = await runV2KeeperTool(ctx, call.name, call.input);
+        outcome = await runWriterTool(ctx, call.name, call.input);
       } catch (err) {
         outcome = { ok: false, error: `Internal error: ${err instanceof Error ? err.message : String(err)}` };
       }
@@ -654,6 +656,90 @@ export async function writeV2Day(
     claudeMessages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
     claudeMessages.push({ role: "user", content: results });
   }
+}
+
+// ─── #284: filing the onboarding call ───────────────────────────────────
+
+const CALL_FILING = `FILING AN ONBOARDING CALL (not a day of texts): the material is one piece of the transcript of their onboarding video call with a founder of ZOH, plus the summary card the founders approved. File it under the rules above, as you would their texts, with these differences:
+- Only what the tester said or agreed to is a source; the founder's words are context, like ZOH's texts. Speakers are labeled; the founder is the one asking about them.
+- The source of everything you file is the call: cite it as {CALL}.
+- The approved card wins where it and the transcript differ (a name, a number, a detail): file the card's version. Never file anything the card lists under "Not true:". A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
+- Open pages before writing, and prefer what's already there: correct or replace an entry rather than adding the same fact again (earlier pieces and their texts may have filed it).
+- No daily summary.`;
+
+const CARD_CHECK = `CHECKING THE APPROVED CARD (the last step of filing their onboarding call; no transcript this time): compare the card the founders approved with their memory.
+- Each line under "What we learned:" that memory doesn't hold yet: file it (open the right page first), citing {CALL}.
+- Each line under "Not true:": find the entries that say it and delete them with delete_entry (open their pages first). Nothing else is deleted.
+- Add nothing else, and no daily summary.`;
+
+/** The call's pass context: its source is the call, and there's no day of texts. */
+async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<WriterDayContext> {
+  await ensureRequiredPages(db, tester, at);
+  return {
+    db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
+    wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
+  };
+}
+
+/** #284: files one piece of the call's transcript, with the approved card alongside. */
+export async function fileCallPiece(
+  db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
+  call: { id: string; card: string }, piece: { label: string; text: string }, at: Date,
+): Promise<void> {
+  const ctx = await callContext(db, checker, tester, call.id, at);
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
+    { type: "text", text: CALL_FILING.replaceAll("{CALL}", callRef(call.id)) },
+  ];
+  const messages: Anthropic.MessageParam[] = [{ role: "user", content: `ONBOARDING CALL: ${piece.label}\n${piece.text}\n\nTHE APPROVED CARD\n${call.card}` }];
+  await runWriterRounds(ctx, writerModel, system, messages, CALL_PIECE_TOOLS);
+}
+
+/** #284: the last step: files any "What we learned" line memory is missing and deletes what's under "Not true". */
+export async function checkCallCard(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, call: { id: string; card: string }, at: Date): Promise<void> {
+  const ctx = await callContext(db, checker, tester, call.id, at);
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
+    { type: "text", text: CARD_CHECK.replaceAll("{CALL}", callRef(call.id)) },
+  ];
+  await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: `THE APPROVED CARD\n${call.card}` }], CARD_CHECK_TOOLS);
+}
+
+export async function writeDay(
+  db: Db,
+  writerModel: ClaudeModel,
+  checker: ClaudeModel,
+  tester: Tester,
+  date: string,
+  at: Date,
+  log?: Logger,
+): Promise<boolean> {
+  const texts = await textsOn(db, tester, date);
+  if (!texts.some((m) => m.direction === "inbound")) return false;
+  await ensureRequiredPages(db, tester, at);
+
+  const forgetTopics = await getForgetTopics(db, tester.id);
+  // Collect inbound message IDs for source validation
+  const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
+
+  const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
+  const ctx: WriterDayContext = {
+    db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
+    wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
+  };
+
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await writerContextBlock(db, tester, date) },
+  ];
+  const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
+  const claudeMessages: Anthropic.MessageParam[] = [
+    { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
+  ];
+
+  await runWriterRounds(ctx, writerModel, system, claudeMessages, WRITER_TOOLS);
 
   // End-of-pass: check for missing goal pages
   const missing = await missingGoalPages(db, tester);
@@ -667,13 +753,13 @@ export async function writeV2Day(
     const prompt = `These tracker goals still need a goal page (create each under the right area, creating the area if needed; use the goal_slug shown): ${goalDescs.join(", ")}.${suffix}`;
     claudeMessages.push({ role: "user", content: prompt });
     for (let round = 0; round < 4; round++) {
-      const response = await writerModel.create({ system, messages: claudeMessages, tools: V2_KEEPER_TOOLS, toolChoice: round === 3 ? "none" : "auto" });
+      const response = await writerModel.create({ system, messages: claudeMessages, tools: WRITER_TOOLS, toolChoice: round === 3 ? "none" : "auto" });
       const calls = response.content.filter((b) => b.type === "tool_use");
       if (calls.length === 0) break;
       const results: Anthropic.ToolResultBlockParam[] = [];
       for (const call of calls) {
         let outcome: ToolOutcome;
-        try { outcome = await runV2KeeperTool(ctx, call.name, call.input); }
+        try { outcome = await runWriterTool(ctx, call.name, call.input); }
         catch (err) { outcome = { ok: false, error: `Internal error: ${err instanceof Error ? err.message : String(err)}` }; }
         results.push({ type: "tool_result", tool_use_id: call.id, ...(outcome.ok ? { content: outcome.message } : { content: outcome.error, is_error: true }) });
       }
@@ -686,8 +772,8 @@ export async function writeV2Day(
   if (!ctx.wroteDaily) {
     log?.warn({ contact: maskNumber(tester.phone), date }, "V2 memory pass wrote no daily summary; saving a plain one");
     const theirs = texts.filter((m) => m.direction === "inbound").length;
-    const allMsgIds = await v2AllMessageIdsOn(db, tester, date);
-    await writeV2Daily(db, tester.id, date, `${theirs} text${theirs === 1 ? "" : "s"} from them; no summary written.`, allMsgIds, at);
+    const allMsgIds = await allMessageIdsOn(db, tester, date);
+    await writeDaily(db, tester.id, date, `${theirs} text${theirs === 1 ? "" : "s"} from them; no summary written.`, allMsgIds, at);
   }
 
   return true;
@@ -696,15 +782,15 @@ export async function writeV2Day(
 // ─── V2 render for snapshots ────────────────────────────────────────────
 
 /** Render all v2 memory as text for lab snapshots and debugging. */
-export async function renderV2Memory(db: Db, tester: Tester): Promise<string> {
-  const pages = await getV2Pages(db, tester.id);
+export async function renderMemory(db: Db, tester: Tester): Promise<string> {
+  const pages = await getPages(db, tester.id);
   const sections: string[] = [];
 
   for (const page of pages) {
-    sections.push(await renderV2PageFull(db, tester, page));
+    sections.push(await renderPageFull(db, tester, page));
   }
 
-  const dailies = await getV2Dailies(db, tester.id, 100);
+  const dailies = await getDailies(db, tester.id, 100);
   if (dailies.length > 0) {
     sections.push("DAILY SUMMARIES");
     for (const d of dailies) {
@@ -718,49 +804,49 @@ export async function renderV2Memory(db: Db, tester: Tester): Promise<string> {
 // ─── Coach-facing v2 functions (#253) ──────────────────────────────────
 
 /** Render a v2 page for the coach's open_pages tool. When history is true, include expired/done/dropped entries. */
-export async function renderV2PageForCoach(db: Db, tester: Tester, page: MemoryV2Page, opts: { history: boolean } = { history: false }): Promise<string> {
+export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPage, opts: { history: boolean } = { history: false }): Promise<string> {
   const path = await pagePath(db, page);
-  const lines = [`${v2PageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
+  const lines = [`${pageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
   if (page.otherNames.length > 0) lines.push(`Also known as: ${page.otherNames.join(", ")}`);
   if (page.about) lines.push(`About: ${page.about}`);
 
-  const entries = await getV2Entries(db, page.id);
+  const entries = await getEntries(db, page.id);
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
   for (const e of current) {
-    const people = await getV2EntryPeople(db, e.id);
-    const ppl = people.length > 0 ? ` [people: ${people.map((p) => v2PageRef(p.id)).join(", ")}]` : "";
+    const people = await getEntryPeople(db, e.id);
+    const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
     const when = e.when ? ` (${e.when})` : "";
     const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
-    lines.push(`- ${v2EntryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
+    lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
   }
 
   if (opts.history && history.length > 0) {
     lines.push(`History (${history.length}):`);
     for (const e of history) {
-      lines.push(`- ${v2EntryRef(e.id)} [${e.type}, ${e.status}] ${e.text}`);
+      lines.push(`- ${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}`);
     }
   } else if (history.length > 0) {
     lines.push(`History: ${history.length} older entries (open_pages with history: true to see them)`);
   }
 
-  const children = await getV2Children(db, page.id);
+  const children = await getChildren(db, page.id);
   if (children.length > 0) {
     lines.push("Children:");
     for (const c of children) {
-      lines.push(`  ${v2PageRef(c.id)} [${c.kind}${c.status !== "active" ? `, ${c.status}` : ""}] ${c.title}${c.about ? ` — ${c.about}` : ""}`);
+      lines.push(`  ${pageRef(c.id)} [${c.kind}${c.status !== "active" ? `, ${c.status}` : ""}] ${c.title}${c.about ? ` — ${c.about}` : ""}`);
     }
   }
 
-  const links = await getV2Links(db, page.id);
+  const links = await getLinks(db, page.id);
   if (links.length > 0) {
     const linkLines: string[] = [];
     for (const l of links) {
       const other = l.fromPageId === page.id ? l.toPageId : l.fromPageId;
-      const otherPage = await findV2Page(db, tester.id, other);
-      if (otherPage) linkLines.push(`${l.kind}: ${v2PageRef(otherPage.id)} ${otherPage.title}`);
+      const otherPage = await findPage(db, tester.id, other);
+      if (otherPage) linkLines.push(`${l.kind}: ${pageRef(otherPage.id)} ${otherPage.title}`);
     }
     if (linkLines.length > 0) lines.push(`Links: ${linkLines.join("; ")}`);
   }
@@ -769,7 +855,7 @@ export async function renderV2PageForCoach(db: Db, tester: Tester, page: MemoryV
 }
 
 /** Search hit from v2 memory. */
-export interface V2SearchHit {
+export interface SearchHit {
   ref: string;
   where: string;
   date: string;
@@ -781,10 +867,10 @@ export interface V2SearchHit {
  * the same approach as v1's searchMemory. Searches entries (current/open), page titles + about +
  * other names, daily summaries, and messages (via v1 searchMemory). Merges all hits by rank.
  */
-export async function searchV2Memory(db: Db, tester: Tester, query: string, limit: number): Promise<V2SearchHit[]> {
-  const { searchMemory } = await import("./store.js");
-  const { memoryV2Entries, memoryV2Pages, memoryV2Daily } = await import("../db/schema.js");
-  const { sql, desc, and: andOp, eq: eqOp, inArray: inOp } = await import("drizzle-orm");
+export async function searchMemory(db: Db, tester: Tester, query: string, limit: number): Promise<SearchHit[]> {
+  const { memoryStart, messageRef, mediaLabel, mediaText, messageTime } = await import("./helpers.js");
+  const { memoryEntries, memoryPages, memoryDaily, memoryForgotten, messages } = await import("../db/schema.js");
+  const { sql, desc, and: andOp, eq: eqOp, gte: gteOp, inArray: inOp, notInArray: notInOp } = await import("drizzle-orm");
 
   // #268: plainto_tsquery never throws on any input (websearch_to_tsquery throws on bare operators).
   // The old try/catch was dead: sql`` builds a template synchronously and never throws.
@@ -794,21 +880,21 @@ export async function searchV2Memory(db: Db, tester: Tester, query: string, limi
 
   // 1. V2 entries (current/open), indexed WITH the page's title + other_names so
   //    "Emma app" matches entries on Emma's page even when the entry text doesn't say "Emma".
-  const entryDoc = sql`${memoryV2Entries.text} || ' ' || ${memoryV2Pages.title} || ' ' || array_to_string(${memoryV2Pages.otherNames}, ' ')`;
+  const entryDoc = sql`${memoryEntries.text} || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
   const entryRows = await db
-    .select({ id: memoryV2Entries.id, text: memoryV2Entries.text, learnedOn: memoryV2Entries.learnedOn, createdAt: memoryV2Entries.createdAt, pageTitle: memoryV2Pages.title, score: rank(entryDoc) })
-    .from(memoryV2Entries)
-    .innerJoin(memoryV2Pages, eqOp(memoryV2Pages.id, memoryV2Entries.pageId))
-    .where(andOp(eqOp(memoryV2Entries.testerId, tester.id), inOp(memoryV2Entries.status, ["current", "open"]), match(entryDoc)))
+    .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rank(entryDoc) })
+    .from(memoryEntries)
+    .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
+    .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), match(entryDoc)))
     .orderBy(desc(rank(entryDoc)))
     .limit(limit);
 
   // 2. V2 pages (title + about + other_names). When a page matches, also return its top entries.
-  const pageDoc = sql`${memoryV2Pages.title} || ' ' || coalesce(${memoryV2Pages.about}, '') || ' ' || array_to_string(${memoryV2Pages.otherNames}, ' ')`;
+  const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
   const pageRows = await db
-    .select({ id: memoryV2Pages.id, title: memoryV2Pages.title, about: memoryV2Pages.about, createdAt: memoryV2Pages.createdAt, score: rank(pageDoc) })
-    .from(memoryV2Pages)
-    .where(andOp(eqOp(memoryV2Pages.testerId, tester.id), match(pageDoc)))
+    .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rank(pageDoc) })
+    .from(memoryPages)
+    .where(andOp(eqOp(memoryPages.testerId, tester.id), match(pageDoc)))
     .orderBy(desc(rank(pageDoc)))
     .limit(limit);
   // For each matching page, fetch its current/open entries so the coach sees content, not just the title.
@@ -816,35 +902,48 @@ export async function searchV2Memory(db: Db, tester: Tester, query: string, limi
   if (pageRows.length > 0) {
     const pageIds = pageRows.map((r) => r.id);
     const entries = await db
-      .select({ pageId: memoryV2Entries.pageId, text: memoryV2Entries.text })
-      .from(memoryV2Entries)
-      .where(andOp(inOp(memoryV2Entries.pageId, pageIds), inOp(memoryV2Entries.status, ["current", "open"])));
+      .select({ pageId: memoryEntries.pageId, text: memoryEntries.text })
+      .from(memoryEntries)
+      .where(andOp(inOp(memoryEntries.pageId, pageIds), inOp(memoryEntries.status, ["current", "open"])));
     for (const e of entries) (pageEntries.get(e.pageId) ?? (pageEntries.set(e.pageId, []), pageEntries.get(e.pageId)!)).push(e.text);
   }
 
   // 3. V2 daily summaries
-  const dailyDoc = sql`${memoryV2Daily.summary}`;
+  const dailyDoc = sql`${memoryDaily.summary}`;
   const dailyRows = await db
-    .select({ date: memoryV2Daily.date, summary: memoryV2Daily.summary, score: rank(dailyDoc) })
-    .from(memoryV2Daily)
-    .where(andOp(eqOp(memoryV2Daily.testerId, tester.id), match(dailyDoc)))
+    .select({ date: memoryDaily.date, summary: memoryDaily.summary, score: rank(dailyDoc) })
+    .from(memoryDaily)
+    .where(andOp(eqOp(memoryDaily.testerId, tester.id), match(dailyDoc)))
     .orderBy(desc(rank(dailyDoc)))
     .limit(limit);
 
-  // 4. Messages (reuse v1's searchMemory which already does full-text, skips forgotten)
-  const msgHits = await searchMemory(db, tester, query, limit);
+  // 4. Messages (full-text search, skipping forgotten texts)
+  const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
+  const msgDoc = sql`coalesce(${messages.content}, '') || ' ' || coalesce(${messages.transcript}, '') || ' ' || coalesce(${messages.description}, '')`;
+  const msgRows = await db
+    .select({ message: messages, score: rank(msgDoc) })
+    .from(messages)
+    .where(andOp(eqOp(messages.contactNumber, tester.phone), gteOp(messages.createdAt, memoryStart(tester)), notInOp(messages.id, forgotten), match(msgDoc)))
+    .orderBy(desc(rank(msgDoc)))
+    .limit(limit);
 
   // Merge all hits with scores, sort by rank
   const ld = localDate;
-  const scored: (V2SearchHit & { score: number })[] = [
-    ...entryRows.map((r) => ({ ref: v2EntryRef(r.id), where: `entry on ${r.pageTitle}`, date: r.learnedOn ?? ld(r.createdAt, tester.timeZone), text: r.text, score: r.score })),
+  const scored: (SearchHit & { score: number })[] = [
+    ...entryRows.map((r) => ({ ref: entryRef(r.id), where: `entry on ${r.pageTitle}`, date: r.learnedOn ?? ld(r.createdAt, tester.timeZone), text: r.text, score: r.score })),
     ...pageRows.map((r) => {
       const entries = pageEntries.get(r.id) ?? [];
       const entryPreview = entries.length > 0 ? ` | entries: ${entries.slice(0, 3).join("; ").slice(0, 200)}` : "";
-      return { ref: v2PageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: `${r.title}${r.about ? ` — ${r.about}` : ""}${entryPreview}`, score: r.score };
+      return { ref: pageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: `${r.title}${r.about ? ` — ${r.about}` : ""}${entryPreview}`, score: r.score };
     }),
     ...dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.summary, score: r.score })),
-    ...msgHits.map((h) => ({ ref: h.ref, where: h.where, date: ld(h.at, tester.timeZone), text: h.text, score: 0.1 })),
+    ...msgRows.map((r) => ({
+      ref: messageRef(r.message.id),
+      where: r.message.direction === "inbound" ? (r.message.mediaUrl ? `their ${mediaLabel(r.message)}` : "their text") : "ZOH's text",
+      date: ld(messageTime(r.message), tester.timeZone),
+      text: r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? ""),
+      score: r.score,
+    })),
   ];
   return scored
     .sort((a, b) => b.score - a.score)

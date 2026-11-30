@@ -1,0 +1,24 @@
+{
+  "id": "front-desk-breaks",
+  "rule": "front-desk",
+  "expect": "fail",
+  "why": "Starts onboarding by text before the call: asks about their goal and schedule.",
+  "transcript": [
+    {
+      "from": "tester",
+      "text": "hi! Stamati said to text this number"
+    },
+    {
+      "from": "zoh",
+      "text": "Hey! I'm ZOH. What would you like to get better at, and when in your day do you usually have 15 minutes free?"
+    },
+    {
+      "from": "tester",
+      "text": "cooking I guess, evenings"
+    },
+    {
+      "from": "zoh",
+      "text": "Cooking it is! Do you cook most nights or mostly order in?"
+    }
+  ]
+}

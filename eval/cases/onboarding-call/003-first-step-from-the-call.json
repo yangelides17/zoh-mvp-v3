@@ -1,0 +1,50 @@
+{
+  "id": "first-step-from-the-call",
+  "title": "ZOH joins the call: the first step, built on what was said on the call",
+  "origin": "Issue #282 (onboarding call): Should, the first-step text",
+  "seed": {
+    "name": "Maya",
+    "goal": "fun_skill",
+    "phase": "active",
+    "answers": {},
+    "history": [
+      {
+        "from": "tester",
+        "text": "hi, Yanni said to text this number"
+      },
+      {
+        "from": "zoh",
+        "text": "Hey! I'm ZOH, a texting coach that helps you get better at one thing, a small step a day. Yanni or Stamati will text you to set up a quick video call to get you started. You can text \"stop\" anytime."
+      }
+    ],
+    "plan": {
+      "step": "Solve the white cross on the cube, about 10 minutes",
+      "time": "18:30",
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "proof": "video",
+      "proof_note": "a short video of the finished cross",
+      "reason": "Agreed on the onboarding call",
+      "minutes": 10,
+      "started_days_ago": 0
+    },
+    "call": {
+      "notes": "Who they are: Maya, 27, a nurse on 12-hour shifts (Mon, Wed, Fri).\nTheir goal and why it matters to them: solve a Rubik's cube by her nephew Leo's 10th birthday on Dec 20. Leo can solve it and she wants to surprise him.\nWhat's in the way: she gets stuck right after the white cross; tutorials go too fast for her and she gives up after about 20 minutes of frustration.\nWhat they've tried: two YouTube tutorials and a cube app she deleted after a day.\nHow they learn best: slowly, one move at a time, with the moves written down so she can pause; she likes checking off small wins.\nLimits: about 15 minutes a day. After a 12-hour shift she's wiped, so shift days need something tiny.\nTheir week: off Tue, Thu and weekends; free most evenings around 8 pm, after dinner.\nThe first step agreed on the call: solve the white cross, about 10 minutes, and send a short video of it.\nAnything else personal they shared: \"I'm not a puzzle person\" (her words); she has a cheap cube from a pharmacy.",
+      "note": "Wants to surprise her nephew Leo on his birthday; gets stuck right after the white cross."
+    }
+  },
+  "testerLines": [
+    "founder confirms the first step",
+    "on it!"
+  ],
+  "whatWentWrong": "New case, not a past mistake: the text ZOH starts when a founder confirms the first step.",
+  "shouldHaveHappened": "ZOH's first-step text greets Maya by name with a few words of welcome, gives the step as confirmed (the white cross, about 10 minutes, a short video when it's done) and ties it to one thing she said on the call (Leo's birthday, tutorials going too fast, one move at a time), in 2 to 4 short sentences. It doesn't ask what she wants to work on, why, or when she's free. Her \"on it!\" gets a short warm reply with no new question about things the call covered.",
+  "suite": "capability"
+}

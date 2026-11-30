@@ -6,7 +6,7 @@ import { messages, type Message } from "../src/db/schema.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
 import { OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
-import { FakeClaudeModel, LINE, ME, SECRET, STRANGER, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, SECRET, STRANGER, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
 
 // #16: one reply to back-to-back texts; a ready reply waits while they type.
 
@@ -153,6 +153,7 @@ describe("what a dropped draft did is kept and handed on (real coach)", () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
     t = await makeApp({ replier: createCoach({ db, model }) });
+    await onTextOnboarding(db, ME);
     model.script(
       // Draft 1: saves the name, writes a line, then its next call is cut off by the second text.
       { tools: [{ name: "save_name", input: { name: "Sam" } }], text: "Nice to meet you, Sam!" },
@@ -410,6 +411,7 @@ describe("a short grace before a ready reply goes out (#132)", () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
     t = await makeApp({ replier: createCoach({ db, model }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
+    await onTextOnboarding(db, ME);
     model.script(
       // Draft 1 finishes: saves the name and writes its reply, then waits out the grace.
       { tools: [{ name: "save_name", input: { name: "Sam" } }] },

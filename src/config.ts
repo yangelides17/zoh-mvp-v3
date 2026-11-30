@@ -106,6 +106,8 @@ const envSchema = z.object({
   /** #163: Gemini watches videos testers send; without it the coach is told it can't watch them. */
   GEMINI_API_KEY: optionalString,
   GEMINI_MODEL: withDefault("gemini-3.8-flash"),
+  /** #282: Gemini transcribes onboarding-call recordings (same key). */
+  GEMINI_TRANSCRIBE_MODEL: withDefault("gemini-3.5-transcribe"),
 
   /** The founder console's one shared password; without it (and the secret) the console stays shut. */
   CONSOLE_PASSWORD: optionalString,
@@ -166,6 +168,8 @@ export interface Config {
   gemini: {
     apiKey?: string;
     model: string;
+    /** #282: call recordings. */
+    transcribeModel: string;
   };
   console: ConsoleConfig;
 }
@@ -225,7 +229,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       apiKey: e.SPEACHES_API_KEY,
       model: e.SPEACHES_MODEL,
     },
-    gemini: { apiKey: e.GEMINI_API_KEY, model: e.GEMINI_MODEL },
+    gemini: { apiKey: e.GEMINI_API_KEY, model: e.GEMINI_MODEL, transcribeModel: e.GEMINI_TRANSCRIBE_MODEL },
     console: {
       password: e.CONSOLE_PASSWORD,
       sessionSecret: e.CONSOLE_SESSION_SECRET,

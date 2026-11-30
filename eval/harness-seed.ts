@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Db } from "../src/db/client.js";
 import type * as schema from "../src/db/schema.js";
-import { addV2Entry, createV2Page, ensureV2RequiredPages, writeV2Daily } from "../src/memory/v2-store.js";
+import { addEntry, createPage, ensureRequiredPages, writeDaily } from "../src/memory/store.js";
 import { insertOutbound } from "../src/db/messages.js";
 import type { MemorySnapshot } from "./memory-lab/snapshot.js";
 
@@ -40,8 +40,8 @@ export async function seedV2MemoryFromFixture(
   });
 
   // Ensure required pages exist
-  const required = await ensureV2RequiredPages(db, tester, at);
-  const pageByTitle = new Map<string, schema.MemoryV2Page>();
+  const required = await ensureRequiredPages(db, tester, at);
+  const pageByTitle = new Map<string, schema.MemoryPage>();
   pageByTitle.set("Root", required.root);
   pageByTitle.set("Coaching", required.coaching);
   pageByTitle.set("People", required.people);
@@ -53,7 +53,7 @@ export async function seedV2MemoryFromFixture(
       const dateStr = p.date ?? p.title;
       const summary = p.summary ?? p.body ?? "";
       if (dateStr && summary) {
-        await writeV2Daily(db, tester.id, dateStr, summary, [], at);
+        await writeDaily(db, tester.id, dateStr, summary, [], at);
       }
     }
   }
@@ -71,8 +71,8 @@ export async function seedV2MemoryFromFixture(
     const kind = p.kind as string;
     if (kind === "coaching" || kind === "people" || kind === "places") continue; // already created
     const parentId = required.root.id;
-    const result = await createV2Page(db, tester.id, {
-      kind: kind as schema.MemoryV2Page["kind"],
+    const result = await createPage(db, tester.id, {
+      kind: kind as schema.MemoryPage["kind"],
       title: p.title,
       about: p.summary ?? "",
       parentId,
@@ -94,8 +94,8 @@ export async function seedV2MemoryFromFixture(
     }
     if (!parentId) parentId = required.root.id;
 
-    const result = await createV2Page(db, tester.id, {
-      kind: kind as schema.MemoryV2Page["kind"],
+    const result = await createPage(db, tester.id, {
+      kind: kind as schema.MemoryPage["kind"],
       title: p.title,
       about: p.summary ?? "",
       parentId,
@@ -116,7 +116,7 @@ export async function seedV2MemoryFromFixture(
       const entryStatus = (status ?? "current") as string;
       // Only add entries in valid states
       if (!["fact", "note", "unsure", "todo", "event", "followup"].includes(entryType)) continue;
-      await addV2Entry(db, {
+      await addEntry(db, {
         pageId: page.id,
         testerId: tester.id,
         type: entryType,

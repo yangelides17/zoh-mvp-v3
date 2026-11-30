@@ -7,8 +7,8 @@ import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
 import { localClock, serviceDate, weekdayOf } from "../time.js";
 import type { Db } from "../db/client.js";
 import {
-  memoryV2Entries,
-  memoryV2Pages,
+  memoryEntries,
+  memoryPages,
   messages,
   plans,
   testerGoals,
@@ -132,13 +132,13 @@ async function checkPointers(
     switch (p.kind) {
       case "memory_entry": {
         const prefix = refPrefix(p.ref, "e");
-        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(and(uuidLike(memoryV2Entries.id, prefix), eq(memoryV2Entries.testerId, testerId))).limit(1);
+        const [row] = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(and(uuidLike(memoryEntries.id, prefix), eq(memoryEntries.testerId, testerId))).limit(1);
         if (!row) return `Pointer to memory entry ${p.ref} does not resolve`;
         break;
       }
       case "memory_page": {
         const prefix = refPrefix(p.ref, "p");
-        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(and(uuidLike(memoryV2Pages.id, prefix), eq(memoryV2Pages.testerId, testerId))).limit(1);
+        const [row] = await db.select({ id: memoryPages.id }).from(memoryPages).where(and(uuidLike(memoryPages.id, prefix), eq(memoryPages.testerId, testerId))).limit(1);
         if (!row) return `Pointer to memory page ${p.ref} does not resolve`;
         break;
       }

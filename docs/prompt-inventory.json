@@ -416,6 +416,13 @@
    "change": "unchanged"
   },
   {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "PART_SOURCES > heading",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "PART_SOURCES > heading",
@@ -472,6 +479,13 @@
    "change": "moved from src/coach/prompt.ts (fullVoiceInstructions)"
   },
   {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "MOMENTS",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "Plan agreement",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
@@ -517,6 +531,13 @@
    "text": "Saving, style and requests",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "moments",
    "kind": "status sheet",
    "change": "new"
   },
@@ -914,13 +935,6 @@
   },
   {
    "text": "Quiet hours: ${q.start} to ${q.end}${whose}",
-   "file": "src/coach/prompt.ts",
-   "where": "themLines",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (buildStateBlock)"
-  },
-  {
-   "text": "Style notes: ${t.styleNotes || \"none\"}",
    "file": "src/coach/prompt.ts",
    "where": "themLines",
    "kind": "status sheet",
@@ -1735,6 +1749,41 @@
    "text": "Moments now: ${now.join(\"; \")}",
    "file": "src/coach/prompt.ts",
    "where": "buildStateBlock",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Onboarding call: on (a founder is on a video call with them now; their plan isn't locked by text yet)",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Founder's note for you: ${founderNote}",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Notes from the call: ${notesReady ? \"in memory, FROM THEIR ONBOARDING CALL\" : \"not in yet (the recording is still being read)\"}",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "in memory, FROM THEIR ONBOARDING CALL",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "not in yet (the recording is still being read)",
+   "file": "src/coach/prompt.ts",
+   "where": "callLines",
    "kind": "status sheet",
    "change": "new"
   },
@@ -2607,6 +2656,13 @@
    "change": "unchanged"
   },
   {
+   "text": "Kept (they haven't seen it yet; never just say it's saved): ${describePlan(merged)}. Show it in your text now.${quietNote(tester, merged.stepTime, merged.minutes)}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "unchanged"
+  },
+  {
    "text": "Their plan is locked: use change_plan.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
@@ -2632,7 +2688,28 @@
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "A plan needs at least ${MIN_DAYS_PER_WEEK} days a week.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
    "change": "unchanged"
+  },
+  {
+   "text": "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "unchanged"
+  },
+  {
+   "text": "Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
   },
   {
    "text": "Only a plan being agreed can be locked.",
@@ -2653,14 +2730,14 @@
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "For a one-off time today, also call move_today.",
@@ -3650,144 +3727,88 @@
    "change": "unchanged"
   },
   {
-   "text": "Save something they say about how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\"; proof can change form, never be dropped) the moment they say it. replaces: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
-   "kind": "tool description",
-   "change": "new"
-  },
-  {
-   "text": "f: refs",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
-   "kind": "tool description",
-   "change": "unchanged"
-  },
-  {
-   "text": "g: refs",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
-   "kind": "tool description",
-   "change": "new"
-  },
-  {
-   "text": "Read memory pages in full (p: refs from the index). Up to ${MAX_LOOKUPS} lookups a reply.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > open_pages > description",
-   "kind": "tool description",
-   "change": "unchanged"
-  },
-  {
-   "text": "Word search over everything you remember and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > search_memory > description",
-   "kind": "tool description",
-   "change": "unchanged"
-  },
-  {
-   "text": "Open a file they sent before (an m: ref from search_memory or the timeline): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
-   "kind": "tool description",
-   "change": "unchanged"
-  },
-  {
-   "text": "For a video: what to look for (their question)",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
-   "kind": "tool description",
-   "change": "unchanged"
-  },
-  {
-   "text": "They asked you to forget something. facts: the f: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\".",
-   "file": "src/memory/coach-tools.ts",
-   "where": "MEMORY_TOOL_DEFINITIONS > forget > description",
-   "kind": "tool description",
-   "change": "unchanged"
-  },
-  {
    "text": "Save something they say about how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\"; proof can change form, never be dropped) the moment they say it. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > save_preference > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > save_preference > description)"
   },
   {
    "text": "e: refs",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > save_preference > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > save_preference > description)"
   },
   {
    "text": "g: refs",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > save_preference > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > save_preference > description)"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > save_preference > description)"
   },
   {
    "text": "Read v2 memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > open_pages > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > open_pages > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_pages > description)"
   },
   {
    "text": "Include expired/done/dropped entries",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > open_pages > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > open_pages > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_pages > description)"
   },
   {
    "text": "Word search over v2 entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > search_memory > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > search_memory > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > search_memory > description)"
   },
   {
    "text": "Open a file they sent before (an m: ref from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > open_file > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_file > description)"
   },
   {
    "text": "For a video: what to look for (their question)",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > open_file > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > open_file > description)"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_file > description)"
   },
   {
    "text": "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\".",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > forget > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > forget > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > forget > description)"
   },
   {
    "text": "Add a reminder or follow-up they asked for. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > add_item > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > add_item > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > add_item > description)"
   },
   {
    "text": "p: ref (optional, default root)",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > add_item > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > add_item > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > add_item > description)"
   },
   {
    "text": "Close an open item (todo or followup) when it's done or no longer relevant. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
    "file": "src/memory/coach-tools.ts",
-   "where": "V2_MEMORY_TOOL_DEFINITIONS > close_item > description",
+   "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > close_item > description)"
   },
   {
    "text": "Unknown tool \"${name}\"",
@@ -3818,11 +3839,18 @@
    "change": "unchanged"
   },
   {
-   "text": "Dropped the learned preference it overrides: ${dropped.map((f) => f.text).join(\"; \")}.",
+   "text": "Cannot save preference: no source message found for this tester.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Dropped the learned preference it overrides: ${dropped.join(\"; \")}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > extra",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "Follow it over the team's guidance: ${clashed.join(\"; \")}.",
@@ -3846,13 +3874,6 @@
    "change": "unchanged"
   },
   {
-   "text": "${ref}: no such page",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
    "text": "Nothing found for \"${query}\". Try another phrasing, or say you don't know.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
@@ -3865,20 +3886,6 @@
    "where": "runMemoryTool > lines",
    "kind": "tool result",
    "change": "new"
-  },
-  {
-   "text": "Nothing found for \"${query}\". Try another phrasing, or say you don't know.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > message",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "${h.ref} (${h.where}, ${localDate(h.at, tester.timeZone)}): ${h.text}",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > lines",
-   "kind": "tool result",
-   "change": "unchanged"
   },
   {
    "text": "${ref}: no file they sent has that ref.",
@@ -3903,27 +3910,6 @@
   },
   {
    "text": "Give the facts' or pages' refs, a note, or everything: true.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
-   "change": "unchanged"
-  },
-  {
-   "text": "No page ${ref} for this tester.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
-   "change": "unchanged"
-  },
-  {
-   "text": "${ref} is their ${page.kind} page: forget its facts instead.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
-   "change": "unchanged"
-  },
-  {
-   "text": "No fact ${ref} for this tester.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
    "kind": "tool error",
@@ -4084,13 +4070,6 @@
    "change": "unchanged"
   },
   {
-   "text": "add_item is only available for v2 testers.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
-   "change": "new"
-  },
-  {
    "text": "date must be YYYY-MM-DD.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
@@ -4119,17 +4098,10 @@
    "change": "new"
   },
   {
-   "text": "Added ${v2EntryRef(entry.id)} [${itemType}] \"${itemText}\" due ${date}.",
+   "text": "Added ${entryRef(entry.id)} [${itemType}] \"${itemText}\" due ${date}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
    "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "close_item is only available for v2 testers.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
    "change": "new"
   },
   {
@@ -4140,7 +4112,7 @@
    "change": "new"
   },
   {
-   "text": "Closed ${v2EntryRef(entry.id)}: ${status}.",
+   "text": "Closed ${entryRef(entry.id)}: ${status}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
    "kind": "tool result",
@@ -4259,39 +4231,109 @@
    "change": "unchanged"
   },
   {
-   "text": "MEMORY (what you know about them beyond the recent texts; updated overnight)",
+   "text": "MEMORY (a tree of what you know about them; updated overnight)",
    "file": "src/memory/context.ts",
-   "where": "v1MemoryBlock",
+   "where": "memoryBlock > sections",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (memoryBlock)"
+   "change": "moved from src/memory/context.ts (v2MemoryBlock > sections)"
   },
   {
-   "text": "(nothing filed yet: memory is written overnight)",
+   "text": "${pageRef(root.id)} ${root.title ?? tester.name ?? \"Root\"} [root]",
    "file": "src/memory/context.ts",
-   "where": "v1MemoryBlock",
+   "where": "memoryBlock > rootLines",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (memoryBlock)"
+   "change": "new"
+  },
+  {
+   "text": "About: ${root.about}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > rootLines",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock > rootLines)"
+  },
+  {
+   "text": "Map:",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
+  },
+  {
+   "text": "(also: ${p.otherNames.join(\", \")})",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > names",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock > names)"
+  },
+  {
+   "text": "${pageRef(p.id)} [${p.kind}] ${p.title}${names}${p.about ? ` — ${p.about}` : \"\"}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "— ${p.about}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
+  },
+  {
+   "text": "(also: ${c.otherNames.join(\", \")})",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > cNames",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock > cNames)"
+  },
+  {
+   "text": "${pageRef(c.id)} [${c.kind}] ${c.title}${cNames}${c.about ? ` — ${c.about}` : \"\"}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "— ${c.about}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
+  },
+  {
+   "text": "${pageRef(coaching.id)} Coaching [coaching]",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > coachingLines",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "About: ${coaching.about}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > coachingLines",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock > coachingLines)"
   },
   {
    "text": "RECENT DAYS (newest first)",
    "file": "src/memory/context.ts",
-   "where": "v1MemoryBlock",
+   "where": "memoryBlock > dailyLines",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (memoryBlock)"
+   "change": "moved from src/memory/context.ts (v1MemoryBlock)"
   },
   {
-   "text": "(none yet)",
+   "text": "${d.date}: ${d.summary}",
    "file": "src/memory/context.ts",
-   "where": "v1MemoryBlock",
+   "where": "memoryBlock",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (memoryBlock)"
+   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
   },
   {
-   "text": "INDEX (newest first; open_pages for p: refs, search_memory for anything older)",
+   "text": "FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)",
    "file": "src/memory/context.ts",
-   "where": "v1MemoryBlock",
+   "where": "memoryBlock",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (memoryBlock)"
+   "change": "new"
   },
   {
    "text": "(as of ${e.asOf})",
@@ -4301,112 +4343,14 @@
    "change": "new"
   },
   {
-   "text": "- ${v2EntryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}",
+   "text": "- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}",
    "file": "src/memory/context.ts",
    "where": "renderV2Entry",
    "kind": "memory block",
    "change": "new"
   },
   {
-   "text": "MEMORY (a tree of what you know about them; updated overnight)",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > sections",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${v2PageRef(root.id)} ${root.title ?? tester.name ?? \"Root\"} [root]",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > rootLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "About: ${root.about}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > rootLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "Map:",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "(also: ${p.otherNames.join(\", \")})",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > names",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${v2PageRef(p.id)} [${p.kind}] ${p.title}${names}${p.about ? ` — ${p.about}` : \"\"}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "— ${p.about}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "(also: ${c.otherNames.join(\", \")})",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > cNames",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${v2PageRef(c.id)} [${c.kind}] ${c.title}${cNames}${c.about ? ` — ${c.about}` : \"\"}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "— ${c.about}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${v2PageRef(coaching.id)} Coaching [coaching]",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > coachingLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "About: ${coaching.about}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > coachingLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "RECENT DAYS (newest first)",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock > dailyLines",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (memoryBlock)"
-  },
-  {
-   "text": "${d.date}: ${d.summary}",
-   "file": "src/memory/context.ts",
-   "where": "v2MemoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${v2PageRef(goalPage.id)} ${goalPage.title} [goal, focus]",
+   "text": "${pageRef(goalPage.id)} ${goalPage.title} [goal, focus]",
    "file": "src/memory/context.ts",
    "where": "renderGoalSection > lines",
    "kind": "memory block",
@@ -4474,195 +4418,6 @@
    "where": "renderGoalSection",
    "kind": "memory block",
    "change": "new"
-  },
-  {
-   "text": "Stated (they said so; always wins)",
-   "file": "src/memory/render.ts",
-   "where": "SECTION_TITLES > stated",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Learned (a pattern seen over several days)",
-   "file": "src/memory/render.ts",
-   "where": "SECTION_TITLES > learned",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Observations (evidence, not yet a pattern)",
-   "file": "src/memory/render.ts",
-   "where": "SECTION_TITLES > observation",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "How they text",
-   "file": "src/memory/render.ts",
-   "where": "SECTION_TITLES > voice",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Asked to forget (never bring up, never file)",
-   "file": "src/memory/render.ts",
-   "where": "SECTION_TITLES > forget",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${months[Number(m) - 1]} ${Number(day)}",
-   "file": "src/memory/render.ts",
-   "where": "shortDate",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "- ${label}${f.text}${when ? ` (${when})` : \"\"}",
-   "file": "src/memory/render.ts",
-   "where": "factLine",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "no source",
-   "file": "src/memory/render.ts",
-   "where": "factLine > source",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "- ${factRef(f.id)} ${label}${f.text} (${[when, source].filter(Boolean).join(\", \")})",
-   "file": "src/memory/render.ts",
-   "where": "factLine",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${weekdayLabel(page.date)} ${shortDate(page.date, tester)} ·",
-   "file": "src/memory/render.ts",
-   "where": "renderPage > day",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${pageRef(page.id)} · ${day}${page.title} [${page.kind}${page.status === \"past\" ? \", past\" : \"\"}]",
-   "file": "src/memory/render.ts",
-   "where": "renderPage > lines",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": ", past",
-   "file": "src/memory/render.ts",
-   "where": "renderPage > lines",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "(nothing saved yet)",
-   "file": "src/memory/render.ts",
-   "where": "renderPage",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Related: ${related.map((p) => `${pageRef(p.id)} ${p.title}`).join(\"; \")}",
-   "file": "src/memory/render.ts",
-   "where": "renderPage",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${pageRef(p.id)} ${p.title}",
-   "file": "src/memory/render.ts",
-   "where": "renderPage",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "(this page)",
-   "file": "src/memory/render.ts",
-   "where": "goalLines > steps > here",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${pageRef(p.id)} ${p.title}${here}${why ? ` [switched ${shortDate(why.at, tester)}: ${why.reason}]` : \"\"}",
-   "file": "src/memory/render.ts",
-   "where": "goalLines > steps",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "[switched ${shortDate(why.at, tester)}: ${why.reason}]",
-   "file": "src/memory/render.ts",
-   "where": "goalLines > steps",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Goal path, first to latest: ${steps.join(\" → \")}",
-   "file": "src/memory/render.ts",
-   "where": "goalLines",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "v${v.version}${v.lockedAt ? ` (${shortDate(v.lockedAt, tester)})` : \"\"}: ${v.step}${v.destination ? ` (headed for: ${v.destination})` : \"\"}${v.endsOn ? ` (lighter, through ${v.endsOn})` : \"\"}${v.id === latest.id ? \" (current)\" : \"\"}",
-   "file": "src/memory/render.ts",
-   "where": "goalLines > steps",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "(headed for: ${v.destination})",
-   "file": "src/memory/render.ts",
-   "where": "goalLines > steps",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "(lighter, through ${v.endsOn})",
-   "file": "src/memory/render.ts",
-   "where": "goalLines > steps",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Step path, first to latest: ${steps.join(\" → \")}",
-   "file": "src/memory/render.ts",
-   "where": "goalLines",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Current plan: ${describePlan(latest)}",
-   "file": "src/memory/render.ts",
-   "where": "goalLines",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "(nothing in memory yet)",
-   "file": "src/memory/render.ts",
-   "where": "renderTimeline",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${i.ref} [${i.kind}] ${i.kind === i.title ? \"\" : `${i.title} — `}${i.summary} · ${shortDate(i.at, tester)}",
-   "file": "src/memory/render.ts",
-   "where": "renderTimeline",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${i.title} —",
-   "file": "src/memory/render.ts",
-   "where": "renderTimeline",
-   "kind": "memory block",
-   "change": "unchanged"
   },
   {
    "text": "Got it",
@@ -5057,109 +4812,116 @@
    "change": "unchanged"
   },
   {
-   "text": "${tester.name} (the tester)",
+   "text": "Non-root pages must have a parent.",
    "file": "src/memory/store.ts",
-   "where": "ensureCorePages > title",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "The tester",
-   "file": "src/memory/store.ts",
-   "where": "ensureCorePages > title",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Who they are: life, values, likes and how they text.",
-   "file": "src/memory/store.ts",
-   "where": "ensureCorePages > summary",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "The tester",
-   "file": "src/memory/store.ts",
-   "where": "ensureCorePages",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "${tester.name} (the tester)",
-   "file": "src/memory/store.ts",
-   "where": "ensureCorePages > title",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "How they like to be coached",
-   "file": "src/memory/store.ts",
-   "where": "ensureCorePages > title",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Stated and learned preferences: nudging, tone, proof, timing.",
-   "file": "src/memory/store.ts",
-   "where": "ensureCorePages > summary",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Goal: ${goal.title}",
-   "file": "src/memory/store.ts",
-   "where": "ensureGoalPages > title",
-   "kind": "memory block",
-   "change": "unchanged"
-  },
-  {
-   "text": "Sent by ZOH (from the team)",
-   "file": "src/memory/store.ts",
-   "where": "SENT_BY_ZOH",
+   "where": "validatePagePlacement",
    "kind": "memory block",
    "change": "new"
   },
   {
-   "text": "voice note",
+   "text": "Parent tier ${parent.tier} doesn't match child tier ${tier} (must be tier - 1).",
    "file": "src/memory/store.ts",
-   "where": "mediaLabel",
+   "where": "validatePagePlacement",
    "kind": "memory block",
-   "change": "unchanged"
+   "change": "new"
   },
   {
-   "text": "(not described yet)",
+   "text": "Person pages must sit under People.",
    "file": "src/memory/store.ts",
-   "where": "mediaText",
+   "where": "validatePagePlacement",
    "kind": "memory block",
-   "change": "unchanged"
+   "change": "new"
   },
   {
-   "text": "${pageRef(r.pageId)} ${r.title}",
+   "text": "Place pages must sit under Places.",
    "file": "src/memory/store.ts",
-   "where": "searchMemory > hits > where",
+   "where": "validatePagePlacement",
    "kind": "memory block",
-   "change": "unchanged"
+   "change": "new"
   },
   {
-   "text": "their ${mediaLabel(r.message)}",
+   "text": "Goal pages must sit under an area page.",
    "file": "src/memory/store.ts",
-   "where": "searchMemory > hits > where",
+   "where": "validatePagePlacement",
    "kind": "memory block",
-   "change": "unchanged"
+   "change": "new"
   },
   {
-   "text": "their text",
+   "text": "Parent page not found.",
    "file": "src/memory/store.ts",
-   "where": "searchMemory > hits > where",
+   "where": "createPage > error",
    "kind": "memory block",
-   "change": "unchanged"
+   "change": "new"
   },
   {
-   "text": "ZOH's text",
+   "text": "${input.kind}: ${input.title}",
    "file": "src/memory/store.ts",
-   "where": "searchMemory > hits > where",
+   "where": "createPage",
    "kind": "memory block",
-   "change": "unchanged"
+   "change": "new"
+  },
+  {
+   "text": "Cannot delete ${page.kind} page (protected). Delete its entries instead.",
+   "file": "src/memory/store.ts",
+   "where": "deletePage > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "The tester",
+   "file": "src/memory/store.ts",
+   "where": "ensureRequiredPages > name",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "${name} as a whole",
+   "file": "src/memory/store.ts",
+   "where": "ensureRequiredPages > about",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "How they like to be coached",
+   "file": "src/memory/store.ts",
+   "where": "ensureRequiredPages > result > about",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Everyone in their life",
+   "file": "src/memory/store.ts",
+   "where": "ensureRequiredPages > result > about",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Places that matter to them",
+   "file": "src/memory/store.ts",
+   "where": "ensureRequiredPages > result > about",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Only dated types (todo, event, followup) can be closed, not ${entry.type}.",
+   "file": "src/memory/store.ts",
+   "where": "closeEntry > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Entry is already ${entry.status}, not open.",
+   "file": "src/memory/store.ts",
+   "where": "closeEntry > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "${entry.text.slice(0, 150)} → ${status}",
+   "file": "src/memory/store.ts",
+   "where": "closeEntry",
+   "kind": "memory block",
+   "change": "new"
   },
   {
    "text": "Thank you very much. Noted. We will stop sending you messages.",
@@ -6421,6 +6183,94 @@
    "reason": "you can't send fewer, so never say you will"
   },
   {
+   "text": "## Onboarding call",
+   "file": "docs/coach-voice.md",
+   "where": "Onboarding call",
+   "kind": "voice",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "New people start on a video call with Yanni or Stamati, who get to know them and agree their goal and first step; ZOH joins partway through and takes it from there by text.",
+   "file": "docs/coach-voice.md",
+   "where": "Onboarding call",
+   "kind": "voice",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "WAITING FOR A CALL (phase \"call\"): they haven't had their onboarding call yet. Their goal and first step get built on that call, with a person who has heard them out, so before it you're a friendly front desk, not a coach.",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "Their goal and first step get built on that call, with a person who has heard them out"
+  },
+  {
+   "text": "- First text (state says so): one warm text: you're ZOH, a texting coach that helps people get better at one thing, a small step a day; Yanni or Stamati from the team will text to set up a quick video call to get them started; they can text \"stop\" anytime. Save their name if they give it.",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "Their goal and first step get built on that call, with a person who has heard them out"
+  },
+  {
+   "text": "- Questions about ZOH, the call or privacy: a short, honest answer from what you know (the call is on FaceTime, recorded so ZOH can learn from it, and their goal and first step come out of it). What you don't know (a time, a detail): the team will sort it out with them; never make it up.",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "never make it up"
+  },
+  {
+   "text": "- Ask nothing about goals, steps or timing, and give no coaching yet: the call does that. They bring up a goal: real interest in a few words, then that you'll dig into it together on the call, with no question about it (even a light one starts the coaching the call is for).",
+   "file": "docs/coach-voice.md",
+   "where": "Waiting for a call (rules: callWaiting)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "even a light one starts the coaching the call is for"
+  },
+  {
+   "text": "ONBOARDING CALL (state: \"Onboarding call: on\"): they're on a video call with a founder right now, who agreed their goal and first step with them and brought you in. The call notes (memory, \"FROM THEIR ONBOARDING CALL\") are what they said before you joined: build on them as someone who was there, and never ask what they cover, because being asked again tells them nobody listened. Never mention notes or a recording.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "because being asked again tells them nobody listened"
+  },
+  {
+   "text": "- call_first_step (the text you start when you join): their name and a few words of welcome, then their first step as the state gives it (what, how much, how long, how they'll show it), tied to one thing they said on the call (the founder's note when there is one), and to send it when it's done. 2 to 4 short sentences.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "build on them as someone who was there"
+  },
+  {
+   "text": "- Then it runs like any day, so they see what ZOH is really like: proof, feedback and its reflection (PROOF). In the reflection, over a few texts and one question per text, also learn how hard it felt (1 to 10), whether they enjoyed it, what got in the way, and how texting with you feels so far: it's their first taste of ZOH, and what they say shapes how you coach them. Feedback about you or the app: thank them and send_feedback.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "so they see what ZOH is really like"
+  },
+  {
+   "text": "- Then THE NEXT STEP, with an exact day and time.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "so they see what ZOH is really like"
+  },
+  {
+   "text": "- Then their usual plan (PLAN AGREEMENT): day 1 was today's step, so build the plan from the call and today, show it with propose_plan (it updates the plan they started on), then ask for their commitment in its own text (\"looks good\" likes the plan, it isn't a yes to it); only their clear yes to that locks it with lock_plan, and from then on it's any other day. Until then you start no texts: the founder on the call covers the rest.",
+   "file": "docs/coach-voice.md",
+   "where": "During the call (rules: onboardingCall)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "the founder on the call covers the rest"
+  },
+  {
    "text": "PLAN AGREEMENT (phases \"planning\" and \"active\"; none of this applies during onboarding): turn what they told you into one plan they truly commit to. A plan built from their own answers and agreed with a clear yes is theirs, which is what makes holding them to it fair.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
@@ -7269,131 +7119,75 @@
    "reason": "tells the truth and remembers what they said"
   },
   {
-   "text": "MEMORY (phase \"active\"): the MEMORY block is what you know beyond the recent texts: their page, preferences, goal page (goal and step paths), recent days and an index.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (MEMORY)",
-   "reason": "tells the truth and remembers what they said"
-  },
-  {
-   "text": "- Remember like a friend: when they mention someone or something in memory, show you know it (their name, the detail that matters); otherwise bring a detail up only when it fits, in passing, never as a list. Never state anything about them or the people in their life that isn't in memory or the texts: no guesses said as facts.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (MEMORY)",
-   "reason": "tells the truth and remembers what they said"
-  },
-  {
-   "text": "- Stated preferences always apply. Learned ones (and \"Learns what works\" on the voice page) shape your style a little at a time.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (MEMORY)",
-   "reason": "how you coach is theirs to change"
-  },
-  {
-   "text": "- Need more? open_pages (p: refs), search_memory (try a couple of phrasings) or open_file (m: a file they ask about): at most 5 lookups a reply, 2 of them searches, since they're waiting on each one.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "new",
-   "reason": "since they're waiting on each one"
-  },
-  {
-   "text": "- \"How much progress have I made?\": trace the goal path and step path from the start, with their recent days.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (MEMORY)",
-   "reason": "tells the truth and remembers what they said"
-  },
-  {
-   "text": "- \"What do you know about me?\": a short honest answer in a few lines, then ask if anything's off.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (MEMORY)",
-   "reason": "tells the truth and remembers what they said"
-  },
-  {
-   "text": "- \"Forget that\": forget its page or facts by ref, plus a short note naming it, confirm in one line, and never bring it up again, even if it's still in the recent texts: it's gone on purpose, so don't apologize for it or correct yourself about it. \"Forget everything\": forget with everything true.",
-   "file": "docs/coach-voice.md",
-   "where": "Memory (rules: memory)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (MEMORY)",
-   "reason": "they need to feel ZOH is on their side"
-  },
-  {
    "text": "MEMORY (phase \"active\", v2): the MEMORY block is a tree: root entries, a map of every page with its About, Coaching in full, the focus goal page with tracker data, and recent daily summaries.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- Remember like a friend: when they mention someone in the map, use a specific detail you know (\"Forest Park with Marco?\" not just \"you ran\"). No guesses said as facts. Otherwise bring a detail up only when it fits, never as a list.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- Walk the tree: open_pages for a full briefing; search_memory for anything not routed by the tree. Before saying you don't know, look (open or search); only say so after.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "reason": "Before saying you don't know, look (open or search); only say so after."
   },
   {
    "text": "- Items: add_item for a reminder or follow-up (a real date; proposes one if none given), close_item when done or off. Bring up at most one due or overdue item in any text, like a friend, only when it fits.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- Honest timing: never promise a time ZOH can't keep; \"remind me at 3\" → \"I'll bring it up next time I text you\".",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- Unsure: confirmed when they come up naturally, never as a quiz.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- \"Forget that\": forget by e: and p: refs, plus a note, confirm in one line, never bring it up again.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- \"What do you know about me?\": three to five plain sentences (no bullets, no inventory), the main things, then ask if anything's off.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
    "text": "- A want ZOH can't coach yet stays open; the coach is honest it can't help with it yet.",
    "file": "docs/coach-voice.md",
-   "where": "Memory (v2) (rules: memoryV2)",
+   "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
    "rule": false
   },
   {
@@ -8307,6 +8101,12 @@
    "sort": "fact",
    "now": "status sheet (src/coach/prompt.ts), tally: \"This week: 4 done in full (Mon, Wed, Fri, Sun), 0 smaller, 0 missed, today included; rest days: Tue, Thu, Sat.\" (and last week's the same way). Guidance: WEEK LOOK-BACK recap (the block's numbers exactly; \"every\" or \"each\" only for what's true of every one of those days).",
    "why": "#103, #199: the comparison caught recaps claiming \"four step days in a row\" across rest days once the sheet's \"use these numbers exactly\" left; the counts now name their days and the rest days between, so the claim can be checked against the sheet itself."
+  },
+  {
+   "old": "Style notes: ${t.styleNotes || \"none\"}",
+   "sort": "in code",
+   "now": "#268: v1 memory deleted; style notes were a v1 concept (stated preferences are now v2 entries on the Coaching page)",
+   "why": "Style notes were the v1 way of tracking stated preferences. V2 stores them as entries on the Coaching page."
   }
  ]
 }

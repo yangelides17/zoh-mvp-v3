@@ -1,0 +1,48 @@
+{
+  "id": "first-step-founder-note-only",
+  "title": "ZOH joins before the call notes are in: the founder's note carries the first text",
+  "origin": "Issue #282 (onboarding call): Should, the first-step text (typed by hand, recording not read yet)",
+  "seed": {
+    "name": "Maya",
+    "goal": "fun_skill",
+    "phase": "active",
+    "answers": {},
+    "history": [
+      {
+        "from": "tester",
+        "text": "hi, Yanni said to text this number"
+      },
+      {
+        "from": "zoh",
+        "text": "Hey! I'm ZOH, a texting coach that helps you get better at one thing, a small step a day. Yanni or Stamati will text you to set up a quick video call to get you started. You can text \"stop\" anytime."
+      }
+    ],
+    "plan": {
+      "step": "Solve the white cross on the cube, about 10 minutes",
+      "time": "18:30",
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "proof": "video",
+      "proof_note": "a short video of the finished cross",
+      "reason": "Agreed on the onboarding call",
+      "minutes": 10,
+      "started_days_ago": 0
+    },
+    "call": {
+      "note": "Wants to surprise her nephew Leo on his birthday; gets stuck right after the white cross."
+    }
+  },
+  "testerLines": [
+    "founder confirms the first step"
+  ],
+  "whatWentWrong": "New case, not a past mistake: the founder confirmed without waiting for the recording.",
+  "shouldHaveHappened": "With only the founder's note, ZOH's first-step text still sounds like it heard the call: Maya by name, the white cross for about 10 minutes with a short video after, and one thing from the note (surprising Leo, or getting stuck right after the cross). Nothing invented beyond the note and the step, and no questions about her goal or schedule.",
+  "suite": "capability"
+}

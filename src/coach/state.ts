@@ -30,6 +30,7 @@ import {
   type CoachingGuidance,
 } from "../db/schema.js";
 import { listGuidance } from "../coaching/guidance.js";
+import { getCall, holdOn } from "../onboarding/call.js";
 import { claimedRequest, listeningQuestions, notesForCoach, pendingRequests, REPLY_CARRIES, requestsClaimed } from "../console/requests.js";
 import { mediaKind, type MediaKind } from "../media/storage.js";
 
@@ -38,8 +39,8 @@ const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
 import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
-// Loaded lazily to avoid circular import: state.ts → v2-store.ts → store.ts → tools.ts → state.ts
-const loadV2Store = () => import("../memory/v2-store.js");
+// Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
+const loadV2Store = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
 import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
@@ -162,6 +163,8 @@ export interface CoachState {
   justFinished: boolean;
   /** #253: v2 open dated items (todo/event/followup), for the state block. Empty for v1. */
   openItems: { type: string; text: string; when: string; pagePath: string; ref: string }[];
+  /** #282: on while a founder's onboarding call is under way (confirmed, their plan not locked by text yet). */
+  onboardingCall?: { notesReady: boolean; founderNote?: string };
   now: Date;
 }
 
@@ -293,18 +296,20 @@ export async function loadCoachState(
     lastZohText: opts.lastZohText ?? "",
     isFirstText: opts.isFirstText,
     justFinished: opts.justFinished ?? false,
-    openItems: tester.memoryVersion === "v2"
-      ? await (async () => {
-          const { getV2OpenDated, v2EntryRef } = await loadV2Store();
-          return (await getV2OpenDated(db, tester.id)).map((e) => ({
+    openItems: await (async () => {
+          const { getOpenDated, entryRef } = await loadV2Store();
+          return (await getOpenDated(db, tester.id)).map((e) => ({
             type: e.type,
             text: e.text,
             when: e.when!,
             pagePath: e.pagePath,
-            ref: v2EntryRef(e.id),
+            ref: entryRef(e.id),
           }));
-        })()
-      : [],
+        })(),
+    onboardingCall: await (async () => {
+      const call = await getCall(db, tester.id);
+      return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
+    })(),
     now: opts.now,
   };
 }

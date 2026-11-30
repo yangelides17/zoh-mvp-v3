@@ -38,7 +38,7 @@ describe("testers", () => {
     expect(row).toMatchObject({
       phone: ME,
       name: null,
-      phase: "onboarding",
+      phase: "call",
       goalSlug: null,
       timeZone: "America/New_York",
       timeZoneStatus: "assumed_eastern",
@@ -131,7 +131,7 @@ describe("testers", () => {
       expect(after).toMatchObject({
         id: before.id,
         name: null,
-        phase: "onboarding",
+        phase: "call",
         goalSlug: null,
         timeZone: "America/New_York",
         timeZoneStatus: "assumed_eastern",

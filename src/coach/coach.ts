@@ -22,9 +22,8 @@ import type { MediaStore } from "../media/storage.js";
 import type { VideoWatcher } from "../video/gemini.js";
 import {
   ALWAYS_MEMORY_TOOLS,
-  MEMORY_TOOL_DEFINITIONS,
   MEMORY_TOOL_NAMES,
-  V2_MEMORY_TOOL_DEFINITIONS,
+  MEMORY_TOOL_DEFINITIONS,
   runMemoryTool,
   type LookupBudget,
   type MemoryToolName,
@@ -32,7 +31,7 @@ import {
 import { memoryBlock, usesMemory } from "../memory/context.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
-import { buildStateBlock, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, type Part } from "./prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, type Part } from "./prompt.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 
@@ -171,9 +170,10 @@ export function createCoach(opts: CoachOptions): Replier {
   const { db, model, goalCap } = opts;
   // The page is read when prompt.ts loads at startup, so a missing page stops the app, not a reply.
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
-  const instructions = (phase: Tester["phase"], parts: readonly Part[], memoryVersion?: string): string[] => {
+  const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
     if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
-    const { core, moments } = instructionsFor(phase, parts, opts.voice, memoryVersion);
+    if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
+    const { core, moments } = instructionsFor(phase, parts, opts.voice);
     return moments ? [core, moments] : [core];
   };
   /** One request's system and messages: the sheet last in the system prompt, or (the switch) last in their latest message. */
@@ -270,7 +270,7 @@ export function createCoach(opts: CoachOptions): Replier {
       let fallbackText = "";
       // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: only the
       // web tools change, and only once a round used some of the reply's searches or pages (their caps go down).
-      const ownTools = [...toolsFor(initial), ...(opts.watcher ? [WATCH_VIDEO_TOOL] : [])];
+      const ownTools = [...toolsFor(initial), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // Onboarding keeps its condensed prompt so its rules stay sharp; afterwards, the core and what this moment needs.
       const reach = { media: !!media };
       parts = partsFor(state, reach);
@@ -290,8 +290,9 @@ export function createCoach(opts: CoachOptions): Replier {
         let response: ModelResponse;
         try {
           response = await ask({
-            ...request(instructions(initial.phase, parts, initial.memoryVersion), state, memory, messages),
-            tools: [...ownTools, ...webTools(web)],
+            ...request(instructions(initial.phase, parts), state, memory, messages),
+            // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
+            tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
             toolChoice: last ? "none" : "auto",
             ...(signal ? { signal } : {}),
             ...(onActivity ? { onActivity } : {}),
@@ -455,7 +456,7 @@ export function createCoach(opts: CoachOptions): Replier {
       for (;;) {
         const last = round >= rounds;
         const response = await model.create({
-          ...request(instructions(tester.phase, parts, tester.memoryVersion), state, memory, messages),
+          ...request(instructions(tester.phase, parts), state, memory, messages),
           tools: nudgeTools,
           toolChoice: last ? "none" : "auto",
         });
@@ -532,7 +533,7 @@ export function withSheet(messages: Anthropic.MessageParam[], state: CoachState)
 }
 
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, ...V2_MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";
@@ -555,13 +556,16 @@ function joinPaused(paused: ModelResponse, next: ModelResponse): ModelResponse {
 const grown = (had: readonly Part[], now: readonly Part[]): Part[] => PARTS.filter((p) => had.includes(p) || now.includes(p));
 
 /** #200: what a reply or text ZOH started read, for the log. */
-const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => (phase === "onboarding" ? ["onboarding"] : ["core", ...parts]);
+const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => (phase === "onboarding" || phase === "call" ? [phase] : ["core", ...parts]);
+
+/** #282: waiting for the call, ZOH only saves their name, passes feedback on, or stops. */
+const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
 
 /** The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. */
 function toolsFor(tester: Tester): Anthropic.Tool[] {
+  if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
   const base = tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal");
-  const defs = tester.memoryVersion === "v2" ? V2_MEMORY_TOOL_DEFINITIONS : MEMORY_TOOL_DEFINITIONS;
-  const memory = defs.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
+  const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   return [...base, ...memory];
 }
 

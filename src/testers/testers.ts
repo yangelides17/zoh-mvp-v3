@@ -8,11 +8,10 @@ import {
   flags,
   jumps,
   maintenanceCheckins,
-  memoryFacts,
   memoryForgotten,
-  memoryPages,
   messages,
   nudges,
+  onboardingCalls,
   pauses,
   planInputs,
   plans,
@@ -46,17 +45,16 @@ export type TesterPatch = Partial<
     | "stoppedAt"
     | "autoTextsPausedAt"
     | "contextStartedAt"
-    | "memoryThrough"
     | "memorySince"
-    | "memoryVersion"
-    | "memoryV2Through"
+    | "memoryThrough"
     | "route"
   >
 >;
 
 /**
- * The tester for an allowed number, created on their first text (which is their consent).
- * `isTestUser` follows DEV_NUMBERS, so adding or removing a dev number takes effect on their next text.
+ * The tester for an allowed number, created on their first text (which is their consent), waiting for their
+ * onboarding call (#282). `isTestUser` follows DEV_NUMBERS, so adding or removing a dev number takes effect on
+ * their next text.
  */
 export async function getOrCreateTester(
   db: Db,
@@ -68,6 +66,7 @@ export async function getOrCreateTester(
     .insert(testers)
     .values({
       phone,
+      phase: "call",
       timeZone,
       timeZoneStatus: status,
       isTestUser: opts.isTestUser,
@@ -117,11 +116,9 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   const moved = tester.clockOffsetMs;
   if (moved) await moveHistoryBack(db, tester, moved);
   const { timeZone, status } = guessTimeZone(tester.phone);
-  await db.delete(memoryFacts).where(eq(memoryFacts.testerId, tester.id));
   // #158: a fresh start: the team's guidance and its history go too.
   await db.delete(coachingGuidance).where(eq(coachingGuidance.testerId, tester.id));
   await db.delete(coachingChanges).where(eq(coachingChanges.testerId, tester.id));
-  await db.delete(memoryPages).where(eq(memoryPages.testerId, tester.id));
   await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
   await db.delete(planInputs).where(eq(planInputs.testerId, tester.id));
   await db.delete(testerGoals).where(eq(testerGoals.testerId, tester.id));
@@ -131,9 +128,11 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   await db.delete(nudges).where(eq(nudges.testerId, tester.id));
   await db.delete(pauses).where(eq(pauses.testerId, tester.id));
   await db.delete(plans).where(eq(plans.testerId, tester.id));
+  // #282: back to waiting for a call, so the onboarding call can be rehearsed from the start.
+  await db.delete(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
   return updateTester(db, tester.id, {
     name: null,
-    phase: "onboarding",
+    phase: "call",
     goalSlug: null,
     timeZone,
     timeZoneStatus: status,
@@ -143,8 +142,6 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
     stoppedAt: null,
     autoTextsPausedAt: null,
     contextStartedAt: new Date(at.getTime() - moved),
-    memoryThrough: null,
-    memorySince: null,
     clockOffsetMs: 0,
   });
 }

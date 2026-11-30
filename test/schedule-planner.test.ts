@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { memoryForgotten, memoryV2ForgetTopics, messages, plannerBriefs, testers } from "../src/db/schema.js";
+import { memoryForgotten, memoryForgetTopics, messages, plannerBriefs, testers } from "../src/db/schema.js";
 import { buildPortrait, readTexts } from "../src/schedule/portrait.js";
 import { writeBrief, currentBrief } from "../src/schedule/brief.js";
-import { sensitiveCheck } from "../src/memory/v2-keeper.js";
+import { sensitiveCheck } from "../src/memory/writer.js";
 import { eq, lte } from "drizzle-orm";
 
 let db: Db;
@@ -18,7 +18,6 @@ beforeEach(async () => {
     name: "Rob",
     timeZone: TZ,
     timeZoneStatus: "confirmed",
-    memoryVersion: "v2",
     consentAt: new Date("2026-11-01T12:00:00Z"),
     contextStartedAt: new Date("2026-11-01T12:00:00Z"),
   }).returning();
@@ -107,17 +106,17 @@ describe("brief storage", () => {
 });
 
 describe("planner runs after failed memory pass", () => {
-  it("portrait includes stale memory note when memoryV2Through is old", async () => {
-    // Set memoryV2Through to 2 days ago
+  it("portrait includes stale memory note when memoryThrough is old", async () => {
+    // Set memoryThrough to 2 days ago
     const twoDaysAgo = "2026-11-27";
-    await db.update(testers).set({ memoryV2Through: twoDaysAgo }).where(eq(testers.id, testerId));
+    await db.update(testers).set({ memoryThrough: twoDaysAgo }).where(eq(testers.id, testerId));
     const tester = (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!;
 
     // Build portrait at a time when memory should have been updated yesterday
     const portrait = await buildPortrait(db, tester, new Date("2026-11-29T10:00:00Z"));
     // The portrait itself doesn't add the memory note — the planner module does.
-    // But we can verify the tester has stale memoryV2Through.
-    expect(tester.memoryV2Through).toBe(twoDaysAgo);
+    // But we can verify the tester has stale memoryThrough.
+    expect(tester.memoryThrough).toBe(twoDaysAgo);
   });
 });
 
@@ -170,7 +169,7 @@ describe("planner privacy: forget topics and messages", () => {
 
   it("sensitiveCheck rejects a brief mentioning a forget topic", async () => {
     // Add a forget topic
-    await db.insert(memoryV2ForgetTopics).values({ testerId, topic: "divorce", at: new Date() });
+    await db.insert(memoryForgetTopics).values({ testerId, topic: "divorce", at: new Date() });
 
     // The sensitiveCheck needs a real model — we'll use a mock that always says "ok"
     // unless the topic is in the forget list. The real sensitiveCheck passes the topics
@@ -180,7 +179,7 @@ describe("planner privacy: forget topics and messages", () => {
     // and that the planner loads forget topics (tested by the portrait exclusion).
 
     // Verify the forget topic was stored
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, testerId));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
     expect(topics.length).toBe(1);
     expect(topics[0]!.topic).toBe("divorce");
   });

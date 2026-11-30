@@ -246,6 +246,34 @@
       "when": 1796051302964,
       "tag": "0034_overrated_katie_power",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796056988657,
+      "tag": "0035_fixed_kronos",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796062451886,
+      "tag": "0036_regular_clint_barton",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796066930599,
+      "tag": "0037_broad_firestar",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796069143635,
+      "tag": "0038_puzzling_zarda",
+      "breakpoints": true
     }
   ]
 }

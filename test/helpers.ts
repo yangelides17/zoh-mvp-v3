@@ -26,6 +26,7 @@ import { createNudgeScheduler } from "../src/nudges/scheduler.js";
 import { createDayKeeper, type DayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { createJumper } from "../src/testers/jump.js";
+import { guessTimeZone } from "../src/testers/area-codes.js";
 
 /** A day-keeper that does nothing, for tests that don't need bookkeeping. */
 export const noopDayKeeper: DayKeeper = { tick: async () => 0, tickTester: async () => {} };
@@ -51,8 +52,31 @@ export async function makeDb(): Promise<{ db: Db; client: PGlite }> {
   })();
   const handle = await shared;
   // Goals are seed data from the migration, so they stay.
-  await handle.client.exec("TRUNCATE messages, testers, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_v2_changes, rule_defaults, rules CASCADE");
+  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules CASCADE");
   return handle;
+}
+
+/**
+ * #282: new numbers wait for an onboarding call; text onboarding stays in the code. Tests of text onboarding start
+ * their numbers there, as every new number did before, a moment before their first text.
+ */
+export async function onTextOnboarding(db: Db, ...phones: string[]): Promise<void> {
+  const at = new Date(Date.now() - 1000);
+  for (const phone of phones) {
+    const { timeZone, status } = guessTimeZone(phone);
+    await db.insert(schema.testers).values({ phone, phase: "onboarding", timeZone, timeZoneStatus: status, consentAt: at, contextStartedAt: at }).onConflictDoNothing();
+  }
+}
+
+/** #282: a fake Gemini transcriber for call recordings: one line per piece it was given. */
+export class FakeRecordingTranscriber {
+  calls = 0;
+  constructor(private readonly transcript = "Speaker 1: What do you want to work on?\nSpeaker 2: The Rubik's cube. I get stuck after the white cross.") {}
+  async transcribe(_audio: Uint8Array, onPiece?: (done: number, total: number) => void): Promise<string> {
+    this.calls++;
+    onPiece?.(1, 1);
+    return this.transcript;
+  }
 }
 
 export class FakeSendblue implements SendblueClient {
@@ -363,6 +387,8 @@ export async function makeApp(
     jumps?: boolean;
     /** Fastify logger options, e.g. a stream to read log lines (#16). */
     logger?: AppDeps["logger"];
+    /** #282: the onboarding call's recording reader and first-step text. */
+    onboarding?: AppDeps["onboarding"];
   } = {},
 ): Promise<TestApp> {
   const { db } = await makeDb();
@@ -370,7 +396,7 @@ export async function makeApp(
   const replier = new FakeReplier();
   const media = new FakeMedia();
   const transcriber = new FakeTranscriber();
-  const { webhookSecret, console: consoleConfig, consoleCoach, jumps, logger, ...pipelineOverrides } = overrides;
+  const { webhookSecret, console: consoleConfig, consoleCoach, jumps, logger, onboarding, ...pipelineOverrides } = overrides;
   const built = await buildApp({
     pipeline: {
       db,
@@ -388,6 +414,7 @@ export async function makeApp(
     webhookSecret: webhookSecret === null ? undefined : (webhookSecret ?? SECRET),
     console: consoleConfig,
     consoleCoach,
+    ...(onboarding ? { onboarding } : {}),
     missingSettings: () => [],
     ...(logger ? { logger } : {}),
     ...(jumps

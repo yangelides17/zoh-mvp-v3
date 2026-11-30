@@ -19,6 +19,9 @@ export function esc(value: unknown): string {
     .replaceAll("'", "&#39;");
 }
 
+/** A tester's stage on their chip: #282's waiting stage in words, the rest as they are. */
+export const phaseLabel = (phase: string): string => (phase === "call" ? "waiting for onboarding call" : phase);
+
 export function when(at: Date | null | undefined): string {
   if (!at) return "";
   return new Intl.DateTimeFormat("en-US", { timeZone: FOUNDER_ZONE, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);

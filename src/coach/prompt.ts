@@ -31,6 +31,9 @@ import { evidenceText, type WeekLookback } from "./week.js";
 export const PROMPT_BUDGET_CHARS = {
   core: 5280,
   onboarding: 3700,
+  // #282: waiting for the onboarding call (its own prompt), and ZOH joining partway through the call.
+  callWaiting: 1100,
+  onboardingCall: 1700,
   examples: 800,
   /** The voice page without its rule sections. #211: +150 for why ZOH reflects (Proof). */
   voice: 26_900,
@@ -59,7 +62,6 @@ export const PROMPT_BUDGET_CHARS = {
   // #158: +50 for guidance alongside notes: where it applies, never the topic of a text.
   team: 900,
   memory: 1350,
-  memoryV2: 1350,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   planner: 2000,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
@@ -83,10 +85,8 @@ export const WEEK_LOOKBACK = PAGE.rules.weekLookback;
 export const NEXT_STEPS = [PAGE.rules.nextSteps, PAGE.rules.nextStepsTeam].join("\n");
 /** The founders behind the console (spec: GitHub issue "Founder console"). Every phase. */
 export const TEAM = PAGE.rules.team;
-/** Feature 8, coach memory (spec: GitHub issue "Coach memory"). After onboarding only; the MEMORY block appears once the plan is locked. */
-export const MEMORY = PAGE.rules.memory;
-/** #253: v2 memory rules, used instead of MEMORY for v2 testers. */
-export const MEMORY_V2 = PAGE.rules.memoryV2;
+/** Memory rules, loaded after onboarding once the plan is locked. */
+export const MEMORY_V2 = PAGE.rules.memory;
 
 /**
  * Condensed docs/coach-voice.md, for onboarding only (after onboarding the coach reads the page itself).
@@ -171,6 +171,9 @@ ZOH: Love the ambition. You said you've got about 20 minutes at night. What woul
 /** The fixed part of the system prompt during onboarding; cached. */
 export const FIXED_INSTRUCTIONS = [CORE_VOICE, TOOL_RULES, ONBOARDING, PLAN_AGREEMENT, NUDGES, TEAM, EXAMPLES].join("\n\n");
 
+/** #282: the whole prompt while they wait for their onboarding call: the condensed voice, saving, and the front desk. */
+export const CALL_WAITING_INSTRUCTIONS = [CORE_VOICE, TOOL_RULES, PAGE.rules.callWaiting].join("\n\n");
+
 /** Opens the voice page in the after-onboarding prompt. */
 export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your voice is the page below, word for word. Sections marked "Not active yet" describe features that aren't built yet: don't act on them. One text per reply.`;
 
@@ -179,11 +182,12 @@ export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your v
  * it can apply somewhere in that reply. The core (the voice's other sections, saving and style, the team, and once
  * the plan is locked, memory) is in every reply and cached on its own, so it's shared by all of them.
  */
-export const PARTS = ["plan", "planChange", "nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam"] as const;
+export const PARTS = ["onboardingCall", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam"] as const;
 export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
+  onboardingCall: { heading: "Onboarding call", rule: "onboardingCall" },
   plan: { rule: "plan" },
   planChange: { rule: "planChange" },
   nudges: { rule: "nudges" },
@@ -244,6 +248,8 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
     // #211: the next step, wherever proof or the week talk can lead to it, once no reflection holds it back.
     if ((parts.has("proof") || parts.has("weekLookback")) && !held) parts.add("nextStep");
     if (now.includes("Next steps and maintenance")) parts.add("nextStepsTeam");
+    // #282/#283: ZOH joined an onboarding call: the call's own rules, and plan agreement for the plan it ends on.
+    if (s.onboardingCall) parts.add("onboardingCall").add("plan");
   }
   return PARTS.filter((p) => parts.has(p));
 }
@@ -252,11 +258,10 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
  * #200: the instructions after onboarding, as two cached blocks: the core, the same for every reply in a phase
  * (memory's rules once the plan is locked), then the parts this reply loads, each with its voice section first.
  */
-export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice, memoryVersion?: string): { core: string; moments: string } {
+export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice): { core: string; moments: string } {
   const sections = voiceSections(voice);
   const coreVoice = sections.filter((v) => !PART_HEADINGS.has(v.heading)).map((v) => v.text).join("\n\n");
-  const memoryRules = memoryVersion === "v2" ? MEMORY_V2 : MEMORY;
-  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [memoryRules] : [])].join("\n\n");
+  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [MEMORY_V2] : [])].join("\n\n");
   const loaded = parts.flatMap((p) => {
     const { heading, rule } = PART_SOURCES[p];
     return [...sections.filter((v) => heading && v.heading === heading).map((v) => v.text), ...(rule ? [PAGE.rules[rule]] : [])];
@@ -282,6 +287,7 @@ export function fullVoiceInstructions(voice: string = PAGE.voice): string {
 /** #199: a moment, named by the page heading (or onboarding's own section) that holds its guidance. */
 export const MOMENTS = [
   "Onboarding",
+  "Onboarding call",
   "Plan agreement",
   "Nudges",
   "Today's step",
@@ -302,7 +308,8 @@ export function moments(s: CoachState): Moment[] {
   const t = s.tester;
   const m: Moment[] = [];
   if (t.phase === "onboarding") m.push("Onboarding");
-  if (t.phase === "planning" || s.justFinished) m.push("Plan agreement");
+  if (s.onboardingCall) m.push("Onboarding call");
+  if (t.phase === "planning" || s.justFinished || s.onboardingCall) m.push("Plan agreement");
   if (s.nudgeMoment) m.push("Nudges");
   const plan = t.phase === "active" ? s.plan : undefined;
   if (plan) {
@@ -427,7 +434,8 @@ function themLines(s: CoachState): string[] {
     lines.push("Goal: not chosen yet");
   }
   if (s.declinedGoals.length) lines.push(`Declined off-list goals: ${s.declinedGoals.join("; ")}`);
-  if (s.goal) {
+  // #282: an onboarding call covered these out loud (the call notes): no text-onboarding questions to go back to.
+  if (s.goal && !s.onboardingCall) {
     const saved = s.goal.planQuestions
       .map((q) => [q.key, s.inputs?.[PLAN_FIELDS[q.key]]] as const)
       .filter((entry): entry is readonly [PlanQuestion["key"], string] => typeof entry[1] === "string" && entry[1].trim() !== "")
@@ -455,7 +463,6 @@ function themLines(s: CoachState): string[] {
   const whose = t.quietHoursChosen ? " (they chose these)" : moved ? ` (today's, moved to fit the step; usually ${usual})` : isDefaultQuietHours(t) ? " (default)" : "";
   lines.push(`Quiet hours: ${q.start} to ${q.end}${whose}`);
   // V2 testers have style notes in Coaching entries instead of here.
-  if (t.memoryVersion !== "v2") lines.push(`Style notes: ${t.styleNotes || "none"}`);
   // #75: "something_else" is the hidden off-list route; "Not sure?" isn't a goal, it opens the get-to-know-you chat.
   const listed = s.goals.filter((g) => g.slug !== OFF_LIST_SLUG).map((g) => `• ${g.title}`);
   lines.push(`Goal list:\n${[...listed, `• ${NOT_SURE_LINE}`].join("\n")}`);
@@ -728,6 +735,7 @@ export function buildStateBlock(s: CoachState): string {
     `Phase: ${t.phase}`,
     ...(s.nudgeMoment ? [`NUDGE MOMENT: ${s.nudgeMoment}. They haven't texted: this is a text you start.`] : []),
     ...(now.length ? [`Moments now: ${now.join("; ")}`] : []),
+    ...callLines(s),
     ...carriesLines(s),
     ...themLines(s),
     ...planLines(s),
@@ -736,6 +744,17 @@ export function buildStateBlock(s: CoachState): string {
     ...statusLines(s),
     ...openItemLines(s),
   ].join("\n");
+}
+
+/** #282: an onboarding call under way: what the founder left for the first text, and whether the call notes are in. */
+function callLines(s: CoachState): string[] {
+  if (!s.onboardingCall) return [];
+  const { notesReady, founderNote } = s.onboardingCall;
+  return [
+    "Onboarding call: on (a founder is on a video call with them now; their plan isn't locked by text yet)",
+    ...(founderNote ? [`Founder's note for you: ${founderNote}`] : []),
+    `Notes from the call: ${notesReady ? "in memory, FROM THEIR ONBOARDING CALL" : "not in yet (the recording is still being read)"}`,
+  ];
 }
 
 /** #253: v2 open dated items (todo, event, followup), overdue first then by date. */

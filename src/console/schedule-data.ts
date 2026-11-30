@@ -4,7 +4,7 @@
 
 import { and, asc, desc, eq, gte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { memoryV2Changes, ruleDefaults, rules, scheduleEntries, scheduleEvents, scheduleNeeds, plannerBriefs } from "../db/schema.js";
+import { memoryChanges, ruleDefaults, rules, scheduleEntries, scheduleEvents, scheduleNeeds, plannerBriefs } from "../db/schema.js";
 import { addDays, serviceDate } from "../time.js";
 import type { ScheduleTabData } from "./views/schedule.js";
 import type { Tester } from "../db/schema.js";
@@ -53,9 +53,9 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
   const yesterday = addDays(date, -1);
   const changelog = await db
     .select()
-    .from(memoryV2Changes)
-    .where(and(eq(memoryV2Changes.testerId, tester.id), eq(memoryV2Changes.night, yesterday)))
-    .orderBy(asc(memoryV2Changes.createdAt));
+    .from(memoryChanges)
+    .where(and(eq(memoryChanges.testerId, tester.id), eq(memoryChanges.night, yesterday)))
+    .orderBy(asc(memoryChanges.createdAt));
 
   return {
     entries: entriesWithEvents,

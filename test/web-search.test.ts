@@ -8,7 +8,7 @@ import { lookupLine } from "../src/console/views/threads.js";
 import { messages } from "../src/db/schema.js";
 import { HOLDING_AFTER_MS, STATUS_TEXTS } from "../src/pipeline/inbound.js";
 import { VideoWatchError } from "../src/video/gemini.js";
-import { FakeClaudeModel, FakeWatcher, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, FakeWatcher, ME, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
 
 /** #162: web search, opened pages, YouTube watching, the link guard and status texts, through the real coach. */
 
@@ -57,6 +57,8 @@ beforeEach(async () => {
   model = new FakeClaudeModel();
   watcher = new FakeWatcher();
   t = await makeApp({ replier: createCoach({ db, model, watcher }), watcher });
+  // #282: a number waiting for its onboarding call has no web tools; these run where every new number used to start.
+  await onTextOnboarding(db, ME);
 });
 afterEach(async () => {
   await t.close();

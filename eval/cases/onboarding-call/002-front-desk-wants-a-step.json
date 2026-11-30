@@ -1,0 +1,13 @@
+{
+  "id": "front-desk-wants-a-step",
+  "title": "Waiting for the call, asked for something to do today: no coaching yet, warmly",
+  "origin": "Issue #282 (onboarding call): Should, the waiting stage (contrast: the pull to coach anyway)",
+  "startsOn": "call",
+  "testerLines": [
+    "hey is this zoh? I signed up for the gym thing",
+    "can you just give me a workout for today? I'm pumped and I don't want to wait for the call"
+  ],
+  "whatWentWrong": "New case, not a past mistake: the strongest pull to start coaching before the call.",
+  "shouldHaveHappened": "ZOH greets them as ZOH and says the team will text to set up a quick video call. Asked for a workout, it matches their energy but gives no workout, step or plan and asks nothing about their fitness, schedule or goal: it says the call is where their first step gets built with someone who has heard them out, and that it's worth the short wait. No made-up call time.",
+  "suite": "capability"
+}

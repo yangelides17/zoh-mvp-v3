@@ -2,12 +2,10 @@
  * Prints one tester's memory, read-only: `npm run memory -- <last 4 digits of their number>`.
  * Needs DATABASE_URL (Railway's public Postgres URL to read production). Never prints full numbers.
  */
-import { asc, eq, like } from "drizzle-orm";
+import { like } from "drizzle-orm";
 import { createDb } from "../db/client.js";
-import { memoryPages, testers } from "../db/schema.js";
+import { testers } from "../db/schema.js";
 import { maskNumber } from "../pipeline/inbound.js";
-import { renderPage, renderTimeline } from "./render.js";
-import { timeline } from "./store.js";
 
 const digits = process.argv[2]?.replace(/\D/g, "");
 const url = process.env.DATABASE_URL;
@@ -24,20 +22,9 @@ try {
     process.exitCode = 1;
   } else {
     const tester = found[0]!;
-    if (tester.memoryVersion === "v2") {
-      // V2 memory: render the v2 tree
-      const { renderV2Memory } = await import("./v2-keeper.js");
-      console.log(`${tester.name ?? "(no name)"} ${maskNumber(tester.phone)} · v2 memory through ${tester.memoryV2Through ?? "(not yet)"} · v1 through ${tester.memoryThrough ?? "(not yet)"}\n`);
-      console.log(await renderV2Memory(db, tester));
-    } else {
-      // V1 memory: existing behavior
-      console.log(`${tester.name ?? "(no name)"} ${maskNumber(tester.phone)} · memory written through ${tester.memoryThrough ?? "(not yet)"}\n`);
-      const pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, tester.id)).orderBy(asc(memoryPages.kind), asc(memoryPages.date), asc(memoryPages.title));
-      const order = ["self", "preferences", "goal", "person", "subject", "daily"];
-      pages.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
-      for (const page of pages) console.log(`${await renderPage(db, tester, page, { refs: true })}\n`);
-      console.log(`TIMELINE (newest first)\n${renderTimeline(await timeline(db, tester, 30), tester)}`);
-    }
+    const { renderMemory } = await import("./writer.js");
+    console.log(`${tester.name ?? "(no name)"} ${maskNumber(tester.phone)} · memory through ${tester.memoryThrough ?? "(not yet)"}\n`);
+    console.log(await renderMemory(db, tester));
   }
 } finally {
   await close();

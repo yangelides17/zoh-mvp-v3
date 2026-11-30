@@ -93,6 +93,11 @@ export async function alertRestart(db: Db, testerId: string, stoppedAt: Date, at
   await raiseAlert(db, { testerId, topic: "restart", key: `restart:${testerId}:${stoppedAt.getTime()}`, body: "Restarted after stopping: ZOH's texts start again", at });
 }
 
+/** #282: someone new texted and waits for an onboarding call (once per fresh start: a dev reset raises it again). */
+export async function alertWaitingForCall(db: Db, testerId: string, contextStartedAt: Date, at: Date): Promise<void> {
+  await raiseAlert(db, { testerId, topic: "call_waiting", key: `call_waiting:${testerId}:${contextStartedAt.getTime()}`, body: "New: texted ZOH and waits for an onboarding call", at });
+}
+
 /** Word for word; the same feedback twice (a retried reply) is one alert. */
 export async function alertFeedback(db: Db, testerId: string, feedback: string, at: Date): Promise<void> {
   const digest = createHash("sha1").update(feedback.trim().toLowerCase()).digest("hex").slice(0, 16);
