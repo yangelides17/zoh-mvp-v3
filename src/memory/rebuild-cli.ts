@@ -5,7 +5,7 @@
  * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
  *
  * Deletes their v2 rows (keeping forget topics and memory_forgotten), replays texts
- * day by day through the v2 writer, and sets memory_version = 'v2'.
+ * day by day through the v2 writer.
  *
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
