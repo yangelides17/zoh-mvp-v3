@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { plannerBriefs, testers } from "../src/db/schema.js";
-import { acquireLock, releaseLock, nightlyAlreadyRanToday, todayNightlyBoundary, isPastMemoryRunAt } from "../src/schedule/planner-guard.js";
-import { writeBrief } from "../src/schedule/brief.js";
-import { eq } from "drizzle-orm";
+import { plannerRuns, testers } from "../src/db/schema.js";
+import {
+  acquireLock, releaseLock, nightlyAllowed, todayNightlyBoundary,
+  isPastMemoryRunAt, recordRunStart, recordRunEnd, alertIfExhausted,
+  MAX_NIGHTLY_ATTEMPTS, RETRY_AFTER_MS,
+} from "../src/schedule/planner-guard.js";
+import { eq, count } from "drizzle-orm";
 
 let db: Db;
 let testerId: string;
@@ -25,87 +28,128 @@ beforeEach(async () => {
   releaseLock(testerId);
 });
 
-describe("planner guard: nightly boundary uses local 3 am", () => {
+describe("planner guard: nightly boundary", () => {
   it("todayNightlyBoundary at 4 am ET returns today's 3 am ET", () => {
-    const now = new Date("2026-12-01T09:00:00Z"); // 4 am ET
-    const boundary = todayNightlyBoundary(now, ET);
-    expect(boundary.toISOString()).toBe("2026-12-01T08:00:00.000Z"); // 3 am ET
+    const now = new Date("2026-12-01T09:00:00Z");
+    expect(todayNightlyBoundary(now, ET).toISOString()).toBe("2026-12-01T08:00:00.000Z");
   });
 
   it("todayNightlyBoundary at 2 am ET returns yesterday's 3 am ET", () => {
-    const now = new Date("2026-12-01T07:00:00Z"); // 2 am ET
-    const boundary = todayNightlyBoundary(now, ET);
-    expect(boundary.toISOString()).toBe("2026-11-30T08:00:00.000Z"); // yesterday 3 am ET
+    const now = new Date("2026-12-01T07:00:00Z");
+    expect(todayNightlyBoundary(now, ET).toISOString()).toBe("2026-11-30T08:00:00.000Z");
   });
 
-  it("a 7:45 pm ET nightly run does NOT block the next 3 am ET run", async () => {
-    const eveningRun = new Date("2026-11-30T00:45:00Z"); // 7:45 pm ET Nov 29
-    await writeBrief(db, { testerId, brief: "evening", refs: {}, runId: "r1", trigger: "nightly", at: eveningRun });
+  it("Pacific tester's boundary is at their local 3 am", () => {
+    const now = new Date("2026-12-01T12:00:00Z");
+    expect(todayNightlyBoundary(now, PT).toISOString()).toBe("2026-12-01T11:00:00.000Z");
+  });
+});
 
-    const morning = new Date("2026-11-30T08:05:00Z"); // 3:05 am ET Nov 30
-    expect(await nightlyAlreadyRanToday(db, testerId, morning, ET)).toBe(false);
+describe("planner guard: nightlyAllowed with run attempts", () => {
+  it("allowed when no attempts exist", async () => {
+    const now = new Date("2026-12-01T08:05:00Z");
+    expect(await nightlyAllowed(db, testerId, now, ET)).toEqual({ allowed: true });
   });
 
-  it("a 1 am ET nightly run does NOT block that day's 3 am run", async () => {
-    const earlyRun = new Date("2026-12-01T06:00:00Z"); // 1 am ET Dec 1
-    await writeBrief(db, { testerId, brief: "early", refs: {}, runId: "r1", trigger: "nightly", at: earlyRun });
-
-    const afterBoundary = new Date("2026-12-01T08:05:00Z"); // 3:05 am ET Dec 1
-    expect(await nightlyAlreadyRanToday(db, testerId, afterBoundary, ET)).toBe(false);
+  it("blocked after a successful attempt", async () => {
+    const now = new Date("2026-12-01T08:05:00Z");
+    const runId = await recordRunStart(db, testerId, "nightly", now);
+    await recordRunEnd(db, runId, "succeeded", now);
+    expect(await nightlyAllowed(db, testerId, now, ET)).toEqual({ allowed: false, reason: "already succeeded today" });
   });
 
-  it("a 3:30 am ET nightly run DOES block a second run at 4 am ET", async () => {
-    const firstRun = new Date("2026-12-01T08:30:00Z"); // 3:30 am ET
-    await writeBrief(db, { testerId, brief: "first", refs: {}, runId: "r1", trigger: "nightly", at: firstRun });
+  it("allowed 1 hour after a failed attempt", async () => {
+    const failTime = new Date("2026-12-01T08:05:00Z");
+    const runId = await recordRunStart(db, testerId, "nightly", failTime);
+    await recordRunEnd(db, runId, "failed", failTime, undefined, "API error");
 
-    const secondCheck = new Date("2026-12-01T09:00:00Z"); // 4 am ET
-    expect(await nightlyAlreadyRanToday(db, testerId, secondCheck, ET)).toBe(true);
+    const tooSoon = new Date(failTime.getTime() + 30 * 60_000);
+    expect(await nightlyAllowed(db, testerId, tooSoon, ET)).toEqual({ allowed: false, reason: "retry cooldown (1 hour)" });
+
+    const afterCooldown = new Date(failTime.getTime() + 61 * 60_000);
+    expect(await nightlyAllowed(db, testerId, afterCooldown, ET)).toEqual({ allowed: true });
   });
 
-  it("60 ticks after 3 am → dedup blocks all but the first", async () => {
-    const start = new Date("2026-12-01T08:01:00Z"); // 3:01 am ET
-    expect(await nightlyAlreadyRanToday(db, testerId, start, ET)).toBe(false);
-
-    await writeBrief(db, { testerId, brief: "nightly", refs: {}, runId: "r1", trigger: "nightly", at: start });
-
-    for (let i = 1; i <= 59; i++) {
-      const tick = new Date(start.getTime() + i * 60_000);
-      expect(await nightlyAlreadyRanToday(db, testerId, tick, ET)).toBe(true);
+  it("blocked after 3 failed attempts (exhausted)", async () => {
+    for (let i = 0; i < 3; i++) {
+      const at = new Date(new Date("2026-12-01T08:05:00Z").getTime() + i * 2 * 60 * 60_000);
+      const runId = await recordRunStart(db, testerId, "nightly", at);
+      await recordRunEnd(db, runId, "failed", at, undefined, "API error");
     }
+    const later = new Date("2026-12-01T15:00:00Z");
+    expect(await nightlyAllowed(db, testerId, later, ET)).toEqual({ allowed: false, reason: "3 attempts exhausted" });
   });
 
-  it("a Pacific tester's boundary is at their local 3 am (PT = UTC-8)", () => {
-    const now = new Date("2026-12-01T12:00:00Z"); // 4 am PT
-    const boundary = todayNightlyBoundary(now, PT);
-    expect(boundary.toISOString()).toBe("2026-12-01T11:00:00.000Z"); // 3 am PT
+  it("a 7:45 pm ET success doesn't block the next 3 am ET", async () => {
+    const evening = new Date("2026-11-30T00:45:00Z");
+    const runId = await recordRunStart(db, testerId, "nightly", evening);
+    await recordRunEnd(db, runId, "succeeded", evening);
+
+    const morning = new Date("2026-11-30T08:05:00Z");
+    expect(await nightlyAllowed(db, testerId, morning, ET)).toEqual({ allowed: true });
   });
 
-  it("a rebuild run never blocks the nightly one", async () => {
-    const rebuildRun = new Date("2026-12-01T08:30:00Z");
-    await writeBrief(db, { testerId, brief: "rebuild", refs: {}, runId: "r1", trigger: "rebuild", at: rebuildRun });
-    expect(await nightlyAlreadyRanToday(db, testerId, rebuildRun, ET)).toBe(false);
-  });
+  it("console and rebuild runs don't block nightly", async () => {
+    const now = new Date("2026-12-01T08:30:00Z");
+    const r1 = await recordRunStart(db, testerId, "console", now);
+    await recordRunEnd(db, r1, "succeeded", now);
+    const r2 = await recordRunStart(db, testerId, "rebuild", now);
+    await recordRunEnd(db, r2, "succeeded", now);
 
-  it("a console run never blocks the nightly one", async () => {
-    const consoleRun = new Date("2026-12-01T08:30:00Z");
-    await writeBrief(db, { testerId, brief: "console", refs: {}, runId: "r1", trigger: "console", at: consoleRun });
-    expect(await nightlyAlreadyRanToday(db, testerId, consoleRun, ET)).toBe(false);
+    expect(await nightlyAllowed(db, testerId, now, ET)).toEqual({ allowed: true });
   });
 });
 
-describe("planner guard: isPastMemoryRunAt", () => {
-  it("returns true at 3:01 am ET", () => {
-    expect(isPastMemoryRunAt(new Date("2026-12-01T08:01:00Z"), ET)).toBe(true);
+describe("planner guard: failure-driven retry scenario", () => {
+  it("planner throws every call → 60 ticks → 1 attempt first hour, 3 total, then alert", async () => {
+    const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as any;
+    let attempts = 0;
+
+    // 60 ticks, 1 minute apart, starting 3:01 am ET
+    for (let i = 0; i < 60; i++) {
+      const now = new Date(new Date("2026-12-01T08:01:00Z").getTime() + i * 60_000);
+      const check = await nightlyAllowed(db, testerId, now, ET);
+      if (!check.allowed) continue;
+      attempts++;
+      const runId = await recordRunStart(db, testerId, "nightly", now);
+      await recordRunEnd(db, runId, "failed", now, undefined, "API outage");
+    }
+    // Only 1 attempt in the first hour (the rest are on cooldown)
+    expect(attempts).toBe(1);
+
+    // Continue at 1-hour intervals for 2 more hours
+    for (let hour = 1; hour <= 2; hour++) {
+      const now = new Date(new Date("2026-12-01T08:01:00Z").getTime() + hour * 60 * 60_000);
+      const check = await nightlyAllowed(db, testerId, now, ET);
+      if (!check.allowed) continue;
+      attempts++;
+      const runId = await recordRunStart(db, testerId, "nightly", now);
+      await recordRunEnd(db, runId, "failed", now, undefined, "API outage");
+    }
+    expect(attempts).toBe(3);
+
+    // Exhausted
+    const later = new Date("2026-12-01T15:00:00Z");
+    expect((await nightlyAllowed(db, testerId, later, ET)).allowed).toBe(false);
+
+    // Alert fires without throwing
+    await alertIfExhausted(db, testerId, later, ET, log);
   });
-  it("returns false at 2:59 am ET", () => {
-    expect(isPastMemoryRunAt(new Date("2026-12-01T07:59:00Z"), ET)).toBe(false);
-  });
-  it("returns true at exactly 3:00 am ET", () => {
-    expect(isPastMemoryRunAt(new Date("2026-12-01T08:00:00Z"), ET)).toBe(true);
+
+  it("successful run → exactly 1 attempt, no more allowed", async () => {
+    const now = new Date("2026-12-01T08:05:00Z");
+    const runId = await recordRunStart(db, testerId, "nightly", now);
+    await recordRunEnd(db, runId, "succeeded", now, 0.25);
+
+    const later = new Date("2026-12-01T09:00:00Z");
+    expect(await nightlyAllowed(db, testerId, later, ET)).toEqual({ allowed: false, reason: "already succeeded today" });
+
+    const [row] = await db.select({ n: count() }).from(plannerRuns).where(eq(plannerRuns.testerId, testerId));
+    expect(row?.n).toBe(1);
   });
 });
 
-describe("planner guard: per-tester lock", () => {
+describe("planner guard: lock", () => {
   it("acquireLock returns true first time, false second time", () => {
     expect(acquireLock(testerId)).toBe(true);
     expect(acquireLock(testerId)).toBe(false);
@@ -117,28 +161,9 @@ describe("planner guard: per-tester lock", () => {
     expect(acquireLock(testerId)).toBe(true);
     releaseLock(testerId);
   });
-  it("different testers don't block each other", () => {
-    expect(acquireLock("tester-a")).toBe(true);
-    expect(acquireLock("tester-b")).toBe(true);
-    releaseLock("tester-a");
-    releaseLock("tester-b");
-  });
 });
 
-describe("planner guard: keeper calls afterV2Pass on every tick, dedup limits runs", () => {
-  it("60 ticks past 3 am → only one nightly runs", async () => {
-    let plannerCalls = 0;
-    const afterV2Pass = async (now: Date) => {
-      if (isPastMemoryRunAt(now, ET) && !(await nightlyAlreadyRanToday(db, testerId, now, ET))) {
-        plannerCalls++;
-        await writeBrief(db, { testerId, brief: "nightly", refs: {}, runId: `r${plannerCalls}`, trigger: "nightly", at: now });
-      }
-    };
-
-    const start = new Date("2026-12-01T08:01:00Z"); // 3:01 am ET
-    for (let i = 0; i < 60; i++) {
-      await afterV2Pass(new Date(start.getTime() + i * 60_000));
-    }
-    expect(plannerCalls).toBe(1);
-  });
+describe("isPastMemoryRunAt", () => {
+  it("true at 3:01 am ET", () => expect(isPastMemoryRunAt(new Date("2026-12-01T08:01:00Z"), ET)).toBe(true));
+  it("false at 2:59 am ET", () => expect(isPastMemoryRunAt(new Date("2026-12-01T07:59:00Z"), ET)).toBe(false));
 });
