@@ -95,6 +95,17 @@ describe("schedule seeding", () => {
     expect(testerRules.length).toBe(RULE_DEFAULTS.length);
   });
 
+  it("#268: new tester defaults to memory v2", async () => {
+    const [t] = await db.insert(testers).values({
+      phone: "+19085550200",
+      timeZone: "America/New_York",
+      timeZoneStatus: "confirmed",
+      consentAt: new Date(),
+      contextStartedAt: new Date(),
+    }).returning();
+    expect(t!.memoryVersion).toBe("v2");
+  });
+
   it("a seeding failure does not prevent new testers from being created", async () => {
     // Simulate: rule_defaults table exists but seeding failed (table is empty).
     // A new tester's copyRulesForTester should succeed (no defaults to copy, no crash).

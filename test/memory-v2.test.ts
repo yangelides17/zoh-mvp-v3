@@ -28,6 +28,7 @@ import {
   getV2GoalPage,
   getV2Pages,
   replaceV2Entry,
+  updateV2Page,
   writeV2Daily,
   v2PageRef,
   v2EntryRef,
@@ -212,6 +213,23 @@ describe("store validation", () => {
     if (area.ok) {
       const goalResult = await createV2Page(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: area.value.id, goalSlug: "exercise" }, at);
       expect(goalResult.ok).toBe(true);
+    }
+  });
+
+  it("#268: createV2Page deduplicates other_names", async () => {
+    const { people } = await ensureV2RequiredPages(db, tester, at);
+    const result = await createV2Page(db, tester.id, { kind: "person", title: "Anna", otherNames: ["Ana", "Ana", " Ana "], parentId: people.id }, at);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.otherNames).toEqual(["Ana"]);
+  });
+
+  it("#268: updateV2Page deduplicates other_names", async () => {
+    const { people } = await ensureV2RequiredPages(db, tester, at);
+    const created = await createV2Page(db, tester.id, { kind: "person", title: "Anna", otherNames: ["Ana"], parentId: people.id }, at);
+    expect(created.ok).toBe(true);
+    if (created.ok) {
+      const updated = await updateV2Page(db, created.value, { otherNames: ["Ana", "Annie", "Ana"] }, at);
+      expect(updated.otherNames).toEqual(["Ana", "Annie"]);
     }
   });
 });
