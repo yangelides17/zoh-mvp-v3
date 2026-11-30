@@ -20,7 +20,6 @@ async function insertTester(opts: { stopped?: boolean; lastText?: Date } = {}): 
     phone,
     timeZone: TZ,
     timeZoneStatus: "confirmed",
-    memoryVersion: "v2",
     consentAt: new Date("2026-10-01T12:00:00Z"),
     contextStartedAt: new Date("2026-10-01T12:00:00Z"),
     stoppedAt: opts.stopped ? new Date("2026-11-20T12:00:00Z") : undefined,

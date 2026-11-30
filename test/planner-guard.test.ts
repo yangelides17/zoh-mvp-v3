@@ -20,7 +20,6 @@ beforeEach(async () => {
     phone: "+19085550100",
     timeZone: ET,
     timeZoneStatus: "confirmed",
-    memoryVersion: "v2",
     consentAt: new Date("2026-11-01T12:00:00Z"),
     contextStartedAt: new Date("2026-11-01T12:00:00Z"),
   }).returning();

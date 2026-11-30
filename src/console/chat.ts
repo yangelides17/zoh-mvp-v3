@@ -36,7 +36,7 @@ import type { VideoWatcher } from "../video/gemini.js";
 import { fileRef, kindOf, readAttachment } from "./attachments.js";
 import { mediaKind, type MediaStore } from "../media/storage.js";
 import type { SendblueClient } from "../sendblue/client.js";
-import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
+import { V2_MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { coachHistory, memoryBlock, usesMemory } from "../memory/context.js";
 import { messageTime } from "../memory/store.js";
 import { addDays, dayBounds, KICKOFF_WINDOW_MS, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
@@ -735,7 +735,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
       ...Object.values(CAPABILITIES).map((c) => withReplaces(c.tool)),
       CONFIRM_TOOL,
       ...(opts.watcher ? [WATCH_VIDEO_TOOL] : []),
-      ...(memory ? MEMORY_TOOL_DEFINITIONS.filter((t) => LOOKUPS.includes(t.name)) : []),
+      ...(memory ? V2_MEMORY_TOOL_DEFINITIONS.filter((t) => LOOKUPS.includes(t.name)) : []),
     ];
     // #162: the founders can ask it to find something for a tester; what it finds goes out only through a draft.
     const web = webBudget();

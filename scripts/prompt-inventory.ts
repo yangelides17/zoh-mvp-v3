@@ -27,7 +27,6 @@ export const SCANNED_FILES = [
   "src/coach/week.ts",
   "src/memory/coach-tools.ts",
   "src/memory/context.ts",
-  "src/memory/render.ts",
   "src/pipeline/inbound.ts",
   // Found by the #196 check: reasons a file can't open, memory page titles and search lines, command replies.
   "src/media/documents.ts",

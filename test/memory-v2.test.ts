@@ -59,7 +59,6 @@ async function makeTester(overrides: Partial<typeof testers.$inferInsert> = {}):
       timeZoneStatus: "confirmed",
       consentAt: at,
       contextStartedAt: at,
-      memoryVersion: "v2",
       ...overrides,
     })
     .returning();
@@ -347,13 +346,7 @@ describe("daily summaries", () => {
 // ─── Bulk delete for rebuild ─────────────────────────────────────────
 
 describe("deleteV2Memory (rebuild)", () => {
-  it("deletes v2 rows only, v1 untouched", async () => {
-    // Create v1 memory
-    const { memoryPages: mp } = await import("../src/db/schema.js");
-    const [v1Page] = await db.insert(mp).values({
-      testerId: tester.id, kind: "self", title: "V1 self page", summary: "V1 data",
-    }).returning();
-
+  it("deletes v2 rows", async () => {
     // Create v2 memory
     const { root } = await ensureV2RequiredPages(db, tester, at);
     await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "A fact", sourceMessageId: msgId }, at);
@@ -369,10 +362,6 @@ describe("deleteV2Memory (rebuild)", () => {
     expect(entries).toHaveLength(0);
     const dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
     expect(dailies).toHaveLength(0);
-
-    // V1 still there
-    const v1Pages = await db.select().from(mp).where(eq(mp.testerId, tester.id));
-    expect(v1Pages.some((p) => p.id === v1Page!.id)).toBe(true);
   });
 });
 
@@ -789,52 +778,9 @@ describe("writeV2Day", () => {
 describe("keeper integration", () => {
   const noopLog = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger;
 
-  it("v1 tester writes nothing to v2 tables", async () => {
-    // The default tester has memoryVersion='v2', make a v1 one
+  it("the keeper writes v2 pages and daily summary", async () => {
     const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
-    const [v1Tester] = await db
-      .insert(testers)
-      .values({
-        phone: "+15550001111",
-        name: "V1 tester",
-        phase: "active",
-        timeZone: TZ,
-        timeZoneStatus: "confirmed",
-        consentAt: earlyAt,
-        contextStartedAt: earlyAt,
-        memoryVersion: "v1",
-      })
-      .returning();
-
-    // Add a message on a day that needs filing
-    const dayAt = zonedTime("2025-10-06", "10:00", TZ);
-    await db.insert(messages).values({
-      direction: "inbound", contactNumber: v1Tester!.phone, content: "Hello",
-      sentAt: dayAt, createdAt: dayAt,
-    });
-
-    const model = new FakeClaudeModel();
-    // Script: v1 keeper's writeDay will get a call, write a daily doc
-    model.script(
-      { tools: [{ name: "write_daily_doc", input: { title: "Mon Oct 6", summary: "A day", body: "Nothing happened" } }] },
-    );
-
-    const checker = new FakeClaudeModel("SAFE");
-    const keeper = createMemoryKeeper({
-      db, log: noopLog, model, checker, allowedNumbers: ["*"],
-      now: () => zonedTime("2025-10-07", "03:00", TZ),
-    });
-
-    await keeper.tick();
-
-    // V2 tables should be empty for this tester
-    const v2Pages = await getV2Pages(db, v1Tester!.id);
-    expect(v2Pages).toHaveLength(0);
-  });
-
-  it("v2 tester runs both v1 and v2 passes", async () => {
-    const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
-    const [v2Tester] = await db
+    const [freshTester] = await db
       .insert(testers)
       .values({
         phone: "+15550002222",
@@ -844,21 +790,16 @@ describe("keeper integration", () => {
         timeZoneStatus: "confirmed",
         consentAt: earlyAt,
         contextStartedAt: earlyAt,
-        memoryVersion: "v2",
-      })
+        })
       .returning();
 
     const dayAt = zonedTime("2025-10-06", "10:00", TZ);
     await db.insert(messages).values({
-      direction: "inbound", contactNumber: v2Tester!.phone, content: "Hey coach",
+      direction: "inbound", contactNumber: freshTester!.phone, content: "Hey coach",
       sentAt: dayAt, createdAt: dayAt,
     });
 
     const model = new FakeClaudeModel();
-    // V1 pass: write_daily_doc
-    model.script(
-      { tools: [{ name: "write_daily_doc", input: { title: "Mon Oct 6", summary: "A day", body: "Nothing" } }] },
-    );
     // V2 pass: write_daily_summary
     model.script(
       { tools: [{ name: "write_daily_summary", input: { text: "V2 tester texted about their day." } }] },
@@ -872,15 +813,10 @@ describe("keeper integration", () => {
 
     await keeper.tick();
 
-    // V1 should have written something (memoryPages)
-    const { memoryPages: mp } = await import("../src/db/schema.js");
-    const v1Pages = await db.select().from(mp).where(eq(mp.testerId, v2Tester!.id));
-    expect(v1Pages.length).toBeGreaterThan(0);
-
     // V2 should have written something (required pages + daily summary)
-    const v2Pages = await getV2Pages(db, v2Tester!.id);
+    const v2Pages = await getV2Pages(db, freshTester!.id);
     expect(v2Pages.length).toBeGreaterThan(0); // at least root, coaching, people, places
-    const v2Dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, v2Tester!.id));
+    const v2Dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, freshTester!.id));
     expect(v2Dailies.length).toBeGreaterThan(0);
   });
 });
@@ -962,42 +898,6 @@ describe("v2 forget", () => {
     const pages = await getV2Pages(db, tester.id);
     const rootPage = pages.find((p) => p.kind === "root");
     expect(rootPage).toBeDefined();
-  });
-
-  it("v2 forget also removes v1 memory (switching back never restores it)", async () => {
-    // Create v1 memory too (a fact on a person page)
-    const { memoryPages: mp, memoryFacts: mf } = await import("../src/db/schema.js");
-    const [v1Page] = await db.insert(mp).values({
-      testerId: tester.id, kind: "person", title: "Ana", summary: "His sister",
-    }).returning();
-    await db.insert(mf).values({
-      pageId: v1Page!.id, testerId: tester.id, text: "Ana is his sister", sourceMessageId: msgId,
-    });
-
-    // Create v2 person page under People
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const personResult = await createV2Page(db, tester.id, { kind: "person", title: "Ana", parentId: people.id }, at);
-    expect(personResult.ok).toBe(true);
-    if (!personResult.ok) return;
-    await addV2Entry(db, { pageId: personResult.value.id, testerId: tester.id, type: "fact", text: "Ana is his sister", sourceMessageId: msgId }, at);
-
-    const budget: LookupBudget = { lookups: 0, searches: 0 };
-    // Forget the v1 person page (the v2 page has a different ref, so we target the v1 one)
-    const { pageRef } = await import("../src/memory/store.js");
-    const result = await runMemoryTool(db, tester, "forget", {
-      pages: [pageRef(v1Page!.id)],
-      note: "Ana",
-    }, { at, budget, sourceMessageId: msgId });
-
-    expect(result.ok).toBe(true);
-    // V1 page should be deleted
-    const v1Pages = await db.select().from(mp).where(eq(mp.testerId, tester.id));
-    const v1Person = v1Pages.find((p) => p.kind === "person");
-    expect(v1Person).toBeUndefined();
-
-    // Source messages should be marked forgotten
-    const forgotten = await db.select().from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-    expect(forgotten.length).toBeGreaterThan(0);
   });
 
   it("topic-based forget uses model judgment: deletes Karen's page and divorce entry, leaves Emma", async () => {
@@ -1102,14 +1002,14 @@ describe("v2 forget", () => {
   });
 });
 
-// ─── V2 retry timer separation (#252) ──────────────────────────────
+// ─── V2 retry timer (#252) ──────────────────────────────────────────
 
-describe("v2 retry timer separation", () => {
+describe("v2 retry timer", () => {
   const noopLog = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger;
 
-  it("v1 pass runs even when v2 is in retry cooldown (#252)", async () => {
+  it("v2 retry cooldown prevents reprocessing the failed day on the next tick (#252)", async () => {
     const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
-    const [v2Tester] = await db
+    const [freshTester] = await db
       .insert(testers)
       .values({
         phone: "+15550003333",
@@ -1119,22 +1019,16 @@ describe("v2 retry timer separation", () => {
         timeZoneStatus: "confirmed",
         consentAt: earlyAt,
         contextStartedAt: earlyAt,
-        memoryVersion: "v2",
-      })
+        })
       .returning();
 
     const dayAt = zonedTime("2025-10-06", "10:00", TZ);
     await db.insert(messages).values({
-      direction: "inbound", contactNumber: v2Tester!.phone, content: "Hey coach",
+      direction: "inbound", contactNumber: freshTester!.phone, content: "Hey coach",
       sentAt: dayAt, createdAt: dayAt,
     });
 
     const model = new FakeClaudeModel();
-    // V1 pass: round 1 returns write_daily_doc tool, round 2 ends the loop (no tools)
-    model.script(
-      { tools: [{ name: "write_daily_doc", input: { title: "Mon Oct 6", summary: "A day", body: "Nothing" } }] },
-      "Done filing.",
-    );
     // V2 pass: throw to trigger retry cooldown
     model.script(new Error("V2 model failure"));
 
@@ -1145,18 +1039,15 @@ describe("v2 retry timer separation", () => {
       now: () => tickTime,
     });
 
-    // First tick: v1 succeeds, v2 fails → sets retryAfterV2
+    // First tick: v2 fails → sets retryAfterV2
     await keeper.tick();
 
-    // V1 should have advanced memoryThrough to the last day
-    const after1 = await db.select().from(testers).where(eq(testers.id, v2Tester!.id));
-    expect(after1[0]!.memoryThrough).toBe("2025-10-06");
     // V2 should have advanced through the no-message day but failed on the message day
+    const after1 = await db.select().from(testers).where(eq(testers.id, freshTester!.id));
     expect(after1[0]!.memoryV2Through).toBe("2025-10-05");
 
     // Second tick (immediately, before retry timer expires):
-    // V1 has no more days to write, but v2 would need "2025-10-06" if it ran.
-    // If v2 ran, it would consume this script step — but retryAfterV2 should block it.
+    // v2 would need "2025-10-06" if it ran, but retryAfterV2 should block it.
     model.script(
       { tools: [{ name: "write_daily_summary", input: { text: "Should not be called" } }] },
       "Done.",
@@ -1165,11 +1056,8 @@ describe("v2 retry timer separation", () => {
     await keeper.tick();
 
     // V2 should STILL be stuck at "2025-10-05" (retry timer blocks the "2025-10-06" day)
-    const after2 = await db.select().from(testers).where(eq(testers.id, v2Tester!.id));
+    const after2 = await db.select().from(testers).where(eq(testers.id, freshTester!.id));
     expect(after2[0]!.memoryV2Through).toBe("2025-10-05");
-
-    // V1 stays at "2025-10-06" (no more days to process, still not blocked)
-    expect(after2[0]!.memoryThrough).toBe("2025-10-06");
   });
 });
 
@@ -1225,5 +1113,36 @@ describe("save_preference avoidance detection", () => {
     // No forget topic recorded
     const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
     expect(topics).toHaveLength(0);
+  });
+
+  it("save_preference uses the tester's latest text when no sourceMessageId is passed", async () => {
+    const { coaching } = await ensureV2RequiredPages(db, tester, at);
+
+    // The beforeEach already created a message (msgId). Don't pass sourceMessageId.
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "save_preference", {
+      preference: "no emojis please",
+    }, { at, budget });
+
+    expect(result.ok).toBe(true);
+
+    // The preference should be saved on Coaching using the latest text as source
+    const coachingEntries = await getV2Entries(db, coaching.id);
+    const pref = coachingEntries.find((e) => e.text === "no emojis please");
+    expect(pref).toBeDefined();
+    expect(pref!.sourceMessageId).toBe(msgId);
+  });
+
+  it("save_preference returns an error when the tester has no texts at all", async () => {
+    // Create a tester with no messages
+    const noMsgTester = await makeTester({ phone: "+19085550199" });
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, noMsgTester, "save_preference", {
+      preference: "no emojis",
+    }, { at, budget });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("source message");
   });
 });

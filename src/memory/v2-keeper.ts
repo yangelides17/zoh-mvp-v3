@@ -782,9 +782,9 @@ export interface V2SearchHit {
  * other names, daily summaries, and messages (via v1 searchMemory). Merges all hits by rank.
  */
 export async function searchV2Memory(db: Db, tester: Tester, query: string, limit: number): Promise<V2SearchHit[]> {
-  const { searchMemory } = await import("./store.js");
-  const { memoryV2Entries, memoryV2Pages, memoryV2Daily } = await import("../db/schema.js");
-  const { sql, desc, and: andOp, eq: eqOp, inArray: inOp } = await import("drizzle-orm");
+  const { memoryStart, messageRef, mediaLabel, mediaText, messageTime } = await import("./store.js");
+  const { memoryV2Entries, memoryV2Pages, memoryV2Daily, memoryForgotten, messages } = await import("../db/schema.js");
+  const { sql, desc, and: andOp, eq: eqOp, gte: gteOp, inArray: inOp, notInArray: notInOp } = await import("drizzle-orm");
 
   // #268: plainto_tsquery never throws on any input (websearch_to_tsquery throws on bare operators).
   // The old try/catch was dead: sql`` builds a template synchronously and never throws.
@@ -831,8 +831,15 @@ export async function searchV2Memory(db: Db, tester: Tester, query: string, limi
     .orderBy(desc(rank(dailyDoc)))
     .limit(limit);
 
-  // 4. Messages (reuse v1's searchMemory which already does full-text, skips forgotten)
-  const msgHits = await searchMemory(db, tester, query, limit);
+  // 4. Messages (full-text search, skipping forgotten texts)
+  const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
+  const msgDoc = sql`coalesce(${messages.content}, '') || ' ' || coalesce(${messages.transcript}, '') || ' ' || coalesce(${messages.description}, '')`;
+  const msgRows = await db
+    .select({ message: messages, score: rank(msgDoc) })
+    .from(messages)
+    .where(andOp(eqOp(messages.contactNumber, tester.phone), gteOp(messages.createdAt, memoryStart(tester)), notInOp(messages.id, forgotten), match(msgDoc)))
+    .orderBy(desc(rank(msgDoc)))
+    .limit(limit);
 
   // Merge all hits with scores, sort by rank
   const ld = localDate;
@@ -844,7 +851,13 @@ export async function searchV2Memory(db: Db, tester: Tester, query: string, limi
       return { ref: v2PageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: `${r.title}${r.about ? ` — ${r.about}` : ""}${entryPreview}`, score: r.score };
     }),
     ...dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.summary, score: r.score })),
-    ...msgHits.map((h) => ({ ref: h.ref, where: h.where, date: ld(h.at, tester.timeZone), text: h.text, score: 0.1 })),
+    ...msgRows.map((r) => ({
+      ref: messageRef(r.message.id),
+      where: r.message.direction === "inbound" ? (r.message.mediaUrl ? `their ${mediaLabel(r.message)}` : "their text") : "ZOH's text",
+      date: ld(messageTime(r.message), tester.timeZone),
+      text: r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? ""),
+      score: r.score,
+    })),
   ];
   return scored
     .sort((a, b) => b.score - a.score)

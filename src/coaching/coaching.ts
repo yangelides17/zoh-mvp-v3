@@ -1,8 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { coachingChanges, coachingGuidance, memoryFacts, memoryForgotten, type CoachingGuidance, type MemoryFact, type Tester } from "../db/schema.js";
+import { coachingChanges, coachingGuidance, memoryForgotten, memoryV2Entries, type CoachingGuidance, type MemoryV2Entry, type Tester } from "../db/schema.js";
 import { raiseAlert } from "../console/alerts.js";
-import { removeFact } from "../memory/store.js";
 import { updateTester } from "../testers/testers.js";
 import { findGuidance, GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "./guidance.js";
 import { logCoachingChange } from "./history.js";
@@ -77,32 +76,29 @@ export async function dropStyleNote(db: Db, tester: Tester, text: string): Promi
 }
 
 /**
- * A founder removes one of their style requests (a stated preference): gone from memory and from the
- * tester's copy. Its text is marked forgotten only if tonight's memory pass hasn't filed that day yet,
- * so it isn't filed again; a filed day is never re-read, and hiding its texts would cost the whole day.
+ * A founder removes one of their style requests (a stated preference): expired in v2 memory and
+ * removed from the tester's styleNotes copy. Its source message is marked forgotten so the nightly
+ * pass doesn't re-file it.
  */
-export async function removeStatedPreference(db: Db, tester: Tester, fact: MemoryFact, by: string, at: Date): Promise<Tester> {
-  if (fact.testerId !== tester.id || fact.section !== "stated") throw new CoachingError("That isn't one of their style requests.");
-  await removeFact(db, fact, at, by);
-  const unfiled = !fact.day || !tester.memoryThrough || fact.day > tester.memoryThrough;
-  if (fact.sourceMessageId && unfiled) {
-    await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: fact.sourceMessageId }).onConflictDoNothing();
+export async function removeStatedPreference(db: Db, tester: Tester, entry: MemoryV2Entry, by: string, at: Date): Promise<Tester> {
+  if (entry.testerId !== tester.id || entry.origin !== "stated") throw new CoachingError("That isn't one of their style requests.");
+  // Expire the v2 entry (note type → expired status).
+  await db.update(memoryV2Entries).set({ status: "expired", updatedAt: at }).where(eq(memoryV2Entries.id, entry.id));
+  await logCoachingChange(db, { testerId: tester.id, area: "style", action: "remove", from: entry.text, by, at });
+  if (entry.sourceMessageId) {
+    await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: entry.sourceMessageId }).onConflictDoNothing();
   }
-  return dropStyleNote(db, tester, fact.text);
+  return dropStyleNote(db, tester, entry.text);
 }
 
 /**
- * A founder deletes a learned preference ZOH got wrong: it goes with the observations behind it, so it can
- * only be learned again from new evidence (3 more on 3 new days), never from the same old texts.
+ * A founder deletes a learned preference ZOH got wrong: expired in v2 memory so it won't be read.
  */
-export async function deleteLearnedPreference(db: Db, tester: Pick<Tester, "id">, fact: MemoryFact, by: string, at: Date): Promise<void> {
-  if (fact.testerId !== tester.id || fact.section !== "learned") throw new CoachingError("That isn't a learned preference.");
-  await removeFact(db, fact, at, by);
-  if (fact.label) {
-    await db
-      .delete(memoryFacts)
-      .where(and(eq(memoryFacts.testerId, tester.id), eq(memoryFacts.section, "observation"), eq(memoryFacts.label, fact.label)));
-  }
+export async function deleteLearnedPreference(db: Db, tester: Pick<Tester, "id">, entry: MemoryV2Entry, by: string, at: Date): Promise<void> {
+  if (entry.testerId !== tester.id || entry.origin !== "inferred") throw new CoachingError("That isn't a learned preference.");
+  // Expire the v2 entry.
+  await db.update(memoryV2Entries).set({ status: "expired", updatedAt: at }).where(eq(memoryV2Entries.id, entry.id));
+  await logCoachingChange(db, { testerId: tester.id, area: "learned", action: "remove", from: entry.text, by, at });
 }
 
 /** "Forget everything" and a dev "reset": guidance goes, and the history keeps no old wording, only that it was cleared. */

@@ -293,8 +293,7 @@ export async function loadCoachState(
     lastZohText: opts.lastZohText ?? "",
     isFirstText: opts.isFirstText,
     justFinished: opts.justFinished ?? false,
-    openItems: tester.memoryVersion === "v2"
-      ? await (async () => {
+    openItems: await (async () => {
           const { getV2OpenDated, v2EntryRef } = await loadV2Store();
           return (await getV2OpenDated(db, tester.id)).map((e) => ({
             type: e.type,
@@ -303,8 +302,7 @@ export async function loadCoachState(
             pagePath: e.pagePath,
             ref: v2EntryRef(e.id),
           }));
-        })()
-      : [],
+        })(),
     now: opts.now,
   };
 }

@@ -16,13 +16,10 @@ import { messages, testers, type Tester } from "../../src/db/schema.js";
 import type { Db } from "../../src/db/client.js";
 import { migrationsFolder } from "../../src/db/paths.js";
 import type { ClaudeModel } from "../../src/claude/replier.js";
-import { writeDay } from "../../src/memory/keeper.js";
 import { writeV2Day, renderV2Memory } from "../../src/memory/v2-keeper.js";
 import { getV2Pages, findV2Page, getV2Entries, v2PageRef, v2EntryRef } from "../../src/memory/v2-store.js";
 import { memoryBlock } from "../../src/memory/context.js";
 import { runMemoryTool, type LookupBudget } from "../../src/memory/coach-tools.js";
-import { getPages } from "../../src/memory/store.js";
-import { renderPage } from "../../src/memory/render.js";
 import { updateTester } from "../../src/testers/testers.js";
 import { loadScenarioIncremental, parseFixture, resolveTime, resolveDate, type Fixture, type LiveWrite } from "../../src/synthetic/loader.js";
 import { takeSnapshot, saveSnapshot, type MemorySnapshot } from "./snapshot.js";
@@ -154,12 +151,8 @@ function countCheckpointBatches(scenario: string, throughDay: number): number {
  * Run a single replay. Importable for tests.
  */
 export async function runReplay(opts: ReplayOptions): Promise<ReplayResult> {
-  const isV2 = opts.memoryVersion === "v2";
-  if (opts.memoryVersion && opts.memoryVersion !== "current" && opts.memoryVersion !== "v2") {
-    throw new Error(`Unknown memory version "${opts.memoryVersion}"; supported: "current", "v2".`);
-  }
-  if (isV2 && !opts.checkerModel && !opts.dryRun) {
-    throw new Error("v2 memory requires a checkerModel (Haiku) for the sensitive check.");
+  if (!opts.checkerModel && !opts.dryRun) {
+    throw new Error("Memory requires a checkerModel (Haiku) for the sensitive check.");
   }
 
   const fixtures = loadFixtures(opts.scenario);
@@ -209,11 +202,6 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayResult> {
     const inc = await loadScenarioIncremental(db, fixtures, opts.startDate);
     let tester: Tester = inc.tester;
 
-    // #250: set tester to v2 if running in v2 mode
-    if (isV2) {
-      tester = await updateTester(db, tester.id, { memoryVersion: "v2" });
-    }
-
     const nights: NightResult[] = [];
     const nightSpends: NightSpend[] = [];
     let totalForgetSpend = 0;
@@ -233,44 +221,14 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayResult> {
       const [freshAfterLoad] = await db.select().from(testers).where(eq(testers.id, tester.id)).limit(1);
       if (freshAfterLoad) tester = freshAfterLoad;
 
-      // 1. Apply stated_preference events for this day (#250: skipped under v2)
-      for (const w of inc.liveWrites) {
-        if (w.kind !== "stated_preference" || w.day !== day) continue;
-        if (isV2) continue; // v2 writer discovers stated preferences from texts
-        const prefAt = resolveTime(opts.startDate, w.day, w.time, tester.timeZone);
-        // Find the nearest inbound message to use as source
-        const [nearestMsg] = await db
-          .select()
-          .from(messages)
-          .where(eq(messages.contactNumber, tester.phone))
-          .orderBy(messages.createdAt)
-          .limit(1);
-        const budget: LookupBudget = { lookups: 0, searches: 0 };
-        const result = await runMemoryTool(db, tester, "save_preference", {
-          preference: w.preference,
-          replaces: w.replaces,
-        }, { at: prefAt, budget, sourceMessageId: nearestMsg?.id });
-        if (result.ok) tester = result.tester;
-      }
+      // 1. stated_preference events: v2 writer discovers these from texts, so skip them.
 
-      // 2. Apply forget events for this day (#149: full refs via getPages + renderPage)
+      // 2. Apply forget events for this day
       for (const w of inc.liveWrites) {
         if (w.kind !== "forget" || w.day !== day) continue;
         const forgetAt = resolveTime(opts.startDate, w.day, w.time, tester.timeZone);
-        // #250: render v2 pages for v2 mode so the model sees v2 refs (e: and p:)
-        let fullMemory: string;
-        let refKindLabel: string;
-        if (isV2) {
-          fullMemory = await renderV2Memory(db, tester);
-          refKindLabel = `"facts": ["e:ref", ...], "pages": ["p:ref", ...]`;
-        } else {
-          const allPages = await getPages(db, tester.id);
-          const renderedPages = await Promise.all(
-            allPages.map((page) => renderPage(db, tester, page, { refs: true })),
-          );
-          fullMemory = renderedPages.join("\n\n");
-          refKindLabel = `"facts": ["f:ref", ...], "pages": ["p:ref", ...]`;
-        }
+        const fullMemory = await renderV2Memory(db, tester);
+        const refKindLabel = `"facts": ["e:ref", ...], "pages": ["p:ref", ...]`;
         const forgetPrompt = `The tester said: "${w.request}". Based on their memory below, identify which facts and/or pages to forget. Return a JSON object with the fields the forget tool expects: { ${refKindLabel}, "note": "brief description" }
 
 MEMORY:
@@ -290,7 +248,7 @@ ${fullMemory}`;
           // #250: for v2, remap "facts" key to use e: refs (the model returns e: refs from v2 rendering)
           const budget: LookupBudget = { lookups: 0, searches: 0 };
           const result = await runMemoryTool(db, tester, "forget", forgetInput, {
-            at: forgetAt, budget, checker: isV2 ? opts.checkerModel : undefined,
+            at: forgetAt, budget, checker: opts.checkerModel,
           });
           if (result.ok) { tester = result.tester; return true; }
           return false;
@@ -337,23 +295,18 @@ ${fullMemory}`;
           const fresh = await db.select().from(testers).where(eq(testers.id, tester.id)).limit(1);
           if (fresh[0]) tester = fresh[0];
 
-          if (isV2) {
-            // #250: v2 writer with sensitive checker
-            const trackingChecker: ClaudeModel = {
-              async create(req) {
-                const resp = await opts.checkerModel!.create(req);
-                if (resp.usage) {
-                  nightUsage.input += resp.usage.input;
-                  nightUsage.output += resp.usage.output;
-                }
-                return resp;
-              },
-              async check() { await opts.checkerModel!.check(); },
-            };
-            await writeV2Day(db, trackingModel, trackingChecker, tester, date, at3am);
-          } else {
-            await writeDay(db, trackingModel, tester, date, at3am);
-          }
+          const trackingChecker: ClaudeModel = {
+            async create(req) {
+              const resp = await opts.checkerModel!.create(req);
+              if (resp.usage) {
+                nightUsage.input += resp.usage.input;
+                nightUsage.output += resp.usage.output;
+              }
+              return resp;
+            },
+            async check() { await opts.checkerModel!.check(); },
+          };
+          await writeV2Day(db, trackingModel, trackingChecker, tester, date, at3am);
           failed = false;
           error = undefined;
           break;
@@ -369,18 +322,13 @@ ${fullMemory}`;
 
       // 4. Update memory_through
       if (!failed) {
-        if (isV2) {
-          await updateTester(db, tester.id, { memoryV2Through: date });
-          tester.memoryV2Through = date;
-        } else {
-          await updateTester(db, tester.id, { memoryThrough: date });
-          tester.memoryThrough = date;
-        }
+        await updateTester(db, tester.id, { memoryV2Through: date });
+        tester.memoryV2Through = date;
       }
 
       // 5. Snapshot
-      const snapshot = await takeSnapshot(db, tester.id, isV2);
-      const rendered = isV2 ? await renderV2Memory(db, tester) : await memoryBlock(db, tester);
+      const snapshot = await takeSnapshot(db, tester.id, true);
+      const rendered = await renderV2Memory(db, tester);
 
       // 6. Save snapshot
       saveSnapshot(opts.outputDir, day, snapshot, rendered);

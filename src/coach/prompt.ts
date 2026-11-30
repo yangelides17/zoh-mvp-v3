@@ -58,7 +58,6 @@ export const PROMPT_BUDGET_CHARS = {
   // #169: +100 for the team question line (ask once, listen, never chase).
   // #158: +50 for guidance alongside notes: where it applies, never the topic of a text.
   team: 900,
-  memory: 1350,
   memoryV2: 1350,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   planner: 2000,
@@ -83,9 +82,7 @@ export const WEEK_LOOKBACK = PAGE.rules.weekLookback;
 export const NEXT_STEPS = [PAGE.rules.nextSteps, PAGE.rules.nextStepsTeam].join("\n");
 /** The founders behind the console (spec: GitHub issue "Founder console"). Every phase. */
 export const TEAM = PAGE.rules.team;
-/** Feature 8, coach memory (spec: GitHub issue "Coach memory"). After onboarding only; the MEMORY block appears once the plan is locked. */
-export const MEMORY = PAGE.rules.memory;
-/** #253: v2 memory rules, used instead of MEMORY for v2 testers. */
+/** Memory rules, loaded after onboarding once the plan is locked. */
 export const MEMORY_V2 = PAGE.rules.memoryV2;
 
 /**
@@ -252,11 +249,10 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
  * #200: the instructions after onboarding, as two cached blocks: the core, the same for every reply in a phase
  * (memory's rules once the plan is locked), then the parts this reply loads, each with its voice section first.
  */
-export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice, memoryVersion?: string): { core: string; moments: string } {
+export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice): { core: string; moments: string } {
   const sections = voiceSections(voice);
   const coreVoice = sections.filter((v) => !PART_HEADINGS.has(v.heading)).map((v) => v.text).join("\n\n");
-  const memoryRules = memoryVersion === "v2" ? MEMORY_V2 : MEMORY;
-  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [memoryRules] : [])].join("\n\n");
+  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [MEMORY_V2] : [])].join("\n\n");
   const loaded = parts.flatMap((p) => {
     const { heading, rule } = PART_SOURCES[p];
     return [...sections.filter((v) => heading && v.heading === heading).map((v) => v.text), ...(rule ? [PAGE.rules[rule]] : [])];
@@ -455,7 +451,6 @@ function themLines(s: CoachState): string[] {
   const whose = t.quietHoursChosen ? " (they chose these)" : moved ? ` (today's, moved to fit the step; usually ${usual})` : isDefaultQuietHours(t) ? " (default)" : "";
   lines.push(`Quiet hours: ${q.start} to ${q.end}${whose}`);
   // V2 testers have style notes in Coaching entries instead of here.
-  if (t.memoryVersion !== "v2") lines.push(`Style notes: ${t.styleNotes || "none"}`);
   // #75: "something_else" is the hidden off-list route; "Not sure?" isn't a goal, it opens the get-to-know-you chat.
   const listed = s.goals.filter((g) => g.slug !== OFF_LIST_SLUG).map((g) => `• ${g.title}`);
   lines.push(`Goal list:\n${[...listed, `• ${NOT_SURE_LINE}`].join("\n")}`);

@@ -20,7 +20,7 @@ import {
   testers,
   type Tester,
 } from "../src/db/schema.js";
-import { textsOn, timeline } from "../src/memory/store.js";
+import { textsOn } from "../src/memory/store.js";
 import { createMemoryKeeper, type MemoryKeeper } from "../src/memory/keeper.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
@@ -473,20 +473,6 @@ describe("textsOn", () => {
     expect(texts.length).toBeGreaterThanOrEqual(2);
     const contents = texts.map((t) => t.content);
     expect(contents).toContain("hey my coworker said to text this?");
-  });
-});
-
-// ---- Media shows in timeline ----
-
-describe("timeline", () => {
-  it("media messages appear in timeline", async () => {
-    const fixture = loadSamFixture();
-    await loadScenario(db, [fixture], START);
-    const [tester] = await db.select().from(testers).where(eq(testers.phone, SAM_PHONE));
-    const items = await timeline(db, tester!, 30);
-    // Day 4 has an image message (Strava screenshot); the timeline includes media items
-    const mediaItems = items.filter((i) => i.kind === "photo" || i.kind === "voice note" || i.kind === "video");
-    expect(mediaItems.length).toBeGreaterThanOrEqual(1);
   });
 });
 
