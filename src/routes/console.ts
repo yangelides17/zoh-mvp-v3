@@ -39,7 +39,7 @@ import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, memoryFacts, SUGGESTION_KINDS, testers, type Tester } from "../db/schema.js";
+import { consoleMessages, memoryV2Entries, SUGGESTION_KINDS, testers, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
@@ -250,10 +250,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
   // A style request (stated) or a learned preference: removed wherever the coach reads it.
   app.post("/console/testers/:id/coaching/facts/:fid/remove", coaching(async (tester, request, name, now) => {
-    const [fact] = await opts.db.select().from(memoryFacts).where(and(eq(memoryFacts.id, idParam(request, "fid")), eq(memoryFacts.testerId, tester.id)));
-    if (!fact) return;
-    if (fact.section === "stated") await removeStatedPreference(opts.db, tester, fact, name, now);
-    else await deleteLearnedPreference(opts.db, tester, fact, name, now);
+    const [entry] = await opts.db.select().from(memoryV2Entries).where(and(eq(memoryV2Entries.id, idParam(request, "fid")), eq(memoryV2Entries.testerId, tester.id)));
+    if (!entry) return;
+    if (entry.origin === "stated") await removeStatedPreference(opts.db, tester, entry, name, now);
+    else await deleteLearnedPreference(opts.db, tester, entry, name, now);
   }));
   // Make it lasting: the (trimmed) note becomes guidance, and the note stops being read so it isn't read twice.
   app.post("/console/testers/:id/coaching/notes/:nid/lasting", coaching(async (tester, request, name, now) => {

@@ -1,9 +1,9 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
-import { inArray, isNull } from "drizzle-orm";
+import { and, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { testers, type StepDay, type Tester } from "../db/schema.js";
+import { testers, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock } from "../time.js";
