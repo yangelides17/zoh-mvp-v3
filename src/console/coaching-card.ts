@@ -2,16 +2,16 @@ import { and, desc, eq } from "drizzle-orm";
 import { listGuidance } from "../coaching/guidance.js";
 import { coachingHistory } from "../coaching/history.js";
 import type { Db } from "../db/client.js";
-import { plans, type CoachingChange, type CoachingGuidance, type ConsoleMessage, type MemoryV2Entry, type Plan, type Tester } from "../db/schema.js";
-import { ensureV2RequiredPages, getV2Entries } from "../memory/v2-store.js";
+import { plans, type CoachingChange, type CoachingGuidance, type ConsoleMessage, type MemoryEntry, type Plan, type Tester } from "../db/schema.js";
+import { ensureRequiredPages, getEntries } from "../memory/store.js";
 import { NOTE_DAYS, notesForCoach } from "./requests.js";
 
 /** #158: everything that shapes how ZOH coaches one tester, on one card. */
 export interface CoachingCard {
   guidance: CoachingGuidance[];
   /** Their style requests (stated preferences): notes on the Coaching page whose text matches a texted note, or filed from what they said. */
-  style: { fact: MemoryV2Entry; texted: boolean }[];
-  learned: MemoryV2Entry[];
+  style: { fact: MemoryEntry; texted: boolean }[];
+  learned: MemoryEntry[];
   /** The founders' notes the coach reads right now, and when each drops off at the latest. */
   notes: { note: ConsoleMessage; dropsOff: Date }[];
   /** Their saved plan (the newest locked version of their focus goal). */
@@ -22,8 +22,8 @@ export interface CoachingCard {
 
 export async function coachingCard(db: Db, tester: Tester, now: Date): Promise<CoachingCard> {
   // v2: the Coaching page holds all preference entries as notes.
-  const { coaching } = await ensureV2RequiredPages(db, tester, now);
-  const entries = (await getV2Entries(db, coaching.id)).filter((e) => e.type === "note" && e.status === "current");
+  const { coaching } = await ensureRequiredPages(db, tester, now);
+  const entries = (await getEntries(db, coaching.id)).filter((e) => e.type === "note" && e.status === "current");
   const texted = new Set(tester.styleNotes.split(";").map((n) => n.trim().toLowerCase()).filter(Boolean));
   // Style (stated): entries whose text matches a styleNotes entry. Learned: entries with an origin of "inferred".
   const style = entries.filter((e) => e.origin === "stated").map((fact) => ({ fact, texted: texted.has(fact.text.trim().toLowerCase()) }));

@@ -244,13 +244,13 @@ export async function weeklySummary(db: Db, tester: Tester, sunday: string, now:
 
 /** The week as the summary reads it: each day's step, and the v2 daily summaries. */
 async function weekRecord(db: Db, tester: Tester, n: WeekNumbers): Promise<string> {
-  const { getV2Dailies } = await import("../memory/v2-store.js");
+  const { getDailies } = await import("../memory/store.js");
   const days = await db
     .select()
     .from(stepDays)
     .where(and(eq(stepDays.testerId, tester.id), gte(stepDays.date, n.from)))
     .orderBy(asc(stepDays.date));
-  const allDailies = await getV2Dailies(db, tester.id, 100);
+  const allDailies = await getDailies(db, tester.id, 100);
   const docs = allDailies.filter((d) => d.date >= n.from).sort((a, b) => a.date.localeCompare(b.date));
   const open = await suggestionsForCoach(db, tester.id);
   const lines = [

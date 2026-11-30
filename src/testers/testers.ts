@@ -46,7 +46,7 @@ export type TesterPatch = Partial<
     | "autoTextsPausedAt"
     | "contextStartedAt"
     | "memorySince"
-    | "memoryV2Through"
+    | "memoryThrough"
     | "route"
   >
 >;

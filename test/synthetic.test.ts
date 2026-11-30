@@ -20,7 +20,7 @@ import {
   testers,
   type Tester,
 } from "../src/db/schema.js";
-import { textsOn } from "../src/memory/store.js";
+import { textsOn } from "../src/memory/helpers.js";
 import { createMemoryKeeper, type MemoryKeeper } from "../src/memory/keeper.js";
 import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";

@@ -1,4 +1,4 @@
-import type { MemoryV2Page, MemoryV2PageKind, OnboardingCall } from "../../db/schema.js";
+import type { MemoryPage, MemoryPageKind, OnboardingCall } from "../../db/schema.js";
 import type { MediaItem, MemoryCard, MemoryPageView, MemoryTabData } from "../memory-view.js";
 import { dayAndTime, esc, proofHtml, when } from "./shared.js";
 
@@ -11,7 +11,7 @@ import { dayAndTime, esc, proofHtml, when } from "./shared.js";
 /** #168: a file the founders sent to a tester, labeled on the media card. */
 const SENT_BY_ZOH = "Sent by ZOH";
 
-const KIND_LABELS: Record<MemoryV2PageKind, string> = {
+const KIND_LABELS: Record<MemoryPageKind, string> = {
   root: "Root",
   coaching: "Coaching",
   people: "People",
@@ -24,7 +24,7 @@ const KIND_LABELS: Record<MemoryV2PageKind, string> = {
 };
 
 /** Chips: a label and the kinds it shows. */
-const CHIPS: [id: string, label: string, kinds: MemoryV2PageKind[]][] = [
+const CHIPS: [id: string, label: string, kinds: MemoryPageKind[]][] = [
   ["all", "All", []],
   ["about", "About them", ["root", "coaching"]],
   ["goal", "Goals", ["goal", "area", "project"]],
@@ -32,7 +32,7 @@ const CHIPS: [id: string, label: string, kinds: MemoryV2PageKind[]][] = [
   ["place", "Places", ["places", "place"]],
 ];
 
-const group = (kind: MemoryV2PageKind) => CHIPS.find(([, , kinds]) => kinds.includes(kind))?.[0] ?? "all";
+const group = (kind: MemoryPageKind) => CHIPS.find(([, , kinds]) => kinds.includes(kind))?.[0] ?? "all";
 
 export const memoryHref = (testerId: string, pageId: string) => `/console/testers/${esc(testerId)}/memory/${esc(pageId)}`;
 
@@ -88,7 +88,7 @@ export function memoryTabHtml(data: MemoryTabData, testerId: string): string {
   if (!data.cards.length && !data.media.length && !data.call) return `<p class="empty">Nothing in memory yet.</p>`;
   const mediaCount = data.media.length + (data.call ? 1 : 0);
   const items = [...(data.call ? [callItem(data.call, testerId, data.timeZone)] : []), ...data.media.map((m) => mediaItem(m, testerId, data.timeZone))];
-  const counts = (kinds: MemoryV2PageKind[]) => data.cards.filter((c) => !kinds.length || kinds.includes(c.page.kind)).length;
+  const counts = (kinds: MemoryPageKind[]) => data.cards.filter((c) => !kinds.length || kinds.includes(c.page.kind)).length;
   const chips = [
     ...CHIPS.map(([id, label, kinds], i) => `<button type="button" class="chip-btn${i === 0 ? " on" : ""}" data-chip="${id}">${esc(label)} <span class="muted">${counts(kinds)}</span></button>`),
     `<button type="button" class="chip-btn" data-chip="media">Media <span class="muted">${mediaCount}</span></button>`,
@@ -103,7 +103,7 @@ export function memoryTabHtml(data: MemoryTabData, testerId: string): string {
 <section class="mem-media"><h3>Media</h3>${items.length ? `<div class="grid">${items.join("")}</div>` : `<p class="empty">Nothing sent yet.</p>`}</section>`;
 }
 
-function pageLink(p: MemoryV2Page, testerId: string): string {
+function pageLink(p: MemoryPage, testerId: string): string {
   return `<a href="${memoryHref(testerId, p.id)}">${esc(p.title)}</a>`;
 }
 

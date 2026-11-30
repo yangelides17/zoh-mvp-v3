@@ -12,10 +12,10 @@ import { and, asc, desc, eq, gte, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryForgotten,
-  memoryV2Changes,
-  memoryV2Daily,
-  memoryV2Entries,
-  memoryV2Pages,
+  memoryChanges,
+  memoryDaily,
+  memoryEntries,
+  memoryPages,
   messages,
   plans,
   rules,
@@ -27,8 +27,8 @@ import {
 import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
 import { summarizeDays } from "../tracker/streak.js";
 import { loadRecentDays, localDate } from "../coach/state.js";
-import { v2PageRef, v2EntryRef } from "../memory/v2-store.js";
-import { messageRef, messageTime } from "../memory/store.js";
+import { pageRef, entryRef } from "../memory/store.js";
+import { messageRef, messageTime } from "../memory/helpers.js";
 import { needsForDays, type Need } from "./needs.js";
 
 /** Format a Date as "Mon 2026-12-01 09:15" in the tester's time zone. */
@@ -55,14 +55,14 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   // Memory map: every page's About with p: refs
   const memPages = await db
     .select()
-    .from(memoryV2Pages)
-    .where(and(eq(memoryV2Pages.testerId, tester.id), lte(memoryV2Pages.createdAt, now)))
-    .orderBy(asc(memoryV2Pages.tier), asc(memoryV2Pages.createdAt));
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, tester.id), lte(memoryPages.createdAt, now)))
+    .orderBy(asc(memoryPages.tier), asc(memoryPages.createdAt));
   if (memPages.length > 0) {
     const lines = memPages.map((p) => {
       const indent = "  ".repeat(p.tier);
       const about = p.about ? ` — ${p.about}` : "";
-      return `${indent}${v2PageRef(p.id)} ${p.title} (${p.kind})${about}`;
+      return `${indent}${pageRef(p.id)} ${p.title} (${p.kind})${about}`;
     });
     sections.push(`MEMORY MAP\n${lines.join("\n")}`);
   }
@@ -72,11 +72,11 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   if (coaching) {
     const entries = await db
       .select()
-      .from(memoryV2Entries)
-      .where(and(eq(memoryV2Entries.pageId, coaching.id), lte(memoryV2Entries.createdAt, now)))
-      .orderBy(asc(memoryV2Entries.createdAt));
+      .from(memoryEntries)
+      .where(and(eq(memoryEntries.pageId, coaching.id), lte(memoryEntries.createdAt, now)))
+      .orderBy(asc(memoryEntries.createdAt));
     if (entries.length > 0) {
-      sections.push(`COACHING\n${entries.map((e) => `- ${v2EntryRef(e.id)} ${e.text}`).join("\n")}`);
+      sections.push(`COACHING\n${entries.map((e) => `- ${entryRef(e.id)} ${e.text}`).join("\n")}`);
     }
   }
 
@@ -113,26 +113,26 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   const twoWeeks = addDays(date, 14);
   const openItems = await db
     .select()
-    .from(memoryV2Entries)
+    .from(memoryEntries)
     .where(
       and(
-        eq(memoryV2Entries.testerId, tester.id),
-        eq(memoryV2Entries.status, "open"),
-        lte(memoryV2Entries.createdAt, now),
+        eq(memoryEntries.testerId, tester.id),
+        eq(memoryEntries.status, "open"),
+        lte(memoryEntries.createdAt, now),
       ),
     )
-    .orderBy(asc(memoryV2Entries.when));
+    .orderBy(asc(memoryEntries.when));
   const relevantItems = openItems.filter((e) => !e.when || e.when <= twoWeeks);
   if (relevantItems.length > 0) {
-    sections.push(`OPEN ITEMS (next 2 weeks)\n${relevantItems.map((e) => `- ${v2EntryRef(e.id)} [${e.type}] ${e.text}${e.when ? ` (${e.when})` : ""}`).join("\n")}`);
+    sections.push(`OPEN ITEMS (next 2 weeks)\n${relevantItems.map((e) => `- ${entryRef(e.id)} [${e.type}] ${e.text}${e.when ? ` (${e.when})` : ""}`).join("\n")}`);
   }
 
   // Last 7 daily summaries
   const dailies = await db
     .select()
-    .from(memoryV2Daily)
-    .where(and(eq(memoryV2Daily.testerId, tester.id), lte(memoryV2Daily.createdAt, now)))
-    .orderBy(desc(memoryV2Daily.date))
+    .from(memoryDaily)
+    .where(and(eq(memoryDaily.testerId, tester.id), lte(memoryDaily.createdAt, now)))
+    .orderBy(desc(memoryDaily.date))
     .limit(7);
   if (dailies.length > 0) {
     sections.push(`LAST ${dailies.length} DAILY SUMMARIES\n${dailies.reverse().map((d) => `${d.date} ${weekdayOf(d.date)}: ${d.summary}`).join("\n")}`);
@@ -212,9 +212,9 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   const yesterday = addDays(date, -1);
   const changelog = await db
     .select()
-    .from(memoryV2Changes)
-    .where(and(eq(memoryV2Changes.testerId, tester.id), eq(memoryV2Changes.night, yesterday), lte(memoryV2Changes.createdAt, now)))
-    .orderBy(asc(memoryV2Changes.createdAt));
+    .from(memoryChanges)
+    .where(and(eq(memoryChanges.testerId, tester.id), eq(memoryChanges.night, yesterday), lte(memoryChanges.createdAt, now)))
+    .orderBy(asc(memoryChanges.createdAt));
   if (changelog.length > 0) {
     sections.push(`LAST NIGHT'S CHANGELOG\n${changelog.map((c) => `- ${c.kind}: ${c.summary}`).join("\n")}`);
   }

@@ -23,7 +23,7 @@ import type { VideoWatcher } from "../video/gemini.js";
 import {
   ALWAYS_MEMORY_TOOLS,
   MEMORY_TOOL_NAMES,
-  V2_MEMORY_TOOL_DEFINITIONS,
+  MEMORY_TOOL_DEFINITIONS,
   runMemoryTool,
   type LookupBudget,
   type MemoryToolName,
@@ -533,7 +533,7 @@ export function withSheet(messages: Anthropic.MessageParam[], state: CoachState)
 }
 
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...V2_MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";
@@ -565,7 +565,7 @@ const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
 function toolsFor(tester: Tester): Anthropic.Tool[] {
   if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
   const base = tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal");
-  const memory = V2_MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
+  const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   return [...base, ...memory];
 }
 

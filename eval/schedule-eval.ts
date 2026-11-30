@@ -112,7 +112,7 @@ async function main() {
   // 2. Seed v2 memory from the night-28 fixture (no v2 writer needed)
   console.log("Seeding v2 memory from rob-night-28.json...");
   await seedV2MemoryFromFixture(db, tester, "rob", cutoff);
-  tester = await updateTester(db, tester.id, { memoryV2Through: resolveDate(START_DATE, THROUGH_DAY) });
+  tester = await updateTester(db, tester.id, { memoryThrough: resolveDate(START_DATE, THROUGH_DAY) });
   console.log("  Done.");
 
   // 3. Seed rule defaults and copy to this tester

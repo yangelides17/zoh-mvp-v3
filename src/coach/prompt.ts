@@ -61,7 +61,7 @@ export const PROMPT_BUDGET_CHARS = {
   // #169: +100 for the team question line (ask once, listen, never chase).
   // #158: +50 for guidance alongside notes: where it applies, never the topic of a text.
   team: 900,
-  memoryV2: 1350,
+  memory: 1350,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   planner: 2000,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
@@ -86,7 +86,7 @@ export const NEXT_STEPS = [PAGE.rules.nextSteps, PAGE.rules.nextStepsTeam].join(
 /** The founders behind the console (spec: GitHub issue "Founder console"). Every phase. */
 export const TEAM = PAGE.rules.team;
 /** Memory rules, loaded after onboarding once the plan is locked. */
-export const MEMORY_V2 = PAGE.rules.memoryV2;
+export const MEMORY_V2 = PAGE.rules.memory;
 
 /**
  * Condensed docs/coach-voice.md, for onboarding only (after onboarding the coach reads the page itself).

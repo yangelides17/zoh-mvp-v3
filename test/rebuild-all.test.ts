@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { memoryV2ForgetTopics, memoryV2Pages, messages, scheduleEntries, schedulePointers, testers } from "../src/db/schema.js";
-import { deleteV2MemoryKeepForget, ensureV2RequiredPages, addV2Entry } from "../src/memory/v2-store.js";
+import { memoryForgetTopics, memoryPages, messages, scheduleEntries, schedulePointers, testers } from "../src/db/schema.js";
+import { deleteMemoryKeepForget, ensureRequiredPages, addEntry as addMemoryEntry } from "../src/memory/store.js";
 import { isTesterActiveForPlanner, INACTIVE_DAYS } from "../src/schedule/planner-guard.js";
 import { addEntry, pendingEntries, entryPointers } from "../src/schedule/store.js";
 import { eq } from "drizzle-orm";
@@ -37,23 +37,23 @@ beforeEach(async () => {
   testerId = await insertTester({ lastText: new Date("2026-11-29T10:00:00Z") });
 });
 
-describe("deleteV2MemoryKeepForget", () => {
+describe("deleteMemoryKeepForget", () => {
   it("deletes v2 pages/entries/daily but keeps forget topics", async () => {
-    const { root } = await ensureV2RequiredPages(db, (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!, now);
+    const { root } = await ensureRequiredPages(db, (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!, now);
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100", content: "test", createdAt: now, updatedAt: now,
     }).returning();
-    await addV2Entry(db, { pageId: root.id, testerId, type: "fact", text: "a fact", sourceMessageId: msg!.id }, now);
-    await db.insert(memoryV2ForgetTopics).values({ testerId, topic: "divorce", at: now });
+    await addMemoryEntry(db, { pageId: root.id, testerId, type: "fact", text: "a fact", sourceMessageId: msg!.id }, now);
+    await db.insert(memoryForgetTopics).values({ testerId, topic: "divorce", at: now });
 
-    await deleteV2MemoryKeepForget(db, testerId);
+    await deleteMemoryKeepForget(db, testerId);
 
     // Pages and entries gone
-    const pages = await db.select().from(memoryV2Pages).where(eq(memoryV2Pages.testerId, testerId));
+    const pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId));
     expect(pages.length).toBe(0);
 
     // Forget topics preserved
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, testerId));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
     expect(topics.length).toBe(1);
     expect(topics[0]!.topic).toBe("divorce");
   });
@@ -92,7 +92,7 @@ describe("isTesterActiveForPlanner", () => {
 describe("post-rebuild: cancel broken pointers", () => {
   it("a schedule entry pointing at a deleted v2 page can be cancelled", async () => {
     const tester = (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!;
-    const { root } = await ensureV2RequiredPages(db, tester, now);
+    const { root } = await ensureRequiredPages(db, tester, now);
 
     // Create a schedule entry pointing at the root page
     const added = await addEntry(db, {
@@ -109,10 +109,10 @@ describe("post-rebuild: cancel broken pointers", () => {
     const entryId = (added as { entry: { id: string } }).entry.id;
 
     // Delete v2 memory (simulating a rebuild)
-    await deleteV2MemoryKeepForget(db, testerId);
+    await deleteMemoryKeepForget(db, testerId);
 
     // The page no longer exists
-    const pages = await db.select().from(memoryV2Pages).where(eq(memoryV2Pages.testerId, testerId));
+    const pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId));
     expect(pages.length).toBe(0);
 
     // The entry's pointer now points at nothing — it should be cancellable

@@ -22,9 +22,9 @@ try {
     process.exitCode = 1;
   } else {
     const tester = found[0]!;
-    const { renderV2Memory } = await import("./v2-keeper.js");
-    console.log(`${tester.name ?? "(no name)"} ${maskNumber(tester.phone)} · memory through ${tester.memoryV2Through ?? "(not yet)"}\n`);
-    console.log(await renderV2Memory(db, tester));
+    const { renderMemory } = await import("./writer.js");
+    console.log(`${tester.name ?? "(no name)"} ${maskNumber(tester.phone)} · memory through ${tester.memoryThrough ?? "(not yet)"}\n`);
+    console.log(await renderMemory(db, tester));
   }
 } finally {
   await close();

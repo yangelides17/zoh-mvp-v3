@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ConsoleMessage, Goal, Message, Tester } from "../../db/schema.js";
 import { stillOpen } from "../../coach/next-steps.js";
-import { messageTime } from "../../memory/store.js";
+import { messageTime } from "../../memory/helpers.js";
 import type { ConsoleTab, SideSection, ThreadItem } from "../data.js";
 import { draftRef } from "../drafts.js";
 import { APP_AUTHOR, awaitingAnswer, LISTEN_DAYS } from "../requests.js";

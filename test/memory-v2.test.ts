@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   goals,
   memoryForgotten,
-  memoryV2Daily,
-  memoryV2Entries,
-  memoryV2ForgetTopics,
-  memoryV2Pages,
+  memoryDaily,
+  memoryEntries,
+  memoryForgetTopics,
+  memoryPages,
   messages,
   testerGoals,
   testers,
@@ -16,24 +16,24 @@ import {
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import type { Db } from "../src/db/client.js";
 import {
-  addV2Entry,
-  closeV2Entry,
-  correctV2Entry,
-  createV2Page,
-  deleteV2Page,
-  deleteV2Memory,
-  ensureV2RequiredPages,
-  findV2Page,
-  getV2Entries,
-  getV2GoalPage,
-  getV2Pages,
-  replaceV2Entry,
-  updateV2Page,
-  writeV2Daily,
-  v2PageRef,
-  v2EntryRef,
-} from "../src/memory/v2-store.js";
-import { runV2KeeperTool, sensitiveCheck, writeV2Day } from "../src/memory/v2-keeper.js";
+  addEntry,
+  closeEntry,
+  correctEntry,
+  createPage,
+  deletePage,
+  deleteMemory,
+  ensureRequiredPages,
+  findPage,
+  getEntries,
+  getGoalPage,
+  getPages,
+  replaceEntry,
+  updatePage,
+  writeDaily,
+  pageRef,
+  entryRef,
+} from "../src/memory/store.js";
+import { runWriterTool, sensitiveCheck, writeDay } from "../src/memory/writer.js";
 import { createMemoryKeeper, type MemoryKeeper } from "../src/memory/keeper.js";
 import { zonedTime } from "../src/time.js";
 import { FakeClaudeModel, makeDb, ME } from "./helpers.js";
@@ -86,23 +86,23 @@ beforeEach(async () => {
 
 describe("schema constraints", () => {
   it("rejects a second root page", async () => {
-    await ensureV2RequiredPages(db, tester, at); // creates root
+    await ensureRequiredPages(db, tester, at); // creates root
     await expect(
-      db.insert(memoryV2Pages).values({ testerId: tester.id, tier: 0, kind: "root", title: "Second root" }),
+      db.insert(memoryPages).values({ testerId: tester.id, tier: 0, kind: "root", title: "Second root" }),
     ).rejects.toThrow();
   });
 
   it("rejects a page with tier 3", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     await expect(
-      db.insert(memoryV2Pages).values({ testerId: tester.id, parentId: root.id, tier: 3, kind: "area", title: "Too deep" }),
+      db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 3, kind: "area", title: "Too deep" }),
     ).rejects.toThrow();
   });
 
   it("rejects a dated entry without 'when'", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     await expect(
-      db.insert(memoryV2Entries).values({
+      db.insert(memoryEntries).values({
         pageId: root.id,
         testerId: tester.id,
         type: "todo",
@@ -114,10 +114,10 @@ describe("schema constraints", () => {
   });
 
   it("rejects an invalid type/status pair", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     // fact with status "open" is invalid
     await expect(
-      db.insert(memoryV2Entries).values({
+      db.insert(memoryEntries).values({
         pageId: root.id,
         testerId: tester.id,
         type: "fact",
@@ -128,7 +128,7 @@ describe("schema constraints", () => {
     ).rejects.toThrow();
     // todo with status "current" is invalid
     await expect(
-      db.insert(memoryV2Entries).values({
+      db.insert(memoryEntries).values({
         pageId: root.id,
         testerId: tester.id,
         type: "todo",
@@ -142,7 +142,7 @@ describe("schema constraints", () => {
 
   it("rejects a non-root page without a parent", async () => {
     await expect(
-      db.insert(memoryV2Pages).values({ testerId: tester.id, tier: 1, kind: "area", title: "Orphan" }),
+      db.insert(memoryPages).values({ testerId: tester.id, tier: 1, kind: "area", title: "Orphan" }),
     ).rejects.toThrow();
   });
 });
@@ -151,83 +151,83 @@ describe("schema constraints", () => {
 
 describe("store validation", () => {
   it("rejects a person page under an area", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     // Create an area first
-    const area = await createV2Page(db, tester.id, { kind: "area", title: "Work", parentId: root.id }, at);
+    const area = await createPage(db, tester.id, { kind: "area", title: "Work", parentId: root.id }, at);
     expect(area.ok).toBe(true);
     // Person under area should fail
-    const person = await createV2Page(db, tester.id, { kind: "person", title: "Ana", parentId: (area as { ok: true; value: typeof memoryV2Pages.$inferSelect }).value.id }, at);
+    const person = await createPage(db, tester.id, { kind: "person", title: "Ana", parentId: (area as { ok: true; value: typeof memoryPages.$inferSelect }).value.id }, at);
     expect(person.ok).toBe(false);
     if (!person.ok) expect(person.error).toContain("People");
   });
 
   it("rejects deleting root", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    const result = await deleteV2Page(db, root);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const result = await deletePage(db, root);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("protected");
   });
 
   it("rejects deleting coaching", async () => {
-    const { coaching } = await ensureV2RequiredPages(db, tester, at);
-    const result = await deleteV2Page(db, coaching);
+    const { coaching } = await ensureRequiredPages(db, tester, at);
+    const result = await deletePage(db, coaching);
     expect(result.ok).toBe(false);
   });
 
   it("rejects deleting people", async () => {
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const result = await deleteV2Page(db, people);
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const result = await deletePage(db, people);
     expect(result.ok).toBe(false);
   });
 
   it("rejects deleting places", async () => {
-    const { places } = await ensureV2RequiredPages(db, tester, at);
-    const result = await deleteV2Page(db, places);
+    const { places } = await ensureRequiredPages(db, tester, at);
+    const result = await deletePage(db, places);
     expect(result.ok).toBe(false);
   });
 
   it("allows a person page under People", async () => {
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const result = await createV2Page(db, tester.id, { kind: "person", title: "Ana", parentId: people.id }, at);
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const result = await createPage(db, tester.id, { kind: "person", title: "Ana", parentId: people.id }, at);
     expect(result.ok).toBe(true);
   });
 
   it("allows a place page under Places", async () => {
-    const { places } = await ensureV2RequiredPages(db, tester, at);
-    const result = await createV2Page(db, tester.id, { kind: "place", title: "Central Park", parentId: places.id }, at);
+    const { places } = await ensureRequiredPages(db, tester, at);
+    const result = await createPage(db, tester.id, { kind: "place", title: "Central Park", parentId: places.id }, at);
     expect(result.ok).toBe(true);
   });
 
   it("requires goal pages under an area", async () => {
-    const { root, people } = await ensureV2RequiredPages(db, tester, at);
+    const { root, people } = await ensureRequiredPages(db, tester, at);
     // Goal under root → rejected (not an area)
-    const badResult = await createV2Page(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: root.id }, at);
+    const badResult = await createPage(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: root.id }, at);
     expect(badResult.ok).toBe(false);
     // Goal under people → rejected
-    const badResult2 = await createV2Page(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: people.id }, at);
+    const badResult2 = await createPage(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: people.id }, at);
     expect(badResult2.ok).toBe(false);
     // Create an area, then goal under area → ok
-    const area = await createV2Page(db, tester.id, { kind: "area", title: "Running", parentId: root.id }, at);
+    const area = await createPage(db, tester.id, { kind: "area", title: "Running", parentId: root.id }, at);
     expect(area.ok).toBe(true);
     if (area.ok) {
-      const goalResult = await createV2Page(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: area.value.id, goalSlug: "exercise" }, at);
+      const goalResult = await createPage(db, tester.id, { kind: "goal", title: "Run a 5K", parentId: area.value.id, goalSlug: "exercise" }, at);
       expect(goalResult.ok).toBe(true);
     }
   });
 
-  it("#268: createV2Page deduplicates other_names", async () => {
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const result = await createV2Page(db, tester.id, { kind: "person", title: "Anna", otherNames: ["Ana", "Ana", " Ana "], parentId: people.id }, at);
+  it("#268: createPage deduplicates other_names", async () => {
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const result = await createPage(db, tester.id, { kind: "person", title: "Anna", otherNames: ["Ana", "Ana", " Ana "], parentId: people.id }, at);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.otherNames).toEqual(["Ana"]);
   });
 
-  it("#268: updateV2Page deduplicates other_names", async () => {
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const created = await createV2Page(db, tester.id, { kind: "person", title: "Anna", otherNames: ["Ana"], parentId: people.id }, at);
+  it("#268: updatePage deduplicates other_names", async () => {
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const created = await createPage(db, tester.id, { kind: "person", title: "Anna", otherNames: ["Ana"], parentId: people.id }, at);
     expect(created.ok).toBe(true);
     if (created.ok) {
-      const updated = await updateV2Page(db, created.value, { otherNames: ["Ana", "Annie", "Ana"] }, at);
+      const updated = await updatePage(db, created.value, { otherNames: ["Ana", "Annie", "Ana"] }, at);
       expect(updated.otherNames).toEqual(["Ana", "Annie"]);
     }
   });
@@ -237,31 +237,31 @@ describe("store validation", () => {
 
 describe("entry operations", () => {
   it("replace sets replaces_id and expires the old entry", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    const old = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Heading to Clemson", sourceMessageId: msgId }, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const old = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Heading to Clemson", sourceMessageId: msgId }, at);
     expect(old.status).toBe("current");
 
     const m2 = await say(tester, "Emma chose Clemson");
-    const replacement = await replaceV2Entry(db, old, { pageId: root.id, testerId: tester.id, type: "fact", text: "Emma chose Clemson", sourceMessageId: m2.id }, at);
+    const replacement = await replaceEntry(db, old, { pageId: root.id, testerId: tester.id, type: "fact", text: "Emma chose Clemson", sourceMessageId: m2.id }, at);
 
     expect(replacement.replacesId).toBe(old.id);
     expect(replacement.status).toBe("current");
 
     // Old entry is now expired
-    const [expired] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, old.id));
+    const [expired] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, old.id));
     expect(expired!.status).toBe("expired");
   });
 
   it("correct keeps no history (edits in place)", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    const entry = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Ana is his sister", sourceMessageId: msgId }, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const entry = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Ana is his sister", sourceMessageId: msgId }, at);
 
-    const corrected = await correctV2Entry(db, entry, { text: "Anna is his sister" }, at);
+    const corrected = await correctEntry(db, entry, { text: "Anna is his sister" }, at);
     expect(corrected.text).toBe("Anna is his sister");
     expect(corrected.id).toBe(entry.id); // same row
 
     // No other entries
-    const all = await getV2Entries(db, root.id);
+    const all = await getEntries(db, root.id);
     expect(all).toHaveLength(1);
     expect(all[0]!.text).toBe("Anna is his sister");
   });
@@ -275,29 +275,29 @@ describe("entry operations", () => {
   });
 
   it("replace on an event closes old as 'dropped' (not 'expired')", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    const event = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "event", text: "Road trip days 10-14", when: "2025-10-15", sourceMessageId: msgId }, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const event = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "event", text: "Road trip days 10-14", when: "2025-10-15", sourceMessageId: msgId }, at);
     expect(event.status).toBe("open");
 
     const m2 = await say(tester, "Trip got cancelled");
-    const replacement = await replaceV2Entry(db, event, { pageId: root.id, testerId: tester.id, type: "event", text: "Trip cancelled, staying home", when: "2025-10-15", sourceMessageId: m2.id }, at);
+    const replacement = await replaceEntry(db, event, { pageId: root.id, testerId: tester.id, type: "event", text: "Trip cancelled, staying home", when: "2025-10-15", sourceMessageId: m2.id }, at);
 
     expect(replacement.replacesId).toBe(event.id);
     // Old event should be "dropped" (not "expired" — events can't be expired)
-    const [old] = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.id, event.id));
+    const [old] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, event.id));
     expect(old!.status).toBe("dropped");
   });
 
   it("close works for dated types and rejects non-dated", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    const todo = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "todo", text: "Pick a school", when: "2025-10-31", sourceMessageId: msgId }, at);
-    const result = await closeV2Entry(db, todo, "done", at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const todo = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "todo", text: "Pick a school", when: "2025-10-31", sourceMessageId: msgId }, at);
+    const result = await closeEntry(db, todo, "done", at);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.status).toBe("done");
 
     // Fact can't be closed
-    const fact = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Some fact", sourceMessageId: msgId }, at);
-    const badResult = await closeV2Entry(db, fact, "done", at);
+    const fact = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Some fact", sourceMessageId: msgId }, at);
+    const badResult = await closeEntry(db, fact, "done", at);
     expect(badResult.ok).toBe(false);
   });
 });
@@ -306,7 +306,7 @@ describe("entry operations", () => {
 
 describe("required pages", () => {
   it("creates root, coaching, people, places on first run", async () => {
-    const result = await ensureV2RequiredPages(db, tester, at);
+    const result = await ensureRequiredPages(db, tester, at);
     expect(result.root.kind).toBe("root");
     expect(result.root.tier).toBe(0);
     expect(result.coaching.kind).toBe("coaching");
@@ -319,9 +319,9 @@ describe("required pages", () => {
   });
 
   it("is idempotent", async () => {
-    await ensureV2RequiredPages(db, tester, at);
-    const second = await ensureV2RequiredPages(db, tester, at);
-    const all = await getV2Pages(db, tester.id);
+    await ensureRequiredPages(db, tester, at);
+    const second = await ensureRequiredPages(db, tester, at);
+    const all = await getPages(db, tester.id);
     expect(all).toHaveLength(4);
     expect(second.root.kind).toBe("root");
   });
@@ -331,61 +331,61 @@ describe("required pages", () => {
 
 describe("daily summaries", () => {
   it("writes and updates a daily summary", async () => {
-    await writeV2Daily(db, tester.id, "2025-10-06", "Sam texted about running.", [msgId], at);
-    const [row] = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
+    await writeDaily(db, tester.id, "2025-10-06", "Sam texted about running.", [msgId], at);
+    const [row] = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(row!.summary).toBe("Sam texted about running.");
     expect(row!.sourceMessageIds).toContain(msgId);
 
     // Upsert
-    await writeV2Daily(db, tester.id, "2025-10-06", "Updated summary.", [msgId], at);
-    const [updated] = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
+    await writeDaily(db, tester.id, "2025-10-06", "Updated summary.", [msgId], at);
+    const [updated] = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(updated!.summary).toBe("Updated summary.");
   });
 });
 
 // ─── Bulk delete for rebuild ─────────────────────────────────────────
 
-describe("deleteV2Memory (rebuild)", () => {
+describe("deleteMemory (rebuild)", () => {
   it("deletes v2 rows", async () => {
     // Create v2 memory
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "A fact", sourceMessageId: msgId }, at);
-    await writeV2Daily(db, tester.id, "2025-10-06", "A day.", [msgId], at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "A fact", sourceMessageId: msgId }, at);
+    await writeDaily(db, tester.id, "2025-10-06", "A day.", [msgId], at);
 
-    expect(await getV2Pages(db, tester.id)).not.toHaveLength(0);
+    expect(await getPages(db, tester.id)).not.toHaveLength(0);
 
-    await deleteV2Memory(db, tester.id);
+    await deleteMemory(db, tester.id);
 
     // V2 gone
-    expect(await getV2Pages(db, tester.id)).toHaveLength(0);
-    const entries = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.testerId, tester.id));
+    expect(await getPages(db, tester.id)).toHaveLength(0);
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
     expect(entries).toHaveLength(0);
-    const dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
+    const dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(dailies).toHaveLength(0);
   });
 });
 
 // ─── V2 search (full-text, ranked) ───────────────────────────────────
 
-describe("searchV2Memory", () => {
+describe("searchMemory", () => {
   beforeEach(async () => {
-    const { root, people } = await ensureV2RequiredPages(db, tester, at);
+    const { root, people } = await ensureRequiredPages(db, tester, at);
     // Create person page for Anna with entries
-    const anna = await createV2Page(db, tester.id, { kind: "person", title: "Anna", about: "Sam's sister, got married day 13", otherNames: ["Ana"], parentId: people.id }, at);
+    const anna = await createPage(db, tester.id, { kind: "person", title: "Anna", about: "Sam's sister, got married day 13", otherNames: ["Ana"], parentId: people.id }, at);
     if (!anna.ok) throw new Error("failed to create Anna page");
-    await addV2Entry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Sam's sister (corrected from Ana)", sourceMessageId: msgId }, at);
-    await addV2Entry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Got married recently, Sam gave the toast", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Sam's sister (corrected from Ana)", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Got married recently, Sam gave the toast", sourceMessageId: msgId }, at);
     // A fact about running on the root
-    await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Runs in Forest Park post-shift", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Runs in Forest Park post-shift", sourceMessageId: msgId }, at);
     // A daily summary
-    await writeV2Daily(db, tester.id, "2025-10-06", "Anna's wedding toast went well, people cried.", [msgId], at);
+    await writeDaily(db, tester.id, "2025-10-06", "Anna's wedding toast went well, people cried.", [msgId], at);
     // A message
     await say(tester, "my sister anna helped me with the run yesterday");
   });
 
   it('"my sister" returns Anna first, not noise from "my"', async () => {
-    const { searchV2Memory } = await import("../src/memory/v2-keeper.js");
-    const hits = await searchV2Memory(db, tester, "my sister", 8);
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "my sister", 8);
     expect(hits.length).toBeGreaterThan(0);
     // Anna's page or entry should be in the top results
     const annaHit = hits.find((h) => h.text.includes("Anna") || h.text.includes("sister"));
@@ -396,25 +396,25 @@ describe("searchV2Memory", () => {
   });
 
   it('"running" finds "run" (stemming)', async () => {
-    const { searchV2Memory } = await import("../src/memory/v2-keeper.js");
-    const hits = await searchV2Memory(db, tester, "running", 8);
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "running", 8);
     const runHit = hits.find((h) => h.text.toLowerCase().includes("run"));
     expect(runHit).toBeDefined();
   });
 
   it('"art" does not match "start" (no substring false positives)', async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Wants to start running at 6am", sourceMessageId: msgId }, at);
-    const { searchV2Memory } = await import("../src/memory/v2-keeper.js");
-    const hits = await searchV2Memory(db, tester, "art", 8);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Wants to start running at 6am", sourceMessageId: msgId }, at);
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "art", 8);
     const startHit = hits.find((h) => h.text.toLowerCase().includes("start"));
     expect(startHit).toBeUndefined();
   });
 
   it("a message that outranks entries still appears", async () => {
     await say(tester, "the wedding toast was incredible, anna cried and so did everyone");
-    const { searchV2Memory } = await import("../src/memory/v2-keeper.js");
-    const hits = await searchV2Memory(db, tester, "wedding toast", 8);
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "wedding toast", 8);
     expect(hits.length).toBeGreaterThan(0);
     // Should find hits from messages (via v1 searchMemory)
     const hasMsg = hits.some((h) => h.where.includes("text"));
@@ -423,25 +423,25 @@ describe("searchV2Memory", () => {
   });
 
   it("entries are indexed with their page title, so 'Emma app' finds entries on Emma's page", async () => {
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const emma = await createV2Page(db, tester.id, { kind: "person", title: "Emma", about: "Rob's daughter", parentId: people.id }, at);
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const emma = await createPage(db, tester.id, { kind: "person", title: "Emma", about: "Rob's daughter", parentId: people.id }, at);
     if (!emma.ok) throw new Error("failed to create Emma page");
-    await addV2Entry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Visited App State on the road trip, said it was too cold", sourceMessageId: msgId }, at);
-    const { searchV2Memory } = await import("../src/memory/v2-keeper.js");
-    const hits = await searchV2Memory(db, tester, "Emma app", 8);
+    await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Visited App State on the road trip, said it was too cold", sourceMessageId: msgId }, at);
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "Emma app", 8);
     // The entry about App State should appear because it's on Emma's page
     const appHit = hits.find((h) => h.text.toLowerCase().includes("app state") || h.text.toLowerCase().includes("too cold"));
     expect(appHit).toBeDefined();
   });
 
   it("a matching page returns its entries in the result", async () => {
-    const { people } = await ensureV2RequiredPages(db, tester, at);
-    const emma = await createV2Page(db, tester.id, { kind: "person", title: "Emma", about: "Rob's daughter, picked Clemson", parentId: people.id }, at);
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const emma = await createPage(db, tester.id, { kind: "person", title: "Emma", about: "Rob's daughter, picked Clemson", parentId: people.id }, at);
     if (!emma.ok) throw new Error("failed to create Emma page");
-    await addV2Entry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "High school senior", sourceMessageId: msgId }, at);
-    await addV2Entry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Visited App State, said it was too cold", sourceMessageId: msgId }, at);
-    const { searchV2Memory } = await import("../src/memory/v2-keeper.js");
-    const hits = await searchV2Memory(db, tester, "Emma", 8);
+    await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "High school senior", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Visited App State, said it was too cold", sourceMessageId: msgId }, at);
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "Emma", 8);
     // The page hit should include entries in its text
     const pageHit = hits.find((h) => h.where === "page" && h.text.includes("Emma"));
     expect(pageHit).toBeDefined();
@@ -458,18 +458,18 @@ describe("rebuild snapshots", () => {
     const path = await import("node:path");
     const os = await import("node:os");
     const { takeSnapshot, saveSnapshot } = await import("../eval/memory-lab/snapshot.js");
-    const { renderV2Memory } = await import("../src/memory/v2-keeper.js");
+    const { renderMemory } = await import("../src/memory/writer.js");
 
     // Set up v2 memory
-    const { root } = await ensureV2RequiredPages(db, tester, at);
-    await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Likes running", sourceMessageId: msgId }, at);
-    await writeV2Daily(db, tester.id, "2025-10-06", "A good day.", [msgId], at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Likes running", sourceMessageId: msgId }, at);
+    await writeDaily(db, tester.id, "2025-10-06", "A good day.", [msgId], at);
 
     // Take snapshot and save it
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rebuild-snap-"));
     try {
       const snapshot = await takeSnapshot(db, tester.id, true);
-      const rendered = await renderV2Memory(db, tester);
+      const rendered = await renderMemory(db, tester);
       saveSnapshot(dir, 1, snapshot, rendered);
 
       // Verify files exist
@@ -523,11 +523,11 @@ describe("v2 writer tools", () => {
     return new FakeClaudeModel(`REJECT: ${reason}`);
   }
 
-  /** Build a V2DayContext for tool tests. */
+  /** Build a WriterDayContext for tool tests. */
   async function makeCtx(overrides: { checker?: FakeClaudeModel } = {}) {
-    const { root, coaching, people, places } = await ensureV2RequiredPages(db, tester, at);
+    const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
     const checker = overrides.checker ?? safeChecker();
-    // We need a context object matching V2DayContext. It's not exported, so we build it inline.
+    // We need a context object matching WriterDayContext. It's not exported, so we build it inline.
     return {
       ctx: {
         db,
@@ -548,8 +548,8 @@ describe("v2 writer tools", () => {
   it("rejects write to unopened page", async () => {
     const { ctx, root } = await makeCtx();
     // Don't open the root page — try to add an entry directly
-    const result = await runV2KeeperTool(ctx, "add_entry", {
-      page: v2PageRef(root.id), type: "fact", text: "A fact", source: `m:${msgId.slice(0, 8)}`,
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "A fact", source: `m:${msgId.slice(0, 8)}`,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("opened");
@@ -563,8 +563,8 @@ describe("v2 writer tools", () => {
       direction: "inbound", contactNumber: PHONE, content: "Yesterday",
       sentAt: zonedTime("2025-10-05", "10:00", TZ), createdAt: zonedTime("2025-10-05", "10:00", TZ),
     }).returning();
-    const result = await runV2KeeperTool(ctx, "add_entry", {
-      page: v2PageRef(root.id), type: "fact", text: "A fact", source: `m:${otherMsg!.id.slice(0, 8)}`,
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "A fact", source: `m:${otherMsg!.id.slice(0, 8)}`,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("not an inbound message from today");
@@ -573,34 +573,34 @@ describe("v2 writer tools", () => {
   it("sensitive check rejection returns 'Not saved' and nothing is saved", async () => {
     const { ctx, root } = await makeCtx({ checker: rejectChecker("contains medication details") });
     ctx.openedPages.add(root.id);
-    const result = await runV2KeeperTool(ctx, "add_entry", {
-      page: v2PageRef(root.id), type: "fact", text: "Takes melatonin every night", source: `m:${msgId.slice(0, 8)}`,
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Takes melatonin every night", source: `m:${msgId.slice(0, 8)}`,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("Not saved");
 
     // Nothing was saved
-    const entries = await getV2Entries(db, root.id);
+    const entries = await getEntries(db, root.id);
     expect(entries).toHaveLength(0);
   });
 
   it("sensitive check rejects daily summary with health detail", async () => {
     const { ctx } = await makeCtx({ checker: rejectChecker("health condition detail") });
-    const result = await runV2KeeperTool(ctx, "write_daily_summary", {
+    const result = await runWriterTool(ctx, "write_daily_summary", {
       text: "Sam mentioned he's been taking melatonin for his insomnia and seeing a therapist.",
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("Not saved");
 
     // Nothing was saved
-    const dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
+    const dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(dailies).toHaveLength(0);
   });
 
   it("sensitive check on create_page rejects sensitive title/about", async () => {
     const { ctx, root } = await makeCtx({ checker: rejectChecker("mental health detail") });
-    const result = await runV2KeeperTool(ctx, "create_page", {
-      parent: v2PageRef(root.id), kind: "area", title: "Therapy sessions", about: "Weekly therapy for depression",
+    const result = await runWriterTool(ctx, "create_page", {
+      parent: pageRef(root.id), kind: "area", title: "Therapy sessions", about: "Weekly therapy for depression",
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("Not saved");
@@ -608,8 +608,8 @@ describe("v2 writer tools", () => {
 
   it("sensitive check on correct_about rejects sensitive content", async () => {
     const { ctx, root } = await makeCtx({ checker: rejectChecker("medication detail") });
-    const result = await runV2KeeperTool(ctx, "correct_about", {
-      page: v2PageRef(root.id), about: "Takes Zoloft 50mg daily",
+    const result = await runWriterTool(ctx, "correct_about", {
+      page: pageRef(root.id), about: "Takes Zoloft 50mg daily",
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("Not saved");
@@ -617,7 +617,7 @@ describe("v2 writer tools", () => {
 
   it("sensitive check rejects meta-narration about omitted sensitive content", async () => {
     const { ctx } = await makeCtx({ checker: rejectChecker("mentions that sensitive content was omitted") });
-    const result = await runV2KeeperTool(ctx, "write_daily_summary", {
+    const result = await runWriterTool(ctx, "write_daily_summary", {
       text: "Sam talked about running. I left out the sleep-aid detail for privacy.",
     });
     expect(result.ok).toBe(false);
@@ -628,20 +628,20 @@ describe("v2 writer tools", () => {
     const { ctx, root } = await makeCtx();
     ctx.openedPages.add(root.id);
     // Add an entry first
-    const addResult = await runV2KeeperTool(ctx, "add_entry", {
-      page: v2PageRef(root.id), type: "fact", text: "Heading to Clemson", source: `m:${msgId.slice(0, 8)}`,
+    const addResult = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Heading to Clemson", source: `m:${msgId.slice(0, 8)}`,
     });
     expect(addResult.ok).toBe(true);
-    const entries = await getV2Entries(db, root.id);
+    const entries = await getEntries(db, root.id);
     const old = entries[0]!;
 
     // Replace it
-    const replaceResult = await runV2KeeperTool(ctx, "replace_entry", {
-      entry: v2EntryRef(old.id), text: "Emma chose Clemson", source: `m:${msgId.slice(0, 8)}`,
+    const replaceResult = await runWriterTool(ctx, "replace_entry", {
+      entry: entryRef(old.id), text: "Emma chose Clemson", source: `m:${msgId.slice(0, 8)}`,
     });
     expect(replaceResult.ok).toBe(true);
 
-    const all = await getV2Entries(db, root.id);
+    const all = await getEntries(db, root.id);
     const expired = all.find((e) => e.id === old.id);
     const replacement = all.find((e) => e.id !== old.id);
     expect(expired!.status).toBe("expired");
@@ -652,30 +652,30 @@ describe("v2 writer tools", () => {
   it("correct via tool edits in place with no history", async () => {
     const { ctx, root } = await makeCtx();
     ctx.openedPages.add(root.id);
-    await runV2KeeperTool(ctx, "add_entry", {
-      page: v2PageRef(root.id), type: "fact", text: "Ana is his sister", source: `m:${msgId.slice(0, 8)}`,
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Ana is his sister", source: `m:${msgId.slice(0, 8)}`,
     });
-    const entries = await getV2Entries(db, root.id);
+    const entries = await getEntries(db, root.id);
     const entry = entries[0]!;
 
-    const result = await runV2KeeperTool(ctx, "correct_entry", {
-      entry: v2EntryRef(entry.id), text: "Anna is his sister",
+    const result = await runWriterTool(ctx, "correct_entry", {
+      entry: entryRef(entry.id), text: "Anna is his sister",
     });
     expect(result.ok).toBe(true);
 
-    const all = await getV2Entries(db, root.id);
+    const all = await getEntries(db, root.id);
     expect(all).toHaveLength(1);
     expect(all[0]!.text).toBe("Anna is his sister");
     expect(all[0]!.id).toBe(entry.id);
   });
 
   it("inferred origin is rejected by database", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     // Directly try to insert with origin "inferred" — the nightly pass should never do this,
     // but the database constraint would catch a code bug. The store always sets "stated".
     // The writer tools don't expose an origin parameter, so we test the database constraint.
     await expect(
-      db.insert(memoryV2Entries).values({
+      db.insert(memoryEntries).values({
         pageId: root.id, testerId: tester.id, type: "fact", status: "current",
         text: "Inferred trait", origin: "inferred", sourceMessageId: msgId,
       }),
@@ -687,19 +687,19 @@ describe("v2 writer tools", () => {
   it("correct_title fixes title and keeps old as other_name", async () => {
     const { ctx, people } = await makeCtx();
     // Create a person page with the wrong name
-    const createResult = await runV2KeeperTool(ctx, "create_page", {
-      parent: v2PageRef(people.id), kind: "person", title: "Ana",
+    const createResult = await runWriterTool(ctx, "create_page", {
+      parent: pageRef(people.id), kind: "person", title: "Ana",
     });
     expect(createResult.ok).toBe(true);
-    const pages = await getV2Pages(db, tester.id);
+    const pages = await getPages(db, tester.id);
     const ana = pages.find((p) => p.title === "Ana")!;
 
-    const result = await runV2KeeperTool(ctx, "correct_title", {
-      page: v2PageRef(ana.id), title: "Anna",
+    const result = await runWriterTool(ctx, "correct_title", {
+      page: pageRef(ana.id), title: "Anna",
     });
     expect(result.ok).toBe(true);
 
-    const updated = await getV2Pages(db, tester.id);
+    const updated = await getPages(db, tester.id);
     const anna = updated.find((p) => p.id === ana.id)!;
     expect(anna.title).toBe("Anna");
     expect(anna.otherNames).toContain("Ana");
@@ -708,24 +708,24 @@ describe("v2 writer tools", () => {
   it("allows writes to created pages (not just opened)", async () => {
     const { ctx, root } = await makeCtx();
     // Create a page — it should be writable without opening it
-    const createResult = await runV2KeeperTool(ctx, "create_page", {
-      parent: v2PageRef(root.id), kind: "area", title: "Work",
+    const createResult = await runWriterTool(ctx, "create_page", {
+      parent: pageRef(root.id), kind: "area", title: "Work",
     });
     expect(createResult.ok).toBe(true);
     // Extract the page ref from the message
-    const pages = await getV2Pages(db, tester.id);
+    const pages = await getPages(db, tester.id);
     const work = pages.find((p) => p.title === "Work")!;
 
-    const addResult = await runV2KeeperTool(ctx, "add_entry", {
-      page: v2PageRef(work.id), type: "fact", text: "Works at a tech company", source: `m:${msgId.slice(0, 8)}`,
+    const addResult = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(work.id), type: "fact", text: "Works at a tech company", source: `m:${msgId.slice(0, 8)}`,
     });
     expect(addResult.ok).toBe(true);
   });
 });
 
-// ─── writeV2Day integration ─────────────────────────────────────────
+// ─── writeDay integration ─────────────────────────────────────────
 
-describe("writeV2Day", () => {
+describe("writeDay", () => {
   it("missing goal page triggers end-of-pass prompt", async () => {
     // Update tester's contextStartedAt to before the day we're filing
     const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
@@ -744,7 +744,7 @@ describe("writeV2Day", () => {
       testerId: tester.id, goalSlug: "exercise", role: "focus",
     });
 
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     const rootRef = `p:${root.id.slice(0, 8)}`;
 
     // The writer model: first round opens root, writes the daily summary
@@ -761,7 +761,7 @@ describe("writeV2Day", () => {
     );
 
     const checker = new FakeClaudeModel("SAFE");
-    const result = await writeV2Day(db, writer, checker, tester, "2025-10-06", at);
+    const result = await writeDay(db, writer, checker, tester, "2025-10-06", at);
     expect(result).toBe(true);
 
     // Check that the writer received a prompt about missing goal pages
@@ -814,9 +814,9 @@ describe("keeper integration", () => {
     await keeper.tick();
 
     // V2 should have written something (required pages + daily summary)
-    const v2Pages = await getV2Pages(db, freshTester!.id);
+    const v2Pages = await getPages(db, freshTester!.id);
     expect(v2Pages.length).toBeGreaterThan(0); // at least root, coaching, people, places
-    const v2Dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, freshTester!.id));
+    const v2Dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, freshTester!.id));
     expect(v2Dailies.length).toBeGreaterThan(0);
   });
 });
@@ -825,13 +825,13 @@ describe("keeper integration", () => {
 
 describe("v2 forget", () => {
   it("deletes entry and its replace chain, marks messages forgotten, records topic", async () => {
-    const { root, coaching } = await ensureV2RequiredPages(db, tester, at);
+    const { root, coaching } = await ensureRequiredPages(db, tester, at);
     // Create an entry and its replacement
-    const e1 = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Heading to Clemson", sourceMessageId: msgId }, at);
+    const e1 = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Heading to Clemson", sourceMessageId: msgId }, at);
     const m2 = await say(tester, "Emma chose Clemson");
-    const e2 = await replaceV2Entry(db, e1, { pageId: root.id, testerId: tester.id, type: "fact", text: "Emma chose Clemson", sourceMessageId: m2.id }, at);
+    const e2 = await replaceEntry(db, e1, { pageId: root.id, testerId: tester.id, type: "fact", text: "Emma chose Clemson", sourceMessageId: m2.id }, at);
     // Write a daily summary that references the message
-    await writeV2Daily(db, tester.id, "2025-10-06", "Sam talked about Clemson.", [msgId, m2.id], at);
+    await writeDaily(db, tester.id, "2025-10-06", "Sam talked about Clemson.", [msgId, m2.id], at);
 
     const checker = new FakeClaudeModel("No notable events.");
     // Script the identification step to return empty JSON (entries already deleted by ref),
@@ -842,14 +842,14 @@ describe("v2 forget", () => {
     // also gets "No notable events." which is fine (not "REJECT").
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const result = await runMemoryTool(db, tester, "forget", {
-      facts: [v2EntryRef(e2.id)],
+      facts: [entryRef(e2.id)],
       note: "Clemson",
     }, { at, budget, sourceMessageId: msgId, checker });
 
     expect(result.ok).toBe(true);
 
     // Both entries in the chain should be deleted
-    const entries = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.testerId, tester.id));
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
     // Only the coaching note should remain
     const nonCoaching = entries.filter((e) => e.pageId !== coaching.id);
     expect(nonCoaching).toHaveLength(0);
@@ -859,17 +859,17 @@ describe("v2 forget", () => {
     expect(forgotten.length).toBeGreaterThan(0);
 
     // Topic should be recorded
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, tester.id));
     expect(topics.length).toBe(1);
     expect(topics[0]!.topic).toBe("Clemson");
 
     // Daily summary should have been rewritten
-    const [daily] = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
+    const [daily] = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(daily!.summary).toBe("No notable events.");
   });
 
   it("500-character topic still works", async () => {
-    await ensureV2RequiredPages(db, tester, at);
+    await ensureRequiredPages(db, tester, at);
     const longTopic = "a".repeat(500);
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const result = await runMemoryTool(db, tester, "forget", {
@@ -880,28 +880,28 @@ describe("v2 forget", () => {
   });
 
   it("root page can't be deleted via forget", async () => {
-    const { root } = await ensureV2RequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     // Try to forget the root page — it should fail at the v1 level (not a person/subject)
-    // and the v2 deleteV2Page also rejects it
+    // and the v2 deletePage also rejects it
     const result = await runMemoryTool(db, tester, "forget", {
-      pages: [v2PageRef(root.id)],
+      pages: [pageRef(root.id)],
       note: "root",
     }, { at, budget, sourceMessageId: msgId });
 
-    // The v1 forget will fail on this ref (not found in v1) and the v2 deleteV2Page rejects root
+    // The v1 forget will fail on this ref (not found in v1) and the v2 deletePage rejects root
     // But the note still gets recorded, so it returns ok
     // Actually, the v1 path skips if not found and moves to v2 path, which rejects root deletion
     // but doesn't return an error — it just continues. The forget still succeeds with just the note.
     expect(result.ok).toBe(true);
     // Root page should still exist
-    const pages = await getV2Pages(db, tester.id);
+    const pages = await getPages(db, tester.id);
     const rootPage = pages.find((p) => p.kind === "root");
     expect(rootPage).toBeDefined();
   });
 
   it("topic-based forget uses model judgment: deletes Karen's page and divorce entry, leaves Emma", async () => {
-    const { root, coaching, people } = await ensureV2RequiredPages(db, tester, at);
+    const { root, coaching, people } = await ensureRequiredPages(db, tester, at);
     // Create distinct source messages for each entry/daily so forget doesn't cascade by message ID
     const mKaren = await say(tester, "Karen called");
     const mDivorce = await say(tester, "divorce stuff");
@@ -911,28 +911,28 @@ describe("v2 forget", () => {
     const mOct10 = await say(tester, "day 10 text");
 
     // Create Karen (person) and Emma (person)
-    const karenResult = await createV2Page(db, tester.id, { kind: "person", title: "Karen", parentId: people.id }, at);
+    const karenResult = await createPage(db, tester.id, { kind: "person", title: "Karen", parentId: people.id }, at);
     expect(karenResult.ok).toBe(true);
     if (!karenResult.ok) return;
-    const emmaResult = await createV2Page(db, tester.id, { kind: "person", title: "Emma", parentId: people.id }, at);
+    const emmaResult = await createPage(db, tester.id, { kind: "person", title: "Emma", parentId: people.id }, at);
     expect(emmaResult.ok).toBe(true);
     if (!emmaResult.ok) return;
     // Entries
-    const karenEntry = await addV2Entry(db, { pageId: karenResult.value.id, testerId: tester.id, type: "fact", text: "Karen is his ex-wife", sourceMessageId: mKaren.id }, at);
-    const divorceEntry = await addV2Entry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Going through a civil divorce", sourceMessageId: mDivorce.id }, at);
-    const emmaEntry = await addV2Entry(db, { pageId: emmaResult.value.id, testerId: tester.id, type: "fact", text: "Emma is his daughter, senior in high school", sourceMessageId: mEmma.id }, at);
+    const karenEntry = await addEntry(db, { pageId: karenResult.value.id, testerId: tester.id, type: "fact", text: "Karen is his ex-wife", sourceMessageId: mKaren.id }, at);
+    const divorceEntry = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Going through a civil divorce", sourceMessageId: mDivorce.id }, at);
+    const emmaEntry = await addEntry(db, { pageId: emmaResult.value.id, testerId: tester.id, type: "fact", text: "Emma is his daughter, senior in high school", sourceMessageId: mEmma.id }, at);
     // Daily summaries: Oct 7 mentions Karen, Oct 18 mentions Karen, Oct 10 doesn't
-    await writeV2Daily(db, tester.id, "2025-10-07", "Rob mentioned Karen called about paperwork.", [mOct7.id], at);
-    await writeV2Daily(db, tester.id, "2025-10-18", "Karen called Emma about the trip.", [mOct18.id], at);
-    await writeV2Daily(db, tester.id, "2025-10-10", "Rob packed lunch and ran errands.", [mOct10.id], at);
+    await writeDaily(db, tester.id, "2025-10-07", "Rob mentioned Karen called about paperwork.", [mOct7.id], at);
+    await writeDaily(db, tester.id, "2025-10-18", "Karen called Emma about the trip.", [mOct18.id], at);
+    await writeDaily(db, tester.id, "2025-10-10", "Rob packed lunch and ran errands.", [mOct10.id], at);
 
     // The checker model: scripted to return identification JSON, then rewrite summaries, then SAFE checks
     const checker = new FakeClaudeModel();
     // 1. Identify step: return refs for Karen's page, divorce entry, and summaries mentioning Karen
     checker.script(
       JSON.stringify({
-        entries: [v2EntryRef(karenEntry.id), v2EntryRef(divorceEntry.id)],
-        pages: [v2PageRef(karenResult.value.id)],
+        entries: [entryRef(karenEntry.id), entryRef(divorceEntry.id)],
+        pages: [pageRef(karenResult.value.id)],
         summaries: ["2025-10-07", "2025-10-18"],
       }),
     );
@@ -950,21 +950,21 @@ describe("v2 forget", () => {
     expect(result.ok).toBe(true);
 
     // Karen's page should be gone
-    const pages = await getV2Pages(db, tester.id);
+    const pages = await getPages(db, tester.id);
     expect(pages.find((p) => p.title === "Karen")).toBeUndefined();
 
     // Divorce entry on root should be gone
-    const rootEntries = await getV2Entries(db, root.id);
+    const rootEntries = await getEntries(db, root.id);
     expect(rootEntries.filter((e) => e.text.includes("divorce") || e.text.includes("civil"))).toHaveLength(0);
 
     // Emma's page and entry should be untouched
     const emma = pages.find((p) => p.title === "Emma");
     expect(emma).toBeDefined();
-    const emmaEntries = await getV2Entries(db, emma!.id);
+    const emmaEntries = await getEntries(db, emma!.id);
     expect(emmaEntries.some((e) => e.text.includes("daughter"))).toBe(true);
 
     // Oct 7 and Oct 18 summaries rewritten; Oct 10 untouched
-    const dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, tester.id));
+    const dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     const oct7 = dailies.find((d) => d.date === "2025-10-07");
     expect(oct7!.summary).toBe("Rob discussed some paperwork.");
     const oct18 = dailies.find((d) => d.date === "2025-10-18");
@@ -973,16 +973,16 @@ describe("v2 forget", () => {
     expect(oct10!.summary).toBe("Rob packed lunch and ran errands.");
 
     // Topic recorded
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, tester.id));
     expect(topics.some((t) => t.topic === "the divorce and Karen")).toBe(true);
 
     // Neutral note on Coaching
-    const coachingEntries = await getV2Entries(db, coaching.id);
+    const coachingEntries = await getEntries(db, coaching.id);
     expect(coachingEntries.some((e) => e.text.includes("Asked to forget something"))).toBe(true);
   });
 
   it("returns ok:false and skips topic recording when model returns bad JSON twice (#252)", async () => {
-    await ensureV2RequiredPages(db, tester, at);
+    await ensureRequiredPages(db, tester, at);
     // Script checker to return invalid JSON twice (retry fails too)
     const checker = new FakeClaudeModel();
     checker.script("not json at all");
@@ -997,7 +997,7 @@ describe("v2 forget", () => {
     if (!result.ok) expect(result.error).toContain("Could not identify what to forget");
 
     // Topic should NOT be recorded
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, tester.id));
     expect(topics).toHaveLength(0);
   });
 });
@@ -1044,7 +1044,7 @@ describe("v2 retry timer", () => {
 
     // V2 should have advanced through the no-message day but failed on the message day
     const after1 = await db.select().from(testers).where(eq(testers.id, freshTester!.id));
-    expect(after1[0]!.memoryV2Through).toBe("2025-10-05");
+    expect(after1[0]!.memoryThrough).toBe("2025-10-05");
 
     // Second tick (immediately, before retry timer expires):
     // v2 would need "2025-10-06" if it ran, but retryAfterV2 should block it.
@@ -1057,7 +1057,7 @@ describe("v2 retry timer", () => {
 
     // V2 should STILL be stuck at "2025-10-05" (retry timer blocks the "2025-10-06" day)
     const after2 = await db.select().from(testers).where(eq(testers.id, freshTester!.id));
-    expect(after2[0]!.memoryV2Through).toBe("2025-10-05");
+    expect(after2[0]!.memoryThrough).toBe("2025-10-05");
   });
 });
 
@@ -1065,7 +1065,7 @@ describe("v2 retry timer", () => {
 
 describe("save_preference avoidance detection", () => {
   it("saves a sensitive-topic avoidance preference in neutral words and records the topic (#253)", async () => {
-    const { coaching } = await ensureV2RequiredPages(db, tester, at);
+    const { coaching } = await ensureRequiredPages(db, tester, at);
 
     // The checker model: first call is the sensitive check → REJECT, second is classifyPreference → AVOID
     const checker = new FakeClaudeModel();
@@ -1080,18 +1080,18 @@ describe("save_preference avoidance detection", () => {
     expect(result.ok).toBe(true);
 
     // The neutral wording should be on Coaching
-    const coachingEntries = await getV2Entries(db, coaching.id);
+    const coachingEntries = await getEntries(db, coaching.id);
     expect(coachingEntries.some((e) => e.text === "Asked not to discuss a health topic")).toBe(true);
     // The raw preference should NOT be on Coaching
     expect(coachingEntries.some((e) => e.text.includes("health stuff"))).toBe(false);
 
     // The topic should be recorded in forget topics
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, tester.id));
     expect(topics.some((t) => t.topic === "their health")).toBe(true);
   });
 
   it("does not save when sensitive check rejects and model says NOT_AVOIDANCE (#253)", async () => {
-    await ensureV2RequiredPages(db, tester, at);
+    await ensureRequiredPages(db, tester, at);
 
     const checker = new FakeClaudeModel();
     checker.script("REJECT: contains medication details");
@@ -1106,17 +1106,17 @@ describe("save_preference avoidance detection", () => {
     expect(result.ok).toBe(true);
 
     // No v2 coaching entry for this preference (rejected, not avoidance)
-    const { coaching } = await ensureV2RequiredPages(db, tester, at);
-    const coachingEntries = await getV2Entries(db, coaching.id);
+    const { coaching } = await ensureRequiredPages(db, tester, at);
+    const coachingEntries = await getEntries(db, coaching.id);
     expect(coachingEntries.some((e) => e.text.includes("melatonin"))).toBe(false);
 
     // No forget topic recorded
-    const topics = await db.select().from(memoryV2ForgetTopics).where(eq(memoryV2ForgetTopics.testerId, tester.id));
+    const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, tester.id));
     expect(topics).toHaveLength(0);
   });
 
   it("save_preference uses the tester's latest text when no sourceMessageId is passed", async () => {
-    const { coaching } = await ensureV2RequiredPages(db, tester, at);
+    const { coaching } = await ensureRequiredPages(db, tester, at);
 
     // The beforeEach already created a message (msgId). Don't pass sourceMessageId.
     const budget: LookupBudget = { lookups: 0, searches: 0 };
@@ -1127,7 +1127,7 @@ describe("save_preference avoidance detection", () => {
     expect(result.ok).toBe(true);
 
     // The preference should be saved on Coaching using the latest text as source
-    const coachingEntries = await getV2Entries(db, coaching.id);
+    const coachingEntries = await getEntries(db, coaching.id);
     const pref = coachingEntries.find((e) => e.text === "no emojis please");
     expect(pref).toBeDefined();
     expect(pref!.sourceMessageId).toBe(msgId);

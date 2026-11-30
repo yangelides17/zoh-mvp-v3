@@ -1,5 +1,5 @@
 import type { ConsoleMessage } from "../../db/schema.js";
-import { messageTime } from "../../memory/store.js";
+import { messageTime } from "../../memory/helpers.js";
 import { maskNumber } from "../../pipeline/inbound.js";
 import type { TesterRow } from "../data.js";
 import { layout } from "./layout.js";

@@ -39,7 +39,7 @@ import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, goals, memoryV2Entries, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Tester } from "../db/schema.js";
+import { consoleMessages, goals, memoryEntries, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
@@ -266,7 +266,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
   // A style request (stated) or a learned preference: removed wherever the coach reads it.
   app.post("/console/testers/:id/coaching/facts/:fid/remove", coaching(async (tester, request, name, now) => {
-    const [entry] = await opts.db.select().from(memoryV2Entries).where(and(eq(memoryV2Entries.id, idParam(request, "fid")), eq(memoryV2Entries.testerId, tester.id)));
+    const [entry] = await opts.db.select().from(memoryEntries).where(and(eq(memoryEntries.id, idParam(request, "fid")), eq(memoryEntries.testerId, tester.id)));
     if (!entry) return;
     if (entry.origin === "stated") await removeStatedPreference(opts.db, tester, entry, name, now);
     else await deleteLearnedPreference(opts.db, tester, entry, name, now);
