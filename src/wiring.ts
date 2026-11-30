@@ -185,7 +185,8 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     routing: routingOf(p),
     afterV2Pass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
-          const { acquireLock, releaseLock, nightlyAlreadyRanToday, checkRunCount } = await import("./schedule/planner-guard.js");
+          const { acquireLock, releaseLock, nightlyAlreadyRanToday, checkRunCount, isTesterActiveForPlanner } = await import("./schedule/planner-guard.js");
+          if (!(await isTesterActiveForPlanner(p.db, tester, now))) { log.info({ tester: tester.id }, "Tester inactive (stopped or no text in 14 days), skipping planner"); return; }
           if (await nightlyAlreadyRanToday(p.db, tester.id, now, tester.timeZone)) { log.info({ tester: tester.id }, "Nightly planner already ran today, skipping"); return; }
           if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping nightly"); return; }
           try {

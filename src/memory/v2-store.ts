@@ -605,6 +605,17 @@ export async function deleteV2Memory(db: Db, testerId: string): Promise<void> {
   await db.delete(memoryV2Pages).where(eq(memoryV2Pages.testerId, testerId));
 }
 
+/** Delete v2 memory for rebuild, but keep forget topics and memory_forgotten (#268). */
+export async function deleteV2MemoryKeepForget(db: Db, testerId: string): Promise<void> {
+  await db.delete(memoryV2Links).where(
+    sql`${memoryV2Links.fromPageId} in (select id from memory_v2_pages where tester_id = ${testerId})`,
+  );
+  // Keep memoryV2ForgetTopics (the tester's forget topics survive the rebuild)
+  await db.delete(memoryV2Daily).where(eq(memoryV2Daily.testerId, testerId));
+  // Entries and entry_people cascade from pages
+  await db.delete(memoryV2Pages).where(eq(memoryV2Pages.testerId, testerId));
+}
+
 // ─── Goal lookup ────────────────────────────────────────────────────────
 
 /** Get the goal title from the catalog for prompt fallback. */
