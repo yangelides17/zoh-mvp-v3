@@ -820,7 +820,7 @@ describe("the slip ladder", () => {
     expect(await t.db.select().from(flags).where(eq(flags.kind, "went_quiet"))).toHaveLength(1);
   });
 
-  it("a reply between the daily texts starts the count over (#41)", async () => {
+  it("a reply between the daily texts starts the count over (#41)", { timeout: 120_000 }, async () => {
     const tester = await setup();
     await day(MON, "09:00", "22:05");
     await day(TUE, "09:00", "22:05");

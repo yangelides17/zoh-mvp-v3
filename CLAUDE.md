@@ -78,6 +78,18 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
   for changes that affect every conversation, with Yanni's OK; `/release` does one at each release.
   `npm run check` is free: tests never call Claude.
 
+## Development speed
+- **Quick lane.** Under about 150 lines, no prompt change: build, self-review the diff, CI, merge.
+  No separate `/review` session or extra review agent.
+- **During development:** `npx vitest related <changed files>` for fast feedback; the full `npm run check`
+  once before the PR.
+- **Evals** run only when the prompt inventory changes or coach, writer or planner behavior changes.
+  Otherwise the PR says "No eval: <reason>" (e.g. "no prompt change", "config only", "tests only").
+- **Waiting for CI:** `gh pr checks <PR> --watch` or `gh run watch <run-id>` (blocks until done).
+  Never a fixed sleep over 30 seconds.
+- **Waiting for a deploy:** poll `/health` every 30 seconds until it reports the new commit (10-minute cap).
+- **The eval CLI** falls back to the main checkout's `.env` from a worktree automatically.
+
 ## Layout
 - `src/index.ts`: startup. `src/wiring.ts`: builds every dependency (production and the eval share it).
   `src/app.ts`: Fastify app built from injected dependencies.
