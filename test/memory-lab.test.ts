@@ -58,6 +58,7 @@ async function createTester(d: Db, phone = SAM_PHONE): Promise<Tester> {
       phase: "active",
       timeZone: TZ,
       timeZoneStatus: "assumed_eastern",
+      memoryVersion: "v1", // #268: these tests use v1 forget/fact paths; removed in PR B
       consentAt: at("2026-11-02", "21:40"),
       contextStartedAt: at("2026-11-02", "21:40"),
     })

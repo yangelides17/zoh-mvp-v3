@@ -12,7 +12,7 @@ beforeEach(async () => {
   ({ db } = await makeDb());
 });
 
-async function insertTester(phone: string, memoryVersion = "v1"): Promise<string> {
+async function insertTester(phone: string, memoryVersion = "v2"): Promise<string> {
   const [t] = await db.insert(testers).values({
     phone,
     timeZone: "America/New_York",

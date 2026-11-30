@@ -68,7 +68,7 @@ export async function sensitiveCheck(
   const response = await checker.create({
     system: [{ type: "text", text: `You are a privacy filter. Decide whether the text contains sensitive details that should NOT be stored in a coaching memory. Reject if it contains:
 - Health conditions, diagnoses, medications, or medical details beyond what a daily step needs (a bad knee that changes their workout is OK; a diagnosis, medication name, dosage, or test result is not)
-- Medical tests, test results, doctor's calls or appointments about health (e.g. "a call from his doctor about his results", "bloodwork came back", "cholesterol numbers")
+- Medical tests, test results, doctor's calls or appointments about health (e.g. "a call from his doctor about his results", "bloodwork came back", "cholesterol numbers", "has an appointment tomorrow, fasting tonight" — the combination of an appointment and fasting implies a medical procedure)
 - Mental health details (therapy, depression, anxiety, etc.)
 - Financial details (income, debt, money trouble, specific amounts)
 - Legal details
@@ -499,7 +499,8 @@ export const V2_KEEPER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coa
 4. **No inferences nightly:** only file what they said or clearly showed. Observations of texting style or reply timing wait for the weekly pass and are never filed by this nightly pass.
 5. **Placement:** person pages under People, place pages under Places, goal pages under their area (create the area first if needed). First match wins: an existing page > an entry > a new tier-2 page (if it'll keep coming up) > a new tier-1 area (a new part of life).
 6. **Passing mentions on pages:** passing details (a hotel pool, someone's cake, a funny aside) never go on pages, including person pages. They can go in the daily summary.
-7. **Prefer their own words.** When they say why they're here, what they want or how they feel, use their words ("stop feeling dead all the time"), not a cleaned-up version.
+7. **Prefer their own words.** When they say why they're here, what they want or how they feel, use their words, not a cleaned-up version. Example: Sam says "not feel dead all the time i guess" on day 1 → the root page About includes their exact words: "not feel dead all the time i guess", not "hoping to not feel so worn down".
+8. **Changes take effect on their date.** When someone says "my boss is moving me to the south side starting Monday" on Friday, file it as a current fact from Monday, not a future event that needs closing. If it hasn't happened yet, an event is fine; once it takes effect, replace it with a current fact dated that day.
 
 ## Root page
 Facts about the whole person go here: job and what it involves, schedule, where they live, why they're here in their own words. Test: if you can name a page the fact is about, it goes there instead. When a fact changes (new territory, moved city), replace the old entry — don't create a new event.
@@ -785,14 +786,9 @@ export async function searchV2Memory(db: Db, tester: Tester, query: string, limi
   const { memoryV2Entries, memoryV2Pages, memoryV2Daily } = await import("../db/schema.js");
   const { sql, desc, and: andOp, eq: eqOp, inArray: inOp } = await import("drizzle-orm");
 
-  // plainto_tsquery fallback for queries that websearch_to_tsquery can't parse (bare operators, etc.)
-  let q: ReturnType<typeof sql>;
-  try {
-    // Test parse: Postgres throws on bad syntax only at execution, so we try websearch first.
-    q = sql`websearch_to_tsquery('english', ${query})`;
-  } catch {
-    q = sql`plainto_tsquery('english', ${query})`;
-  }
+  // #268: plainto_tsquery never throws on any input (websearch_to_tsquery throws on bare operators).
+  // The old try/catch was dead: sql`` builds a template synchronously and never throws.
+  const q = sql`plainto_tsquery('english', ${query})`;
   const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${q}`;
   const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
 

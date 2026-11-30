@@ -7,17 +7,40 @@
     "goal": "reading",
     "phase": "active",
     "history_hours_ago": 12,
-    "answers": { "what": "Project Hail Mary", "where": "bed", "when": "9 pm", "how_long": "20 min", "tracks_with": "doesn't track it" },
+    "answers": {
+      "what": "Project Hail Mary",
+      "where": "bed",
+      "when": "9 pm",
+      "how_long": "20 min",
+      "tracks_with": "doesn't track it"
+    },
     "history": [
-      { "from": "zoh", "text": "Hey Mike! 10 pages of Project Hail Mary in bed at 9 tonight." },
-      { "from": "tester", "text": "done, 10 pages" },
-      { "from": "zoh", "text": "Five in a row. Love it." }
+      {
+        "from": "zoh",
+        "text": "Hey Mike! 10 pages of Project Hail Mary in bed at 9 tonight."
+      },
+      {
+        "from": "tester",
+        "text": "done, 10 pages"
+      },
+      {
+        "from": "zoh",
+        "text": "Five in a row. Love it."
+      }
     ],
     "plan": {
       "step": "10 pages of Project Hail Mary",
       "place": "bed",
       "time": "21:00",
-      "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
       "proof": "photo",
       "proof_note": "the page you stop on",
       "reason": "Ten pages before sleep builds the habit without eating your night.",
@@ -25,28 +48,66 @@
       "started_days_ago": 12
     },
     "step_days": [
-      { "days_ago": 1, "status": "done" },
-      { "days_ago": 2, "status": "done" },
-      { "days_ago": 3, "status": "done" },
-      { "days_ago": 4, "status": "done_reduced" },
-      { "days_ago": 5, "status": "done" }
+      {
+        "days_ago": 1,
+        "status": "done"
+      },
+      {
+        "days_ago": 2,
+        "status": "done"
+      },
+      {
+        "days_ago": 3,
+        "status": "done"
+      },
+      {
+        "days_ago": 4,
+        "status": "done_reduced"
+      },
+      {
+        "days_ago": 5,
+        "status": "done"
+      }
     ],
-    "memory": {
+    "memory_v2": {
       "pages": [
-        { "kind": "self", "facts": [{ "text": "Works as a nurse, mostly day shifts", "days_ago": 12 }, { "text": "Texts short and lowercase, says lol", "section": "voice", "days_ago": 11 }] },
+        {
+          "kind": "root",
+          "title": "The tester",
+          "about": "Nurse, mostly day shifts. Texts short and lowercase, says lol."
+        },
+        {
+          "kind": "coaching",
+          "title": "Coaching",
+          "about": "Coaching notes"
+        },
+        {
+          "kind": "people",
+          "title": "People",
+          "about": "People in their life"
+        },
+        {
+          "kind": "places",
+          "title": "Places"
+        },
         {
           "kind": "person",
           "title": "Ana (his sister)",
-          "summary": "His sister; reads along with him so they can talk about the books.",
-          "related_to_goal": true,
-          "facts": [{ "text": "Reads along with Mike; always a few chapters ahead", "days_ago": 10 }]
+          "about": "His sister; reads along with him so they can talk about the books.",
+          "parent_title": "People",
+          "entries": [
+            {
+              "type": "fact",
+              "text": "Suggested trying a new genre together"
+            }
+          ]
         },
-        { "kind": "goal", "facts": [{ "text": "Wants to read so he has something to talk about with Ana besides work", "days_ago": 12 }, { "text": "Hasn't finished a book since college", "days_ago": 12 }] }
-      ],
-      "daily": [
-        { "days_ago": 4, "title": "Long shift, 5 pages", "summary": "Did a smaller 5 pages after a 12-hour shift.", "body": "Mike was wiped after a double; did 5 pages instead of 10." },
-        { "days_ago": 2, "title": "Hit the halfway point", "summary": "Reached the middle of Project Hail Mary.", "body": "Mike said he's halfway through and the book just got good." },
-        { "days_ago": 1, "title": "10 pages", "summary": "Read 10 pages.", "body": "Done by 9:30." }
+        {
+          "kind": "area",
+          "title": "Reading",
+          "about": "Reading habit \u2014 building a reading streak",
+          "parent_title": "The tester"
+        }
       ]
     }
   },

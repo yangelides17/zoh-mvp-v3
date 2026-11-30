@@ -116,8 +116,8 @@ export const testers = pgTable(
     route: text("route", { enum: ["production", "staging"] }).notNull().default("production"),
     /** Synthetic testers (#142): the fixture scenario name; null for real testers. */
     scenario: text("scenario"),
-    /** #250: which memory version writes for this tester; the coach still reads v1 (part A). */
-    memoryVersion: text("memory_version").notNull().default("v1"),
+    /** #250/#268: v2 is now the only memory system. Column kept until PR B drops it. */
+    memoryVersion: text("memory_version").notNull().default("v2"),
     /** #250: the last local day the v2 nightly pass has written; separate from memoryThrough so both track independently. */
     memoryV2Through: date("memory_v2_through", { mode: "string" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
