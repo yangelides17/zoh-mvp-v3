@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { coachingChanges, coachingGuidance, memoryForgotten, memoryV2Entries, type CoachingGuidance, type MemoryV2Entry, type Tester } from "../db/schema.js";
+import { coachingChanges, coachingGuidance, memoryForgotten, memoryEntries, type CoachingGuidance, type MemoryEntry, type Tester } from "../db/schema.js";
 import { raiseAlert } from "../console/alerts.js";
 import { updateTester } from "../testers/testers.js";
 import { findGuidance, GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "./guidance.js";
@@ -80,10 +80,10 @@ export async function dropStyleNote(db: Db, tester: Tester, text: string): Promi
  * removed from the tester's styleNotes copy. Its source message is marked forgotten so the nightly
  * pass doesn't re-file it.
  */
-export async function removeStatedPreference(db: Db, tester: Tester, entry: MemoryV2Entry, by: string, at: Date): Promise<Tester> {
+export async function removeStatedPreference(db: Db, tester: Tester, entry: MemoryEntry, by: string, at: Date): Promise<Tester> {
   if (entry.testerId !== tester.id || entry.origin !== "stated") throw new CoachingError("That isn't one of their style requests.");
   // Expire the v2 entry (note type → expired status).
-  await db.update(memoryV2Entries).set({ status: "expired", updatedAt: at }).where(eq(memoryV2Entries.id, entry.id));
+  await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
   await logCoachingChange(db, { testerId: tester.id, area: "style", action: "remove", from: entry.text, by, at });
   if (entry.sourceMessageId) {
     await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: entry.sourceMessageId }).onConflictDoNothing();
@@ -94,10 +94,10 @@ export async function removeStatedPreference(db: Db, tester: Tester, entry: Memo
 /**
  * A founder deletes a learned preference ZOH got wrong: expired in v2 memory so it won't be read.
  */
-export async function deleteLearnedPreference(db: Db, tester: Pick<Tester, "id">, entry: MemoryV2Entry, by: string, at: Date): Promise<void> {
+export async function deleteLearnedPreference(db: Db, tester: Pick<Tester, "id">, entry: MemoryEntry, by: string, at: Date): Promise<void> {
   if (entry.testerId !== tester.id || entry.origin !== "inferred") throw new CoachingError("That isn't a learned preference.");
   // Expire the v2 entry.
-  await db.update(memoryV2Entries).set({ status: "expired", updatedAt: at }).where(eq(memoryV2Entries.id, entry.id));
+  await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
   await logCoachingChange(db, { testerId: tester.id, area: "learned", action: "remove", from: entry.text, by, at });
 }
 

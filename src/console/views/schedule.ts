@@ -4,7 +4,7 @@
  * All times shown in the tester's local time with weekday.
  */
 
-import type { ScheduleEntry, PlannerBrief, Rule, RuleDefault, ScheduleNeed, MemoryV2Change, ScheduleEvent } from "../../db/schema.js";
+import type { ScheduleEntry, PlannerBrief, Rule, RuleDefault, ScheduleNeed, MemoryChange, ScheduleEvent } from "../../db/schema.js";
 import { esc } from "./shared.js";
 
 export interface ScheduleTabData {
@@ -14,7 +14,7 @@ export interface ScheduleTabData {
   rules: Rule[];
   defaults: RuleDefault[];
   needs: ScheduleNeed[];
-  changelog: MemoryV2Change[];
+  changelog: MemoryChange[];
   costUsd?: string;
   timeZone: string;
 }

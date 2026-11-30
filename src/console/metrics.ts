@@ -4,7 +4,7 @@ import { BACK_OFF_FLAG } from "../coach/tools.js";
 import { learnings } from "../coach/week.js";
 import type { Db } from "../db/client.js";
 import { consoleMessages, flags, messages, pauses, plans, stepDays, takeaways, testerGoals, testers, type Message, type Pause, type StepDay, type Tester } from "../db/schema.js";
-import { messageTime } from "../memory/store.js";
+import { messageTime } from "../memory/helpers.js";
 import { addDays, daysBetween, weekdayOf } from "../time.js";
 import type { HitRate, StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";

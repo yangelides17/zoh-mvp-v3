@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadProof } from "../src/coach/state.js";
 import { consoleMessages, messages, plans, testers } from "../src/db/schema.js";
 import { runMemoryTool } from "../src/memory/coach-tools.js";
-import { messageRef } from "../src/memory/store.js";
+import { messageRef } from "../src/memory/helpers.js";
 import { serviceDate } from "../src/time.js";
 import { createGeminiWatcher, VideoWatchError, videoSeconds } from "../src/video/gemini.js";
 import { FakeWatcher, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";

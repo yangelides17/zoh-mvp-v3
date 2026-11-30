@@ -6,12 +6,12 @@ describe("rebuild-cli loads as ESM without require() errors", () => {
     // The module has top-level side effects (process.argv parsing, process.exit)
     // so we can't import it directly. Instead, verify the postRebuildCleanup
     // helper and the key functions are importable from the files it uses.
-    const { deleteV2MemoryKeepForget } = await import("../src/memory/v2-store.js");
+    const { deleteMemoryKeepForget } = await import("../src/memory/store.js");
     const { isTesterActiveForPlanner } = await import("../src/schedule/planner-guard.js");
     const { cancelEntry, pendingEntries, entryPointers } = await import("../src/schedule/store.js");
     const { count, sql } = await import("drizzle-orm");
     // All imported without require() — the ESM-only path works
-    expect(typeof deleteV2MemoryKeepForget).toBe("function");
+    expect(typeof deleteMemoryKeepForget).toBe("function");
     expect(typeof isTesterActiveForPlanner).toBe("function");
     expect(typeof cancelEntry).toBe("function");
     expect(typeof count).toBe("function");

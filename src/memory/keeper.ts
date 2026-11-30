@@ -3,7 +3,7 @@ import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryV2Entries, onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryEntries, onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { alertFailure } from "../console/alerts.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
@@ -11,9 +11,9 @@ import { addDays, localClock } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
-import { checkCallCard, fileCallPiece, writeV2Day } from "./v2-keeper.js";
+import { checkCallCard, fileCallPiece, writeDay } from "./writer.js";
 import { callPieces, getCall, toFile } from "../onboarding/call.js";
-import { mediaLabel, messageRef, messageTime } from "./store.js";
+import { mediaLabel, messageRef, messageTime } from "./helpers.js";
 
 /**
  * The overnight memory pass. At 3 am in each tester's time zone it reads the day that just
@@ -55,7 +55,7 @@ export function daysDueV2(tester: Tester, now: Date): string[] {
   const today = localDate(now, tester.timeZone);
   const last = localClock(now, tester.timeZone) >= MEMORY_RUN_AT ? addDays(today, -1) : addDays(today, -2);
   const firstAllowed = localDate(tester.memorySince && tester.memorySince > tester.contextStartedAt ? tester.memorySince : tester.contextStartedAt, tester.timeZone);
-  let from = tester.memoryV2Through ? addDays(tester.memoryV2Through, 1) : addDays(last, -(BACKFILL_DAYS - 1));
+  let from = tester.memoryThrough ? addDays(tester.memoryThrough, 1) : addDays(last, -(BACKFILL_DAYS - 1));
   if (from < firstAllowed) from = firstAllowed;
   const days: string[] = [];
   for (let d = from; d <= last; d = addDays(d, 1)) days.push(d);
@@ -122,7 +122,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     await checkCallCard(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, now);
     await deps.db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
     // From here ZOH no longer reads the call notes, so a pass that kept nothing from the call is the founders' to see.
-    const [kept] = await deps.db.select({ n: count() }).from(memoryV2Entries).where(eq(memoryV2Entries.sourceCallId, call.id));
+    const [kept] = await deps.db.select({ n: count() }).from(memoryEntries).where(eq(memoryEntries.sourceCallId, call.id));
     deps.log.info({ contact: maskNumber(tester.phone), pieces: pieces.length, entries: kept?.n ?? 0 }, "Onboarding call filed into memory");
     if (!kept?.n) await alertFailure(deps.db, tester.id, "Memory kept nothing from their onboarding call: check the Memory tab and add what matters by hand", now);
   }
@@ -135,9 +135,9 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     let failed = false;
     for (const date of daysDueV2(tester, now)) {
       try {
-        await writeV2Day(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
-        await updateTester(deps.db, tester.id, { memoryV2Through: date });
-        tester.memoryV2Through = date;
+        await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
+        await updateTester(deps.db, tester.id, { memoryThrough: date });
+        tester.memoryThrough = date;
         written.push(date);
       } catch (err) {
         deps.log.error({ ...ctx, date, err: safeError(err) }, "Memory pass failed; will retry in an hour");

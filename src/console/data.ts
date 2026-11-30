@@ -24,7 +24,7 @@ import {
   type Tester,
   type TesterGoal,
 } from "../db/schema.js";
-import { messageTime, switchReasons } from "../memory/store.js";
+import { messageTime, switchReasons } from "../memory/helpers.js";
 import { addDays } from "../time.js";
 import { maintenanceStreak, type HitRate, type StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";

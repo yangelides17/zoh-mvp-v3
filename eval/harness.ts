@@ -14,7 +14,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
 import { appDeps, memoryKeeperFor, nudgeSchedulerFor } from "../src/wiring.js";
 import type { MemoryKeeper } from "../src/memory/keeper.js";
-import { ensureV2RequiredPages, createV2Page, addV2Entry, writeV2Daily, addV2ForgetTopic, updateV2Page } from "../src/memory/v2-store.js";
+import { ensureRequiredPages, createPage, addEntry, writeDaily, addForgetTopic, updatePage } from "../src/memory/store.js";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { stepLog, type ConsoleCoach } from "../src/console/chat.js";
@@ -831,10 +831,10 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   const sourceId = sourceMsg!.id;
 
   // 2. Create the four required pages (root, Coaching, People, Places).
-  const required = await ensureV2RequiredPages(app.db, tester, at);
+  const required = await ensureRequiredPages(app.db, tester, at);
 
   // Build a map from page title to page for parent lookups.
-  const pageByTitle = new Map<string, schema.MemoryV2Page>();
+  const pageByTitle = new Map<string, schema.MemoryPage>();
   pageByTitle.set(required.root.title, required.root);
   pageByTitle.set("Coaching", required.coaching);
   pageByTitle.set("People", required.people);
@@ -850,11 +850,11 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
         : required.places;
       // Update about and other_names if the case provided them.
       if (p.about || p.other_names.length > 0) {
-        await updateV2Page(app.db, page, { about: p.about || undefined, otherNames: p.other_names.length > 0 ? p.other_names : undefined }, at);
+        await updatePage(app.db, page, { about: p.about || undefined, otherNames: p.other_names.length > 0 ? p.other_names : undefined }, at);
       }
       // Add entries on the required page.
       for (const e of p.entries) {
-        const entry = await addV2Entry(app.db, {
+        const entry = await addEntry(app.db, {
           pageId: page.id,
           testerId: tester.id,
           type: e.type,
@@ -863,10 +863,10 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
           when: e.when,
           sourceMessageId: sourceId,
         }, at);
-        // Honour non-default status (e.g. an entry seeded as "open" for followups gets that from addV2Entry,
+        // Honour non-default status (e.g. an entry seeded as "open" for followups gets that from addEntry,
         // but "expired" or "done" need an explicit update).
         if (e.status !== "current" && e.status !== "open") {
-          await app.db.update(schema.memoryV2Entries).set({ status: e.status }).where(eq(schema.memoryV2Entries.id, entry.id));
+          await app.db.update(schema.memoryEntries).set({ status: e.status }).where(eq(schema.memoryEntries.id, entry.id));
         }
       }
     }
@@ -876,7 +876,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   for (const p of v2.pages) {
     if (p.kind !== "area" && p.kind !== "project") continue;
     const parentId = p.parent_title ? pageByTitle.get(p.parent_title)?.id ?? required.root.id : required.root.id;
-    const result = await createV2Page(app.db, tester.id, {
+    const result = await createPage(app.db, tester.id, {
       kind: p.kind,
       title: p.title,
       about: p.about,
@@ -888,7 +888,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
     if (!result.ok) throw new Error(`seedV2Memory area/project: ${result.error}`);
     pageByTitle.set(p.title, result.value);
     for (const e of p.entries) {
-      const entry = await addV2Entry(app.db, {
+      const entry = await addEntry(app.db, {
         pageId: result.value.id,
         testerId: tester.id,
         type: e.type,
@@ -898,7 +898,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
         sourceMessageId: sourceId,
       }, at);
       if (e.status !== "current" && e.status !== "open") {
-        await app.db.update(schema.memoryV2Entries).set({ status: e.status }).where(eq(schema.memoryV2Entries.id, entry.id));
+        await app.db.update(schema.memoryEntries).set({ status: e.status }).where(eq(schema.memoryEntries.id, entry.id));
       }
     }
   }
@@ -912,7 +912,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
       : undefined; // goal needs an area parent
     const parentId = p.parent_title ? pageByTitle.get(p.parent_title)?.id ?? defaultParent?.id : defaultParent?.id;
     if (!parentId) throw new Error(`seedV2Memory: ${p.kind} page "${p.title}" needs a parent (parent_title or a default)`);
-    const result = await createV2Page(app.db, tester.id, {
+    const result = await createPage(app.db, tester.id, {
       kind: p.kind,
       title: p.title,
       about: p.about,
@@ -924,7 +924,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
     if (!result.ok) throw new Error(`seedV2Memory ${p.kind}: ${result.error}`);
     pageByTitle.set(p.title, result.value);
     for (const e of p.entries) {
-      const entry = await addV2Entry(app.db, {
+      const entry = await addEntry(app.db, {
         pageId: result.value.id,
         testerId: tester.id,
         type: e.type,
@@ -934,23 +934,23 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
         sourceMessageId: sourceId,
       }, at);
       if (e.status !== "current" && e.status !== "open") {
-        await app.db.update(schema.memoryV2Entries).set({ status: e.status }).where(eq(schema.memoryV2Entries.id, entry.id));
+        await app.db.update(schema.memoryEntries).set({ status: e.status }).where(eq(schema.memoryEntries.id, entry.id));
       }
     }
   }
 
   // 6. Daily summaries.
   for (const d of v2.daily) {
-    await writeV2Daily(app.db, tester.id, d.date, d.summary, [sourceId], at);
+    await writeDaily(app.db, tester.id, d.date, d.summary, [sourceId], at);
   }
 
   // 7. Forget topics.
   for (const topic of v2.forget_topics) {
-    await addV2ForgetTopic(app.db, tester.id, topic, at);
+    await addForgetTopic(app.db, tester.id, topic, at);
   }
 
   // 8. Mark v2 memory as filed through yesterday.
-  await app.db.update(schema.testers).set({ memoryV2Through: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
+  await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
 }
 
 /**
@@ -1192,8 +1192,8 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
 export async function readMemory(app: EvalApp): Promise<string> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return "(no tester)";
-  const { renderV2Memory } = await import("../src/memory/v2-keeper.js");
-  const v2 = await renderV2Memory(app.db, tester);
+  const { renderMemory } = await import("../src/memory/writer.js");
+  const v2 = await renderMemory(app.db, tester);
   // ZOH also sees its step-day record (streak, misses) in every reply; show it so counts can be checked.
   const days = await app.db
     .select()

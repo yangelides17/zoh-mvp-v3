@@ -1,11 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
-import { consoleMessages, memoryForgotten, memoryV2Entries, messages, onboardingCalls, plans, testers, type OnboardingCall, type Tester } from "../src/db/schema.js";
+import { consoleMessages, memoryForgotten, memoryEntries, messages, onboardingCalls, plans, testers, type OnboardingCall, type Tester } from "../src/db/schema.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
-import { callRef } from "../src/memory/v2-keeper.js";
-import { ensureV2RequiredPages, v2PageRef } from "../src/memory/v2-store.js";
+import { callRef } from "../src/memory/writer.js";
+import { ensureRequiredPages, pageRef } from "../src/memory/store.js";
 import { CARD_INSTRUCTIONS, NOT_TRUE } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { zonedTime } from "../src/time.js";
@@ -48,7 +48,7 @@ async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
   const confirmed = zonedTime("2026-11-10", "18:00", TZ);
   const [tester] = await t.db
     .insert(testers)
-    .values({ phone: ME, name: "Maya", phase: "active", goalSlug: "fun_skill", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: confirmed, contextStartedAt: confirmed, memoryV2Through: "2026-11-11" })
+    .values({ phone: ME, name: "Maya", phase: "active", goalSlug: "fun_skill", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: confirmed, contextStartedAt: confirmed, memoryThrough: "2026-11-11" })
     .returning();
   await t.db.insert(onboardingCalls).values({
     testerId: tester!.id, recordingKey: "console/rec1", recordingType: "audio/mp4", recordingStatus: "ready", transcript: REC1, notes: NOTES,
@@ -191,7 +191,7 @@ describe("after the call", () => {
     expect(memory).toContain("Texting ZOH felt like a friend.");
     expect(memory).toContain("Filed into memory tonight");
     expect(memory).toContain('src="/console/testers/');
-    expect(await t.db.select().from(memoryV2Entries)).toHaveLength(0);
+    expect(await t.db.select().from(memoryEntries)).toHaveLength(0);
     // Nothing reaches the tester.
     expect(t.sendblue.sends.length).toBe(sends);
   });
@@ -202,8 +202,8 @@ describe("filing the call into memory overnight", () => {
   async function approved(card = CARD): Promise<{ tester: Tester; root: string; ref: string }> {
     const tester = await afterCall();
     await t.db.update(onboardingCalls).set({ rec2Key: "console/rec2", rec2Status: "ready", rec2Transcript: REC2, card, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
-    const { root } = await ensureV2RequiredPages(t.db, tester, now);
-    return { tester, root: v2PageRef(root.id), ref: callRef((await call()).id) };
+    const { root } = await ensureRequiredPages(t.db, tester, now);
+    return { tester, root: pageRef(root.id), ref: callRef((await call()).id) };
   }
   const keeper = (writer: FakeClaudeModel, at = () => now) =>
     createMemoryKeeper({ db: t.db, log: silent, model: writer, checker: new FakeClaudeModel("SAFE"), allowedNumbers: [ME], now: at });
@@ -240,7 +240,7 @@ describe("filing the call into memory overnight", () => {
     expect(String(writer.requests[0]!.messages[0]!.content)).toContain("THE APPROVED CARD\n" + CARD);
     expect(String(writer.requests.at(-1)!.messages[0]!.content)).not.toContain("Speaker 2");
     expect(writer.requests.flatMap((r) => r.tools.map((x) => x.name))).not.toContain("write_daily_summary");
-    const entries = await t.db.select().from(memoryV2Entries);
+    const entries = await t.db.select().from(memoryEntries);
     expect(entries.map((e) => e.text).sort()).toEqual(["Nurse on 12-hour shifts", "Texting ZOH feels like a friend", "Wants to surprise nephew Leo"]);
     const callId = (await call()).id;
     expect(entries.every((e) => e.sourceCallId === callId && e.sourceMessageId === null)).toBe(true);
@@ -288,12 +288,12 @@ describe("filing the call into memory overnight", () => {
     const tester = await afterCall();
     // From their texts: a fact the founders mark Not true, and one they just leave off the card.
     const [text] = await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", content: "I work nights and I have a dog", createdAt: now }).returning();
-    const { root: rootPage } = await ensureV2RequiredPages(t.db, tester, now);
-    const [wrong] = await t.db.insert(memoryV2Entries).values({ pageId: rootPage.id, testerId: tester.id, type: "fact", status: "current", text: "Works nights", sourceMessageId: text!.id }).returning();
-    await t.db.insert(memoryV2Entries).values({ pageId: rootPage.id, testerId: tester.id, type: "fact", status: "current", text: "Has a dog", sourceMessageId: text!.id });
+    const { root: rootPage } = await ensureRequiredPages(t.db, tester, now);
+    const [wrong] = await t.db.insert(memoryEntries).values({ pageId: rootPage.id, testerId: tester.id, type: "fact", status: "current", text: "Works nights", sourceMessageId: text!.id }).returning();
+    await t.db.insert(memoryEntries).values({ pageId: rootPage.id, testerId: tester.id, type: "fact", status: "current", text: "Has a dog", sourceMessageId: text!.id });
     const edited = CARD.replace("She's a nurse on 12-hour shifts.", "She's a nurse on 10-hour shifts.").replace(NOT_TRUE, `${NOT_TRUE}\nWorks nights`);
     await t.db.update(onboardingCalls).set({ card: edited, cardEdited: true, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
-    const root = v2PageRef(rootPage.id);
+    const root = pageRef(rootPage.id);
     const writer = new FakeClaudeModel("Done");
     writer.script("Done", "Done", { tools: [{ name: "open_pages", input: { pages: [root] } }] }, { tools: [{ name: "delete_entry", input: { entry: `e:${wrong!.id.slice(0, 8)}`, why: "Works nights" } }] }, "Done");
     now = zonedTime("2026-11-12", "03:30", TZ);
@@ -306,7 +306,7 @@ describe("filing the call into memory overnight", () => {
     // The card check, and only it, can delete: Not true is gone (and its text never refiled); the rest stays.
     expect(writer.requests.at(-1)!.tools.map((x) => x.name)).toContain("delete_entry");
     expect(writer.requests[0]!.tools.map((x) => x.name)).not.toContain("delete_entry");
-    expect((await t.db.select().from(memoryV2Entries)).map((e) => e.text)).toEqual(["Has a dog"]);
+    expect((await t.db.select().from(memoryEntries)).map((e) => e.text)).toEqual(["Has a dog"]);
     expect(await t.db.select().from(memoryForgotten).where(eq(memoryForgotten.messageId, text!.id))).toHaveLength(1);
     // The transcripts are never changed.
     expect((await call()).transcript).toBe(REC1);

@@ -39,8 +39,8 @@ const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
 import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
-// Loaded lazily to avoid circular import: state.ts → v2-store.ts → store.ts → tools.ts → state.ts
-const loadV2Store = () => import("../memory/v2-store.js");
+// Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
+const loadV2Store = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
 import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
@@ -297,13 +297,13 @@ export async function loadCoachState(
     isFirstText: opts.isFirstText,
     justFinished: opts.justFinished ?? false,
     openItems: await (async () => {
-          const { getV2OpenDated, v2EntryRef } = await loadV2Store();
-          return (await getV2OpenDated(db, tester.id)).map((e) => ({
+          const { getOpenDated, entryRef } = await loadV2Store();
+          return (await getOpenDated(db, tester.id)).map((e) => ({
             type: e.type,
             text: e.text,
             when: e.when!,
             pagePath: e.pagePath,
-            ref: v2EntryRef(e.id),
+            ref: entryRef(e.id),
           }));
         })(),
     onboardingCall: await (async () => {

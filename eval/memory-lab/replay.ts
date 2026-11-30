@@ -16,8 +16,8 @@ import { messages, testers, type Tester } from "../../src/db/schema.js";
 import type { Db } from "../../src/db/client.js";
 import { migrationsFolder } from "../../src/db/paths.js";
 import type { ClaudeModel } from "../../src/claude/replier.js";
-import { writeV2Day, renderV2Memory } from "../../src/memory/v2-keeper.js";
-import { getV2Pages, findV2Page, getV2Entries, v2PageRef, v2EntryRef } from "../../src/memory/v2-store.js";
+import { writeDay, renderMemory } from "../../src/memory/writer.js";
+import { getPages, findPage, getEntries, pageRef, entryRef } from "../../src/memory/store.js";
 import { memoryBlock } from "../../src/memory/context.js";
 import { runMemoryTool, type LookupBudget } from "../../src/memory/coach-tools.js";
 import { updateTester } from "../../src/testers/testers.js";
@@ -227,7 +227,7 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayResult> {
       for (const w of inc.liveWrites) {
         if (w.kind !== "forget" || w.day !== day) continue;
         const forgetAt = resolveTime(opts.startDate, w.day, w.time, tester.timeZone);
-        const fullMemory = await renderV2Memory(db, tester);
+        const fullMemory = await renderMemory(db, tester);
         const refKindLabel = `"facts": ["e:ref", ...], "pages": ["p:ref", ...]`;
         const forgetPrompt = `The tester said: "${w.request}". Based on their memory below, identify which facts and/or pages to forget. Return a JSON object with the fields the forget tool expects: { ${refKindLabel}, "note": "brief description" }
 
@@ -306,7 +306,7 @@ ${fullMemory}`;
             },
             async check() { await opts.checkerModel!.check(); },
           };
-          await writeV2Day(db, trackingModel, trackingChecker, tester, date, at3am);
+          await writeDay(db, trackingModel, trackingChecker, tester, date, at3am);
           failed = false;
           error = undefined;
           break;
@@ -322,13 +322,13 @@ ${fullMemory}`;
 
       // 4. Update memory_through
       if (!failed) {
-        await updateTester(db, tester.id, { memoryV2Through: date });
-        tester.memoryV2Through = date;
+        await updateTester(db, tester.id, { memoryThrough: date });
+        tester.memoryThrough = date;
       }
 
       // 5. Snapshot
       const snapshot = await takeSnapshot(db, tester.id, true);
-      const rendered = await renderV2Memory(db, tester);
+      const rendered = await renderMemory(db, tester);
 
       // 6. Save snapshot
       saveSnapshot(opts.outputDir, day, snapshot, rendered);

@@ -12,10 +12,10 @@ import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../../src/db/client.js";
 import {
   memoryForgotten,
-  memoryV2Pages,
-  memoryV2Entries,
-  memoryV2Links,
-  memoryV2Daily,
+  memoryPages,
+  memoryEntries,
+  memoryLinks,
+  memoryDaily,
   messages,
 } from "../../src/db/schema.js";
 
@@ -70,10 +70,10 @@ export interface MemorySnapshot {
 
 /** Query all v2 memory rows for a tester at this moment. The `v2` parameter is kept for call-site compat but ignored. */
 export async function takeSnapshot(db: Db, testerId: string, _v2 = true): Promise<MemorySnapshot> {
-  const v2Pages = await db.select().from(memoryV2Pages).where(eq(memoryV2Pages.testerId, testerId));
-  const v2Entries = await db.select().from(memoryV2Entries).where(eq(memoryV2Entries.testerId, testerId));
-  const v2Links = await db.select().from(memoryV2Links);
-  const v2Dailies = await db.select().from(memoryV2Daily).where(eq(memoryV2Daily.testerId, testerId));
+  const v2Pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId));
+  const v2Entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, testerId));
+  const v2Links = await db.select().from(memoryLinks);
+  const v2Dailies = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, testerId));
   const forgotten = await db.select().from(memoryForgotten).where(eq(memoryForgotten.testerId, testerId));
 
   // Look up source texts for entries

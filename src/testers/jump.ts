@@ -3,7 +3,7 @@ import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { localDate } from "../coach/state.js";
 import type { ConsoleJobs } from "../console/jobs.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, jumps, memoryV2Daily, nudges, stepDays, type Tester } from "../db/schema.js";
+import { consoleMessages, jumps, memoryDaily, nudges, stepDays, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import type { MemoryKeeper } from "../memory/keeper.js";
 import { addDays, localClock, serviceDate, weekdayOf, zonedTime } from "../time.js";
@@ -126,9 +126,9 @@ async function logLine(db: Db, tester: Tester, from: Date, to: Date): Promise<st
     .where(and(eq(stepDays.testerId, tester.id), eq(stepDays.status, "missed"), within(stepDays.updatedAt)))
     .orderBy(asc(stepDays.date));
   const filed = await db
-    .select({ date: memoryV2Daily.date })
-    .from(memoryV2Daily)
-    .where(and(eq(memoryV2Daily.testerId, tester.id), within(memoryV2Daily.createdAt)));
+    .select({ date: memoryDaily.date })
+    .from(memoryDaily)
+    .where(and(eq(memoryDaily.testerId, tester.id), within(memoryDaily.createdAt)));
   const summaries = await db
     .select({ id: consoleMessages.id })
     .from(consoleMessages)

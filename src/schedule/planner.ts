@@ -22,13 +22,13 @@ import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, form
 import { SCHEDULE_TOOLS } from "./tools.js";
 import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
 import { writeBrief } from "./brief.js";
-import { sensitiveCheck } from "../memory/v2-keeper.js";
+import { sensitiveCheck } from "../memory/writer.js";
 import type { Logger } from "../pipeline/inbound.js";
-import { getV2Entries, findV2Page } from "../memory/v2-store.js";
-import { v2PageRef, v2EntryRef } from "../memory/v2-store.js";
-import { messageRef } from "../memory/store.js";
-import { getV2ForgetTopics } from "../memory/v2-store.js";
-import { searchV2Memory } from "../memory/v2-keeper.js";
+import { getEntries, findPage } from "../memory/store.js";
+import { pageRef, entryRef } from "../memory/store.js";
+import { messageRef } from "../memory/helpers.js";
+import { getForgetTopics } from "../memory/store.js";
+import { searchMemory } from "../memory/writer.js";
 import { needsForDays } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
 import { loadCurrentPlan } from "../coach/state.js";
@@ -109,12 +109,12 @@ export async function runPlanner(
   const portrait = await buildPortrait(db, tester, now);
 
   // Privacy: load forget topics and forgotten message IDs
-  const forgetTopics = await getV2ForgetTopics(db, tester.id);
+  const forgetTopics = await getForgetTopics(db, tester.id);
   const forgotten = await forgottenMessageIds(db, tester.id);
 
   // Note if memory is stale
-  const memoryNote = tester.memoryV2Through && tester.memoryV2Through < addDays(date, -1)
-    ? `\n\nNOTE: Memory is as of ${tester.memoryV2Through} (the last good night's pass). Texts and tracker are current.`
+  const memoryNote = tester.memoryThrough && tester.memoryThrough < addDays(date, -1)
+    ? `\n\nNOTE: Memory is as of ${tester.memoryThrough} (the last good night's pass). Texts and tracker are current.`
     : "";
 
   // Compute needs from rules for the next 3 days (the portrait shows the 7-day schedule)
@@ -223,11 +223,11 @@ async function handlePlannerTool(
       if (!pages?.length) return "No pages specified.";
       const out: string[] = [];
       for (const ref of pages) {
-        const page = await findV2Page(db, tester.id, ref);
+        const page = await findPage(db, tester.id, ref);
         if (!page) { out.push(`${ref}: no such page`); continue; }
-        const entries = await getV2Entries(db, page.id);
-        const header = `${v2PageRef(page.id)} ${page.title} (${page.kind})${page.about ? `\n${page.about}` : ""}`;
-        const entryLines = entries.map((e) => `  ${v2EntryRef(e.id)} [${e.type}/${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
+        const entries = await getEntries(db, page.id);
+        const header = `${pageRef(page.id)} ${page.title} (${page.kind})${page.about ? `\n${page.about}` : ""}`;
+        const entryLines = entries.map((e) => `  ${entryRef(e.id)} [${e.type}/${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
         out.push(`${header}\n${entryLines.join("\n")}`);
       }
       return out.join("\n\n");
@@ -235,7 +235,7 @@ async function handlePlannerTool(
     case "search_memory": {
       const query = input.query as string;
       if (!query) return "No query specified.";
-      const results = await searchV2Memory(db, tester, query, 10);
+      const results = await searchMemory(db, tester, query, 10);
       if (results.length === 0) return "No results.";
       return results.map((r) => `${r.ref} ${r.text} (on ${r.where})`).join("\n");
     }

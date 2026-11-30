@@ -1,119 +1,653 @@
-import { and, asc, desc, eq, gte, lt, ne, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
-  flags,
+  goals,
   memoryForgotten,
+  memoryChanges,
+  memoryDaily,
+  memoryEntries,
+  memoryEntryPeople,
+  memoryForgetTopics,
+  memoryLinks,
+  memoryPages,
   messages,
-  plans,
+  type MemoryChangeKind,
+  type MemoryDaily,
+  type MemoryEntry,
+  type MemoryEntryStatus,
+  type MemoryEntryType,
+  type MemoryLink,
+  type MemoryOrigin,
+  type MemoryPage,
+  type MemoryPageKind,
+  type MemoryPageStatus,
   type Message,
   type Tester,
 } from "../db/schema.js";
-import { mediaKind } from "../media/storage.js";
-import { GOAL_SWITCH_FLAG } from "../coach/tools.js";
+import { localDate } from "../coach/state.js";
+import { memoryStart, sentTime } from "./helpers.js";
 import { addDays, zonedTime } from "../time.js";
 
 /**
- * Shared memory helpers used by both the nightly pass and the coach tools.
- * Everything here is scoped to one tester.
- * Claude refers to rows by short refs ("p:1a2b3c4d" pages, "e:…" entries, "m:…" texts).
+ * V2 memory data layer (#250). Every write path is here, with the store-layer checks the
+ * spec requires. The database handles type/status pairs, tier range and parent presence;
+ * this code handles parent–tier consistency, placement rules and protected pages.
  */
 
-/** Characters of a uuid in a short ref: plenty to be unique within one tester's rows. */
+/** Characters of a uuid in a short ref. */
 export const REF_LENGTH = 8;
-
+export const pageRef = (id: string) => `p:${id.slice(0, REF_LENGTH)}`;
+export const entryRef = (id: string) => `e:${id.slice(0, REF_LENGTH)}`;
 export const messageRef = (id: string) => `m:${id.slice(0, REF_LENGTH)}`;
 
-/** "m:1a2b3c4d" or "1a2b3c4d" → the hex prefix; undefined if it isn't one. */
-function prefixOf(ref: string): string | undefined {
-  const raw = ref.trim().toLowerCase().replace(/^m:/, "");
+/** Required page kinds — one of each per tester, created by code. */
+const REQUIRED_KINDS: MemoryPageKind[] = ["root", "coaching", "people", "places"];
+
+/** Kinds that can't be deleted. */
+const PROTECTED_KINDS: MemoryPageKind[] = ["root", "coaching", "people", "places"];
+
+// ─── Changelog (#261) ─────────────────────────────────────────────────
+
+/**
+ * Record a change in memory_changes so the planner's sweep can read it.
+ * Called from every write function below; covers both nightly and live writes.
+ */
+export async function recordChange(
+  db: Db,
+  testerId: string,
+  timeZone: string,
+  kind: MemoryChangeKind,
+  summary: string,
+  at: Date,
+  refs?: { entryId?: string; pageId?: string },
+): Promise<void> {
+  const night = localDate(at, timeZone);
+  await db.insert(memoryChanges).values({
+    testerId,
+    night,
+    kind,
+    entryId: refs?.entryId ?? null,
+    pageId: refs?.pageId ?? null,
+    summary,
+    createdAt: at,
+  });
+}
+
+/** #268: deduplicate other_names on every write path. */
+function dedupNames(names: string[]): string[] {
+  return [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+}
+
+// ─── Refs ───────────────────────────────────────────────────────────────
+
+function prefixOf(ref: string, kind: "p" | "e" | "m"): string | undefined {
+  const raw = ref.trim().toLowerCase().replace(new RegExp(`^${kind}:`), "");
   return /^[0-9a-f-]{4,36}$/.test(raw) ? raw : undefined;
 }
 
-/**
- * When a text happened: Sendblue's sent time (what the nudge tick reads too), else when it was
- * stored. Memory files texts into days by this.
- */
-export const sentTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt})`;
-export const messageTime = (m: Pick<Message, "sentAt" | "createdAt">): Date => m.sentAt ?? m.createdAt;
-
-/** Texts memory may read for this tester: since their context started and since "forget everything". */
-export function memoryStart(tester: Pick<Tester, "contextStartedAt" | "memorySince">): Date {
-  return tester.memorySince && tester.memorySince > tester.contextStartedAt ? tester.memorySince : tester.contextStartedAt;
-}
-
-/** One of the tester's own texts (in or out), never one from before memory may read. */
-export async function findMessage(db: Db, tester: Tester, ref: string): Promise<Message | undefined> {
-  const prefix = prefixOf(ref);
+export async function findPage(db: Db, testerId: string, ref: string): Promise<MemoryPage | undefined> {
+  const prefix = prefixOf(ref, "p");
   if (!prefix) return undefined;
   const rows = await db
     .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.contactNumber, tester.phone),
-        gte(messages.createdAt, memoryStart(tester)),
-        sql`${messages.id}::text like ${`${prefix}%`}`,
-      ),
-    )
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), sql`${memoryPages.id}::text like ${`${prefix}%`}`))
     .limit(2);
   return rows.length === 1 ? rows[0] : undefined;
 }
 
-type TimelineKind = "photo" | "voice note" | "video" | "document" | "attachment";
-
-export function mediaLabel(m: Message): TimelineKind {
-  const kind = mediaKind(m.mediaContentType ?? undefined, m.mediaUrl ?? "");
-  return kind === "image" ? "photo" : kind === "audio" ? "voice note" : kind === "video" ? "video" : kind === "document" ? "document" : "attachment";
-}
-
-/** What a media text holds, in words: its description or transcript, plus any caption. */
-export function mediaText(m: Message): string {
-  const parts = [m.description ?? m.transcript ?? "", m.content ?? ""].map((s) => s.trim()).filter(Boolean);
-  return parts.join(" · ") || "(not described yet)";
-}
-
-/** Their texts (both ways) on one local day, oldest first; never a text behind something they asked to forget. */
-export async function textsOn(db: Db, tester: Tester, date: string): Promise<Message[]> {
-  const start = zonedTime(date, "00:00", tester.timeZone);
-  const end = zonedTime(addDays(date, 1), "00:00", tester.timeZone);
-  const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-  return db
-    .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.contactNumber, tester.phone),
-        gte(messages.createdAt, memoryStart(tester)),
-        gte(sentTime, start),
-        lt(sentTime, end),
-        notInArray(messages.id, forgotten),
-      ),
-    )
-    .orderBy(asc(sentTime), asc(messages.id));
-}
-
-/** Locked plan versions for a goal, oldest first: the step path. */
-export async function stepPath(db: Db, testerId: string, goalSlug: string) {
-  return db
-    .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, testerId), eq(plans.goalSlug, goalSlug), ne(plans.status, "draft")))
-    .orderBy(asc(plans.version));
-}
-
-/** Goal switch reasons, keyed "from→to". */
-export async function switchReasons(db: Db, tester: Tester): Promise<Map<string, { reason: string; at: Date }>> {
+export async function findEntry(db: Db, testerId: string, ref: string): Promise<MemoryEntry | undefined> {
+  const prefix = prefixOf(ref, "e");
+  if (!prefix) return undefined;
   const rows = await db
     .select()
-    .from(flags)
-    .where(and(eq(flags.testerId, tester.id), eq(flags.kind, GOAL_SWITCH_FLAG), gte(flags.createdAt, tester.contextStartedAt)))
-    .orderBy(asc(flags.createdAt));
-  const out = new Map<string, { reason: string; at: Date }>();
-  for (const r of rows) {
-    const detail = r.detail ?? "";
-    const i = detail.indexOf(":");
-    const pair = (i >= 0 ? detail.slice(0, i) : detail).replace(/\s/g, "");
-    out.set(pair, { reason: i >= 0 ? detail.slice(i + 1).trim() : "", at: r.createdAt });
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, testerId), sql`${memoryEntries.id}::text like ${`${prefix}%`}`))
+    .limit(2);
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
+export async function findV2Message(db: Db, tester: Tester, ref: string): Promise<Message | undefined> {
+  const prefix = prefixOf(ref, "m");
+  if (!prefix) return undefined;
+  const start = memoryStart(tester);
+  const rows = await db
+    .select()
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester.phone), sql`${messages.createdAt} >= ${start}`, sql`${messages.id}::text like ${`${prefix}%`}`))
+    .limit(2);
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
+// ─── Pages ──────────────────────────────────────────────────────────────
+
+export async function getV2Page(db: Db, pageId: string): Promise<MemoryPage | undefined> {
+  const [row] = await db.select().from(memoryPages).where(eq(memoryPages.id, pageId)).limit(1);
+  return row;
+}
+
+export async function getPages(db: Db, testerId: string): Promise<MemoryPage[]> {
+  return db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId)).orderBy(asc(memoryPages.tier), asc(memoryPages.title));
+}
+
+export async function getPagesByKind(db: Db, testerId: string, kind: MemoryPageKind): Promise<MemoryPage[]> {
+  return db
+    .select()
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, kind)));
+}
+
+export async function getChildren(db: Db, pageId: string): Promise<MemoryPage[]> {
+  return db.select().from(memoryPages).where(eq(memoryPages.parentId, pageId)).orderBy(asc(memoryPages.title));
+}
+
+/** Store-layer validation for page creation. Returns an error string or null. */
+function validatePagePlacement(parent: MemoryPage | undefined, kind: MemoryPageKind, tier: number): string | null {
+  if (kind === "root") return null; // root has no parent
+  if (!parent) return "Non-root pages must have a parent.";
+  // Parent's tier must be tier - 1
+  if (parent.tier !== tier - 1) return `Parent tier ${parent.tier} doesn't match child tier ${tier} (must be tier - 1).`;
+  // Person pages must sit under People
+  if (kind === "person" && parent.kind !== "people") return "Person pages must sit under People.";
+  // Place pages must sit under Places
+  if (kind === "place" && parent.kind !== "places") return "Place pages must sit under Places.";
+  // Goal pages must be tier 2 under an area
+  if (kind === "goal" && parent.kind !== "area") return "Goal pages must sit under an area page.";
+  return null;
+}
+
+export interface CreatePageInput {
+  kind: MemoryPageKind;
+  title: string;
+  about?: string;
+  otherNames?: string[];
+  status?: MemoryPageStatus;
+  goalSlug?: string;
+  parentId?: string;
+}
+
+type StoreResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export async function createPage(
+  db: Db,
+  testerId: string,
+  input: CreatePageInput,
+  at: Date,
+  changelog?: ChangelogCtx,
+): Promise<StoreResult<MemoryPage>> {
+  const tier = REQUIRED_KINDS.includes(input.kind) ? (input.kind === "root" ? 0 : 1) : input.kind === "area" || input.kind === "project" ? 1 : 2;
+  let parent: MemoryPage | undefined;
+  if (input.parentId) {
+    parent = await getV2Page(db, input.parentId);
+    if (!parent) return { ok: false, error: "Parent page not found." };
   }
-  return out;
+  const err = validatePagePlacement(parent, input.kind, tier);
+  if (err) return { ok: false, error: err };
+
+  const [page] = await db
+    .insert(memoryPages)
+    .values({
+      testerId,
+      parentId: input.parentId ?? null,
+      tier,
+      kind: input.kind,
+      title: input.title,
+      about: input.about ?? "",
+      otherNames: dedupNames(input.otherNames ?? []),
+      status: input.status ?? "active",
+      goalSlug: input.goalSlug,
+      createdAt: at,
+      updatedAt: at,
+    })
+    .returning();
+  if (!page) throw new Error("createPage returned no row");
+  // #261: changelog
+  if (changelog) {
+    await recordChange(db, testerId, changelog.timeZone, "page_created", `${input.kind}: ${input.title}`, at, { pageId: page.id });
+  }
+  return { ok: true, value: page };
+}
+
+export async function updatePage(
+  db: Db,
+  page: MemoryPage,
+  patch: Partial<Pick<MemoryPage, "title" | "about" | "status" | "otherNames">>,
+  at: Date,
+): Promise<MemoryPage> {
+  const fixedPatch = patch.otherNames ? { ...patch, otherNames: dedupNames(patch.otherNames) } : patch;
+  const [updated] = await db
+    .update(memoryPages)
+    .set({ ...fixedPatch, updatedAt: at })
+    .where(eq(memoryPages.id, page.id))
+    .returning();
+  if (!updated) throw new Error("updatePage found no row");
+  return updated;
+}
+
+export async function deletePage(db: Db, page: MemoryPage): Promise<StoreResult<void>> {
+  if (PROTECTED_KINDS.includes(page.kind)) {
+    return { ok: false, error: `Cannot delete ${page.kind} page (protected). Delete its entries instead.` };
+  }
+  // Cascade deletes children, entries and links via FK
+  await db.delete(memoryPages).where(eq(memoryPages.id, page.id));
+  return { ok: true, value: undefined };
+}
+
+/** Create the four required pages (root, Coaching, People, Places) for a tester on v2. */
+export async function ensureRequiredPages(
+  db: Db,
+  tester: Tester,
+  at: Date,
+): Promise<{ root: MemoryPage; coaching: MemoryPage; people: MemoryPage; places: MemoryPage }> {
+  const existing = await db
+    .select()
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, tester.id), inArray(memoryPages.kind, REQUIRED_KINDS)));
+  const byKind = new Map(existing.map((p) => [p.kind, p]));
+
+  let root = byKind.get("root");
+  if (!root) {
+    const name = tester.name ?? "The tester";
+    const result = await createPage(db, tester.id, { kind: "root", title: `${name}` }, at);
+    if (!result.ok) throw new Error(result.error);
+    root = result.value;
+    root = await updatePage(db, root, { about: `${name} as a whole` }, at);
+  }
+
+  let coaching = byKind.get("coaching");
+  if (!coaching) {
+    const result = await createPage(db, tester.id, { kind: "coaching", title: "Coaching", about: "How they like to be coached", parentId: root.id }, at);
+    if (!result.ok) throw new Error(result.error);
+    coaching = result.value;
+  }
+
+  let people = byKind.get("people");
+  if (!people) {
+    const result = await createPage(db, tester.id, { kind: "people", title: "People", about: "Everyone in their life", parentId: root.id }, at);
+    if (!result.ok) throw new Error(result.error);
+    people = result.value;
+  }
+
+  let places = byKind.get("places");
+  if (!places) {
+    const result = await createPage(db, tester.id, { kind: "places", title: "Places", about: "Places that matter to them", parentId: root.id }, at);
+    if (!result.ok) throw new Error(result.error);
+    places = result.value;
+  }
+
+  return { root, coaching, people, places };
+}
+
+/** Get the goal page for a tester and goal slug. */
+export async function getGoalPage(db: Db, testerId: string, goalSlug: string): Promise<MemoryPage | undefined> {
+  const [row] = await db
+    .select()
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, "goal"), eq(memoryPages.goalSlug, goalSlug)))
+    .limit(1);
+  return row;
+}
+
+/** Get all goal slugs that have a v2 goal page for this tester. */
+export async function getGoalSlugs(db: Db, testerId: string): Promise<string[]> {
+  const rows = await db
+    .select({ goalSlug: memoryPages.goalSlug })
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, "goal")));
+  return rows.flatMap((r) => (r.goalSlug ? [r.goalSlug] : []));
+}
+
+// ─── Entries ────────────────────────────────────────────────────────────
+
+export interface CreateV2EntryInput {
+  pageId: string;
+  testerId: string;
+  type: MemoryEntryType;
+  text: string;
+  detail?: string;
+  when?: string;
+  asOf?: string;
+  origin?: MemoryOrigin;
+  /** Where it came from: one of their texts, or (#284) their onboarding call. Exactly one. */
+  sourceMessageId?: string;
+  sourceCallId?: string;
+  replacesId?: string;
+  learnedOn?: string;
+  people?: string[]; // person page IDs
+}
+
+/** Optional context for recording a changelog row (#261). */
+export interface ChangelogCtx {
+  timeZone: string;
+}
+
+export async function addEntry(db: Db, input: CreateV2EntryInput, at: Date, changelog?: ChangelogCtx): Promise<MemoryEntry> {
+  const status: MemoryEntryStatus = ["todo", "event", "followup"].includes(input.type) ? "open" : "current";
+  const [entry] = await db
+    .insert(memoryEntries)
+    .values({
+      pageId: input.pageId,
+      testerId: input.testerId,
+      type: input.type,
+      status,
+      text: input.text,
+      detail: input.detail,
+      when: input.when,
+      asOf: input.asOf,
+      origin: input.origin ?? "stated",
+      sourceMessageId: input.sourceMessageId,
+      sourceCallId: input.sourceCallId,
+      replacesId: input.replacesId,
+      learnedOn: input.learnedOn,
+      createdAt: at,
+      updatedAt: at,
+    })
+    .returning();
+  if (!entry) throw new Error("addEntry returned no row");
+  // Link people
+  for (const personPageId of input.people ?? []) {
+    await db.insert(memoryEntryPeople).values({ entryId: entry.id, pageId: personPageId }).onConflictDoNothing();
+  }
+  // Touch the page
+  await db.update(memoryPages).set({ updatedAt: at }).where(eq(memoryPages.id, input.pageId));
+  // #261: changelog
+  if (changelog) {
+    const kind = input.replacesId ? "replaced" : "added";
+    await recordChange(db, input.testerId, changelog.timeZone, kind, input.text.slice(0, 200), at, { entryId: entry.id, pageId: input.pageId });
+  }
+  return entry;
+}
+
+/** Correct an entry in place (the entry was wrong, e.g. "Anna not Ana"). No history kept. */
+export async function correctEntry(
+  db: Db,
+  entry: MemoryEntry,
+  patch: { text?: string; detail?: string; when?: string; asOf?: string; people?: string[] },
+  at: Date,
+  changelog?: ChangelogCtx,
+): Promise<MemoryEntry> {
+  const updates: Record<string, unknown> = { updatedAt: at };
+  if (patch.text !== undefined) updates.text = patch.text;
+  if (patch.detail !== undefined) updates.detail = patch.detail;
+  if (patch.when !== undefined) updates.when = patch.when;
+  if (patch.asOf !== undefined) updates.asOf = patch.asOf;
+  const [updated] = await db.update(memoryEntries).set(updates).where(eq(memoryEntries.id, entry.id)).returning();
+  if (!updated) throw new Error("correctEntry found no row");
+  if (patch.people) {
+    await db.delete(memoryEntryPeople).where(eq(memoryEntryPeople.entryId, entry.id));
+    for (const pid of patch.people) {
+      await db.insert(memoryEntryPeople).values({ entryId: entry.id, pageId: pid }).onConflictDoNothing();
+    }
+  }
+  await db.update(memoryPages).set({ updatedAt: at }).where(eq(memoryPages.id, entry.pageId));
+  // #261: changelog
+  if (changelog) {
+    await recordChange(db, entry.testerId, changelog.timeZone, "corrected", (patch.text ?? entry.text).slice(0, 200), at, { entryId: entry.id, pageId: entry.pageId });
+  }
+  return updated;
+}
+
+/** Replace an entry (the world changed). New entry with replaces_id; old one expired. */
+export async function replaceEntry(
+  db: Db,
+  oldEntry: MemoryEntry,
+  newInput: Omit<CreateV2EntryInput, "replacesId">,
+  at: Date,
+  changelog?: ChangelogCtx,
+): Promise<MemoryEntry> {
+  // Dated types (todo/event/followup) can only be open|done|dropped — close as "dropped".
+  // Non-dated types (fact/note/unsure) → "expired".
+  const closeStatus = ["todo", "event", "followup"].includes(oldEntry.type) ? "dropped" : "expired";
+  await db.update(memoryEntries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryEntries.id, oldEntry.id));
+  // Pass changelog so addEntry records a "replaced" row (not a separate "added").
+  return addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
+}
+
+/** Close a dated entry (todo/event/followup): done or dropped. */
+export async function closeEntry(
+  db: Db,
+  entry: MemoryEntry,
+  status: "done" | "dropped",
+  at: Date,
+  changelog?: ChangelogCtx,
+): Promise<StoreResult<MemoryEntry>> {
+  if (!["todo", "event", "followup"].includes(entry.type)) {
+    return { ok: false, error: `Only dated types (todo, event, followup) can be closed, not ${entry.type}.` };
+  }
+  if (entry.status !== "open") {
+    return { ok: false, error: `Entry is already ${entry.status}, not open.` };
+  }
+  const [updated] = await db
+    .update(memoryEntries)
+    .set({ status, updatedAt: at })
+    .where(eq(memoryEntries.id, entry.id))
+    .returning();
+  if (!updated) throw new Error("closeEntry found no row");
+  await db.update(memoryPages).set({ updatedAt: at }).where(eq(memoryPages.id, entry.pageId));
+  // #261: changelog
+  if (changelog) {
+    await recordChange(db, entry.testerId, changelog.timeZone, "closed", `${entry.text.slice(0, 150)} → ${status}`, at, { entryId: entry.id, pageId: entry.pageId });
+  }
+  return { ok: true, value: updated };
+}
+
+export async function getEntries(db: Db, pageId: string): Promise<MemoryEntry[]> {
+  return db.select().from(memoryEntries).where(eq(memoryEntries.pageId, pageId)).orderBy(asc(memoryEntries.createdAt));
+}
+
+export async function getEntriesByTester(db: Db, testerId: string): Promise<MemoryEntry[]> {
+  return db.select().from(memoryEntries).where(eq(memoryEntries.testerId, testerId)).orderBy(asc(memoryEntries.createdAt));
+}
+
+/** All open dated entries (todo/event/followup) for a tester. */
+export async function getOpenDated(db: Db, testerId: string): Promise<(MemoryEntry & { pagePath: string })[]> {
+  const entries = await db
+    .select()
+    .from(memoryEntries)
+    .where(
+      and(
+        eq(memoryEntries.testerId, testerId),
+        inArray(memoryEntries.type, ["todo", "event", "followup"]),
+        eq(memoryEntries.status, "open"),
+      ),
+    )
+    .orderBy(asc(memoryEntries.when));
+  // Resolve page paths for context
+  const pageIds = [...new Set(entries.map((e) => e.pageId))];
+  const pages = pageIds.length > 0 ? await db.select().from(memoryPages).where(inArray(memoryPages.id, pageIds)) : [];
+  const pageMap = new Map(pages.map((p) => [p.id, p]));
+  return entries.map((e) => ({ ...e, pagePath: pageMap.get(e.pageId)?.title ?? "unknown" }));
+}
+
+/** People (person pages) linked to an entry. */
+export async function getEntryPeople(db: Db, entryId: string): Promise<MemoryPage[]> {
+  const links = await db.select().from(memoryEntryPeople).where(eq(memoryEntryPeople.entryId, entryId));
+  if (links.length === 0) return [];
+  const pageIds = links.map((l) => l.pageId);
+  return db.select().from(memoryPages).where(inArray(memoryPages.id, pageIds));
+}
+
+/** The full replaces chain of an entry (walking replaces_id backwards). */
+export async function getReplacesChain(db: Db, entryId: string): Promise<string[]> {
+  const chain: string[] = [];
+  let current = entryId;
+  const seen = new Set<string>();
+  for (;;) {
+    const [entry] = await db.select({ id: memoryEntries.id, replacesId: memoryEntries.replacesId }).from(memoryEntries).where(eq(memoryEntries.id, current)).limit(1);
+    if (!entry?.replacesId || seen.has(entry.replacesId)) break;
+    seen.add(entry.replacesId);
+    chain.push(entry.replacesId);
+    current = entry.replacesId;
+  }
+  // Also find entries that replace this one (walk forward)
+  const forward: string[] = [];
+  current = entryId;
+  const seenFwd = new Set<string>();
+  for (;;) {
+    const [child] = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.replacesId, current)).limit(1);
+    if (!child || seenFwd.has(child.id)) break;
+    seenFwd.add(child.id);
+    forward.push(child.id);
+    current = child.id;
+  }
+  return [...chain, ...forward];
+}
+
+/**
+ * Deletes an entry with its whole history (what it replaced and what replaced it), as "forget" does. A text it came
+ * from is marked forgotten, so the overnight pass never files it again; an entry from the onboarding call (#284) has
+ * no text to mark, since the call is filed only once. Returns the texts marked.
+ */
+export async function deleteV2EntryWithHistory(db: Db, testerId: string, entryId: string): Promise<string[]> {
+  const marked: string[] = [];
+  for (const id of [entryId, ...(await getReplacesChain(db, entryId))]) {
+    const [e] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
+    if (e?.sourceMessageId) {
+      await db.insert(memoryForgotten).values({ testerId, messageId: e.sourceMessageId }).onConflictDoNothing();
+      marked.push(e.sourceMessageId);
+    }
+    await db.delete(memoryEntries).where(eq(memoryEntries.id, id));
+  }
+  return marked;
+}
+
+// ─── Links ──────────────────────────────────────────────────────────────
+
+export async function addLink(db: Db, fromPageId: string, toPageId: string, kind: "related" | "leads_to"): Promise<void> {
+  if (fromPageId === toPageId) return;
+  await db.insert(memoryLinks).values({ fromPageId, toPageId, kind }).onConflictDoNothing();
+}
+
+export async function getLinks(db: Db, pageId: string): Promise<MemoryLink[]> {
+  return db
+    .select()
+    .from(memoryLinks)
+    .where(sql`${memoryLinks.fromPageId} = ${pageId} or ${memoryLinks.toPageId} = ${pageId}`);
+}
+
+// ─── Daily summaries ────────────────────────────────────────────────────
+
+export async function writeDaily(
+  db: Db,
+  testerId: string,
+  date: string,
+  summary: string,
+  sourceMessageIds: string[],
+  at: Date,
+): Promise<MemoryDaily> {
+  const [row] = await db
+    .insert(memoryDaily)
+    .values({ testerId, date, summary, sourceMessageIds, createdAt: at, updatedAt: at })
+    .onConflictDoUpdate({
+      target: [memoryDaily.testerId, memoryDaily.date],
+      set: { summary, sourceMessageIds, updatedAt: at },
+    })
+    .returning();
+  if (!row) throw new Error("writeDaily returned no row");
+  return row;
+}
+
+export async function getDailies(db: Db, testerId: string, limit = 7): Promise<MemoryDaily[]> {
+  return db
+    .select()
+    .from(memoryDaily)
+    .where(eq(memoryDaily.testerId, testerId))
+    .orderBy(desc(memoryDaily.date))
+    .limit(limit);
+}
+
+/** All daily summaries whose source_message_ids include any of the given message IDs. */
+export async function getDailiesWithMessages(db: Db, testerId: string, messageIds: string[]): Promise<MemoryDaily[]> {
+  if (messageIds.length === 0) return [];
+  return db
+    .select()
+    .from(memoryDaily)
+    .where(
+      and(
+        eq(memoryDaily.testerId, testerId),
+        sql`${memoryDaily.sourceMessageIds} && ${sql.raw(`ARRAY[${messageIds.map((id) => `'${id}'`).join(",")}]::text[]`)}`,
+      ),
+    );
+}
+
+export async function updateDailySummary(db: Db, daily: MemoryDaily, summary: string, at: Date): Promise<void> {
+  await db.update(memoryDaily).set({ summary, updatedAt: at }).where(eq(memoryDaily.id, daily.id));
+}
+
+// ─── Forget topics ──────────────────────────────────────────────────────
+
+export async function addForgetTopic(db: Db, testerId: string, topic: string, at: Date): Promise<void> {
+  await db.insert(memoryForgetTopics).values({ testerId, topic, at });
+}
+
+export async function getForgetTopics(db: Db, testerId: string): Promise<string[]> {
+  const rows = await db.select({ topic: memoryForgetTopics.topic }).from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
+  return rows.map((r) => r.topic);
+}
+
+export async function clearForgetTopics(db: Db, testerId: string): Promise<void> {
+  await db.delete(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
+}
+
+// ─── Texts on a day ─────────────────────────────────────────────────────
+
+/** All texts (both ways) on one local day, oldest first; forgotten messages excluded. */
+export async function textsOn(db: Db, tester: Tester, date: string): Promise<Message[]> {
+  // Reuse the v1 implementation — same query, same tables
+  const { textsOn } = await import("./helpers.js");
+  return textsOn(db, tester, date);
+}
+
+/** All message IDs on a local day (both directions), for filling daily source_message_ids. */
+export async function allMessageIdsOn(db: Db, tester: Tester, date: string): Promise<string[]> {
+  const start = zonedTime(date, "00:00", tester.timeZone);
+  const end = zonedTime(addDays(date, 1), "00:00", tester.timeZone);
+  const rows = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester.phone), sql`${messages.createdAt} >= ${memoryStart(tester)}`, sql`${sentTime} >= ${start}`, sql`${sentTime} < ${end}`));
+  return rows.map((r) => r.id);
+}
+
+/** Find the most recent inbound message for a tester, to use as source for notes without a specific text. */
+export async function findMessageForSource(db: Db, tester: Tester): Promise<string | undefined> {
+  const [row] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "inbound")))
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+  return row?.id;
+}
+
+// ─── Bulk delete for rebuild ────────────────────────────────────────────
+
+/** Delete all v2 memory for a tester (for rebuild). Never touches v1 tables. */
+export async function deleteMemory(db: Db, testerId: string): Promise<void> {
+  await db.delete(memoryLinks).where(
+    sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
+  );
+  await db.delete(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
+  await db.delete(memoryDaily).where(eq(memoryDaily.testerId, testerId));
+  // Entries and entry_people cascade from pages
+  await db.delete(memoryPages).where(eq(memoryPages.testerId, testerId));
+}
+
+/** Delete v2 memory for rebuild, but keep forget topics and memory_forgotten (#268). */
+export async function deleteMemoryKeepForget(db: Db, testerId: string): Promise<void> {
+  await db.delete(memoryLinks).where(
+    sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
+  );
+  // Keep memoryForgetTopics (the tester's forget topics survive the rebuild)
+  await db.delete(memoryDaily).where(eq(memoryDaily.testerId, testerId));
+  // Entries and entry_people cascade from pages
+  await db.delete(memoryPages).where(eq(memoryPages.testerId, testerId));
+}
+
+// ─── Goal lookup ────────────────────────────────────────────────────────
+
+/** Get the goal title from the catalog for prompt fallback. */
+export async function getGoalTitle(db: Db, goalSlug: string): Promise<string | undefined> {
+  const [row] = await db.select({ title: goals.title }).from(goals).where(eq(goals.slug, goalSlug)).limit(1);
+  return row?.title;
 }
