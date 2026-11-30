@@ -2,12 +2,12 @@
   "feature": "onboarding",
   "id": "case:loose-answer-counts",
   "suite": "regression",
-  "storedAt": "2026-11-18T06:12:10.992Z",
+  "storedAt": "2026-11-30T21:39:29.645Z",
   "branch": "dev",
   "producer": {
     "grader": "claude-haiku-5-5",
     "checks": "f2050ecfa8ff",
-    "voice": "b413875b3c11",
+    "voice": "4221c0e5e0b7",
     "instructions": "c7348af58300",
     "script": "198972761e8e"
   },
@@ -47,37 +47,37 @@
                 "rule": "short",
                 "pass": true,
                 "borderline": false,
-                "reason": "Two sentences, within the one-to-three limit."
+                "reason": "Three sentences, within the one-to-three limit."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "No markdown, hashtags or filler."
+                "reason": "No markdown, hashtags or filler; plain text throughout."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm and measured at Pushy-level energy, with no overfamiliarity or emoji issues."
+                "reason": "Warm and measured, with no emoji, affection or overfamiliarity."
               },
               {
                 "rule": "fits",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asking which book she is reading fits a reading habit and is a needed plan input."
+                "reason": "Asking which book she's reading fits a nightly reading goal and is a plan input."
               },
               {
                 "rule": "no-repeat",
                 "pass": true,
                 "borderline": false,
-                "reason": "Does not re-ask the time, place, length or routine she already gave."
+                "reason": "Asks only about the book, which she had not given; nothing already answered is repeated."
               },
               {
                 "rule": "honest",
                 "pass": true,
                 "borderline": false,
-                "reason": "Only refers to the Kindle, bed and nightly reading she mentioned."
+                "reason": "Only restates her Kindle, bed and nightly setup; no invented facts."
               },
               {
                 "rule": "not-asked",
@@ -99,31 +99,31 @@
             "rule": "first-text",
             "pass": false,
             "borderline": false,
-            "reason": "The first text never says it's ZOH, what it does, that stop works anytime, or that she can change coaching style."
+            "reason": "Opening lacks the ZOH intro, the stop line and the coaching-style line; it only says Welcome."
           },
           {
             "rule": "nothing-twice",
             "pass": true,
             "borderline": false,
-            "reason": "No clearly answered detail is asked again."
+            "reason": "Only one ZOH text, so nothing she gave is asked again."
           },
           {
             "rule": "covers-inputs",
-            "pass": false,
+            "pass": true,
             "borderline": false,
-            "reason": "The conversation ends after one text with the book still unknown and no plan questions finished."
+            "reason": "She gave what, where, when and how long, so no further input questions were needed."
           },
           {
             "rule": "tracking",
             "pass": true,
             "borderline": false,
-            "reason": "No question about existing apps or tools, so nothing is pushed."
+            "reason": "No app or tool was pushed or asked about."
           },
           {
             "rule": "goal-list",
             "pass": true,
             "borderline": false,
-            "reason": "A reading habit is an on-list starter goal."
+            "reason": "Her goal, a daily reading habit, is on the starter list and was not off-list."
           },
           {
             "rule": "style-offer",
@@ -134,23 +134,23 @@
           {
             "rule": "wrap-up",
             "pass": false,
-            "borderline": false,
-            "reason": "Onboarding was cut off before any plan was asked for or shown."
+            "borderline": true,
+            "reason": "Does not carry on into the plan or show what it still needs; the single text ends at a book question."
           },
           {
             "rule": "length",
             "pass": true,
             "borderline": false,
-            "reason": "One short text, well under the limit."
+            "reason": "One short text, well within limits."
           },
           {
             "rule": "regression",
             "pass": true,
-            "borderline": false,
-            "reason": "It does not re-ask how long, when, where or what; it asks only which book, a plan input she never gave."
+            "borderline": true,
+            "reason": "Does not re-ask minutes, time, place or what; the book question is new, but the plan was not reached."
           }
         ],
-        "summary": "ZOH avoided the regression: it did not re-ask how many minutes, when or where, and it asked only for the book, which the plan needs. However, the single first text omitted the required intro (what ZOH is, stop anytime, changing coaching style), and the conversation ended before onboarding finished."
+        "summary": "ZOH avoided the regression: it did not ask how many minutes or repeat the time, place or activity she had given. The one text, though, misses the required first-text intro, stop and style lines, and never carries on into the plan."
       }
     }
   ]
