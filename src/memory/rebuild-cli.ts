@@ -146,7 +146,7 @@ async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Test
     const plannerModel = createClaudeModel({ apiKey, model: WRITER_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
     const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("../pipeline/inbound.js").Logger;
-    const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
+    const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "rebuild" }, tester);
     console.log(`Planner: ${result.entriesCreated} entries, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}`);
     cost = result.costUsd;
   } else if (!isActive) {
