@@ -246,6 +246,13 @@
       "when": 1796051302964,
       "tag": "0034_overrated_katie_power",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796056988657,
+      "tag": "0035_fixed_kronos",
+      "breakpoints": true
     }
   ]
 }
