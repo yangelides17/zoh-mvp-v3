@@ -2,7 +2,7 @@
 /**
  * Rebuild one tester's v2 memory from their saved texts (#250, #268).
  *
- * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--snapshots <folder>]
+ * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
  *
  * Deletes their v2 rows (keeping forget topics and memory_forgotten), replays texts
  * day by day through the v2 writer, and sets memory_version = 'v2'.
@@ -10,13 +10,15 @@
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
  *        broke, and runs the planner once for active testers.
+ * --cleanup-only: skip the rebuild; only cancel pending schedule entries with broken
+ *        pointers and run the planner for active testers.
  * --snapshots <folder>: write night-NN.json, night-NN.txt and report.json.
  */
 
-import { and, eq, like } from "drizzle-orm";
+import { and, count, eq, like, sql } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
 import { createDb } from "../db/client.js";
-import { memoryV2Pages, scheduleEntries, schedulePointers, testers, type Tester } from "../db/schema.js";
+import { memoryV2Entries, memoryV2Pages, scheduleEntries, schedulePointers, testers, type Tester } from "../db/schema.js";
 import type { ClaudeModel, ModelRequest, ModelResponse, TokenUsage } from "../claude/replier.js";
 import { maskNumber } from "../pipeline/inbound.js";
 import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
@@ -89,6 +91,7 @@ function allDaysSinceFirstText(tester: Tester, now: Date): string[] {
 const digits = process.argv[2]?.replace(/\D/g, "");
 const dryRun = process.argv.includes("--dry-run");
 const allFlag = process.argv.includes("--all");
+const cleanupOnly = process.argv.includes("--cleanup-only");
 const snapshotsIdx = process.argv.indexOf("--snapshots");
 const snapshotsDir = snapshotsIdx !== -1 ? process.argv[snapshotsIdx + 1] : undefined;
 if (snapshotsIdx !== -1 && !snapshotsDir) {
@@ -102,6 +105,54 @@ if (!digits || digits.length < 4 || !dbUrl) usage();
 if (!dryRun && !apiKey) {
   console.error("ANTHROPIC_API_KEY is required (use --dry-run to skip)");
   process.exit(1);
+}
+
+/** Cancel pending schedule entries with broken memory pointers, then run the planner for active testers. */
+async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Tester, now: Date, apiKey: string | undefined): Promise<number> {
+  let cost = 0;
+  const pending = await pendingEntries(db, tester.id);
+  let cancelled = 0;
+  for (const entry of pending) {
+    const ptrs = await entryPointers(db, entry.id);
+    let broken = false;
+    for (const p of ptrs) {
+      if (p.kind === "memory_entry") {
+        const prefix = p.ref.replace(/^e:/, "").toLowerCase();
+        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(
+          and(eq(memoryV2Entries.testerId, tester.id), sql`${memoryV2Entries.id}::text like ${`${prefix}%`}`),
+        ).limit(1);
+        if (!row) { broken = true; break; }
+      } else if (p.kind === "memory_page") {
+        const prefix = p.ref.replace(/^p:/, "").toLowerCase();
+        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(
+          and(eq(memoryV2Pages.testerId, tester.id), sql`${memoryV2Pages.id}::text like ${`${prefix}%`}`),
+        ).limit(1);
+        if (!row) { broken = true; break; }
+      }
+    }
+    if (broken) {
+      await cancelEntry(db, entry.id, "rebuild: pointer no longer resolves", "planner", now);
+      cancelled++;
+    }
+  }
+  if (cancelled > 0) console.log(`Cancelled ${cancelled} schedule entries with broken pointers.`);
+  else console.log("No broken pointers found.");
+
+  const isActive = await isTesterActiveForPlanner(db, tester, now);
+  if (isActive && apiKey) {
+    console.log("Running planner...");
+    const { createClaudeModel } = await import("../claude/replier.js");
+    const { runPlanner } = await import("../schedule/planner.js");
+    const plannerModel = createClaudeModel({ apiKey, model: WRITER_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
+    const plannerChecker = createClaudeModel({ apiKey, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
+    const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("../pipeline/inbound.js").Logger;
+    const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
+    console.log(`Planner: ${result.entriesCreated} entries, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}`);
+    cost = result.costUsd;
+  } else if (!isActive) {
+    console.log("Tester is inactive (stopped or no text in 14 days), skipping planner.");
+  }
+  return cost;
 }
 
 const { db, close } = createDb(dbUrl);
@@ -124,6 +175,17 @@ try {
   if (!(await ownsNumber(db, routing, tester.phone))) {
     console.error(`This app (${appEnv}) doesn't own ${maskNumber(tester.phone)}. Run on the right environment.`);
     process.exit(1);
+  }
+
+  // --cleanup-only: skip the rebuild, just cancel broken pointers and run the planner
+  if (cleanupOnly) {
+    const now = new Date();
+    if (!apiKey) { console.error("ANTHROPIC_API_KEY is required for --cleanup-only (planner needs it)"); process.exit(1); }
+    console.log("Cleanup only (no rebuild)...");
+    const cost = await postRebuildCleanup(db, tester, now, apiKey);
+    const [pageCount] = await db.select({ n: count() }).from(memoryV2Pages).where(eq(memoryV2Pages.testerId, tester.id));
+    console.log(`\nDone. Cleanup cost: $${cost.toFixed(4)}. ${pageCount?.n ?? 0} pages.`);
+    process.exit(0);
   }
 
   // Calculate days to replay
@@ -224,60 +286,13 @@ try {
   // Set memory_version to v2
   await updateTester(db, tester.id, { memoryVersion: "v2" });
 
-  // #268: cancel pending schedule entries whose pointers no longer resolve
-  const pending = await pendingEntries(db, tester.id);
-  let cancelled = 0;
-  for (const entry of pending) {
-    const ptrs = await entryPointers(db, entry.id);
-    for (const p of ptrs) {
-      if (p.kind === "memory_entry") {
-        // Check if the pointed-at v2 entry still exists
-        const { memoryV2Entries } = await import("../db/schema.js");
-        const prefix = p.ref.replace(/^e:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryV2Entries.id }).from(memoryV2Entries).where(
-          and(eq(memoryV2Entries.testerId, tester.id), require("drizzle-orm").sql`${memoryV2Entries.id}::text like ${`${prefix}%`}`),
-        ).limit(1);
-        if (!row) {
-          await cancelEntry(db, entry.id, "rebuild: pointer to memory entry no longer resolves", "planner", now);
-          cancelled++;
-          break;
-        }
-      } else if (p.kind === "memory_page") {
-        const prefix = p.ref.replace(/^p:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryV2Pages.id }).from(memoryV2Pages).where(
-          and(eq(memoryV2Pages.testerId, tester.id), require("drizzle-orm").sql`${memoryV2Pages.id}::text like ${`${prefix}%`}`),
-        ).limit(1);
-        if (!row) {
-          await cancelEntry(db, entry.id, "rebuild: pointer to memory page no longer resolves", "planner", now);
-          cancelled++;
-          break;
-        }
-      }
-    }
-  }
-  if (cancelled > 0) console.log(`Cancelled ${cancelled} schedule entries with broken pointers.`);
+  // #268: post-rebuild cleanup (also used by --cleanup-only)
+  const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey);
+  totalCost += cleanupCost;
 
-  // #268: run the planner once for active testers
-  const isActive = await isTesterActiveForPlanner(db, tester, now);
-  if (isActive && apiKey) {
-    console.log("Running planner...");
-    const { createClaudeModel } = await import("../claude/replier.js");
-    const { runPlanner } = await import("../schedule/planner.js");
-    const plannerModel = createClaudeModel({ apiKey, model: WRITER_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
-    const plannerChecker = createClaudeModel({ apiKey, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
-    const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("../pipeline/inbound.js").Logger;
-    const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
-    console.log(`Planner: ${result.entriesCreated} entries, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}`);
-    totalCost += result.costUsd;
-  } else if (!isActive) {
-    console.log("Tester is inactive (stopped or no text in 14 days), skipping planner.");
-  }
-
-  // Count pages for the spot-check line
-  const [pageCount] = await db.select({ n: require("drizzle-orm").count() }).from(memoryV2Pages).where(eq(memoryV2Pages.testerId, tester.id));
-
-  console.log(`\nDone. ${days.length} days replayed, $${totalCost.toFixed(2)} spent.`);
-  console.log(`${maskNumber(tester.phone)} is now on memory v2. ${pageCount?.n ?? 0} pages.`);
+  const [pageCount] = await db.select({ n: count() }).from(memoryV2Pages).where(eq(memoryV2Pages.testerId, tester.id));
+  console.log(`\nDone. ${days.length} days replayed, $${totalCost.toFixed(2)} spent. ${pageCount?.n ?? 0} pages.`);
+  console.log(`${maskNumber(tester.phone)} is now on memory v2.`);
 } finally {
   await close();
 }
