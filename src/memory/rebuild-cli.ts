@@ -23,7 +23,7 @@ import type { ClaudeModel, ModelRequest, ModelResponse, TokenUsage } from "../cl
 import { maskNumber } from "../pipeline/inbound.js";
 import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { updateTester } from "../testers/testers.js";
-import { daysDue, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
+import { daysDueV2, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
 import { renderV2Memory, writeV2Day } from "./v2-keeper.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
@@ -192,7 +192,7 @@ try {
   const now = new Date();
   const days = allFlag
     ? allDaysSinceFirstText(tester, now)
-    : daysDue({ ...tester, memoryThrough: null, memoryV2Through: null }, now);
+    : daysDueV2({ ...tester, memoryV2Through: null }, now);
   if (days.length === 0) {
     console.log("No days to replay.");
     process.exit(0);
@@ -282,9 +282,6 @@ try {
     }, null, 2));
     console.log(`Snapshots written to ${snapshotsDir}`);
   }
-
-  // Set memory_version to v2
-  await updateTester(db, tester.id, { memoryVersion: "v2" });
 
   // #268: post-rebuild cleanup (also used by --cleanup-only)
   const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey);
