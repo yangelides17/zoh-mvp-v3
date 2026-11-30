@@ -8,4 +8,7 @@ dist/
 coverage/
 eval/reports/
 eval/memory-lab/runs/
+eval/memory-lab/snapshot.js
+eval/memory-lab/snapshot.js.map
+release-notes-*.md
 .claude/worktrees/
