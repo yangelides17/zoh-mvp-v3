@@ -70,6 +70,11 @@ cases once both are on `dev`.
    group, compare every issue's cases together once the prompt changes are in. Fix causes in the coach's
    instructions, not one-off cases; never tune against `replay` cases. A group or regression case flagged worse
    beyond noise is fixed or explained in the PR. If the budget runs out before the target, stop and report honestly.
+   **Inside a worktree session** (after `EnterWorktree`), the session guard refuses any command containing the word
+   "eval" (it guards against the shell's `eval`), so `npm run eval` is blocked; don't wrap it in a script to get
+   around that. Instead leave with `ExitWorktree` (`keep`) and run it against the worktree's folder:
+   `cd .claude/worktrees/<slug> && npm run eval -- ...` (it finds the main folder's `.env` itself). Re-enter with
+   `EnterWorktree` (`path`) to keep editing.
    **Real replays** (free, read-only; skip if `DATABASE_URL` for production isn't available): `npm run real -- list`
    for real conversations in the feature's moment, and `npm run real -- replay <last 4> <ZOH text id> <feature>` for
    one or two worth keeping; read each case before committing it, and include them in the comparison (reported apart).

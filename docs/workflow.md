@@ -14,7 +14,9 @@ does the building, testing, git and GitHub work. Agents follow the same rules fr
    with a low spending limit; `.env` is never committed).
 5. Nothing to set up for worktrees: builds make them in `.claude/worktrees/` (ignored by git), where Claude Code
    enters them without asking. Builds started before Nov 14 used `../zoh-worktrees/`; once that folder is empty,
-   delete it and the `additionalDirectories` entry for it in `.claude/settings.local.json`.
+   delete it and the `additionalDirectories` entry for it in `.claude/settings.local.json`. Inside a worktree, Claude
+   Code refuses commands containing the word "eval", so a build leaves the worktree to run `npm run eval` against its
+   folder (`/build`, step 6, says how).
 
 Start Claude Code in the repo folder. Everything below happens there.
 
