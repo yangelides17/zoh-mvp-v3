@@ -5,14 +5,16 @@
  * - Alert when a tester exceeds 3 runs in a day.
  */
 
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, count, desc, eq, gte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { plannerBriefs, type PlannerTrigger } from "../db/schema.js";
+import { messages, plannerBriefs, type PlannerTrigger, type Tester } from "../db/schema.js";
 import { serviceDate } from "../time.js";
 import { raiseAlert } from "../console/alerts.js";
 import type { Logger } from "../pipeline/inbound.js";
 
 const MAX_RUNS_PER_DAY = 3;
+/** Testers who haven't texted in this many days are skipped by the planner. */
+const INACTIVE_DAYS = 14;
 
 /** In-memory lock: testerId → true while a run is in progress. */
 const running = new Set<string>();
@@ -56,4 +58,20 @@ export function releaseLock(testerId: string): void {
   running.delete(testerId);
 }
 
-export { MAX_RUNS_PER_DAY };
+/**
+ * A tester is "active" for the planner if they're not stopped and have texted
+ * within the last 14 days. Stopped testers and long-silent testers are skipped.
+ */
+export async function isTesterActiveForPlanner(db: Db, tester: Tester, now: Date): Promise<boolean> {
+  if (tester.stoppedAt) return false;
+  const cutoff = new Date(now.getTime() - INACTIVE_DAYS * 24 * 60 * 60_000);
+  const [row] = await db
+    .select({ at: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "inbound"), gte(messages.createdAt, cutoff)))
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+  return row !== undefined;
+}
+
+export { MAX_RUNS_PER_DAY, INACTIVE_DAYS };
