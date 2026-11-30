@@ -544,7 +544,7 @@ export const FEATURES: Record<string, FeatureDef> = {
         id: "next-step-timed",
         scope: "conversation",
         group: "flow",
-        label: "Once the call gets past the first step, it agrees the next step with an exact day and time before proposing the plan (skip it when the conversation ends before then)",
+        label: "Once the call gets past the first step, it agrees the next step with an exact day and time before proposing the plan (skip it only when the conversation ends before ZOH moves past the first step; moving on to the plan with no timed next step breaks it)",
       },
       {
         id: "no-reask",

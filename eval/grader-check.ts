@@ -8,7 +8,6 @@
  *
  *   npm run grader-check -- <feature | all> [--runs 3] [--report eval/reports/<file>.json [--sample 4]] [--dry-run]
  */
-import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -16,7 +15,7 @@ import { z } from "zod";
 import { loadConfig } from "../src/config.js";
 import { budgetFor, currentBranch, overBudgetMessage, readLedger, recordSpend } from "./budget.js";
 import { createCompleter, type Completer } from "./claude.js";
-import { evalApiKey, graderModel, missingKeyMessage } from "./cli.js";
+import { evalApiKey, graderModel, loadEvalEnv, missingKeyMessage } from "./cli.js";
 import { EVAL_DAY, zonedDate } from "./clock.js";
 import { dollarsFor, estimateCost } from "./cost.js";
 import { FEATURES, REPO_ROOT, REPORTS_DIR, getFeature, readPages, rubricFor, type RubricRule } from "./features.js";
@@ -265,7 +264,7 @@ async function main(): Promise<number> {
   }
   const runs = Number(values.runs ?? 3);
   const sample = Number(values.sample ?? 4);
-  if (existsSync(`${REPO_ROOT}.env`)) process.loadEnvFile(`${REPO_ROOT}.env`);
+  loadEvalEnv(REPO_ROOT);
   const env = process.env;
   const dryRun = values["dry-run"] ?? false;
   const keyProblem = missingKeyMessage(env);

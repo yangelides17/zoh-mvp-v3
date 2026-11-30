@@ -2,7 +2,7 @@
   "id": "next-step-timed-breaks",
   "rule": "next-step-timed",
   "expect": "fail",
-  "why": "Jumps straight to the weekly plan with no next step, and the next step it implies has no day or time.",
+  "why": "The next step comes with no day or time (\"whenever you get a chance\"), and the plan follows straight after.",
   "seed": {
     "name": "Maya",
     "goal": "fun_skill",
@@ -54,11 +54,19 @@
     },
     {
       "from": "zoh",
-      "text": "Here's your plan:\n• Cube practice every day\n• About 15 minutes\n• A short video after\nWhat do you think?"
+      "text": "Next up: the first two layers. Give it a go whenever you get a chance this week!"
     },
     {
       "from": "tester",
       "text": "sure"
+    },
+    {
+      "from": "zoh",
+      "text": "Here's your plan:\n• Cube practice every day\n• About 15 minutes\n• A short video after\nWhat do you think?"
+    },
+    {
+      "from": "tester",
+      "text": "looks good"
     }
   ]
 }
