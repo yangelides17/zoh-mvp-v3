@@ -177,6 +177,17 @@ Feature work goes through a PR into `dev` so the tests run on the exact code fir
 config, one-line fixes) go straight to `dev` once the tests pass. Each release (and hotfix) is tagged (`v0.3.0`) and its
 notes are published on the repo's **Releases** page, and in the release PR. There are no required approvals: the tests, the review session and your "merge" and "ship" are the check.
 
+**Quick lane.** Changes under about 150 lines with no prompt change go through the quick lane: build,
+self-review the diff, CI, merge. No separate review session or extra review agent. During development, run
+`npx vitest related <changed files>` for fast feedback; the full `npm run check` once before the PR.
+
+**Evals** run only when the prompt inventory changes or coach, writer or planner behavior changes. Otherwise
+the PR says "No eval: <reason>" (e.g. "no prompt change", "config only", "tests only").
+
+**CI** runs in parallel: typecheck + build + migration check in one job, tests sharded across 4 runners. A
+single required `check` job depends on all of them. Railway also runs its own `npm run typecheck && npm test
+&& npm run build` before deploying; if that fails, the deploy doesn't happen.
+
 ## A feature, start to finish (example)
 
 1. `/status` shows "Plan agreement" as an idea. `/spec plan agreement`: a 15-minute conversation, you

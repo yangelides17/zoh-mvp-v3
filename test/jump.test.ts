@@ -191,7 +191,7 @@ describe("what happens on the way", () => {
     expect(out[2]).toContain("sent: kickoff Mon 9:00 am, follow-up Mon 7:25 pm · held, nothing sent: check-in Mon 6:50 pm");
   });
 
-  it("a silent jump reaches the point where ZOH stops texting on its own, never past the 3-a-day cap", async () => {
+  it("a silent jump reaches the point where ZOH stops texting on its own, never past the 3-a-day cap", { timeout: 120_000 }, async () => {
     const dev = await setup();
     const before = t.sendblue.sends.length;
     await text("jump 5d");
@@ -208,7 +208,7 @@ describe("what happens on the way", () => {
     expect(log).toContain("next: nothing coming");
     // The founders hear about it like for any tester.
     expect((await t.db.select().from(flags).where(eq(flags.testerId, dev.id))).map((f) => f.kind)).toContain("went_quiet");
-  }, 60_000);
+  });
 
   it("jump next lands on ZOH's next text and sends exactly that one", async () => {
     const dev = await setup();

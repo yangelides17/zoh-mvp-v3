@@ -53,6 +53,7 @@ async function tester(phone = ME, o: Partial<typeof testers.$inferInsert> = {}):
       phase: "active",
       timeZone: TZ,
       timeZoneStatus: "assumed_eastern",
+      memoryVersion: "v1", // #268: this file tests v1 memory; removed in PR B
       consentAt: at(MON, "08:00"),
       contextStartedAt: at(MON, "08:00"),
       ...o,

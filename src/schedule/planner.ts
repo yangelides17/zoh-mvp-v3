@@ -27,8 +27,8 @@ import type { Logger } from "../pipeline/inbound.js";
 import { getV2Entries, findV2Page } from "../memory/v2-store.js";
 import { v2PageRef, v2EntryRef } from "../memory/v2-store.js";
 import { messageRef } from "../memory/store.js";
-import { searchMemory } from "../memory/store.js";
 import { getV2ForgetTopics } from "../memory/v2-store.js";
+import { searchV2Memory } from "../memory/v2-keeper.js";
 import { needsForDays } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
 import { loadCurrentPlan } from "../coach/state.js";
@@ -235,7 +235,7 @@ async function handlePlannerTool(
     case "search_memory": {
       const query = input.query as string;
       if (!query) return "No query specified.";
-      const results = await searchMemory(db, tester, query);
+      const results = await searchV2Memory(db, tester, query, 10);
       if (results.length === 0) return "No results.";
       return results.map((r) => `${r.ref} ${r.text} (on ${r.where})`).join("\n");
     }
