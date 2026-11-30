@@ -208,7 +208,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     let content: string;
     if (tab === "console") {
       const data = await consoleTab(opts.db, id);
-      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id));
+      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
       content = panel + consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
@@ -394,37 +394,55 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     });
   const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding");
   const background = (work: () => Promise<void>) => (opts.queue ? opts.queue.run(work) : work());
-  const readRecording = (testerId: string, which: Which) => {
-    const { media, onboarding } = opts;
-    if (!media || !onboarding?.transcriber || !onboarding.model) return Promise.resolve();
-    return processRecording({ db: opts.db, media, transcriber: onboarding.transcriber, model: onboarding.model, log: app.log, now: clock }, testerId, which);
-  };
-  // #284: testers whose card is being made right now, so the panel says so and refreshes.
+  // #284: testers whose card is being made right now (the panel says so and refreshes), and why the last try failed.
   const makingCard = new Set<string>();
-  const makeTheCard = (testerId: string) => {
+  const cardFailed = new Map<string, string>();
+  const cardJob = async (testerId: string) => {
     const model = opts.onboarding?.model;
     if (!model) return;
     makingCard.add(testerId);
-    void background(async () => {
-      try {
-        await makeCard({ db: opts.db, model, now: clock }, testerId, clock());
-      } finally {
-        makingCard.delete(testerId);
-      }
-    });
+    cardFailed.delete(testerId);
+    try {
+      const made = await makeCard({ db: opts.db, model, now: clock }, testerId, clock());
+      if (typeof made === "string" && made !== "Already approved.") cardFailed.set(testerId, made);
+    } catch (err) {
+      app.log.error({ testerId, err: safeError(err) }, "Making the summary card failed");
+      cardFailed.set(testerId, "something went wrong. Try again.");
+    } finally {
+      makingCard.delete(testerId);
+    }
   };
-  // #284: recording 2 and the card come once their plan is locked by text.
-  const afterTheCall = async (tester: Tester, reply: FastifyReply, name: string) => {
-    if ((await getCall(opts.db, tester.id))?.planLockedAt) return undefined;
-    const why = "This comes after the call, once their plan is locked.";
-    return (await testerHtml(reply, tester.id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+  const makeTheCard = (testerId: string) => {
+    makingCard.add(testerId);
+    void background(() => cardJob(testerId));
+  };
+  const readRecording = async (testerId: string, which: Which) => {
+    const { media, onboarding } = opts;
+    if (!media || !onboarding?.transcriber || !onboarding.model) return;
+    await processRecording({ db: opts.db, media, transcriber: onboarding.transcriber, model: onboarding.model, log: app.log, now: clock }, testerId, which);
+    if (which !== 2) return;
+    // #284: recording 2 read: the card is made from it, unless a founder has edited or approved one.
+    const call = await getCall(opts.db, testerId);
+    if (call?.rec2Status === "ready" && !call.cardEdited && !call.cardApprovedAt) await cardJob(testerId);
+  };
+  // #284: recording 2 and the card come once their plan is locked by text; once the card is approved (onboarding
+  // complete, the panel gone), a stale page changes nothing.
+  // A reply can be awaited (it resolves to nothing once sent), so this answers whether it refused, not the reply.
+  const refuse = async (tester: Tester, reply: FastifyReply, name: string, needsLock: boolean): Promise<boolean> => {
+    const call = await getCall(opts.db, tester.id);
+    const why = call?.cardApprovedAt
+      ? "The summary card is approved: onboarding is complete."
+      : needsLock && !call?.planLockedAt
+        ? "This comes after the call, once their plan is locked."
+        : undefined;
+    if (!why) return false;
+    await testerHtml(reply, tester.id, "console", name, `Not done: ${why}`, 409);
+    if (!reply.sent) await reply.code(409).send({ error: why });
+    return true;
   };
 
   const uploadRecording = (which: Which) => callAction(async (tester, request, reply, name, now) => {
-    if (which === 2) {
-      const refused = await afterTheCall(tester, reply, name);
-      if (refused) return refused;
-    }
+    if (await refuse(tester, reply, name, which === 2)) return reply;
     if (!opts.media) return reply.code(503).send({ error: "recordings can't be uploaded here (no bucket set up)" });
     let file: { bytes: Uint8Array; contentType: string } | undefined;
     try {
@@ -445,7 +463,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     void background(() => readRecording(tester.id, which));
     return toOnboarding(reply, tester.id);
   });
-  const retryRecording = (which: Which) => callAction(async (tester, _request, reply) => {
+  const retryRecording = (which: Which) => callAction(async (tester, _request, reply, name) => {
+    if (await refuse(tester, reply, name, which === 2)) return reply;
     void background(() => readRecording(tester.id, which));
     return toOnboarding(reply, tester.id);
   });
@@ -456,14 +475,12 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
 
   // #284: the summary card: made (or made again), saved as edited, approved.
   app.post("/console/testers/:id/onboarding/card/make", callAction(async (tester, _request, reply, name) => {
-    const refused = await afterTheCall(tester, reply, name);
-    if (refused) return refused;
+    if (await refuse(tester, reply, name, true)) return reply;
     makeTheCard(tester.id);
     return toOnboarding(reply, tester.id);
   }));
   app.post("/console/testers/:id/onboarding/card", callAction(async (tester, request, reply, name, now) => {
-    const refused = await afterTheCall(tester, reply, name);
-    if (refused) return refused;
+    if (await refuse(tester, reply, name, true)) return reply;
     const text = typeof request.body?.card === "string" ? request.body.card : "";
     const done = request.body?.approve ? await approveCard(opts.db, tester.id, text, name, now) : await saveCard(opts.db, tester.id, text, now);
     if (typeof done === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });

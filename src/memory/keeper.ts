@@ -1,9 +1,10 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryV2Entries, onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { alertFailure } from "../console/alerts.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock } from "../time.js";
@@ -120,7 +121,10 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     }
     await checkCallCard(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, now);
     await deps.db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
-    deps.log.info({ contact: maskNumber(tester.phone), pieces: pieces.length }, "Onboarding call filed into memory");
+    // From here ZOH no longer reads the call notes, so a pass that kept nothing from the call is the founders' to see.
+    const [kept] = await deps.db.select({ n: count() }).from(memoryV2Entries).where(eq(memoryV2Entries.sourceCallId, call.id));
+    deps.log.info({ contact: maskNumber(tester.phone), pieces: pieces.length, entries: kept?.n ?? 0 }, "Onboarding call filed into memory");
+    if (!kept?.n) await alertFailure(deps.db, tester.id, "Memory kept nothing from their onboarding call: check the Memory tab and add what matters by hand", now);
   }
 
   async function forTester(tester: Tester, now: Date): Promise<string[]> {

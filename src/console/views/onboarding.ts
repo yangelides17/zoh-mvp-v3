@@ -38,7 +38,7 @@ ${status === "failed" || stalled ? `<form class="inline" method="post" action="$
 }
 
 /** #284: after the plan locks: recording 2 (or none), then the summary card to edit and approve. */
-function afterTheCall(base: string, call: OnboardingCall, now: Date, making: boolean): string {
+function afterTheCall(base: string, call: OnboardingCall, now: Date, making: boolean, cardError?: string): string {
   const rec2 = recordingRow(base, call, 2, now);
   const busy = making || isWorking(call.rec2Status);
   const card = call.card
@@ -49,8 +49,9 @@ function afterTheCall(base: string, call: OnboardingCall, now: Date, making: boo
 </form>`
     : busy
       ? `<p class="muted">Making the summary card…</p>`
-      : `<form method="post" action="${base}/card/make" class="row"><button class="small">No recording 2, make the summary</button></form>`;
-  return `<h3>After the call</h3><p class="muted">Upload recording 2 (from bringing ZOH in to the end of the call), or make the summary without it. Approving the card completes onboarding; that night's memory pass files the call.</p>${rec2}${card}`;
+      : `<form method="post" action="${base}/card/make" class="row"><button class="small">${call.rec2Transcript ? "Make the summary card" : "No recording 2, make the summary"}</button></form>`;
+  const failed = cardError && !busy ? `<p class="muted">Couldn't make the summary card: ${esc(cardError)}</p>` : "";
+  return `<h3>After the call</h3><p class="muted">Upload recording 2 (from bringing ZOH in to the end of the call), or make the summary without it. Approving the card completes onboarding; that night's memory pass files the call.</p>${rec2}${failed}${card}`;
 }
 
 /**
@@ -58,7 +59,7 @@ function afterTheCall(base: string, call: OnboardingCall, now: Date, making: boo
  * Memory tab's Media section). Waiting for the call and until their plan is locked by text: recording 1 and the box
  * (goal, first step, Confirm). Once the plan is locked: "After the call".
  */
-export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undefined, goals: Goal[], now: Date, making = false): string {
+export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undefined, goals: Goal[], now: Date, making = false, cardError?: string): string {
   const base = `/console/testers/${esc(tester.id)}/onboarding`;
   if (call?.cardApprovedAt) return "";
   if (tester.phase !== "call" && !call?.confirmedAt) return "";
@@ -73,7 +74,7 @@ export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undef
   const refresh = working
     ? `<script>setTimeout(()=>{const f=document.querySelector('#onboarding form.stack');if(f&&(f.contains(document.activeElement)||f.dataset.dirty))return;location.reload()},10000);document.querySelector('#onboarding form.stack')?.addEventListener('input',e=>{e.currentTarget.dataset.dirty='1'})</script>`
     : "";
-  if (call?.planLockedAt) return `<section class="card" id="onboarding"><h2>Onboarding call</h2>${recordingRow(base, call, 1, now)}${afterTheCall(base, call, now, making)}${record}</section>${refresh}`;
+  if (call?.planLockedAt) return `<section class="card" id="onboarding"><h2>Onboarding call</h2>${recordingRow(base, call, 1, now)}${afterTheCall(base, call, now, making, cardError)}${record}</section>${refresh}`;
 
   const recording = recordingRow(base, call, 1, now);
   const box = call?.box ?? {};

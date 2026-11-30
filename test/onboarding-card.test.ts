@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
-import { memoryForgotten, memoryV2Entries, messages, onboardingCalls, plans, testers, type OnboardingCall, type Tester } from "../src/db/schema.js";
+import { consoleMessages, memoryForgotten, memoryV2Entries, messages, onboardingCalls, plans, testers, type OnboardingCall, type Tester } from "../src/db/schema.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
 import { callRef } from "../src/memory/v2-keeper.js";
@@ -110,7 +110,8 @@ describe("after the call", () => {
     expect(await page()).not.toContain("After the call");
     expect((await form("card/make")).statusCode).toBe(409);
     expect((await uploadRecording2()).statusCode).toBe(409);
-    expect((await call()).card).toBeNull();
+    // Refused means nothing was kept: no recording 2 saved or read, no card.
+    expect(await call()).toMatchObject({ rec2Key: null, rec2Status: null, card: null });
   });
 
   it("recording 2: its transcript and summary are saved, and the card is made from both recordings and the texts", async () => {
@@ -129,6 +130,34 @@ describe("after the call", () => {
     const html = await page();
     expect(html).toContain("After the call");
     expect(html).toContain("Approve: onboarding complete");
+  });
+
+  it("a card that can't be made leaves recording 2 ready, says so, and can be made again", async () => {
+    await afterCall();
+    model.script("Summary of the rest.", new Error("Claude is down"));
+    await uploadRecording2();
+    expect(await call()).toMatchObject({ rec2Status: "ready", rec2Summary: "Summary of the rest.", card: null });
+    const html = await page();
+    expect(html).toContain("Couldn't make the summary card");
+    expect(html).not.toContain("No recording 2");
+    model.script("");
+    await form("card/make");
+    expect(await page()).toContain("The card came back empty");
+    model.script(CARD);
+    await form("card/make");
+    expect((await call()).card).toBe(CARD);
+    expect(await page()).not.toContain("Couldn't make the summary card");
+  });
+
+  it("once the card is approved, recordings and the card can't be changed (a stale page)", async () => {
+    await afterCall();
+    model.script(CARD);
+    await form("card/make");
+    await form("card", { card: CARD, approve: "1" });
+    expect((await uploadRecording2()).statusCode).toBe(409);
+    expect((await form("retry2")).statusCode).toBe(409);
+    expect((await form("card/make")).statusCode).toBe(409);
+    expect(await call()).toMatchObject({ rec2Key: null, card: CARD });
   });
 
   it("no recording 2: the card is made from recording 1 and the texts, and always ends with the Not true heading", async () => {
@@ -224,6 +253,15 @@ describe("filing the call into memory overnight", () => {
     expect(again.requests).toHaveLength(0);
     expect(await page("memory")).toContain("Filed into memory");
     expect(await page("memory")).not.toContain("Filed into memory tonight");
+  });
+
+  it("a filing that leaves nothing from the call in memory tells the founders", async () => {
+    const { tester } = await approved();
+    now = zonedTime("2026-11-12", "03:30", TZ);
+    await keeper(new FakeClaudeModel("Done")).tick();
+    expect((await call()).filedAt).toEqual(now);
+    const alerts = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "failure")));
+    expect(alerts.map((a) => a.body)).toEqual([expect.stringContaining("nothing from their onboarding call")]);
   });
 
   it("a failure partway resumes at the next piece an hour later", async () => {

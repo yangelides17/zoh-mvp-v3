@@ -100,7 +100,7 @@ export interface RecordingDeps {
 
 /**
  * Transcribes a recording, then reads it: recording 1 into the call notes and suggestions; recording 2 into its
- * summary, then the summary card (#284) unless a founder has edited the card. Never throws: a failure is saved.
+ * summary (the caller then makes the card, #284, so a card failure isn't the recording's). Never throws: a failure is saved.
  */
 export async function processRecording(deps: RecordingDeps, testerId: string, which: Which = 1): Promise<void> {
   const { db } = deps;
@@ -127,8 +127,6 @@ export async function processRecording(deps: RecordingDeps, testerId: string, wh
       const summary = await writeRecording2Summary(deps.model, transcript, tester?.name ?? undefined);
       if (!(await stillThisOne())) return;
       await set({ rec2Status: "ready", rec2Summary: summary });
-      const now = (await getCall(db, testerId))!;
-      if (!now.cardEdited && !now.cardApprovedAt) await makeCard(deps, testerId, clock());
       return;
     }
     const goalRows = await db.select().from(goals).orderBy(asc(goals.sortOrder));
