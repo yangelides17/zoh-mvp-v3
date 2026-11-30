@@ -1,6 +1,6 @@
 {
   "name": "zoh-mvp-v3",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "description": "ZOH MVP v3: text-based coach over iMessage (Sendblue + Claude)",
   "type": "module",
