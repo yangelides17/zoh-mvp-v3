@@ -265,7 +265,7 @@ describe("wake-up agent", () => {
     await expect(runWakeUp({ db, log, model: failModel }, tester, [result.entry], baseNow)).rejects.toThrow("API error");
   });
 
-  it("wake-up returns empty text → null (skip)", async () => {
+  it("empty answer throws (dispatcher retries up to 3 times)", async () => {
     const result = await addEntry(db, {
       testerId: tester.id,
       dueAt: new Date(baseNow.getTime() - 60_000),
@@ -274,12 +274,10 @@ describe("wake-up agent", () => {
     });
     if (!("entry" in result)) return;
 
-    const wakeUp = await runWakeUp(
+    await expect(runWakeUp(
       { db, log, model: fakeModel("") },
       tester, [result.entry], baseNow,
-    );
-    expect(wakeUp.text).toBeNull();
-    expect(wakeUp.reasoning).toContain("empty");
+    )).rejects.toThrow("empty text");
   });
 });
 

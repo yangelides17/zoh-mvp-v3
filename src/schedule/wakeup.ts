@@ -74,7 +74,7 @@ export async function runWakeUp(
     }
 
     if (!text) {
-      return { text: null, reasoning: "wake-up returned empty text" };
+      throw new Error("wake-up returned empty text");
     }
 
     return { text, reasoning: `sent as ${ctx.entry.purpose}` };
