@@ -96,4 +96,14 @@ On the third day of misses or silence: the honest day-3 check-in. Go back to the
     phase: "onboarding",
     version: 1,
   },
+  {
+    key: "setup_reminder",
+    title: "Setup reminder",
+    guidance: `The evening before a step day whose plan has a setup step: remind them to do the setup tonight so they're ready for tomorrow. A text only helps before the moment it can change — a step with a setup the night before needs its reminder then, not in the morning.`,
+    days: "eve_of_step_days",
+    window: { from: "18:00", to: "day_end" },
+    required: false,
+    phase: "active",
+    version: 1,
+  },
 ];

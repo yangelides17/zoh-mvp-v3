@@ -1186,6 +1186,8 @@ export const plannerRuns = pgTable(
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     costUsd: text("cost_usd"),
     error: text("error"),
+    /** #261 follow-up #3: moments the planner considered and rejected (moment, why not). */
+    rejected: jsonb("rejected").$type<{ moment: string; reason: string }[]>().default([]),
   },
   (t) => [
     index("planner_runs_tester_started_idx").on(t.testerId, t.startedAt),

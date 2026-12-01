@@ -27,14 +27,17 @@ try {
 // #261: sync rule defaults from the seed file (idempotent, copies missing rules to all testers).
 // A failure here must never stop replies — log it, skip the planner, keep going.
 let ruleSeedFailed = false;
+let ruleSeedError: string | undefined;
 try {
   await syncRuleDefaults(db);
 } catch (err) {
   console.error("Rule default seeding failed (planner will be disabled):", safeError(err));
   ruleSeedFailed = true;
+  // #261 follow-up #6: the error is shown as a banner on the console's Schedule tab
+  ruleSeedError = String(safeError(err));
 }
 
-const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed });
+const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
 const { app, queue } = await buildApp(deps);
 let nudger: NudgeScheduler | undefined;
 let keeper: MemoryKeeper | undefined;

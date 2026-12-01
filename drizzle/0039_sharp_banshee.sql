@@ -1,0 +1,1 @@
+ALTER TABLE "planner_runs" ADD COLUMN "rejected" jsonb DEFAULT '[]'::jsonb;

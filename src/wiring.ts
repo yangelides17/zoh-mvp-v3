@@ -34,7 +34,7 @@ export function appDeps(
   config: Config,
   db: Db,
   overrides: Partial<AppDeps["pipeline"]> = {},
-  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean } = {},
+  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean; ruleSeedError?: string } = {},
 ): AppDeps {
   const pick = <K extends keyof AppDeps["pipeline"]>(key: K, make: () => AppDeps["pipeline"][K]): AppDeps["pipeline"][K] =>
     key in overrides ? (overrides[key] as AppDeps["pipeline"][K]) : make();
@@ -84,11 +84,18 @@ export function appDeps(
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
     deps.runPlanner = async (tester, now) => {
       const { acquireLock, releaseLock, recordRunStart, recordRunEnd } = await import("./schedule/planner-guard.js");
+      const { raiseAlert } = await import("./console/alerts.js");
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger;
       if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
       const runId = await recordRunStart(db, tester.id, "console", now);
       try {
         const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
+        // #261 follow-up #5: a run that finishes without calling write_brief is a failure
+        if (!result.briefWritten) {
+          await recordRunEnd(db, runId, "failed", new Date(), result.costUsd, "write_brief not called");
+          await raiseAlert(db, { testerId: tester.id, topic: "planner_no_brief", key: `planner_no_brief:${tester.id}:${now.toISOString().slice(0, 10)}`, body: "Planner finished without writing a brief", at: new Date() });
+          return;
+        }
         await recordRunEnd(db, runId, "succeeded", new Date(), result.costUsd);
       } catch (err) {
         await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
@@ -217,6 +224,13 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
           const runId = await recordRunStart(p.db, tester.id, "nightly", now);
           try {
             const result = await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly" }, tester);
+            // #261 follow-up #5: a run that finishes without calling write_brief is a failure
+            if (!result.briefWritten) {
+              await recordRunEnd(p.db, runId, "failed", new Date(), result.costUsd, "write_brief not called");
+              const { raiseAlert } = await import("./console/alerts.js");
+              await raiseAlert(p.db, { testerId: tester.id, topic: "planner_no_brief", key: `planner_no_brief:${tester.id}:${now.toISOString().slice(0, 10)}`, body: "Planner finished without writing a brief", at: new Date() });
+              return;
+            }
             await recordRunEnd(p.db, runId, "succeeded", new Date(), result.costUsd);
           } catch (err) {
             await recordRunEnd(p.db, runId, "failed", new Date(), undefined, String(err));

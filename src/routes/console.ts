@@ -76,6 +76,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   build?: BuildInfo;
   /** #261: run the planner for a tester on demand. */
   runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */
+  ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
   now?: () => Date;
@@ -219,7 +221,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
         : textsTabHtml(await textsChunk(opts.db, header.tester), header.tester, now, CHUNK, { missing: msg !== undefined });
     }
     else if (tab === "memory") content = memoryTabHtml(await memoryCards(opts.db, header.tester, now), id);
-    else if (tab === "schedule") content = scheduleTabHtml(await loadScheduleTab(opts.db, header.tester, now), id);
+    else if (tab === "schedule") {
+      const schedData = await loadScheduleTab(opts.db, header.tester, now);
+      if (opts.ruleSeedError) schedData.seedError = opts.ruleSeedError;
+      content = scheduleTabHtml(schedData, id);
+    }
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     return html(reply, testerView(header, tab, content, name, notice), code);
   };
@@ -674,7 +680,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return back(reply, id, "chat");
   }));
 
-  // #261: run the planner for a tester on demand.
+  // #261: run the planner for a tester on demand. #261 follow-up #10: runs in the background.
   app.post("/console/testers/:id/schedule/run-planner", action(async (request, reply, name) => {
     const { id } = request.params;
     if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
@@ -682,7 +688,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     if (!opts.runPlanner) return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
     const now = await nowFor(id);
-    await opts.runPlanner(tester, now);
+    // Fire and forget: the tab shows "Running…" via the lock check
+    void opts.runPlanner(tester, now).catch((err: unknown) => console.error("Console planner run failed:", err));
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
   }));
 
