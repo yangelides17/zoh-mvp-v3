@@ -18,22 +18,20 @@ import { randomUUID } from "node:crypto";
 import { and, eq, gte } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import type { Tester } from "../db/schema.js";
+import { plannerBriefs, plannerRuns, type Tester } from "../db/schema.js";
 import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, formatNeeds, forgottenMessageIds } from "./portrait.js";
 import { SCHEDULE_TOOLS } from "./tools.js";
 import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
 import { writeBrief } from "./brief.js";
 import { sensitiveCheck } from "../memory/writer.js";
 import type { Logger } from "../pipeline/inbound.js";
-import { getEntries, findPage } from "../memory/store.js";
+import { getEntries, findPage, getForgetTopics } from "../memory/store.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { messageRef } from "../memory/helpers.js";
-import { getForgetTopics } from "../memory/store.js";
 import { searchMemory } from "../memory/writer.js";
 import { needsForDays } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
-import { loadCurrentPlan } from "../coach/state.js";
-import { localDate } from "../coach/state.js";
+import { loadCurrentPlan, localDate } from "../coach/state.js";
 
 export const PLANNER_MAX_ROUNDS = 12;
 
@@ -87,6 +85,8 @@ export interface PlannerDeps {
   checker: ClaudeModel;
   now: Date;
   trigger?: import("../db/schema.js").PlannerTrigger;
+  /** The planner_runs row id, so rejected moments can be saved to it. */
+  plannerRunId?: string;
 }
 
 export interface PlannerResult {
@@ -208,22 +208,16 @@ export async function runPlanner(
 
   // Save cost on the brief
   if (briefText) {
-    const { plannerBriefs } = await import("../db/schema.js");
-    const drizzle = await import("drizzle-orm");
     await db.update(plannerBriefs)
       .set({ costUsd: totalCost.toFixed(4) })
-      .where(drizzle.eq(plannerBriefs.runId, runId));
+      .where(eq(plannerBriefs.runId, runId));
   }
 
-  // #261 follow-up #3: save rejected moments to planner_runs
-  if (rejected.length > 0) {
-    const { plannerRuns } = await import("../db/schema.js");
-    // Find the run row by trigger and time (runId is a short random, not the planner_runs.id)
-    // We update the most recent run for this tester
+  // #261 follow-up #3: save rejected moments to planner_runs by its row id
+  if (rejected.length > 0 && deps.plannerRunId) {
     await db.update(plannerRuns)
       .set({ rejected })
-      .where(and(eq(plannerRuns.testerId, tester.id), gte(plannerRuns.startedAt, new Date(now.getTime() - 60 * 60_000))))
-      .catch(() => { /* best-effort */ });
+      .where(eq(plannerRuns.id, deps.plannerRunId));
   }
 
   const rounds = Math.floor(claudeMessages.length / 2);
