@@ -152,7 +152,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return row ? testerNow(row, clock()) : clock();
   };
 
-  const back = (reply: FastifyReply, testerId: string, hash: string) => reply.redirect(`/console/testers/${encodeURIComponent(testerId)}?tab=console#${hash}`, 303);
+  const back = (reply: FastifyReply, testerId: string, hash: string, tab: Tab = "console") => reply.redirect(`/console/testers/${encodeURIComponent(testerId)}?tab=${tab}#${hash}`, 303);
 
   /** Alerts and pending next steps, signed so the page swaps them only when they change. */
   const side = (data: SideSection, ctx: ThreadContext) => {
@@ -200,16 +200,18 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
 
   /** A tester's page (#63): the header, then one tab. Undefined for an unknown tester. `msg`: the text to open the texts at (#218). */
-  const testerHtml = async (reply: FastifyReply, id: string, tab: Tab, name: string, notice?: string, code = 200, msg?: string) => {
+  const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string) => {
     const now = await nowFor(id);
     const header = await testerHeader(opts.db, id, now);
     if (!header) return undefined;
+    const tab = asTab(want, header.onboarding);
     const ctx: ThreadContext = { testerId: id, titles: header.titles, now };
     let content: string;
-    if (tab === "console") {
+    if (tab === "onboarding") {
+      content = onboardingPanelHtml(header.tester, header.call, await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
+    } else if (tab === "console") {
       const data = await consoleTab(opts.db, id);
-      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
-      content = panel + consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
+      content = consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
       content = from
@@ -226,7 +228,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const { id } = request.params;
     if (!isUuid(id)) return html(reply, "Not found", 404);
     const { tab, msg } = query(request);
-    return (await testerHtml(reply, id, asTab(tab), name, undefined, 200, typeof msg === "string" ? msg : undefined)) ?? html(reply, "Not found", 404);
+    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined)) ?? html(reply, "Not found", 404);
   }));
 
   // #158: the Coaching card's changes, each saved with the founder's name; back to the card, or the card saying why not.
@@ -392,7 +394,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       }
       return handler(tester, request, reply, name, testerNow(tester, clock()));
     });
-  const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding");
+  const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding", "onboarding");
   const background = (work: () => Promise<void>) => (opts.queue ? opts.queue.run(work) : work());
   // #284: testers whose card is being made right now (the panel says so and refreshes), and why the last try failed.
   const makingCard = new Set<string>();
@@ -436,7 +438,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
         ? "This comes after the call, once their plan is locked."
         : undefined;
     if (!why) return false;
-    await testerHtml(reply, tester.id, "console", name, `Not done: ${why}`, 409);
+    await testerHtml(reply, tester.id, "onboarding", name, `Not done: ${why}`, 409);
     if (!reply.sent) await reply.code(409).send({ error: why });
     return true;
   };
@@ -454,11 +456,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     } catch (err) {
       if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
         const why = `That recording is over ${MAX_RECORDING_BYTES / 1024 / 1024} MB. An audio-only recording (Voice Memos) is much smaller.`;
-        return (await testerHtml(reply, tester.id, "console", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+        return (await testerHtml(reply, tester.id, "onboarding", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
       }
       throw err;
     }
-    if (!file) return (await testerHtml(reply, tester.id, "console", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
+    if (!file) return (await testerHtml(reply, tester.id, "onboarding", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
     await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now, which);
     void background(() => readRecording(tester.id, which));
     return toOnboarding(reply, tester.id);
@@ -483,7 +485,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (await refuse(tester, reply, name, true)) return reply;
     const text = typeof request.body?.card === "string" ? request.body.card : "";
     const done = request.body?.approve ? await approveCard(opts.db, tester.id, text, name, now) : await saveCard(opts.db, tester.id, text, now);
-    if (typeof done === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
+    if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
     return request.body?.approve ? back(reply, tester.id, "chat") : toOnboarding(reply, tester.id);
   }));
   // #284: a recording played back from the Memory tab's onboarding call item.
@@ -513,10 +515,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // Only what the founder changed is theirs: a field left as ZOH filled it can still take a newer suggestion.
     const edit = Object.fromEntries(BOX_FIELDS.filter((f) => posted[f] !== current[f]).map((f) => [f, posted[f]])) as CallBox;
     const saved = await saveBox(opts.db, tester.id, edit, now);
-    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
+    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
     if (form.confirm) {
       const confirmed = await confirmCall(opts.db, tester, name, now);
-      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "console", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
+      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
       const firstStep = opts.onboarding?.firstStep;
       if (firstStep) void background(() => firstStep(confirmed, now));
     }

@@ -17,6 +17,7 @@ import {
   type Goal,
   type MaintenanceCheckin,
   type Message,
+  type OnboardingCall,
   type Pause,
   type Plan,
   type StepDay,
@@ -25,6 +26,7 @@ import {
   type TesterGoal,
 } from "../db/schema.js";
 import { messageTime, switchReasons } from "../memory/helpers.js";
+import { getCall, onboardingOpen } from "../onboarding/call.js";
 import { addDays } from "../time.js";
 import { maintenanceStreak, type HitRate, type StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
@@ -192,6 +194,10 @@ export interface TesterHeader {
   suggestionsWaiting: number;
   /** #214: console chat drafts waiting for a founder's Do it (see `countsOnBadge`). */
   draftsWaiting: number;
+  /** Their onboarding call (#282), if one was started. */
+  call?: OnboardingCall;
+  /** Onboarding is open: the Onboarding tab shows. */
+  onboarding: boolean;
 }
 
 export async function testerHeader(db: Db, testerId: string, now: Date): Promise<TesterHeader | undefined> {
@@ -208,7 +214,10 @@ export async function testerHeader(db: Db, testerId: string, now: Date): Promise
     .where(and(eq(suggestions.testerId, testerId), eq(suggestions.decision, "waiting")));
   // Counted as on the home list: a waiting suggestion and its own unseen alert count once.
   const flagged = new Set(alerts.map((a) => a.suggestionId).filter(Boolean));
+  const call = await getCall(db, testerId);
   return {
+    ...(call ? { call } : {}),
+    onboarding: onboardingOpen(tester, call),
     tester,
     titles,
     goals: await goalViews(db, tester, now, titles),

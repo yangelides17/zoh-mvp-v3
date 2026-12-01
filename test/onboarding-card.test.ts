@@ -97,7 +97,7 @@ async function uploadRecording2() {
   return res;
 }
 
-const page = async (tab = "console") => {
+const page = async (tab = "onboarding") => {
   const [tester] = await t.db.select().from(testers).where(eq(testers.phone, ME));
   return (await t.app.inject({ method: "GET", url: `/console/testers/${tester!.id}?tab=${tab}`, headers: { cookie: cookie() } })).body;
 };
@@ -184,7 +184,11 @@ describe("after the call", () => {
     const sends = t.sendblue.sends.length;
     await form("card", { card: CARD, approve: "1" });
     expect(await call()).toMatchObject({ cardApprovedBy: "Yanni", filedAt: null, piecesFiled: 0 });
-    expect(await page()).not.toContain('id="onboarding"');
+    // The Onboarding tab is gone: asking for it opens the Console tab, and no tab links to it.
+    const after = await page();
+    expect(after).not.toContain('id="onboarding"');
+    expect(after).toContain('data-tab="console"');
+    expect(after).not.toContain("?tab=onboarding");
     const memory = await page("memory");
     expect(memory).toContain("Onboarding call");
     expect(memory).toContain("I&#39;m a nurse, 12-hour shifts.");

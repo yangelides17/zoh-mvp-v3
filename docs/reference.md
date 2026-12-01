@@ -85,7 +85,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
 ## Decisions to carry forward (beyond `docs/coach-voice.md`)
 - Onboarding calls (#282, #283, Nov 30): every new number starts in the `call` stage (a front desk: questions about
   ZOH and the call, no coaching, nothing ZOH starts; founders get an alert). A founder confirms the goal and first
-  step in the console's onboarding panel, with or without recording 1 read: that locks a first plan (day 1 = the
+  step on the tester's Onboarding tab (Dec 1: its own tab, first and opened by default, gone once the summary card
+  is approved), with or without recording 1 read: that locks a first plan (day 1 = the
   step), and ZOH texts it. Until the tester locks their plan by text, ZOH starts no text at all (the hold; founders
   follow up by hand). Text onboarding stays in the code, unused for new numbers; eval cases with no seed still
   start there (`startsOn`).

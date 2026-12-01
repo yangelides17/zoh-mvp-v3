@@ -100,7 +100,7 @@ async function upload(bytes = new Uint8Array([1, 2, 3, 4])) {
   return res;
 }
 
-const page = async () => (await t.app.inject({ method: "GET", url: `/console/testers/${(await tester()).id}?tab=console`, headers: { cookie: cookie() } })).body;
+const page = async () => (await t.app.inject({ method: "GET", url: `/console/testers/${(await tester()).id}?tab=onboarding`, headers: { cookie: cookie() } })).body;
 
 const BOX = { goalSlug: "fun_skill", step: "Solve the white cross, 10 minutes", minutes: "10", proof: "video", timeZone: TZ, notes: "Wants to show their nephew." };
 
@@ -131,6 +131,19 @@ describe("waiting for the call", () => {
     expect(t.sendblue.sends.length).toBe(before);
     expect((await tester()).autoTextsPausedAt).toBeNull();
     expect(await page()).toContain("waiting for onboarding call");
+  });
+
+  it("the call has its own tab: listed first, opened by default, off the Console tab, and where its forms come back to", async () => {
+    await text("hi");
+    const id = (await tester()).id;
+    const get = async (query: string) => (await t.app.inject({ method: "GET", url: `/console/testers/${id}${query}`, headers: { cookie: cookie() } })).body;
+    const plain = await get("");
+    expect(plain).toContain('data-tab="onboarding"');
+    expect(plain).toContain('id="onboarding"');
+    expect(plain).toContain('data-tabs="onboarding,console,texts,memory,progress,schedule"');
+    expect(await get("?tab=console")).not.toContain('id="onboarding"');
+    expect((await form("box", BOX)).headers.location).toBe(`/console/testers/${id}?tab=onboarding#onboarding`);
+    expect((await upload()).headers.location).toBe(`/console/testers/${id}?tab=onboarding#onboarding`);
   });
 });
 
