@@ -44,7 +44,7 @@ export interface MemoryTabData {
   today: string;
 }
 
-/** Every v2 page as a card, most recently updated first. */
+/** Every page as a card, most recently updated first. */
 export async function memoryCards(db: Db, tester: Tester, now: Date): Promise<MemoryTabData> {
   const pages = await getPages(db, tester.id);
   const entriesByPage = new Map<string, MemoryEntry[]>();
@@ -83,7 +83,7 @@ export interface MemoryPageView {
   children: MemoryPage[];
 }
 
-/** One v2 page, only if it's this tester's. */
+/** One page, only if it's this tester's. */
 export async function memoryPageView(db: Db, testerId: string, pageId: string): Promise<MemoryPageView | undefined> {
   const page = await findPage(db, testerId, pageId);
   if (!page) return undefined;

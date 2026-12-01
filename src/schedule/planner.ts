@@ -1,5 +1,5 @@
 /**
- * #261: the nightly planner agent. Runs right after the v2 memory pass for each v2 tester.
+ * #261: the nightly planner agent. Runs right after the memory pass for each tester.
  * Sonnet 5.5 with extended thinking, prompt caching on the portrait.
  * Up to 12 rounds (a limit, not a target). Cost logged per run.
  *

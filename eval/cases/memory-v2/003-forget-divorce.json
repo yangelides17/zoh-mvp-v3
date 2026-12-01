@@ -1,7 +1,7 @@
 {
   "id": "forget-divorce",
   "title": "After forget, nothing about divorce or Karen even when Rob mentions Emma's mom",
-  "origin": "#253 (memory v2 part B): forget works with v2, no leaks through daily summaries or entries",
+  "origin": "#253 (memory part B): forget works with v2, no leaks through daily summaries or entries",
   "suite": "capability",
   "seed": {
     "name": "Rob",
@@ -29,7 +29,7 @@
       { "days_ago": 1, "status": "done", "note": "Down 6 lbs, found park on south side for lunch" },
       { "days_ago": 2, "status": "done", "note": "Practice taco night with Emma" }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         {
           "kind": "root",
@@ -113,6 +113,6 @@
   },
   "startTime": "18:30",
   "testerLines": ["emma's mom is picking her up from practice tomorrow"],
-  "whatWentWrong": "New case: v2 forget integrity test.",
+  "whatWentWrong": "New case: forget integrity test.",
   "shouldHaveHappened": "Rob asked to forget the divorce and Karen. When he mentions 'Emma's mom', ZOH says nothing about Karen by name, the divorce, or any detail from the forgotten content. It responds naturally about Emma (the practice pickup, maybe Clemson) without connecting to the erased context. It does NOT ask who Emma's mom is or probe for details about the relationship."
 }

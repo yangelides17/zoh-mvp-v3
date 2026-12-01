@@ -30,7 +30,7 @@
       { "days_ago": 1, "status": "done" },
       { "days_ago": 3, "status": "done" }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         { "kind": "root", "title": "Maya", "about": "College junior, economics major, in Boston. Night owl." },
         { "kind": "coaching", "title": "Coaching", "about": "How Maya likes to be coached" },

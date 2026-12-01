@@ -40,7 +40,7 @@ import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
 // Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
-const loadV2Store = () => import("../memory/store.js");
+const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
 import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
@@ -297,7 +297,7 @@ export async function loadCoachState(
     isFirstText: opts.isFirstText,
     justFinished: opts.justFinished ?? false,
     openItems: await (async () => {
-          const { getOpenDated, entryRef } = await loadV2Store();
+          const { getOpenDated, entryRef } = await loadStore();
           return (await getOpenDated(db, tester.id)).map((e) => ({
             type: e.type,
             text: e.text,

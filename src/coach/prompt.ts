@@ -86,7 +86,7 @@ export const NEXT_STEPS = [PAGE.rules.nextSteps, PAGE.rules.nextStepsTeam].join(
 /** The founders behind the console (spec: GitHub issue "Founder console"). Every phase. */
 export const TEAM = PAGE.rules.team;
 /** Memory rules, loaded after onboarding once the plan is locked. */
-export const MEMORY_V2 = PAGE.rules.memory;
+export const MEMORY = PAGE.rules.memory;
 
 /**
  * Condensed docs/coach-voice.md, for onboarding only (after onboarding the coach reads the page itself).
@@ -261,7 +261,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
 export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice): { core: string; moments: string } {
   const sections = voiceSections(voice);
   const coreVoice = sections.filter((v) => !PART_HEADINGS.has(v.heading)).map((v) => v.text).join("\n\n");
-  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [MEMORY_V2] : [])].join("\n\n");
+  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [MEMORY] : [])].join("\n\n");
   const loaded = parts.flatMap((p) => {
     const { heading, rule } = PART_SOURCES[p];
     return [...sections.filter((v) => heading && v.heading === heading).map((v) => v.text), ...(rule ? [PAGE.rules[rule]] : [])];

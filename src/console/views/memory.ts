@@ -48,7 +48,7 @@ function card(c: MemoryCard, testerId: string): string {
 <h3>${esc(p.title)}</h3><p class="fade">${c.entryCount} entries · ${esc(c.preview) || `<span class="muted">Nothing saved yet.</span>`}</p></a>`;
 }
 
-/** Timeline placeholder: v2 dailies are in a separate table, not page cards. */
+/** Timeline placeholder: dailies are in a separate table, not page cards. */
 function timeline(): string {
   return `<p class="empty">Daily summaries are available in the memory pages.</p>`;
 }
@@ -107,7 +107,7 @@ function pageLink(p: MemoryPage, testerId: string): string {
   return `<a href="${memoryHref(testerId, p.id)}">${esc(p.title)}</a>`;
 }
 
-/** One v2 memory page, cleanly laid out, with entries and child pages. */
+/** One memory page, cleanly laid out, with entries and child pages. */
 export function memoryPageHtml(v: MemoryPageView, testerId: string): string {
   const p = v.page;
   const currentEntries = v.entries.filter((e) => e.status === "current" || e.status === "open");

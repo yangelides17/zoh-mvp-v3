@@ -4,7 +4,7 @@ import {
   FULL_VOICE_INTRO,
   fullVoiceInstructions,
   instructionsFor,
-  MEMORY_V2,
+  MEMORY,
   moments,
   PARTS,
   partsFor,
@@ -161,8 +161,8 @@ describe("which parts each reply loads (#200)", () => {
 
   it("the core holds saving and style (pause, stop), the team, and memory once the plan is locked", () => {
     const active = instructionsFor("active", []).core;
-    for (const always of [TOOL_RULES, TEAM, MEMORY_V2]) expect(active).toContain(always);
-    expect(instructionsFor("planning", []).core).not.toContain(MEMORY_V2);
+    for (const always of [TOOL_RULES, TEAM, MEMORY]) expect(active).toContain(always);
+    expect(instructionsFor("planning", []).core).not.toContain(MEMORY);
     // The core is the same for every reply in a phase, whatever loads after it, so its cache is shared.
     expect(instructionsFor("active", ["proof"]).core).toBe(active);
   });

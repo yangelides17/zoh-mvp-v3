@@ -1,5 +1,5 @@
 /**
- * #261: standalone v2 memory seeder from a lab night-28 fixture, for use outside the
+ * #261: standalone memory seeder from a lab night-28 fixture, for use outside the
  * full eval harness. Loads the fixture, converts to v2 format, and seeds the database.
  */
 
@@ -14,10 +14,10 @@ import type { MemorySnapshot } from "./memory-lab/snapshot.js";
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * Seed v2 memory from a lab night-28 fixture (rob-night-28.json etc.).
+ * Seed memory from a lab night-28 fixture (rob-night-28.json etc.).
  * Creates the page tree, entries, and daily summaries.
  */
-export async function seedV2MemoryFromFixture(
+export async function seedMemoryFromFixture(
   db: Db,
   tester: schema.Tester,
   scenarioName: string,

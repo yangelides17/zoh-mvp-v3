@@ -160,7 +160,7 @@ export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: strin
 /** #282: detailed call notes from a 45-minute transcript, with thinking. */
 const CALL_NOTES_MAX_TOKENS = 12_000;
 
-/** #250: Haiku model for the v2 sensitive check. */
+/** #250: Haiku model for the sensitive check. */
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 const CHECKER_MAX_TOKENS = 256;
 
@@ -178,7 +178,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
         timeoutMs: 15_000,
       })
     : undefined;
-  // #261: the planner runs after the v2 pass for each v2 tester.
+  // #261: the planner runs after the memory pass for each tester.
   const plannerModel = config.claude.apiKey
     ? createClaudeModel({
         apiKey: config.claude.apiKey,
@@ -203,7 +203,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     checker: checkerModel,
     allowedNumbers: p.allowedNumbers,
     routing: routingOf(p),
-    afterV2Pass: plannerModel && checkerModel && !opts?.ruleSeedFailed
+    afterMemoryPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
           const { acquireLock, releaseLock, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt, recordRunStart, recordRunEnd } = await import("./schedule/planner-guard.js");
           if (!isPastMemoryRunAt(now, tester.timeZone)) return;

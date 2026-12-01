@@ -69,7 +69,7 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
   const rootLines = [
     `${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`,
     ...(root.about ? [`About: ${root.about}`] : []),
-    ...rootEntries.map(renderV2Entry),
+    ...rootEntries.map(renderEntry),
   ];
   const tier1 = allPages.filter((p) => p.parentId === root.id);
   if (tier1.length) {
@@ -91,7 +91,7 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
   const coachingLines = [
     `${pageRef(coaching.id)} Coaching [coaching]`,
     ...(coaching.about ? [`About: ${coaching.about}`] : []),
-    ...coachingEntries.map(renderV2Entry),
+    ...coachingEntries.map(renderEntry),
   ];
   sections.push(coachingLines.join("\n"));
 
@@ -119,8 +119,8 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
   return sections.join("\n\n");
 }
 
-/** Render one v2 entry as a compact line. */
-function renderV2Entry(e: MemoryEntry): string {
+/** Render one entry as a compact line. */
+function renderEntry(e: MemoryEntry): string {
   const when = e.when ? ` (${e.when})` : "";
   const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
   const status = e.status === "open" ? " [open]" : "";
@@ -135,7 +135,7 @@ async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, a
     `${pageRef(goalPage.id)} ${goalPage.title} [goal, focus]`,
     ...(parent?.about ? [`Area: ${parent.title} — ${parent.about}`] : []),
     ...(goalPage.about ? [`About: ${goalPage.about}`] : []),
-    ...goalEntries.map(renderV2Entry),
+    ...goalEntries.map(renderEntry),
   ];
 
   if (goalPage.goalSlug) {
