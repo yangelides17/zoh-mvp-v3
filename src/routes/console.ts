@@ -26,7 +26,7 @@ import { decideSuggestion, SuggestionError, type Decision, type SuggestionKind }
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
 import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
-import { memoryCards, memoryPageView } from "../console/memory-view.js";
+import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
 import { metricsView } from "../console/views/metrics.js";
 import { progressTabHtml } from "../console/views/progress.js";
@@ -202,7 +202,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
 
   /** A tester's page (#63): the header, then one tab. Undefined for an unknown tester. `msg`: the text to open the texts at (#218). */
-  const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string) => {
+  const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string, memView?: string) => {
     const now = await nowFor(id);
     const header = await testerHeader(opts.db, id, now);
     if (!header) return undefined;
@@ -220,7 +220,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
         ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg })
         : textsTabHtml(await textsChunk(opts.db, header.tester), header.tester, now, CHUNK, { missing: msg !== undefined });
     }
-    else if (tab === "memory") content = memoryTabHtml(await memoryCards(opts.db, header.tester, now), id);
+    else if (tab === "memory") {
+      const { data, timeline } = await memoryInspector(opts.db, header.tester, now);
+      content = memoryTabHtml(data, id, timeline, undefined, memView || "structure");
+    }
     else if (tab === "schedule") {
       const schedData = await loadScheduleTab(opts.db, header.tester, now);
       if (opts.ruleSeedError) schedData.seedError = opts.ruleSeedError;
@@ -233,8 +236,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   app.get("/console/testers/:id", page(async (request, reply, name) => {
     const { id } = request.params;
     if (!isUuid(id)) return html(reply, "Not found", 404);
-    const { tab, msg } = query(request);
-    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined)) ?? html(reply, "Not found", 404);
+    const q = query(request);
+    const { tab, msg } = q;
+    const memView = typeof q.view === "string" ? q.view : undefined;
+    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ?? html(reply, "Not found", 404);
   }));
 
   // #158: the Coaching card's changes, each saved with the founder's name; back to the card, or the card saying why not.
@@ -290,14 +295,94 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     await opts.db.update(consoleMessages).set({ doneAt: now }).where(eq(consoleMessages.id, note.id));
   }));
 
-  // One memory page (#63), only under its own tester.
+  // One memory page (#302): clicking a page in the tree opens it in the inspector.
   app.get("/console/testers/:id/memory/:pid", page(async (request, reply, name) => {
     const { id, pid } = request.params;
     if (!isUuid(id) || !isUuid(pid)) return html(reply, "Not found", 404);
-    const header = await testerHeader(opts.db, id, await nowFor(id));
-    const view = header && (await memoryPageView(opts.db, id, pid));
-    if (!header || !view) return html(reply, "Not found", 404);
-    return html(reply, testerView(header, "memory", memoryPageHtml(view, id), name));
+    const now = await nowFor(id);
+    const header = await testerHeader(opts.db, id, now);
+    if (!header) return html(reply, "Not found", 404);
+    const { data, timeline, inspector } = await memoryPageInspector(opts.db, header.tester, now, pid);
+    if (!inspector) return html(reply, "Not found", 404);
+    return html(reply, testerView(header, "memory", memoryTabHtml(data, id, timeline, inspector, "structure"), name));
+  }));
+
+  // #302: Memory inspector tool endpoints — read-only, same code paths the coach uses.
+  app.post("/console/testers/:id/memory/tools/memory-map", action(async (request, reply) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const { memoryBlock } = await import("../memory/context.js");
+    const text = await memoryBlock(opts.db, tester);
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/search", action(async (request, reply) => {
+    const { id } = request.params;
+    const q = (request.query as Record<string, string | undefined>).q ?? "";
+    if (!isUuid(id) || !q) return reply.code(400).send({ error: "missing query" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const { searchMemory } = await import("../memory/writer.js");
+    const hits = await searchMemory(opts.db, tester, q, 20);
+    const text = hits.length
+      ? hits.map((h, i) => `${i + 1}. ${h.ref} (${h.where})\n   "${h.text}" — ${h.date ?? ""}`).join("\n\n")
+      : "No results.";
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/read-page", action(async (request, reply) => {
+    const { id } = request.params;
+    const pageId = (request.query as Record<string, string | undefined>).pageId ?? "";
+    if (!isUuid(id) || !isUuid(pageId)) return reply.code(400).send({ error: "missing pageId" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const { findPage } = await import("../memory/store.js");
+    const page = await findPage(opts.db, tester.id, pageId);
+    if (!page) return reply.code(404).send({ error: "page not found" });
+    const { renderPageForCoach } = await import("../memory/writer.js");
+    const text = await renderPageForCoach(opts.db, tester, page, { history: true });
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/read-texts", action(async (request, reply) => {
+    const { id } = request.params;
+    const q = request.query as Record<string, string | undefined>;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const from = q.from ? new Date(`${q.from}T00:00:00Z`) : new Date(Date.now() - 72 * 3600_000);
+    const to = q.to ? new Date(`${q.to}T23:59:59Z`) : new Date();
+    const { readTexts, formatText, forgottenMessageIds } = await import("../schedule/portrait.js");
+    const forgotten = await forgottenMessageIds(opts.db, tester.id);
+    const rows = await readTexts(opts.db, tester, from, to, new Date(), forgotten.length ? forgotten : undefined);
+    const text = rows.length
+      ? rows.map((r) => formatText(r, tester)).join("\n")
+      : "No messages in this range.";
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/forget-check", action(async (request, reply) => {
+    const { id } = request.params;
+    const topic = (request.query as Record<string, string | undefined>).topic ?? "";
+    if (!isUuid(id) || !topic) return reply.code(400).send({ error: "missing topic" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const { searchMemory } = await import("../memory/writer.js");
+    const { memoryBlock } = await import("../memory/context.js");
+    const hits = await searchMemory(opts.db, tester, topic, 10);
+    const block = await memoryBlock(opts.db, tester);
+    const inBlock = block.toLowerCase().includes(topic.toLowerCase());
+    const lines: string[] = [];
+    if (hits.length) {
+      lines.push(`Found in ${hits.length} search result(s):`);
+      for (const h of hits) lines.push(`  ${h.ref} (${h.where}): "${h.text}"`);
+    }
+    if (inBlock) lines.push(`\nTopic "${topic}" appears in the memory map.`);
+    if (!hits.length && !inBlock) lines.push(`Clear. "${topic}" not found in search results or memory map.`);
+    const text = lines.join("\n");
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
   }));
 
   // Older items for a thread, as the founder scrolls up (#63).
