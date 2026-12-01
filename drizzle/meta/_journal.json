@@ -281,6 +281,13 @@
       "when": 1796143401680,
       "tag": "0039_sharp_banshee",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796335200000,
+      "tag": "0040_scrub_stale_memory_changes",
+      "breakpoints": true
     }
   ]
 }

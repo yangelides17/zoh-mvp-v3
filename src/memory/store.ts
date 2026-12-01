@@ -697,6 +697,8 @@ export async function deleteMemoryKeepForget(db: Db, testerId: string): Promise<
   );
   // Keep memoryForgetTopics (the tester's forget topics survive the rebuild)
   await db.delete(memoryDaily).where(eq(memoryDaily.testerId, testerId));
+  // #307: delete stale memory_changes — a rebuilt memory's timeline starts at the rebuild
+  await db.delete(memoryChanges).where(eq(memoryChanges.testerId, testerId));
   // Entries and entry_people cascade from pages
   await db.delete(memoryPages).where(eq(memoryPages.testerId, testerId));
 }
