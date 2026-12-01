@@ -258,6 +258,9 @@ describe("confirming the first step", () => {
     expect(JSON.stringify(req.messages)).toContain("Write the call_first_step text now");
     const state = coachModel.stateOf();
     expect(state).toContain("Onboarding call: on");
+    // #300: the plan they started on isn't called locked until their yes locks it (ZOH said "Locked in" without lock_plan).
+    expect(state).not.toContain("Locked plan");
+    expect(state).toContain("Plan they started on the call (version 1, day 1 2026-11-10; not locked yet");
     expect(state).toContain("Founder's note for you: Wants to show their nephew.");
     expect(state).toContain("Notes from the call: not in yet");
     expect(req.system.map((b) => b.text).join("\n")).toContain("ONBOARDING CALL (state");
@@ -389,6 +392,43 @@ describe("locking the plan by text (#283)", () => {
     now = zonedTime(addDays(today, 1), "10:00", TZ);
     const decision = await scheduler.tick();
     expect(decision.get(me.id)).toMatchObject({ action: "send", nudge: { moment: "kickoff" } });
+  });
+
+  it("#300: when ZOH didn't lock it, a founder can from the Onboarding tab: the hold lifts, the schedule starts, and after the call shows", async () => {
+    await text("hi");
+    const lockForm = `/console/testers/${(await tester()).id}/onboarding/lock`;
+    // Not before the first step is confirmed.
+    expect((await form("lock", {})).statusCode).toBe(409);
+    await confirmed();
+    expect(await page()).toContain(`action="${lockForm}"`);
+    now = new Date(now.getTime() + 60 * 60_000);
+    const res = await form("lock", {});
+    expect(res.headers.location).toBe(`/console/testers/${(await tester()).id}?tab=onboarding#onboarding`);
+    expect((await call())!.planLockedAt).toEqual(now);
+    // The schedule runs from the founder's lock, as from a lock by text; no plan review (the founder just saw it).
+    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, (await tester()).id));
+    expect(plan).toMatchObject({ lockedAt: now, commitment: null });
+    expect(await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "plan_review"))).toHaveLength(0);
+    expect((await loadCoachState(t.db, await tester(), { now, isFirstText: false })).onboardingCall).toBeUndefined();
+    const html = await page();
+    expect(html).toContain("After the call");
+    expect(html).not.toContain(`action="${lockForm}"`);
+    // Once locked, a stale page changes nothing.
+    expect((await form("lock", {})).statusCode).toBe(409);
+  });
+
+  it("#300: their text keeps every tool ZOH called on it, a refused one with why, so a lock that didn't happen can be read later", async () => {
+    await confirmed();
+    coachModel.script(
+      { tools: [{ name: "propose_plan", input: { time: "20:00" } }, { name: "lock_plan", input: { commitment: "I'm in", start: "today" } }] },
+      "Here's your plan: 8 pm. Locked in!",
+    );
+    await text("sounds good");
+    const [mine] = await t.db.select().from(messages).where(and(eq(messages.direction, "inbound"), eq(messages.content, "sounds good")));
+    const tools = String(mine!.timings.tools);
+    expect(tools).toMatch(/^propose_plan \(Kept/);
+    expect(tools).toContain("\nrefused lock_plan: That isn't in their latest text.");
+    expect((await call())!.planLockedAt).toBeNull();
   });
 
   it("the panel shows the box while they're being onboarded, and after the lock (#284) moves on to after the call", async () => {

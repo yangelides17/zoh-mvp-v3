@@ -476,7 +476,12 @@ function planLines(s: CoachState): string[] {
   const t = s.tester;
   const lines: string[] = [];
   if (t.phase === "active" && s.plan) {
-    lines.push(`Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}`);
+    // #300: on the call the plan isn't theirs until their yes locks it; "Locked plan" here let ZOH say so without lock_plan.
+    lines.push(
+      s.onboardingCall
+        ? `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}`
+        : `Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}`,
+    );
     if (s.plan.endsOn) lines.push(`This is a temporary lighter plan through ${s.plan.endsOn}; then their usual plan comes back.`);
     if (!s.plan.destination) lines.push("Destination: none yet.");
     if (s.plan.commitment) lines.push(`Their words when they committed: "${s.plan.commitment}"`);

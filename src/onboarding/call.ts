@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, max } from "drizzle-orm";
+import { and, asc, desc, eq, gte, max } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
 import { goals, messages, onboardingCalls, plans, PROOF_METHODS, stepDays, testers, WEEKDAYS, type CallBox, type OnboardingCall, type Tester } from "../db/schema.js";
@@ -342,4 +342,24 @@ export async function confirmCall(db: Db, tester: Tester, founder: string, at: D
 /** #283: their plan locked by text: the hold lifts and ZOH's regular texts start. */
 export async function endHold(db: Db, testerId: string, at: Date): Promise<void> {
   await db.update(onboardingCalls).set({ planLockedAt: at, updatedAt: at }).where(eq(onboardingCalls.testerId, testerId));
+}
+
+/**
+ * #300: a founder locks the plan they agreed on the call when ZOH didn't: as `lock_plan` does on the call (the
+ * schedule runs from now, the hold lifts), without their quoted words or a plan review. A string says why not.
+ */
+export async function founderLock(db: Db, tester: Tester, at: Date): Promise<string | undefined> {
+  const call = await getCall(db, tester.id);
+  if (!call?.confirmedAt) return "Confirm the first step first.";
+  if (call.planLockedAt) return "Their plan is already locked.";
+  const [plan] = await db
+    .select({ id: plans.id })
+    .from(plans)
+    .where(and(eq(plans.testerId, tester.id), eq(plans.status, "locked")))
+    .orderBy(desc(plans.version))
+    .limit(1);
+  if (!plan) return "They have no plan to lock.";
+  await db.update(plans).set({ lockedAt: at, updatedAt: at }).where(eq(plans.id, plan.id));
+  await endHold(db, tester.id, at);
+  return undefined;
 }

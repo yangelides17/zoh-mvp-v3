@@ -403,6 +403,9 @@ async function draftReply(
   const claudeStart = now();
   /** Actions finished by this draft's attempts, so far. */
   const actions: string[] = [];
+  const logTool = (line: string) => {
+    timings.tools = (timings.tools ? `${timings.tools}\n${line}` : line).slice(0, LOOKUPS_MAX_CHARS);
+  };
   const delays = deps.retryDelaysMs ?? RETRY_DELAYS_MS;
   let replyText = FALLBACK_REPLY;
   let fromCoach = false;
@@ -424,7 +427,12 @@ async function draftReply(
         messageId: latest.inbound.id,
         interrupted,
         signal,
-        onAction: (a) => actions.push(a),
+        // #300: every tool it called, done or refused, kept with their text, so a step that didn't happen can be read.
+        onAction: (a) => {
+          actions.push(a);
+          logTool(a);
+        },
+        onRefusal: (r) => logTool(`refused ${r}`),
         ...(handedOn ? { dropped: handedOn } : {}),
         // #200: media loads the proof rules; the parts it loaded are kept with the message, so a wrong pick can be traced.
         media: batch.some((p) => p.inbound.mediaUrl),

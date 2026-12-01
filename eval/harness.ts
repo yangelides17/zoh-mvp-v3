@@ -1158,9 +1158,14 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
     (q) => q.answerStatus,
   );
   const style = `Style now: ${tester.styleNotes ? `notes: ${tester.styleNotes}` : "no notes"}${tester.stoppedAt ? "; stopped" : ""}`;
+  // #300: on the onboarding call the plan they started on is locked in place (no new version), so say whether it was.
+  const [call] = await app.db.select({ lockedAt: schema.onboardingCalls.planLockedAt }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
+  const [callPlan] = call ? await app.db.select({ commitment: schema.plans.commitment }).from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))) : [];
+  const callLock = call ? [call.lockedAt ? `Their plan from the call: locked (lock_plan) on their words "${callPlan?.commitment ?? ""}"` : "Their plan from the call: not locked (lock_plan never succeeded)"] : [];
   // #158: a guidance line their own request overrode (save_preference named it).
   const overridden = (await listGuidance(app.db, tester.id)).filter((g) => g.overriddenBy);
   const lines = [
+    ...callLock,
     ...flagged.map((f) => `Flag ${f.kind}: ${f.detail ?? ""}`),
     ...paused.map((x) => `Pause: ${x.reason ?? "no reason"}${x.until ? `, back on ${x.until}` : ""}`),
     ...versions.map((x) => `New plan version ${x.version}${x.changeKind ? ` (${x.changeKind})` : ""}: ${x.step}, ${x.days.join(" ")} at ${x.stepTime}${x.endsOn ? `, until ${x.endsOn}` : ""}`),
