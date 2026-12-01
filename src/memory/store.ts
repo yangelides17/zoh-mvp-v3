@@ -516,6 +516,18 @@ export async function scrubChangesForEntries(db: Db, entryIds: string[]): Promis
 }
 
 /**
+ * #307: scrub memory_changes summaries for a page that is about to be deleted.
+ * Covers page_created rows (whose summary holds the page title) and any other
+ * change row referencing this page. Must be called BEFORE deletePage.
+ */
+export async function scrubChangesForPage(db: Db, pageId: string): Promise<void> {
+  await db
+    .update(memoryChanges)
+    .set({ summary: "(forgotten)" })
+    .where(eq(memoryChanges.pageId, pageId));
+}
+
+/**
  * Deletes an entry with its whole history (what it replaced and what replaced it), as "forget" does. A text it came
  * from is marked forgotten, so the overnight pass never files it again; an entry from the onboarding call (#284) has
  * no text to mark, since the call is filed only once. Returns the texts marked.

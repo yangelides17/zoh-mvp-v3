@@ -450,6 +450,79 @@ describe("forgotten content excluded from all views (#307)", () => {
   });
 });
 
+// ─── #307 follow-up: page forget scrubs page_id changes too ─────────────
+
+describe("forgotten page: name gone from getChanges, inspector, portrait (#307)", () => {
+  const PERSON_NAME = "Marcus Aurelius";
+
+  it("forgetting a person page scrubs page_created and entry changes by page_id", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const cl = { timeZone: TZ };
+
+    // Create a person page under People (with changelog → page_created change)
+    const people = (await getPages(db, tester.id)).find((p) => p.kind === "people")!;
+    const pageResult = await createPage(db, tester.id, { parentId: people.id, kind: "person", title: PERSON_NAME }, at, cl);
+    expect(pageResult.ok).toBe(true);
+    const personPage = (pageResult as { ok: true; value: any }).value;
+
+    // Add an entry on that page (with changelog → added change with page_id set)
+    await addEntry(db, {
+      pageId: personPage.id, testerId: tester.id, type: "fact",
+      text: `${PERSON_NAME} is a close friend`, sourceMessageId: msgId, learnedOn: "2025-11-14",
+    }, at, cl);
+
+    // Write a daily mentioning them
+    await writeDaily(db, tester.id, "2025-11-14", `Talked about ${PERSON_NAME} at length`, [msgId], at);
+
+    // Verify the name is in getChanges before forget
+    const { getChanges } = await import("../src/memory/store.js");
+    const before = await getChanges(db, tester.id);
+    expect(before.some((c) => c.summary.includes(PERSON_NAME))).toBe(true);
+
+    // Simulate the forget path for a page: scrub entries, scrub page, then delete
+    const { scrubChangesForEntries, scrubChangesForPage, getEntries: getEnts, deletePage,
+      addForgetTopic, updateDailySummary, getDailies } = await import("../src/memory/store.js");
+    const entries = await getEnts(db, personPage.id);
+    if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
+    await scrubChangesForPage(db, personPage.id);
+    // Mark source messages as forgotten
+    for (const e of entries) {
+      if (e.sourceMessageId) {
+        await db.insert((await import("../src/db/schema.js")).memoryForgotten)
+          .values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
+      }
+    }
+    await deletePage(db, personPage);
+    await addForgetTopic(db, tester.id, PERSON_NAME, at);
+    // Rewrite daily
+    const [daily] = await getDailies(db, tester.id, 1);
+    if (daily) await updateDailySummary(db, daily, "No notable events.", at);
+
+    // ── Assert: raw getChanges has no trace ──
+    const after = await getChanges(db, tester.id);
+    for (const c of after) {
+      expect(c.summary).not.toContain(PERSON_NAME);
+    }
+    // Both the page_created and the added entry change should be scrubbed
+    const scrubbed = after.filter((c) => c.summary === "(forgotten)");
+    expect(scrubbed.length).toBeGreaterThanOrEqual(2); // page_created + entry added
+
+    // ── Assert: inspector has no trace ──
+    const timeline = await loadTimeline(db, tester.id);
+    for (const night of timeline.nights) {
+      for (const c of night.changes) {
+        expect(c.summary).not.toContain(PERSON_NAME);
+      }
+      if (night.daily) expect(night.daily.summary).not.toContain(PERSON_NAME);
+    }
+
+    // ── Assert: memoryBlock has no trace ──
+    const { memoryBlock } = await import("../src/memory/context.js");
+    const block = await memoryBlock(db, tester);
+    expect(block).not.toContain(PERSON_NAME);
+  });
+});
+
 // ─── Pure function tests ────────────────────────────────────────────────
 
 describe("buildTree", () => {
