@@ -99,24 +99,25 @@ export function appDeps(
     };
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
-  // #261 PR 2: Confirm creates a founder entry due now — the dispatcher sends it on the next tick.
+  // #261 PR 2: Confirm creates a claimed entry and immediately runs the wake-up for it,
+  // skipping the hold, quiet hours, the unanswered cap and reply-in-progress.
   deps.onboarding ??= {
     ...(config.gemini.apiKey ? { transcriber: createGeminiRecordingTranscriber({ apiKey: config.gemini.apiKey, model: config.gemini.transcribeModel }) } : {}),
     ...(config.claude.apiKey
       ? { model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CALL_NOTES_MAX_TOKENS, effort: "medium", timeoutMs: 180_000 }) }
       : {}),
     firstStep: async (tester, now) => {
-      const { createSendTextEntry } = await import("./schedule/founder-entries.js");
-      const result = await createSendTextEntry(deps.pipeline.db, {
-        tester,
-        body: "", // The wake-up writes the first-step text; this is a placeholder for the entry.
-        reason: "First step from onboarding call",
-        now,
-      });
-      if ("ok" in result && !result.ok) {
-        const { alertFailure } = await import("./console/alerts.js");
-        await alertFailure(deps.pipeline.db, tester.id, "The first-step text didn't go out: text them the first step yourself", now);
-      }
+      const { runFirstStep } = await import("./schedule/first-step.js");
+      const { ONBOARDING_CALL_RULES } = await import("./coach/prompt.js");
+      await runFirstStep({
+        db: deps.pipeline.db,
+        log: { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger,
+        sendblue: deps.pipeline.sendblue as SendblueClient | undefined,
+        model: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: COACH_MAX_TOKENS, effort: "medium", timeoutMs: 60_000 }) : undefined,
+        routing: routingOf(deps.pipeline),
+        lineNumber: config.sendblue.number,
+        callRules: ONBOARDING_CALL_RULES,
+      }, tester, now);
     },
   };
   // Test mode (#14): a jump runs one tester's dispatcher tick, memory pass and summary.

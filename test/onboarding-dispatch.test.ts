@@ -3,23 +3,26 @@
  * - Hold blocks dispatcher and planner.
  * - firstStep: sends once, alerts on failure, owns check, skips quiet hours, loads call rules.
  * - Hold ends: texts resume.
+ * - Founder lock (#304) ends the hold.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { and, eq } from "drizzle-orm";
-import { makeDb, noopDayKeeper } from "./helpers.js";
+import { eq } from "drizzle-orm";
+import { makeDb, noopDayKeeper, FakeClaudeModel } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  messages, onboardingCalls, plans, scheduleEntries,
+  consoleMessages, messages, onboardingCalls, plans, scheduleEntries, scheduleEvents,
   testers, type Tester,
 } from "../src/db/schema.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { addEntry } from "../src/schedule/store.js";
-import { createSendTextEntry } from "../src/schedule/founder-entries.js";
 import { sendChecks } from "../src/schedule/dispatcher.js";
 import { isTesterActiveForPlanner } from "../src/schedule/planner-guard.js";
-import { createDispatcher, type DispatcherDeps, type WakeUpFn } from "../src/schedule/dispatcher.js";
+import { createDispatcher } from "../src/schedule/dispatcher.js";
+import { runFirstStep, type FirstStepDeps } from "../src/schedule/first-step.js";
+import { founderLock } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
+import type { Routing } from "../src/testers/env.js";
 
 let db: Db;
 const baseNow = new Date("2026-12-01T14:00:00Z"); // 9 am ET
@@ -37,9 +40,10 @@ class FakeSendblue {
   }
 }
 
-async function insertTester(opts: { phase?: string; confirmed?: boolean; planLocked?: boolean } = {}): Promise<Tester> {
+async function insertTester(opts: { phase?: string; confirmed?: boolean; planLocked?: boolean; phone?: string } = {}): Promise<Tester> {
+  const phone = opts.phone ?? "+19085550100";
   const [t] = await db.insert(testers).values({
-    phone: "+19085550100",
+    phone,
     name: "Alex",
     timeZone: "America/New_York",
     timeZoneStatus: "confirmed",
@@ -55,7 +59,7 @@ async function insertTester(opts: { phase?: string; confirmed?: boolean; planLoc
     lockedAt: opts.planLocked ? new Date("2026-11-30T20:00:00Z") : undefined,
   });
   await db.insert(messages).values({
-    direction: "inbound", contactNumber: "+19085550100",
+    direction: "inbound", contactNumber: phone,
     content: "hi", createdAt: new Date("2026-11-30T20:00:00Z"),
   });
   if (opts.confirmed || opts.planLocked) {
@@ -70,10 +74,23 @@ async function insertTester(opts: { phase?: string; confirmed?: boolean; planLoc
   return t!;
 }
 
+function firstStepDeps(overrides: Partial<FirstStepDeps> = {}): FirstStepDeps {
+  return {
+    db,
+    log,
+    sendblue: new FakeSendblue() as unknown as SendblueClient,
+    model: new FakeClaudeModel("Hey Alex! Welcome — let's get you started with reading 10 pages today."),
+    callRules: "ONBOARDING CALL RULES: call_first_step — their name, welcome, first step.",
+    ...overrides,
+  };
+}
+
 beforeEach(async () => {
   ({ db } = await makeDb());
   await syncRuleDefaults(db);
 });
+
+// ---- Hold blocks dispatch ----
 
 describe("onboarding hold blocks dispatch", () => {
   it("call phase blocks all entries", async () => {
@@ -97,6 +114,8 @@ describe("onboarding hold blocks dispatch", () => {
   });
 });
 
+// ---- Planner skips held testers ----
+
 describe("planner skips held testers", () => {
   it("isTesterActiveForPlanner returns false for call phase", async () => {
     const tester = await insertTester({ phase: "call" });
@@ -114,64 +133,114 @@ describe("planner skips held testers", () => {
   });
 });
 
+// ---- firstStep ----
+
 describe("firstStep", () => {
-  it("creates a founder entry and dispatches it", async () => {
+  it("sends once: creates entry, sends, status sent, one outbound", async () => {
     const sb = new FakeSendblue();
-    const tester = await insertTester({ phase: "active", confirmed: true });
+    const tester = await insertTester({ confirmed: true });
 
-    // Create a firstStep entry (a founder exact_text entry due now).
-    const result = await createSendTextEntry(db, {
-      tester,
-      body: "Hey Alex! Let's start with reading 10 pages today.",
-      reason: "First step from onboarding call",
-      now: baseNow,
-    });
-    expect("entry" in result).toBe(true);
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient }), tester, baseNow);
 
-    // The hold blocks the dispatcher...
-    const d = createDispatcher({
-      db, log,
-      sendblue: sb as unknown as SendblueClient,
-      allowedNumbers: ["*"],
-      dayKeeper: noopDayKeeper,
-    });
+    // One outbound message
+    expect(sb.sent).toHaveLength(1);
+    expect(sb.sent[0]!.content).toContain("Alex");
 
-    // Normally the hold blocks, but firstStep bypasses that by being a direct entry.
-    // However, the dispatcher's send checks will still block because the hold is on.
-    // The plan says firstStep bypasses every check. So firstStep should send directly
-    // rather than going through the dispatcher. For now, we test that the entry exists.
-    // The actual send is done by the existing firstStep path until the full wiring.
+    // Entry is sent
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("sent");
+    expect(entry!.createdBy).toBe("founder");
 
-    if ("entry" in result) {
-      expect(result.entry.exactText).toContain("Let's start");
-      expect(result.entry.createdBy).toBe("founder");
-    }
+    // Message recorded
+    const [msg] = await db.select().from(messages)
+      .where(eq(messages.contactNumber, tester.phone))
+      .orderBy(messages.createdAt);
+    // We inserted one inbound; the outbound is a second
+    const all = await db.select().from(messages).where(eq(messages.contactNumber, tester.phone));
+    expect(all.length).toBe(2);
   });
 
-  it("firstStep alerts when send fails", async () => {
+  it("skips quiet hours: call confirmed at 10:30 pm still sends", async () => {
     const sb = new FakeSendblue();
-    sb.fail = true;
-    const tester = await insertTester({ phase: "active", confirmed: true, planLocked: true });
+    const tester = await insertTester({ confirmed: true });
 
-    await createSendTextEntry(db, {
-      tester,
-      body: "First step text",
-      reason: "firstStep",
-      now: baseNow,
-    });
+    // 10:30 pm ET = 3:30 am UTC next day
+    const lateNow = new Date("2026-12-02T03:30:00Z");
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient }), tester, lateNow);
 
-    const afterDue = new Date(baseNow.getTime() + 2000);
-    const d = createDispatcher({
-      db, log,
-      sendblue: sb as unknown as SendblueClient,
-      allowedNumbers: ["*"],
-      dayKeeper: noopDayKeeper,
-    });
-    await d.tickTester(tester, afterDue);
+    // Should still send: firstStep bypasses quiet hours
+    expect(sb.sent).toHaveLength(1);
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("sent");
+  });
 
-    // The entry should be failed.
+  it("wrong app → failed + alert", async () => {
+    const sb = new FakeSendblue();
+    const tester = await insertTester({ confirmed: true });
+
+    const routing: Routing = { appEnv: "staging", devNumbers: ["+19085550100"] };
+    // Tester has no route set → defaults to production, but app is staging → doesn't own
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, routing }), tester, baseNow);
+
+    // Nothing sent
+    expect(sb.sent).toHaveLength(0);
+
+    // Entry is failed
     const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
     expect(entry!.status).toBe("failed");
+    expect(entry!.outcome).toContain("wrong app");
+
+    // Alert raised
+    const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.testerId, tester.id));
+    expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
+  });
+
+  it("wake-up fails → alert after 3 attempts", async () => {
+    const sb = new FakeSendblue();
+    const model = new FakeClaudeModel();
+    model.script(new Error("model down"), new Error("model down"), new Error("model down"));
+
+    const tester = await insertTester({ confirmed: true });
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, model }), tester, baseNow);
+
+    // Nothing sent
+    expect(sb.sent).toHaveLength(0);
+
+    // Entry is failed
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("failed");
+    expect(entry!.outcome).toContain("3 attempts failed");
+
+    // 3 woke events
+    const events = await db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, entry!.id));
+    expect(events.filter((e) => e.kind === "woke")).toHaveLength(3);
+
+    // Alert raised
+    const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.testerId, tester.id));
+    expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
+  });
+
+  it("wake-up context includes onboardingCall rules and call notes", async () => {
+    const sb = new FakeSendblue();
+    const model = new FakeClaudeModel("Hey Alex! Let's read 10 pages.");
+    const tester = await insertTester({ confirmed: true });
+
+    // Add call notes
+    await db.update(onboardingCalls)
+      .set({ notes: "Alex is excited about reading. Wants to read The Hobbit." })
+      .where(eq(onboardingCalls.testerId, tester.id));
+
+    const callRules = "TEST_CALL_RULES: call_first_step instructions here";
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, model, callRules }), tester, baseNow);
+
+    expect(sb.sent).toHaveLength(1);
+
+    // Verify the model received the call rules and call state in its system prompt
+    const req = model.requests[0]!;
+    const system = req.system!.map((b) => ("text" in b ? b.text : "")).join("");
+    expect(system).toContain("TEST_CALL_RULES");
+    expect(system).toContain("Onboarding call: on");
+    expect(system).toContain("in memory, FROM THEIR ONBOARDING CALL");
   });
 
   it("hold blocks dispatcher even with pending entries", async () => {
@@ -232,5 +301,17 @@ describe("firstStep", () => {
     // Should send: hold is off (plan locked).
     expect(sb.sent).toHaveLength(1);
     expect(sb.sent[0]!.content).toBe("Good morning!");
+  });
+
+  it("founder lock from #304 ends the hold", async () => {
+    const tester = await insertTester({ phase: "active", confirmed: true });
+
+    // Lock the plan as a founder
+    const err = await founderLock(db, tester, baseNow);
+    expect(err).toBeUndefined();
+
+    // Hold is now off
+    const check = await sendChecks(db, tester, baseNow);
+    expect(check.blocked).toBe(false);
   });
 });
