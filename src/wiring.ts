@@ -14,7 +14,8 @@ import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memo
 import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
 import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt } from "./schedule/planner-guard.js";
 import { raiseAlert } from "./console/alerts.js";
-import { createNudgeScheduler, type NudgeScheduler } from "./nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "./schedule/dispatcher.js";
+import { createWakeUpFn } from "./schedule/wakeup.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
 import { createSendblueClient, type SendblueClient } from "./sendblue/client.js";
@@ -98,18 +99,27 @@ export function appDeps(
     };
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
-  // Confirm has the nudge scheduler write and send the first step (its claim keeps it to one text).
+  // #261 PR 2: Confirm creates a founder entry due now — the dispatcher sends it on the next tick.
   deps.onboarding ??= {
     ...(config.gemini.apiKey ? { transcriber: createGeminiRecordingTranscriber({ apiKey: config.gemini.apiKey, model: config.gemini.transcribeModel }) } : {}),
     ...(config.claude.apiKey
       ? { model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CALL_NOTES_MAX_TOKENS, effort: "medium", timeoutMs: 180_000 }) }
       : {}),
     firstStep: async (tester, now) => {
-      const log = { info: () => {}, warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
-      await nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap).firstStep(tester, now);
+      const { createSendTextEntry } = await import("./schedule/founder-entries.js");
+      const result = await createSendTextEntry(deps.pipeline.db, {
+        tester,
+        body: "", // The wake-up writes the first-step text; this is a placeholder for the entry.
+        reason: "First step from onboarding call",
+        now,
+      });
+      if ("ok" in result && !result.ok) {
+        const { alertFailure } = await import("./console/alerts.js");
+        await alertFailure(deps.pipeline.db, tester.id, "The first-step text didn't go out: text them the first step yourself", now);
+      }
     },
   };
-  // Test mode (#14): a jump runs one tester's nudge tick, memory pass and summary, as the app's own would.
+  // Test mode (#14): a jump runs one tester's dispatcher tick, memory pass and summary.
   deps.jumper ??= (log) => {
     const p = deps.pipeline;
     const dayKeeper = createDayKeeper({ db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
@@ -118,7 +128,7 @@ export function appDeps(
       log,
       sendblue: deps.pipeline.sendblue,
       dayKeeper,
-      nudger: nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap, dayKeeper),
+      dispatcher: dispatcherFor(deps, log, { lineNumber: config.sendblue.number }, dayKeeper),
       keeper: memoryKeeperFor(config, deps, log),
       consoleJobs: consoleJobsFor(config, deps, log),
       now: deps.pipeline.now,
@@ -153,20 +163,23 @@ export function buildInfo(): BuildInfo {
   return { release, commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) || undefined };
 }
 
-/** The nudge tick over the same database, Sendblue client, coach, allowed numbers and clock as the app. */
-export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: string, goalCap?: number, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): NudgeScheduler {
+/** #261 PR 2: the dispatcher replaces the nudge scheduler. */
+export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?: string; wakeUpModel?: import("./claude/replier.js").ClaudeModel; wakeUpChecker?: import("./claude/replier.js").ClaudeModel }, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): Dispatcher {
   const p = deps.pipeline;
   const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
-  return createNudgeScheduler({
+  const wakeUp = config.wakeUpModel
+    ? createWakeUpFn({ db: p.db, log, model: config.wakeUpModel })
+    : undefined;
+  return createDispatcher({
     db: p.db,
     log,
     sendblue: p.sendblue,
-    replier: p.replier,
     allowedNumbers: p.allowedNumbers,
-    lineNumber,
+    lineNumber: config.lineNumber,
     routing: routingOf(p),
-    goalCap,
     dayKeeper: dk,
+    wakeUp,
+    runPlanner: deps.runPlanner,
     now: p.now,
   });
 }

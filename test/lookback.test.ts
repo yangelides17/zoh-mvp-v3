@@ -7,7 +7,7 @@ import { learnings, weekStart } from "../src/coach/week.js";
 import { messages, nudges, plans, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
 import { dueNudge, type NudgeInput, type NudgeMoment } from "../src/nudges/schedule.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { startPause } from "../src/testers/pauses.js";
@@ -31,11 +31,11 @@ const WEEK = [MON, "2026-11-03", WED, THU, FRI, SAT];
 const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
 let t: TestApp;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -310,7 +310,7 @@ describe("a silent Sunday: the recap moves to Monday's morning text (#110)", () 
     // Stopped.
     await t.close();
     t = await makeApp();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+    scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     sam = await runner();
     await done(sam, ...WEEK);
     await updateTester(t.db, sam.id, { stoppedAt: at(SAT, "22:00") });
@@ -320,7 +320,7 @@ describe("a silent Sunday: the recap moves to Monday's morning text (#110)", () 
     // Slip ladder: Friday and Saturday missed, so Sunday's one text is the only one.
     await t.close();
     t = await makeApp();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+    scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     sam = await runner();
     await done(sam, MON, "2026-11-03", WED, THU);
     const [plan] = await t.db.select().from(plans);
@@ -331,7 +331,7 @@ describe("a silent Sunday: the recap moves to Monday's morning text (#110)", () 
     // Under 3 step days.
     await t.close();
     t = await makeApp();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+    scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     sam = await runner();
     await done(sam, FRI, SAT);
     await day(SUN2, "09:00", "23:55");

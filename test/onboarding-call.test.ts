@@ -8,7 +8,7 @@ import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, messages, onboardingCalls, plans, stepDays, testerGoals, testers, type Tester } from "../src/db/schema.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { mergeSuggestions } from "../src/onboarding/call.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { addDays, zonedTime } from "../src/time.js";
 import { createGeminiRecordingTranscriber, PIECE_SECONDS } from "../src/transcription/recordings.js";
@@ -31,7 +31,7 @@ let now: Date;
 let coachModel: FakeClaudeModel;
 let notesModel: FakeClaudeModel;
 let recorder: FakeRecordingTranscriber;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   now = zonedTime("2026-11-10", "18:00", TZ);
@@ -47,7 +47,7 @@ beforeEach(async () => {
     console: { password: PASSWORD, sessionSecret: SECRET, names: ["Yanni", "Stamati"] },
     onboarding: { transcriber: recorder, model: notesModel, firstStep: (tester, at) => scheduler.firstStep(tester, at) },
   });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier, allowedNumbers: [ME], dayKeeper: noopDayKeeper, now: () => now });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, replier, allowedNumbers: [ME], dayKeeper: noopDayKeeper, now: () => now });
 });
 afterEach(async () => {
   await t.close();

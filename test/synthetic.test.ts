@@ -22,7 +22,7 @@ import {
 } from "../src/db/schema.js";
 import { textsOn } from "../src/memory/helpers.js";
 import { createMemoryKeeper, type MemoryKeeper } from "../src/memory/keeper.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -494,7 +494,7 @@ describe("scheduler skip", () => {
 
     const sendblue = new FakeSendblue();
     const replier = new FakeReplier();
-    const scheduler = createNudgeScheduler({
+    const scheduler = createDispatcher({
       db,
       log: silent,
       sendblue,

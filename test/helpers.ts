@@ -24,7 +24,7 @@ import type { MediaFetcher, MediaStore } from "../src/media/storage.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
 import type { Transcriber } from "../src/transcription/speaches.js";
 import type { VideoWatchError, VideoWatcher, WatchRequest } from "../src/video/gemini.js";
-import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper, type DayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { createJumper } from "../src/testers/jump.js";
@@ -448,7 +448,7 @@ export async function makeApp(
               log,
               sendblue,
               dayKeeper,
-              nudger: createNudgeScheduler({ db, log, sendblue, replier, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
+              dispatcher: createDispatcher({ db, log, sendblue, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
               now: pipelineOverrides.now,
             });
           },

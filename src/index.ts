@@ -6,8 +6,8 @@ import { testers } from "./db/schema.js";
 import { safeError } from "./errors.js";
 import type { ConsoleJobs } from "./console/jobs.js";
 import type { MemoryKeeper } from "./memory/keeper.js";
-import type { NudgeScheduler } from "./nudges/scheduler.js";
-import { appDeps, consoleJobsFor, memoryKeeperFor, nudgeSchedulerFor } from "./wiring.js";
+import type { Dispatcher } from "./schedule/dispatcher.js";
+import { appDeps, consoleJobsFor, memoryKeeperFor, dispatcherFor } from "./wiring.js";
 import { syncRuleDefaults } from "./schedule/seed.js";
 
 let config;
@@ -49,7 +49,7 @@ try {
 
 const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
 const { app, queue } = await buildApp(deps);
-let nudger: NudgeScheduler | undefined;
+let dispatcher: Dispatcher | undefined;
 let keeper: MemoryKeeper | undefined;
 let consoleJobs: ConsoleJobs | undefined;
 
@@ -62,7 +62,7 @@ async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   app.log.info({ signal, inFlight: queue.size }, "Shutting down");
-  await nudger?.stop();
+  await dispatcher?.stop();
   await keeper?.stop();
   await consoleJobs?.stop();
   await app.close();
@@ -85,9 +85,9 @@ try {
   }
 }
 
-// ZOH's own texts: one tick a minute, once the app is taking texts.
-nudger = nudgeSchedulerFor(deps, app.log, config.sendblue.number, config.goalCap);
-nudger.start();
+// #261 PR 2: the dispatcher replaces the nudge loop. One tick a minute.
+dispatcher = dispatcherFor(deps, app.log, { lineNumber: config.sendblue.number });
+dispatcher.start();
 
 // Coach memory: each tester's day is filed overnight (3 am their time); checked once a minute.
 keeper = memoryKeeperFor(config, deps, app.log, { ruleSeedFailed });

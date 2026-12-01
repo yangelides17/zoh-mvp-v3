@@ -7,7 +7,7 @@ import { threadChunk } from "../src/console/data.js";
 import { itemHtml } from "../src/console/views/threads.js";
 import { consoleMessages, messages, plans, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { MAX_UPLOAD_BYTES } from "../src/sendblue/client.js";
@@ -27,7 +27,7 @@ let t: TestApp;
 let model: FakeClaudeModel;
 let watcher: FakeWatcher;
 let now: Date;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   now = at("2026-11-03", "12:00");
@@ -41,7 +41,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE", media: t.media, sendblue: t.sendblue, watcher });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: noopDayKeeper });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: noopDayKeeper });
 });
 afterEach(async () => {
   await scheduler.stop();

@@ -6,7 +6,7 @@ import { createDraft } from "../src/console/drafts.js";
 import { consoleMessages, messages, plans, testers, type Tester } from "../src/db/schema.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
 import { zonedTime } from "../src/time.js";
-import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { envReply, owns, parseEnv, routeOf, versionLabel, type AppEnv, type Routing } from "../src/testers/env.js";
@@ -224,7 +224,7 @@ describe("texts ZOH starts follow the route", () => {
   const NOON = at("2026-11-03", "12:00");
 
   function scheduler(appEnv: AppEnv) {
-    return createNudgeScheduler({
+    return createDispatcher({
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
@@ -322,7 +322,7 @@ describe("the console", () => {
     expect(confirm.statusCode).toBe(409);
     const [still] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, draft.id));
     expect(still!.draftStatus).toBe("draft");
-    await createNudgeScheduler({
+    await createDispatcher({
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
