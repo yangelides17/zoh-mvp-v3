@@ -53,7 +53,7 @@ import { storeAttachment } from "../console/attachments.js";
 import type { TaskQueue } from "../pipeline/task-queue.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { RecordingTranscriber } from "../transcription/recordings.js";
-import { approveCard, BOX_FIELDS, confirmCall, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
+import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
 
 /**
@@ -498,6 +498,13 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const object = rec?.key && opts.media ? await opts.media.get(rec.key) : undefined;
     if (!object) return reply.code(404).send({ error: "not found" });
     return reply.header("cache-control", "private, max-age=300").type(object.contentType).send(Buffer.from(object.bytes));
+  }));
+
+  // #300: they agreed their plan on the call but ZOH didn't lock it: a founder does, and the hold lifts.
+  app.post("/console/testers/:id/onboarding/lock", callAction(async (tester, _request, reply, name, now) => {
+    const why = await founderLock(opts.db, tester, now);
+    if (why) return (await testerHtml(reply, tester.id, "onboarding", name, `Not locked: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+    return toOnboarding(reply, tester.id);
   }));
 
   app.post("/console/testers/:id/onboarding/box", callAction(async (tester, request, reply, name, now) => {

@@ -88,8 +88,11 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   step on the tester's Onboarding tab (Dec 1: its own tab, first and opened by default, gone once the summary card
   is approved), with or without recording 1 read: that locks a first plan (day 1 = the
   step), and ZOH texts it. Until the tester locks their plan by text, ZOH starts no text at all (the hold; founders
-  follow up by hand). Text onboarding stays in the code, unused for new numbers; eval cases with no seed still
-  start there (`startsOn`).
+  follow up by hand). #300 (Dec 1): if they agreed but it didn't lock, a founder presses "They've agreed: lock the
+  plan" on the Onboarding tab (the schedule runs from then, the hold lifts, no plan review); during the call ZOH's
+  state calls it the plan they started on, not a locked plan. Each text keeps the tools its reply called, a refused
+  one with why (`timings.tools`). Text onboarding stays in the code, unused for new numbers; eval cases with no seed
+  still start there (`startsOn`).
 - After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
   card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
   memory pass files the call from both raw transcripts, piece by piece, with the card winning where they differ,

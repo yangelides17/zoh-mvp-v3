@@ -182,7 +182,7 @@ export function createCoach(opts: CoachOptions): Replier {
       ? { system: systemBlocks(blocks, undefined, memory), messages: withSheet(messages, state) }
       : { system: systemBlocks(blocks, state, memory), messages };
   return {
-    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onSections, onActivity, onLookup, interrupted, signal, dropped, media, carrying }: ReplyInput) {
+    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onActivity, onLookup, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
       // #16: the reply that replaces dropped drafts hears what they did and wrote.
@@ -399,6 +399,8 @@ export function createCoach(opts: CoachOptions): Replier {
               state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, goalCap, carrying });
             }
             parts = grown(parts, partsFor(state, reach));
+          } else {
+            onRefusal?.(`${call.name}: ${result.error.slice(0, ACTION_RESULT_CHARS)}`);
           }
           // #163: open_file hands back the file itself (a photo, a PDF) after its words.
           const files = result.ok && "blocks" in result ? (result.blocks ?? []) : [];

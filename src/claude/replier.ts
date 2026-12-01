@@ -36,6 +36,8 @@ export interface ReplyInput {
    * finished but is dropped before sending (a text during the grace or a hold) still hands on what it did.
    */
   onAction?: (action: string) => void;
+  /** #300: told each tool call that was refused (the tool and why), so a step that didn't happen can be read later. */
+  onRefusal?: (line: string) => void;
   /** What earlier drafts of this reply did before they were dropped: the coach is told, so it doesn't redo it. */
   dropped?: DroppedDraft;
   /** #200: a photo, voice note, video or file is among the texts being answered (its proof rules load). */

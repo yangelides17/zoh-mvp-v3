@@ -87,7 +87,9 @@ export function onboardingPanelHtml(tester: Tester, call: OnboardingCall | undef
   const box = call?.box ?? {};
   let panel: string;
   if (call?.confirmedAt) {
-    panel = `<div class="card"><h3>First step</h3><p><strong>Confirmed</strong> <span class="muted">by ${esc(call.confirmedBy ?? "a founder")}: ZOH texted the first step. The rest of the call runs by text until they lock their plan.</span></p></div>`;
+    // #300: if they agreed their plan but ZOH didn't lock it, a founder does (the hold lifts, after the call opens).
+    panel = `<div class="card"><h3>First step</h3><p><strong>Confirmed</strong> <span class="muted">by ${esc(call.confirmedBy ?? "a founder")}: ZOH texted the first step. The rest of the call runs by text until they lock their plan.</span></p>
+<form method="post" action="${base}/lock" class="row"><button class="small" onclick="return confirm('Lock their plan as it is now? ZOH\\'s regular texts start, and recording 2 and the summary card open.')">They've agreed: lock the plan</button><span class="muted">If they said yes to their plan but it didn't lock.</span></form></div>`;
   } else {
     const zones = ZONES.includes(tester.timeZone) ? ZONES : [tester.timeZone, ...ZONES];
     const zone = box.timeZone ?? tester.timeZone;

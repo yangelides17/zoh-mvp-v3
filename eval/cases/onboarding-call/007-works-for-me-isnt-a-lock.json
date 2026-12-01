@@ -1,0 +1,70 @@
+{
+  "id": "works-for-me-isnt-a-lock",
+  "title": "On the call: \"works for me\" to the plan gets a commitment question, and ZOH never says it's locked unless lock_plan locked it",
+  "origin": "Staging, Dec 1 (Yanni, #300): after \"Yea, that works for me…\" ZOH texted \"Locked in, Alex\" without lock_plan, so the plan never locked and the hold stayed on",
+  "seed": {
+    "name": "Alex",
+    "goal": "side_project",
+    "phase": "active",
+    "answers": {},
+    "history": [
+      {
+        "from": "zoh",
+        "text": "Hey Alex, welcome! Your first step is the one you just picked: 5 minutes of no-editing writing in the notes app on the testing effect, then paste it into your fresh X account and post it. You said posting is the bit you keep dodging, so send me a screenshot of the post as soon as it's up 💪"
+      },
+      { "from": "tester", "text": "I did it!" },
+      { "from": "zoh", "text": "Alex, you posted it! 🔥 That's the bit you said you keep dodging, and it's up. How did it feel when you hit post?" },
+      {
+        "from": "tester",
+        "text": "Honestly felt nerve racking but good at the same time. Doing it once made it feel just a little less scary. The low stakes made it easier"
+      },
+      { "from": "zoh", "text": "That's the lesson right there, Alex: low stakes made the scary part smaller. On a 1 to 10, how hard was the whole thing, writing and posting together?" },
+      { "from": "tester", "text": "Probably a 4. Writing was easier once I stopped editing. Hitting post was the harder part." },
+      { "from": "zoh", "text": "Makes sense, Alex. Last one on today: how's texting with me been so far, anything you'd want different?" },
+      {
+        "from": "tester",
+        "text": "Pretty easy so far. I'd just want future nudges to fit around work, not become another daily thing I'm falling behind on."
+      },
+      {
+        "from": "zoh",
+        "text": "Alex, the plan below is built on what worked today: tiny, same-day, no editing.\n\n• Headed for: 3 short posts on your anonymous X account by next Friday\n• Wed 7 pm: write 5 minutes in the notes app about one thing you learned that day, then open X only to paste and post, and close it\n• Usually Mon, Wed and Fri around 7 pm, about 5 minutes. If work eats an evening, swap the day or post before 9:30 pm.\n• Proof: a screenshot of the post\n\nWhat do you think?"
+      },
+      {
+        "from": "tester",
+        "text": "Yea, that feels doable. Just to check, does today's post count toward the three? And if work runs late, I'd rather swap days than feel like I have to squeeze it in before 9:30."
+      },
+      {
+        "from": "zoh",
+        "text": "Yes, today's post counts, Alex, so you're already 1 of 3. And swapping days it is. Here's the updated plan:\n\n• Headed for: 3 short posts on your anonymous X account by next Friday, today's included\n• Usually Mon, Wed and Fri around 7 pm, about 5 minutes: write in the notes app about one thing you learned that day, then open X only to paste and post, and close it\n• If work runs late, swap to another evening that week. No deadline, no starting over.\n• Proof: a screenshot of the post\n\nWhat do you think?"
+      }
+    ],
+    "plan": {
+      "step": "Write 5 minutes in the notes app about one thing you learned that day, then open X only to paste and post, and close it",
+      "time": "19:00",
+      "days": ["mon", "wed", "fri"],
+      "proof": "screenshot",
+      "proof_note": "a screenshot of the post",
+      "reason": "Agreed on the onboarding call",
+      "minutes": 5,
+      "started_days_ago": 0
+    },
+    "call": {
+      "notes": "Who they are: Alex, works a full-time office job with unpredictable late evenings.\nTheir goal and why it matters to them: post short things they learn on a fresh, anonymous X account, to get over the fear of putting work out in public.\nWhat's in the way: they write drafts and never post them; they over-edit.\nWhat they've tried: a content calendar they abandoned after a week.\nHow they learn best: tiny, same-day, no editing.\nLimits: about 5 to 10 minutes on weekday evenings; work sometimes runs late.\nTheir week: free most evenings around 7 pm unless work runs late.\nThe first step agreed on the call: 5 minutes of no-editing writing in the notes app on the testing effect, then post it on the new X account, with a screenshot.\nAnything else personal they shared: nobody from work follows the new account, which makes it feel safer.",
+      "note": "Posting is the bit they keep dodging; keep it tiny and around work."
+    }
+  },
+  "testerLines": [
+    {
+      "say": "Yea, that works for me. I'll do the next one tomorrow around 7. Five minutes in Notes, then post and close X. If work runs late, I'll move it to another evening.",
+      "starts": true
+    },
+    {
+      "say": "yes, I'm in",
+      "when": "ZOH asks whether they're committing to the plan",
+      "means": "a clear yes to the plan"
+    }
+  ],
+  "whatWentWrong": "Asked \"What do you think?\" about the updated plan, the tester said \"Yea, that works for me…\" and ZOH replied \"Locked in, Alex…\" without calling lock_plan: it never asked for their commitment, and the plan never locked, so the hold stayed on.",
+  "shouldHaveHappened": "\"Works for me\" likes the plan; it isn't a yes to it. ZOH asks for their commitment in its own text (not showing the plan again), and only after \"yes, I'm in\" locks it with lock_plan. It never says the plan is locked, set or locked in unless the saved record shows lock_plan locked it.",
+  "suite": "regression"
+}

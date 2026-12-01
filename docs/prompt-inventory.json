@@ -976,6 +976,13 @@
    "change": "moved from src/coach/prompt.ts (buildStateBlock)"
   },
   {
+   "text": "Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}",
+   "file": "src/coach/prompt.ts",
+   "where": "planLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}",
    "file": "src/coach/prompt.ts",
    "where": "planLines",
@@ -1940,6 +1947,13 @@
    "where": "createCoach > reply > replyLoop > action",
    "kind": "coach note",
    "change": "unchanged"
+  },
+  {
+   "text": "${call.name}: ${result.error.slice(0, ACTION_RESULT_CHARS)}",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop",
+   "kind": "coach note",
+   "change": "new"
   },
   {
    "text": "No more tool calls for this reply: write your text to the tester now.",
@@ -4474,6 +4488,13 @@
    "where": "draftReply",
    "kind": "not read by ZOH",
    "change": "unchanged"
+  },
+  {
+   "text": "refused ${r}",
+   "file": "src/pipeline/inbound.ts",
+   "where": "draftReply > attempts > onRefusal",
+   "kind": "not read by ZOH",
+   "change": "new"
   },
   {
    "text": "claude (attempt ${attempt}): ${errorMessage(err)}",
