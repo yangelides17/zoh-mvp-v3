@@ -4,7 +4,7 @@ import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryForgotten,
-  messages, plans, scheduleEntries,
+  messages, plans, scheduleEntries, schedulePointers,
   testers, type Tester,
 } from "../src/db/schema.js";
 import { addEntry } from "../src/schedule/store.js";
@@ -264,5 +264,74 @@ describe("wake-up agent", () => {
     if (!("entry" in result)) return;
 
     await expect(runWakeUp({ db, log, model: failModel }, tester, [result.entry], baseNow)).rejects.toThrow("API error");
+  });
+
+  it("wake-up returns empty text → null (skip)", async () => {
+    const result = await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      purpose: "Morning kickoff", why: "step day", createdBy: "planner",
+      reason: "test", now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+    if (!("entry" in result)) return;
+
+    const wakeUp = await runWakeUp(
+      { db, log, model: fakeModel("") },
+      tester, [result.entry], baseNow,
+    );
+    expect(wakeUp.text).toBeNull();
+    expect(wakeUp.reasoning).toContain("empty");
+  });
+});
+
+describe("wake-up pointers and wrong_if", () => {
+  it("pointers are resolved fresh from the database at wake-up time", async () => {
+    // Add a message to point at.
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I want to try sprinting", createdAt: new Date("2026-12-01T12:00:00Z"),
+      sentAt: new Date("2026-12-01T12:00:00Z"),
+    }).returning();
+
+    // Create an entry with a pointer to the message.
+    const result = await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      purpose: "Follow up on their idea",
+      why: "They mentioned sprinting",
+      createdBy: "planner",
+      reason: "nightly run",
+      pointers: [{ kind: "message", ref: msg!.id }],
+      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+    if (!("entry" in result)) return;
+
+    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
+    // Pointers should be resolved fresh.
+    expect(ctx.pointers.length).toBeGreaterThan(0);
+    expect(ctx.pointers[0]!.kind).toBe("message");
+    expect(ctx.pointers[0]!.ref).toBe(msg!.id);
+  });
+
+  it("wrong_if appears in the formatted context for the model to check", async () => {
+    const result = await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      purpose: "Morning kickoff",
+      why: "step day",
+      wrongIf: "they said they're taking the day off",
+      createdBy: "planner",
+      reason: "test",
+      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+    if (!("entry" in result)) return;
+
+    // Run the wake-up with a model that recognizes the wrong_if and skips.
+    const wakeUp = await runWakeUp(
+      { db, log, model: fakeModel("SKIP: they said they're taking the day off") },
+      tester, [result.entry], baseNow,
+    );
+    expect(wakeUp.text).toBeNull();
+    expect(wakeUp.reasoning).toContain("taking the day off");
   });
 });
