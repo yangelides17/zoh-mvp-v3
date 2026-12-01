@@ -49,7 +49,16 @@ jobs:
       - run: npm ci
       # #217: the voice-note conversion test runs the real ffmpeg, as on Railway.
       - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        id: ffmpeg
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        continue-on-error: true
+        with:
+          ffmpeg-version: release
+      - name: Install ffmpeg (retry)
+        if: steps.ffmpeg.outcome == 'failure'
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        with:
+          ffmpeg-version: release
       - name: Tests (shard ${{ matrix.shard }}/4)
         run: npx vitest run --shard=${{ matrix.shard }}/4
 
