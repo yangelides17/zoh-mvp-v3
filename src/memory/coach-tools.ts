@@ -306,6 +306,9 @@ export async function runMemoryTool(
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
           const entries = await getEntries(db, page.id);
+          // #307: scrub change summaries before page delete cascades entry_id to null
+          const { scrubChangesForEntries } = await import("./store.js");
+          if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
           for (const e of entries) {
             if (e.sourceMessageId) {
               await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
@@ -363,6 +366,9 @@ ${memTree}`;
               const page = await findPage(db, tester.id, ref);
               if (!page) continue;
               const entries = await getEntries(db, page.id);
+              // #307: scrub change summaries before page delete cascades entry_id to null
+              const { scrubChangesForEntries } = await import("./store.js");
+              if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
               for (const e of entries) {
                 if (e.sourceMessageId) {
                   await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();

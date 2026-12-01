@@ -504,13 +504,28 @@ export async function getReplacesChain(db: Db, entryId: string): Promise<string[
 }
 
 /**
+ * #307: scrub memory_changes summaries for entries that are about to be deleted.
+ * Must be called BEFORE the entry delete (which sets entry_id to null via FK).
+ */
+export async function scrubChangesForEntries(db: Db, entryIds: string[]): Promise<void> {
+  if (!entryIds.length) return;
+  await db
+    .update(memoryChanges)
+    .set({ summary: "(forgotten)" })
+    .where(inArray(memoryChanges.entryId, entryIds));
+}
+
+/**
  * Deletes an entry with its whole history (what it replaced and what replaced it), as "forget" does. A text it came
  * from is marked forgotten, so the overnight pass never files it again; an entry from the onboarding call (#284) has
  * no text to mark, since the call is filed only once. Returns the texts marked.
  */
 export async function deleteEntryWithHistory(db: Db, testerId: string, entryId: string): Promise<string[]> {
   const marked: string[] = [];
-  for (const id of [entryId, ...(await getReplacesChain(db, entryId))]) {
+  const allIds = [entryId, ...(await getReplacesChain(db, entryId))];
+  // #307: scrub change summaries before delete (entry_id becomes null via FK cascade)
+  await scrubChangesForEntries(db, allIds);
+  for (const id of allIds) {
     const [e] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
     if (e?.sourceMessageId) {
       await db.insert(memoryForgotten).values({ testerId, messageId: e.sourceMessageId }).onConflictDoNothing();

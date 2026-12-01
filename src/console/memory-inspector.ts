@@ -27,7 +27,6 @@ import {
   getChanges,
   getEntries,
   getEntryPeople,
-  getForgetTopics,
   getForgetTopicsWithDates,
   getLinks,
   getPages,
@@ -37,23 +36,16 @@ import type { MediaItem } from "./memory-view.js";
 // ─── Forgotten-content filter ───────────────────────────────────────────
 
 /**
- * Redact change summaries that mention any forgotten topic.
- * Checks the full topic and each word (≥3 chars) against the summary.
+ * #307 backstop: redact change summaries whose entry was deleted (entry_id set to null by FK).
+ * The forget path scrubs summaries at the source (#307); this catches rows that slipped through
+ * (e.g. page cascade before the scrub was added, or a future code path that deletes entries
+ * without calling scrubChangesForEntries).
  */
-export function redactChanges(changes: MemoryChange[], forgetTopics: string[]): MemoryChange[] {
-  if (!forgetTopics.length) return changes;
-  // Build a set of phrases to check: each full topic + each word ≥3 chars from each topic
-  const phrases = new Set<string>();
-  for (const t of forgetTopics) {
-    const low = t.toLowerCase();
-    phrases.add(low);
-    for (const word of low.split(/\s+/)) {
-      if (word.length >= 3) phrases.add(word);
-    }
-  }
+export function redactChanges(changes: MemoryChange[]): MemoryChange[] {
   return changes.map((c) => {
-    const low = c.summary.toLowerCase();
-    if ([...phrases].some((p) => low.includes(p))) {
+    // A change whose entry was deleted but whose summary wasn't scrubbed:
+    // entryId is null (FK set null) and summary isn't already "(forgotten)".
+    if (c.entryId === null && c.summary !== "(forgotten)" && c.kind !== "page_created") {
       return { ...c, summary: "(forgotten)" };
     }
     return c;
@@ -341,16 +333,15 @@ export async function loadPageInspector(db: Db, testerId: string, pageId: string
   if (!page) return undefined;
 
   const entries = await getEntries(db, pageId);
-  const topics = await getForgetTopics(db, testerId);
 
-  // Load change records for all entries on this page, redacted for forgotten content
+  // Load change records for all entries on this page, with backstop redaction
   const changesByEntry = new Map<string, MemoryChange>();
   if (entries.length > 0) {
     const rawChanges = await db
       .select()
       .from(memoryChanges)
       .where(and(eq(memoryChanges.testerId, testerId), eq(memoryChanges.pageId, pageId)));
-    const changes = redactChanges(rawChanges, topics);
+    const changes = redactChanges(rawChanges);
     for (const c of changes) {
       if (c.entryId && !changesByEntry.has(c.entryId)) {
         changesByEntry.set(c.entryId, c);
@@ -384,9 +375,8 @@ export async function loadPageInspector(db: Db, testerId: string, pageId: string
 
 /** Load timeline data (memory_changes grouped by night, plus dailies). */
 export async function loadTimeline(db: Db, testerId: string, limit = 30): Promise<TimelineData> {
-  const topics = await getForgetTopics(db, testerId);
   const rawChanges = await getChanges(db, testerId, limit * 10);
-  const changes = redactChanges(rawChanges, topics);
+  const changes = redactChanges(rawChanges);
   const dailies = await db
     .select()
     .from(memoryDaily)
