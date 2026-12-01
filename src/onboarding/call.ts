@@ -28,6 +28,10 @@ export async function getCall(db: Db, testerId: string): Promise<OnboardingCall 
   return row;
 }
 
+/** Onboarding is open (the console's Onboarding tab shows) from a new number's call until the summary card is approved. */
+export const onboardingOpen = (tester: Pick<Tester, "phase">, call: OnboardingCall | undefined): boolean =>
+  !call?.cardApprovedAt && (tester.phase === "call" || !!call?.confirmedAt);
+
 /** Confirmed and their plan not locked by text yet: ZOH starts no text but the first step. */
 export const holdOn = (call: Pick<OnboardingCall, "confirmedAt" | "planLockedAt"> | undefined): boolean => !!call?.confirmedAt && !call.planLockedAt;
 

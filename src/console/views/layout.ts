@@ -44,6 +44,12 @@ textarea { width: 100%; min-height: 44px; resize: vertical; } button { cursor: p
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 button.small { padding: 3px 10px; font-size: 13px; }
 form.inline { display: inline; } details > summary { cursor: pointer; } details > summary::marker { color: var(--muted); }
+.ob .card { padding: 18px 20px; margin: 14px 0; } .ob h3 { margin: 0 0 12px; } .ob-head { margin: 18px 0 0; }
+.ob-rec { display: flex; flex-direction: column; gap: 10px; } .ob-rec h3 { margin: 0; } .ob-rec + * { margin-top: 16px; }
+.ob form.stack { display: flex; flex-direction: column; gap: 16px; }
+.ob form.stack label { display: flex; flex-direction: column; gap: 6px; font-weight: 500; } .ob form.stack label .muted { font-weight: 400; }
+.ob-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; } .ob-grid input, .ob-grid select { width: 100%; }
+.ob-actions { gap: 10px; padding-top: 4px; } .ob details { margin: 6px 0; } .ob details pre { margin-top: 8px; }
 pre { white-space: pre-wrap; margin: 0; font: 13px/1.5 ui-monospace, Menlo, monospace; }
 table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; } th { font-size: 13px; color: var(--muted); font-weight: 500; }
 .avatar { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--accent); font-family: var(--serif); font-weight: 600; font-size: 17px; }
@@ -161,7 +167,8 @@ const SCRIPT = `(function () {
   var base = "/console/testers/" + root.dataset.tester, tab = root.dataset.tab;
   try {
     var saved = localStorage.getItem("zoh-tab");
-    if (location.pathname === base && !new URLSearchParams(location.search).get("tab") && saved && saved !== tab && root.dataset.tabs.split(",").indexOf(saved) >= 0) {
+    // While onboarding is open its tab comes first and the page opens on it, whatever tab was last used.
+    if (location.pathname === base && !new URLSearchParams(location.search).get("tab") && tab !== "onboarding" && saved && saved !== tab && root.dataset.tabs.split(",").indexOf(saved) >= 0) {
       location.replace(base + "?tab=" + saved + location.hash);
       return;
     }
