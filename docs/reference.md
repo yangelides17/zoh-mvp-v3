@@ -56,6 +56,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   #282: the same key transcribes onboarding-call recordings (`GEMINI_TRANSCRIBE_MODEL`, default
   `gemini-3.5-transcribe`): cut by ffmpeg into pieces of 25 minutes or less (Gemini's limit with speaker labels is
   30) and sent at once, so call audio goes to Google as tester videos do. Voice notes stay on Speaches.
+  The transcriber calls Gemini's `v1beta` API (the SDK defaults to `v1`, which rejects `audioTranscriptionConfig`)
+  and builds the transcript from each part's `audioTranscription` (`[spk:0] ...`), since `response.text` drops speakers.
   Model: `claude-sonnet-5-5`. Staging has its own `DATABASE_URL`, `BUCKET_*`, `SPEACHES_*`,
   `CONSOLE_PASSWORD` and `CONSOLE_SESSION_SECRET` (and may have its own `SENDBLUE_WEBHOOK_SECRET`);
   the same Sendblue keys and number; `ALLOWED_NUMBERS`/`DEV_NUMBERS` founders only (with `*`, staging

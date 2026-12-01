@@ -1,5 +1,4 @@
 import { and, eq } from "drizzle-orm";
-import type { GoogleGenAI } from "@google/genai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { createCoach } from "../src/coach/coach.js";
@@ -136,34 +135,42 @@ describe("waiting for the call", () => {
 });
 
 describe("recording 1", () => {
-  it("Gemini gets each piece side by side with speakers labeled, and the transcript comes back in order", async () => {
-    const requests: unknown[] = [];
-    const client = {
-      models: {
-        generateContent: async (req: { contents: { parts: { inlineData: { data: string } }[] }[]; config: unknown }) => {
-          requests.push(req.config);
-          const piece = Buffer.from(req.contents[0]!.parts[0]!.inlineData.data, "base64").toString();
-          // The first piece answers last: the order still holds.
-          await new Promise((r) => setTimeout(r, piece === "piece A" ? 20 : 0));
-          return { text: `Speaker 1: ${piece}` };
-        },
-      },
-    } as unknown as GoogleGenAI;
-    const asked: number[] = [];
-    const split = async (_bytes: Uint8Array, seconds: number) => {
-      asked.push(seconds);
-      return [new TextEncoder().encode("piece A"), new TextEncoder().encode("piece B")];
-    };
-    const progress: string[] = [];
-    const transcript = await createGeminiRecordingTranscriber({ apiKey: "k", model: "gemini-3.5-transcribe", client, split }).transcribe(new Uint8Array([1]), (d, n) => progress.push(`${d}/${n}`));
-    expect(asked).toEqual([PIECE_SECONDS]);
-    expect(PIECE_SECONDS).toBeLessThanOrEqual(30 * 60);
-    expect(requests).toEqual([
-      { audioTranscriptionConfig: { diarization: true, languageCodes: ["en-US"] } },
-      { audioTranscriptionConfig: { diarization: true, languageCodes: ["en-US"] } },
-    ]);
-    expect(transcript).toBe("[Part 1 of 2]\nSpeaker 1: piece A\n\n[Part 2 of 2]\nSpeaker 1: piece B");
-    expect(progress).toEqual(["0/2", "1/2", "2/2"]);
+  it("Gemini (v1beta, the only API that takes the transcription settings) gets each piece side by side, and the transcript keeps who said what, in order", async () => {
+    const urls: string[] = [];
+    const configs: unknown[] = [];
+    const realFetch = globalThis.fetch;
+    // The real SDK with only the network stubbed: it shapes the URL, the request and the reply as Google does.
+    globalThis.fetch = (async (url: string, init: { body: string }) => {
+      urls.push(String(url).split("?")[0]!);
+      const body = JSON.parse(init.body) as { contents: { parts: { inlineData: { data: string } }[] }[]; generationConfig: unknown };
+      configs.push(body.generationConfig);
+      const piece = Buffer.from(body.contents[0]!.parts[0]!.inlineData.data, "base64").toString();
+      // The first piece answers last: the order still holds.
+      await new Promise((r) => setTimeout(r, piece === "piece A" ? 20 : 0));
+      // As Gemini answered on Dec 1: one part per turn, the speaker only on audioTranscription.
+      const turns = [["spk:0", `Coach in ${piece}.`], ["spk:1", `Tester in ${piece}.`]];
+      const parts = turns.map(([speakerLabel, text]) => ({ text, audioTranscription: { speakerLabel, text } }));
+      return new Response(JSON.stringify({ candidates: [{ content: { role: "model", parts } }] }), { headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    try {
+      const asked: number[] = [];
+      const split = async (_bytes: Uint8Array, seconds: number) => {
+        asked.push(seconds);
+        return [new TextEncoder().encode("piece A"), new TextEncoder().encode("piece B")];
+      };
+      const progress: string[] = [];
+      const transcript = await createGeminiRecordingTranscriber({ apiKey: "k", model: "gemini-3.5-transcribe", split }).transcribe(new Uint8Array([1]), (d, n) => progress.push(`${d}/${n}`));
+      expect(asked).toEqual([PIECE_SECONDS]);
+      expect(PIECE_SECONDS).toBeLessThanOrEqual(30 * 60);
+      expect(urls).toEqual(Array(2).fill("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent"));
+      expect(configs).toEqual(Array(2).fill({ audioTranscriptionConfig: { diarization: true, languageCodes: ["en-US"] } }));
+      expect(transcript).toBe(
+        "[Part 1 of 2]\n[spk:0] Coach in piece A.\n[spk:1] Tester in piece A.\n\n[Part 2 of 2]\n[spk:0] Coach in piece B.\n[spk:1] Tester in piece B.",
+      );
+      expect(progress).toEqual(["0/2", "1/2", "2/2"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("an upload is transcribed and read: the transcript and call notes are saved and shown, and suggestions fill the box", async () => {
