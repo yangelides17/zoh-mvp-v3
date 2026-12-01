@@ -113,11 +113,15 @@ export function releaseLock(testerId: string): void {
 }
 
 /**
- * A tester is "active" for the planner if they're not stopped and have texted
- * within the last 14 days.
+ * A tester is "active" for the planner if they're not stopped, not in the call
+ * phase, not on hold (#261 follow-up #13), and have texted within the last 14 days.
  */
 export async function isTesterActiveForPlanner(db: Db, tester: Tester, now: Date): Promise<boolean> {
   if (tester.stoppedAt) return false;
+  // #261 follow-up #13: call phase and hold — planner doesn't plan texts.
+  if (tester.phase === "call") return false;
+  const { callHold } = await import("../onboarding/call.js");
+  if (await callHold(db, tester.id)) return false;
   const cutoff = new Date(now.getTime() - INACTIVE_DAYS * 24 * 60 * 60_000);
   const [row] = await db
     .select({ at: messages.createdAt })
