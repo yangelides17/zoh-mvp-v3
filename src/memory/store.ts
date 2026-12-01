@@ -73,6 +73,16 @@ export async function recordChange(
   });
 }
 
+/** #302: memory changes for the inspector's timeline. Newest night first. */
+export async function getChanges(db: Db, testerId: string, limit = 30): Promise<typeof memoryChanges.$inferSelect[]> {
+  return db
+    .select()
+    .from(memoryChanges)
+    .where(eq(memoryChanges.testerId, testerId))
+    .orderBy(desc(memoryChanges.night), desc(memoryChanges.createdAt))
+    .limit(limit);
+}
+
 /** #268: deduplicate other_names on every write path. */
 function dedupNames(names: string[]): string[] {
   return [...new Set(names.map((n) => n.trim()).filter(Boolean))];
@@ -525,6 +535,17 @@ export async function getLinks(db: Db, pageId: string): Promise<MemoryLink[]> {
     .where(sql`${memoryLinks.fromPageId} = ${pageId} or ${memoryLinks.toPageId} = ${pageId}`);
 }
 
+/** #302: all links across all of a tester's pages. */
+export async function getAllLinks(db: Db, testerId: string): Promise<MemoryLink[]> {
+  const pages = await getPages(db, testerId);
+  if (pages.length === 0) return [];
+  const ids = pages.map((p) => p.id);
+  return db
+    .select()
+    .from(memoryLinks)
+    .where(sql`${memoryLinks.fromPageId} = ANY(${ids}) or ${memoryLinks.toPageId} = ANY(${ids})`);
+}
+
 // ─── Daily summaries ────────────────────────────────────────────────────
 
 export async function writeDaily(
@@ -583,6 +604,15 @@ export async function addForgetTopic(db: Db, testerId: string, topic: string, at
 export async function getForgetTopics(db: Db, testerId: string): Promise<string[]> {
   const rows = await db.select({ topic: memoryForgetTopics.topic }).from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
   return rows.map((r) => r.topic);
+}
+
+/** #302: forget topics with their dates, for the inspector's Forget view. */
+export async function getForgetTopicsWithDates(db: Db, testerId: string): Promise<{ topic: string; at: Date }[]> {
+  return db
+    .select({ topic: memoryForgetTopics.topic, at: memoryForgetTopics.at })
+    .from(memoryForgetTopics)
+    .where(eq(memoryForgetTopics.testerId, testerId))
+    .orderBy(desc(memoryForgetTopics.at));
 }
 
 export async function clearForgetTopics(db: Db, testerId: string): Promise<void> {

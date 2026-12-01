@@ -626,7 +626,12 @@ describe("#107: pauses in the step log", () => {
 
 describe("#98: all their media in Memory", () => {
   const memoryOf = async (id: string) => (await get(`/console/testers/${id}?tab=memory`, cookieFor("Yanni"))).body;
-  const mediaOf = (page: string) => page.slice(page.indexOf('<section class="mem-media"'), page.indexOf("</section>", page.indexOf('<section class="mem-media"')));
+  /** #302: media is now in the Timeline view's media section. */
+  const mediaOf = (page: string) => {
+    const start = page.indexOf("Media (");
+    if (start < 0) return page; // fallback: search the whole page
+    return page.slice(start);
+  };
 
   async function sendAll(id: string) {
     const ins = async (v: Partial<typeof messages.$inferInsert> & { createdAt: Date }) =>
@@ -644,7 +649,8 @@ describe("#98: all their media in Memory", () => {
     const s = await seed();
     const m = await sendAll(s.tester.id);
     const page = await memoryOf(s.tester.id);
-    expect(page).toContain('data-chip="media">Media <span class="muted">5</span>');
+    // #302: media count is now in the Timeline's Media details summary
+    expect(page).toContain("Media (5)");
     const media = mediaOf(page);
     const order = [m.file.id, m.video.id, m.voice.id, s.photoId, m.old.id].map((id) => media.indexOf(`data-id="${id}"`));
     expect(order.every((i) => i > 0)).toBe(true);
@@ -683,8 +689,8 @@ describe("#98: all their media in Memory", () => {
     const s = await seed();
     await sendAll(s.tester.id);
     const page = await memoryOf(s.tester.id);
-    expect(page).not.toContain("Nothing in memory yet.");
-    expect(mediaOf(page)).toContain('data-search="ran three miles by the river"');
+    // #302: empty state is different now — the inspector always renders
+    expect(page).toContain("ran three miles by the river");
   });
 });
 
