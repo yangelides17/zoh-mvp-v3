@@ -53,6 +53,10 @@ import { storeAttachment } from "../console/attachments.js";
 import type { TaskQueue } from "../pipeline/task-queue.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { RecordingTranscriber } from "../transcription/recordings.js";
+import { memoryBlock } from "../memory/context.js";
+import { searchMemory, renderPageForCoach } from "../memory/writer.js";
+import { findPage, getForgetTopics } from "../memory/store.js";
+import { readTexts, formatText, forgottenMessageIds } from "../schedule/portrait.js";
 import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
 
@@ -313,7 +317,6 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
     const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
     if (!tester) return reply.code(404).send({ error: "not found" });
-    const { memoryBlock } = await import("../memory/context.js");
     const text = await memoryBlock(opts.db, tester);
     return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
   }));
@@ -324,7 +327,6 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!isUuid(id) || !q) return reply.code(400).send({ error: "missing query" });
     const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
     if (!tester) return reply.code(404).send({ error: "not found" });
-    const { searchMemory } = await import("../memory/writer.js");
     const hits = await searchMemory(opts.db, tester, q, 20);
     const text = hits.length
       ? hits.map((h, i) => `${i + 1}. ${h.ref} (${h.where})\n   "${h.text}" — ${h.date ?? ""}`).join("\n\n")
@@ -338,10 +340,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!isUuid(id) || !isUuid(pageId)) return reply.code(400).send({ error: "missing pageId" });
     const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
     if (!tester) return reply.code(404).send({ error: "not found" });
-    const { findPage } = await import("../memory/store.js");
     const page = await findPage(opts.db, tester.id, pageId);
     if (!page) return reply.code(404).send({ error: "page not found" });
-    const { renderPageForCoach } = await import("../memory/writer.js");
     const text = await renderPageForCoach(opts.db, tester, page, { history: true });
     return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
   }));
@@ -354,7 +354,6 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     const from = q.from ? new Date(`${q.from}T00:00:00Z`) : new Date(Date.now() - 72 * 3600_000);
     const to = q.to ? new Date(`${q.to}T23:59:59Z`) : new Date();
-    const { readTexts, formatText, forgottenMessageIds } = await import("../schedule/portrait.js");
     const forgotten = await forgottenMessageIds(opts.db, tester.id);
     const rows = await readTexts(opts.db, tester, from, to, new Date(), forgotten.length ? forgotten : undefined);
     const text = rows.length
@@ -369,8 +368,6 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!isUuid(id) || !topic) return reply.code(400).send({ error: "missing topic" });
     const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
     if (!tester) return reply.code(404).send({ error: "not found" });
-    const { searchMemory } = await import("../memory/writer.js");
-    const { memoryBlock } = await import("../memory/context.js");
     const hits = await searchMemory(opts.db, tester, topic, 10);
     const block = await memoryBlock(opts.db, tester);
     const inBlock = block.toLowerCase().includes(topic.toLowerCase());

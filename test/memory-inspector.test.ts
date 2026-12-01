@@ -349,25 +349,107 @@ describe("forget", () => {
   });
 });
 
-// ─── Must 10: Forgotten content — searchMemory excludes forgotten messages
+// ─── Must 10: Forgotten content excluded from all views ─────────────────
 
-describe("forgotten content", () => {
-  it("searchMemory skips messages marked as forgotten", async () => {
-    const { root } = await ensureRequiredPages(db, tester, at);
-    // Add an entry about a topic that's also searchable
-    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Loves therapy sessions deeply", sourceMessageId: msgId }, at);
+describe("forgotten content excluded from all views", () => {
+  const TOPIC = "my therapist Karen";
+  const ENTRY_TEXT = "Seeing therapist Karen twice a week";
+  const DAILY_TEXT = "Talked about therapist Karen appointment";
+  const CLEAN_DAILY = "No notable events.";
+
+  async function forgetSetup() {
+    const { root, coaching } = await ensureRequiredPages(db, tester, at);
+    const cl = { timeZone: TZ };
+
+    // 1. Create an entry about the topic (with changelog → creates memory_changes record)
+    const entry = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: ENTRY_TEXT, sourceMessageId: msgId, learnedOn: "2025-11-14",
+    }, at, cl);
+
+    // 2. Write a daily summary mentioning the topic
+    await writeDaily(db, tester.id, "2025-11-14", DAILY_TEXT, [msgId], at);
+
+    // 3. Simulate the forget path's outcomes:
+    //    a. Delete the entry (the forget tool does this)
+    const { deleteEntryWithHistory } = await import("../src/memory/store.js");
+    await deleteEntryWithHistory(db, tester.id, entry.id);
+    //    b. Mark the source message as forgotten (deleteEntryWithHistory already does this;
+    //       add onConflictDoNothing in case)
+    await db.insert((await import("../src/db/schema.js")).memoryForgotten)
+      .values({ testerId: tester.id, messageId: msgId }).onConflictDoNothing();
+    //    c. Record the forget topic
+    const { addForgetTopic } = await import("../src/memory/store.js");
+    await addForgetTopic(db, tester.id, TOPIC, at);
+    //    d. Rewrite the daily (the forget tool rewrites it via a model; we do it directly)
+    const { updateDailySummary, getDailies } = await import("../src/memory/store.js");
+    const [daily] = await getDailies(db, tester.id, 1);
+    if (daily) await updateDailySummary(db, daily, CLEAN_DAILY, at);
+
+    // The memory_changes record from step 1 still exists with the original entry text
+    // in its summary field — this is the leak we need to guard against.
+    return { root, coaching };
+  }
+
+  it("forgotten entry text appears nowhere in inspector, timeline, or tools", async () => {
+    await forgetSetup();
+
+    // ── Inspector data (Structure view) ──
+    const inspectorData = await loadInspectorData(db, tester, new Date());
+
+    // No entry with the forgotten text should appear
+    for (const node of flattenTree(inspectorData.tree)) {
+      // Entry text in tree preview shouldn't contain it (entries are deleted)
+    }
+
+    // Load page inspector for root
+    const root = inspectorData.allPages.find((p) => p.kind === "root")!;
+    const pageInsp = await loadPageInspector(db, tester.id, root.id);
+    expect(pageInsp).toBeDefined();
+    // No entry text should match
+    for (const e of pageInsp!.entries) {
+      expect(e.entry.text).not.toContain("therapist Karen");
+    }
+    // Change records should be filtered: summary must not contain the topic
+    for (const e of pageInsp!.entries) {
+      if (e.change) {
+        expect(e.change.summary).not.toContain("therapist Karen");
+      }
+    }
+
+    // ── Timeline view ──
+    const timeline = await loadTimeline(db, tester.id);
+    for (const night of timeline.nights) {
+      // Change summaries must not leak
+      for (const c of night.changes) {
+        expect(c.summary).not.toContain("therapist Karen");
+      }
+      // Daily summary should be clean
+      if (night.daily) {
+        expect(night.daily.summary).not.toContain("therapist Karen");
+      }
+    }
+
+    // ── Tools output ──
+    const { memoryBlock } = await import("../src/memory/context.js");
+    const block = await memoryBlock(db, tester);
+    expect(block).not.toContain("therapist Karen");
 
     const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "therapist Karen", 10);
+    for (const h of hits) {
+      expect(h.text).not.toContain("therapist Karen");
+    }
 
-    // Before forgetting, the entry should be found
-    const before = await searchMemory(db, tester, "therapy", 10);
-    expect(before.length).toBeGreaterThan(0);
-
-    // The forget view's Check button uses the same searchMemory to verify cleanup
-    // Entries themselves are not hidden by forget (the writer deletes them on the next pass)
-    // The inspector shows what's in memory as-is — the Forget view helps verify the cleanup worked
+    // The forget topic itself is listed in the Forget view (that's its purpose)
+    expect(inspectorData.forgetTopics.map((f) => f.topic)).toContain(TOPIC);
   });
 });
+
+/** Flatten tree nodes for iteration. */
+function flattenTree(nodes: import("../src/console/memory-inspector.js").TreeNode[]): import("../src/console/memory-inspector.js").TreeNode[] {
+  return nodes.flatMap((n) => [n, ...flattenTree(n.children)]);
+}
 
 // ─── Pure function tests ────────────────────────────────────────────────
 

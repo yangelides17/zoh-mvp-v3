@@ -27,11 +27,38 @@ import {
   getChanges,
   getEntries,
   getEntryPeople,
+  getForgetTopics,
   getForgetTopicsWithDates,
   getLinks,
   getPages,
 } from "../memory/store.js";
 import type { MediaItem } from "./memory-view.js";
+
+// ─── Forgotten-content filter ───────────────────────────────────────────
+
+/**
+ * Redact change summaries that mention any forgotten topic.
+ * Checks the full topic and each word (≥3 chars) against the summary.
+ */
+export function redactChanges(changes: MemoryChange[], forgetTopics: string[]): MemoryChange[] {
+  if (!forgetTopics.length) return changes;
+  // Build a set of phrases to check: each full topic + each word ≥3 chars from each topic
+  const phrases = new Set<string>();
+  for (const t of forgetTopics) {
+    const low = t.toLowerCase();
+    phrases.add(low);
+    for (const word of low.split(/\s+/)) {
+      if (word.length >= 3) phrases.add(word);
+    }
+  }
+  return changes.map((c) => {
+    const low = c.summary.toLowerCase();
+    if ([...phrases].some((p) => low.includes(p))) {
+      return { ...c, summary: "(forgotten)" };
+    }
+    return c;
+  });
+}
 
 // ─── Shape warning constants ────────────────────────────────────────────
 
@@ -314,14 +341,16 @@ export async function loadPageInspector(db: Db, testerId: string, pageId: string
   if (!page) return undefined;
 
   const entries = await getEntries(db, pageId);
+  const topics = await getForgetTopics(db, testerId);
 
-  // Load change records for all entries on this page
+  // Load change records for all entries on this page, redacted for forgotten content
   const changesByEntry = new Map<string, MemoryChange>();
   if (entries.length > 0) {
-    const changes = await db
+    const rawChanges = await db
       .select()
       .from(memoryChanges)
       .where(and(eq(memoryChanges.testerId, testerId), eq(memoryChanges.pageId, pageId)));
+    const changes = redactChanges(rawChanges, topics);
     for (const c of changes) {
       if (c.entryId && !changesByEntry.has(c.entryId)) {
         changesByEntry.set(c.entryId, c);
@@ -355,7 +384,9 @@ export async function loadPageInspector(db: Db, testerId: string, pageId: string
 
 /** Load timeline data (memory_changes grouped by night, plus dailies). */
 export async function loadTimeline(db: Db, testerId: string, limit = 30): Promise<TimelineData> {
-  const changes = await getChanges(db, testerId, limit * 10);
+  const topics = await getForgetTopics(db, testerId);
+  const rawChanges = await getChanges(db, testerId, limit * 10);
+  const changes = redactChanges(rawChanges, topics);
   const dailies = await db
     .select()
     .from(memoryDaily)
