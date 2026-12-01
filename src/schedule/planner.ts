@@ -15,24 +15,23 @@
 
 import type Anthropic from "@anthropic-ai/sdk";
 import { randomUUID } from "node:crypto";
+import { and, eq, gte } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import type { Tester } from "../db/schema.js";
+import { plannerBriefs, plannerRuns, type Tester } from "../db/schema.js";
 import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, formatNeeds, forgottenMessageIds } from "./portrait.js";
 import { SCHEDULE_TOOLS } from "./tools.js";
 import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
 import { writeBrief } from "./brief.js";
 import { sensitiveCheck } from "../memory/writer.js";
 import type { Logger } from "../pipeline/inbound.js";
-import { getEntries, findPage } from "../memory/store.js";
+import { getEntries, findPage, getForgetTopics } from "../memory/store.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { messageRef } from "../memory/helpers.js";
-import { getForgetTopics } from "../memory/store.js";
 import { searchMemory } from "../memory/writer.js";
 import { needsForDays } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
-import { loadCurrentPlan } from "../coach/state.js";
-import { localDate } from "../coach/state.js";
+import { loadCurrentPlan, localDate } from "../coach/state.js";
 
 export const PLANNER_MAX_ROUNDS = 12;
 
@@ -73,6 +72,10 @@ ZOH acts, it doesn't ask. Change entries and rules on your own, logging a one-li
 Every entry needs: purpose (what it's for), why (citing pointers), wrong_if (what would make it wrong).
 Every change needs a reason.
 
+PREFERENCE → RULE: When a stated preference permanently conflicts with a rule, change or stop the rule with a reason citing the preference, rather than declining the need every night.
+
+SILENCE: When they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), "after a miss, push harder" doesn't apply: the one text asks whether the plan fits them.
+
 FORGOTTEN TOPICS: Never mention, cite, or allude to anything they asked to forget — not in the brief, not in any entry's purpose, why, or wrong_if, not even to say it's off-limits. Treat it as if it was never said.`;
 
 export interface PlannerDeps {
@@ -82,14 +85,20 @@ export interface PlannerDeps {
   checker: ClaudeModel;
   now: Date;
   trigger?: import("../db/schema.js").PlannerTrigger;
+  /** The planner_runs row id, so rejected moments can be saved to it. */
+  plannerRunId?: string;
 }
 
 export interface PlannerResult {
   briefText: string;
+  /** #261 follow-up #5: whether write_brief was called during this run. */
+  briefWritten: boolean;
   entriesCreated: number;
   entriesChanged: number;
   rounds: number;
   costUsd: number;
+  /** #261 follow-up #3: moments the planner considered and rejected. */
+  rejected: { moment: string; reason: string }[];
 }
 
 /** Run the planner for one tester. */
@@ -156,6 +165,8 @@ export async function runPlanner(
   const tools = [...discoveryTools, ...SCHEDULE_TOOLS];
 
   let briefText = "";
+  let briefWritten = false;
+  const rejected: { moment: string; reason: string }[] = [];
 
   for (let round = 1; round <= PLANNER_MAX_ROUNDS; round++) {
     const last = round === PLANNER_MAX_ROUNDS;
@@ -178,9 +189,17 @@ export async function runPlanner(
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const call of calls) {
       const result = await handlePlannerTool(db, tester, call.name, call.input as Record<string, unknown>, now, checker, runId, needWindowMap, forgetTopics, forgotten, trigger);
-      if (call.name === "write_brief") briefText = (call.input as Record<string, string>).brief ?? "";
+      if (call.name === "write_brief") { briefText = (call.input as Record<string, string>).brief ?? ""; briefWritten = true; }
       if (call.name === "add_wakeup" && typeof result === "string") entriesCreated += (result.match(/^Created /gm) ?? []).length;
       if (call.name === "change_wakeup" || call.name === "cancel_wakeup") entriesChanged++;
+      // #261 follow-up #3: collect rejected moments from decline_need calls
+      if (call.name === "decline_need") {
+        const inp = call.input as Record<string, unknown>;
+        const items = (inp.items as { rule_id: string; date: string; reason: string }[]) ?? [{ rule_id: inp.rule_id, date: inp.date, reason: inp.reason }];
+        for (const item of items) {
+          if (item.reason) rejected.push({ moment: `${item.date} ${item.rule_id?.slice(0, 8) ?? "?"}`, reason: String(item.reason) });
+        }
+      }
       results.push({ type: "tool_result", tool_use_id: call.id, content: typeof result === "string" ? result : JSON.stringify(result) });
     }
     claudeMessages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
@@ -189,17 +208,22 @@ export async function runPlanner(
 
   // Save cost on the brief
   if (briefText) {
-    // Update the latest brief with the cost
-    const { plannerBriefs } = await import("../db/schema.js");
-    const { desc, eq } = await import("drizzle-orm");
     await db.update(plannerBriefs)
       .set({ costUsd: totalCost.toFixed(4) })
       .where(eq(plannerBriefs.runId, runId));
   }
 
-  log.info({ tester: tester.id, runId, rounds: Math.floor(claudeMessages.length / 2), entriesCreated, entriesChanged, costUsd: totalCost.toFixed(4) }, "Planner run complete");
+  // #261 follow-up #3: save rejected moments to planner_runs by its row id
+  if (rejected.length > 0 && deps.plannerRunId) {
+    await db.update(plannerRuns)
+      .set({ rejected })
+      .where(eq(plannerRuns.id, deps.plannerRunId));
+  }
 
-  return { briefText, entriesCreated, entriesChanged, rounds: Math.floor(claudeMessages.length / 2), costUsd: totalCost };
+  const rounds = Math.floor(claudeMessages.length / 2);
+  log.info({ tester: tester.id, runId, rounds, entriesCreated, entriesChanged, costUsd: totalCost.toFixed(4), rejected: rejected.length }, "Planner run complete");
+
+  return { briefText, briefWritten, entriesCreated, entriesChanged, rounds, costUsd: totalCost, rejected };
 }
 
 /** Handle one planner tool call. Returns a string result for the model. */
@@ -310,6 +334,7 @@ async function handlePlannerTool(
           pointers: item.pointers as { kind: "memory_entry" | "memory_page" | "message" | "plan" | "goal"; ref: string }[] | undefined,
           reason: (item.reason as string) ?? "planner run",
           timeZone: tz,
+          quietClock: tester,
           now,
         });
         if ("ok" in result && !result.ok) { out.push(`Error: ${result.error}`); continue; }
@@ -328,6 +353,8 @@ async function handlePlannerTool(
         purpose: input.purpose as string | undefined,
         why: input.why as string | undefined,
         wrongIf: input.wrong_if as string | undefined,
+        ruleId: input.rule_id as string | undefined,
+        needDate: input.need_date as string | undefined,
         reason: input.reason as string,
         by: "planner",
         now,

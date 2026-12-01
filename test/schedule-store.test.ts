@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import { addEntry, changeEntry, cancelEntry, changeRule, stopRule, addRule, pendingEntries } from "../src/schedule/store.js";
-import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, messages } from "../src/db/schema.js";
+import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, memoryForgotten, messages } from "../src/db/schema.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 let db: Db;
@@ -314,6 +314,7 @@ describe("schedule store window check", () => {
       why: "testing",
       createdBy: "planner",
       ruleId: "00000000-0000-0000-0000-000000000001",
+      needDate: "2026-12-01",
       ruleWindow: { from: windowFrom, to: windowTo },
       reason: "test",
       timeZone: "America/New_York",
@@ -325,6 +326,114 @@ describe("schedule store window check", () => {
     expect(err).toContain("15:00"); // 3:00 pm ET = 15:00 (due_at)
     expect(err).toContain("09:00"); // window from
     expect(err).toContain("13:00"); // window to
+  });
+});
+
+describe("#261 follow-up #9: store rejects pointer to forgotten message", () => {
+  it("rejects a message pointer when the message is in memoryForgotten", async () => {
+    // Insert a message and forget it
+    const [msg] = await db.insert(messages).values({
+      contactNumber: "+19085550100", direction: "inbound",
+      content: "forget this", createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    await db.insert(memoryForgotten).values({ testerId, messageId: msg!.id });
+    const result = await addEntry(db, {
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "testing", createdBy: "planner", reason: "test",
+      pointers: [{ kind: "message", ref: msg!.id }],
+      now: baseNow,
+    });
+    expect("ok" in result && !result.ok).toBe(true);
+    expect((result as { error: string }).error).toContain("forgotten message");
+  });
+
+  it("allows a message pointer to a non-forgotten message", async () => {
+    const [msg] = await db.insert(messages).values({
+      contactNumber: "+19085550100", direction: "inbound",
+      content: "keep this", createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    const result = await addEntry(db, {
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "testing", createdBy: "planner", reason: "test",
+      pointers: [{ kind: "message", ref: msg!.id }],
+      now: baseNow,
+    });
+    expect("entry" in result).toBe(true);
+  });
+});
+
+describe("#261 follow-up #11: add_wakeup with rule_id but no need_date", () => {
+  it("rejects add_wakeup with rule_id but no need_date", async () => {
+    const result = await addEntry(db, {
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "testing", createdBy: "planner",
+      ruleId: "00000000-0000-0000-0000-000000000001",
+      reason: "test",
+      now: baseNow,
+    });
+    expect("ok" in result && !result.ok).toBe(true);
+    expect((result as { error: string }).error).toContain("need_date");
+  });
+
+  it("change_wakeup sets rule_id and need_date, linking the need", async () => {
+    // Create an entry without a rule
+    const r = await addEntry(db, {
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "testing", createdBy: "planner", reason: "test",
+      now: baseNow,
+    });
+    expect("entry" in r).toBe(true);
+    const entryId = (r as { entry: { id: string } }).entry.id;
+    // Seed defaults so we have a rule
+    const defaults = await syncRuleDefaults(db);
+    const { eq } = await import("drizzle-orm");
+    const [rule] = await db.select().from(rules).where(eq(rules.testerId, testerId)).limit(1);
+    // Link via changeEntry
+    const change = await changeEntry(db, {
+      entryId,
+      ruleId: rule?.id ?? defaults[0]!.id,
+      needDate: "2026-12-01",
+      reason: "linking to need",
+      by: "planner",
+      now: baseNow,
+    });
+    expect(change).toEqual({ ok: true });
+    // Check the need was met
+    const [need] = await db.select().from(scheduleNeeds);
+    expect(need).toBeTruthy();
+    expect(need!.entryId).toBe(entryId);
+  });
+});
+
+describe("#261 follow-up #12: store rejects planner entry in quiet hours", () => {
+  it("rejects a planner entry due during quiet hours", async () => {
+    // 2 am ET = 07:00 UTC, well inside 10pm-9am quiet hours
+    const dueAt = new Date("2026-12-02T07:00:00Z");
+    const result = await addEntry(db, {
+      testerId,
+      dueAt,
+      purpose: "Late night", why: "testing", createdBy: "planner", reason: "test",
+      quietClock: { timeZone: "America/New_York", quietHoursStart: "22:00", quietHoursEnd: "09:00" },
+      now: baseNow,
+    });
+    expect("ok" in result && !result.ok).toBe(true);
+    expect((result as { error: string }).error).toContain("quiet hours");
+  });
+
+  it("allows a founder entry due during quiet hours", async () => {
+    const dueAt = new Date("2026-12-02T07:00:00Z");
+    const result = await addEntry(db, {
+      testerId,
+      dueAt,
+      purpose: "Founder text", why: "testing", createdBy: "founder", reason: "test",
+      quietClock: { timeZone: "America/New_York", quietHoursStart: "22:00", quietHoursEnd: "09:00" },
+      now: baseNow,
+    });
+    expect("entry" in result).toBe(true);
   });
 });
 

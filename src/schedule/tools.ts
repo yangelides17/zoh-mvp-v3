@@ -46,7 +46,7 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "change_wakeup",
-    description: "Change a pending wake-up entry. Provide the entry id and what to change. A reason is required.",
+    description: "Change a pending wake-up entry. Provide the entry id and what to change. A reason is required. You can link an entry to a rule and need with rule_id + need_date instead of cancelling and re-adding.",
     input_schema: obj({
       entry_id: str("The entry id to change"),
       due_at: str("New time in the tester's local time: YYYY-MM-DDTHH:MM"),
@@ -54,6 +54,8 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
       purpose: str("New purpose"),
       why: str("New why"),
       wrong_if: str("New wrong_if"),
+      rule_id: str("Link this entry to a rule (use with need_date)"),
+      need_date: str("YYYY-MM-DD: the date this entry meets (use with rule_id)"),
       reason: str("One-line reason for this change"),
     }, ["entry_id", "reason"]),
   },

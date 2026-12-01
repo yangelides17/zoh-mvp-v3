@@ -63,7 +63,8 @@ export const PROMPT_BUDGET_CHARS = {
   team: 900,
   memory: 1350,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
-  planner: 2000,
+  // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
+  planner: 2700,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */

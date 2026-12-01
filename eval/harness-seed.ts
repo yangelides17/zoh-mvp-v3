@@ -23,7 +23,7 @@ export async function seedMemoryFromFixture(
   scenarioName: string,
   now: Date,
 ): Promise<void> {
-  const fixturePath = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures", "memory-v2", `${scenarioName}-night-28.json`);
+  const fixturePath = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures", "memory", `${scenarioName}-night-28.json`);
   const snapshot = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as MemorySnapshot;
 
   const at = new Date(now.getTime() - 30 * DAY_MS);

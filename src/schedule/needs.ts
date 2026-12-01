@@ -4,7 +4,7 @@
  */
 
 import type { Plan, Rule } from "../db/schema.js";
-import { dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
+import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay, stepInstant } from "../tracker/plan.js";
 
 const MINUTE = 60_000;
@@ -17,15 +17,19 @@ export interface Need {
   /** Resolved window in epoch ms. */
   windowFrom: number;
   windowTo: number;
+  /** #261 follow-up #12: the window was fully inside quiet hours. */
+  windowEmpty?: string;
 }
 
 /**
  * Produce needs for `dates` from the tester's active rules and plan.
  * Each rule whose `days` matches a date produces one need with a resolved window.
+ * #261 follow-up #12: when a rule's window is entirely inside quiet hours, the need
+ * is still produced (with `windowEmpty: "quiet hours"`) so the console shows it.
  */
 export function needsForDays(
   rules: Pick<Rule, "id" | "title" | "days" | "window" | "required" | "phase" | "active">[],
-  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes"> | undefined,
+  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes" | "setupStep"> | undefined,
   tester: QuietClock & { phase: string },
   dates: string[],
 ): Need[] {
@@ -37,7 +41,22 @@ export function needsForDays(
     for (const date of dates) {
       if (!ruleMatchesDay(rule, plan, date, tester)) continue;
       const w = resolveWindow(rule.window as { from: string; to: string }, date, plan, tester);
-      if (!w) continue;
+      if (!w) {
+        // #261 follow-up #12: window fully inside quiet hours → visible empty need
+        const raw = resolveWindowRaw(rule.window as { from: string; to: string }, date, plan, tester);
+        if (raw) {
+          out.push({
+            ruleId: rule.id,
+            ruleTitle: rule.title,
+            date,
+            required: rule.required,
+            windowFrom: raw.from,
+            windowTo: raw.to,
+            windowEmpty: "window empty: quiet hours",
+          });
+        }
+        continue;
+      }
       out.push({
         ruleId: rule.id,
         ruleTitle: rule.title,
@@ -54,7 +73,7 @@ export function needsForDays(
 /** Does this rule apply on this date? */
 function ruleMatchesDay(
   rule: Pick<Rule, "days">,
-  plan: Pick<Plan, "days" | "startDate"> | undefined,
+  plan: Pick<Plan, "days" | "startDate" | "setupStep"> | undefined,
   date: string,
   tester: QuietClock,
 ): boolean {
@@ -62,13 +81,34 @@ function ruleMatchesDay(
   if (days === "every_day") return true;
   if (days === "step_days") return plan ? isStepDay(plan, date) : false;
   if (days === "rest_days") return plan ? !isStepDay(plan, date) : false;
+  // #261 follow-up #1: the evening before a step day, only when the plan has a setup step
+  if (days === "eve_of_step_days") {
+    if (!plan?.setupStep) return false;
+    const tomorrow = addDays(date, 1);
+    return isStepDay(plan, tomorrow);
+  }
   if (Array.isArray(days)) {
     return days.includes(weekdayOf(date));
   }
   return false;
 }
 
-/** Resolve window keywords to epoch milliseconds. */
+/** Resolve window keywords to epoch milliseconds (unclamped, for empty-window detection). */
+function resolveWindowRaw(
+  window: { from: string; to: string },
+  date: string,
+  plan: Pick<Plan, "stepTime" | "minutes"> | undefined,
+  tester: QuietClock,
+): { from: number; to: number } | null {
+  const day = dayBounds(date, tester);
+  const from = resolveTime(window.from, date, day, plan, tester);
+  const to = resolveTime(window.to, date, day, plan, tester);
+  if (from === null || to === null) return null;
+  if (from >= to) return null;
+  return { from, to };
+}
+
+/** Resolve window keywords to epoch milliseconds, clamped to waking hours. */
 function resolveWindow(
   window: { from: string; to: string },
   date: string,

@@ -4,8 +4,9 @@
 
 import { and, asc, desc, eq, gte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { memoryChanges, ruleDefaults, rules, scheduleEntries, scheduleEvents, scheduleNeeds, plannerBriefs } from "../db/schema.js";
+import { memoryChanges, plannerRuns, ruleDefaults, rules, scheduleEntries, scheduleEvents, scheduleNeeds, plannerBriefs } from "../db/schema.js";
 import { addDays, serviceDate } from "../time.js";
+import { acquireLock, releaseLock } from "../schedule/planner-guard.js";
 import type { ScheduleTabData } from "./views/schedule.js";
 import type { Tester } from "../db/schema.js";
 
@@ -57,6 +58,19 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
     .where(and(eq(memoryChanges.testerId, tester.id), eq(memoryChanges.night, yesterday)))
     .orderBy(asc(memoryChanges.createdAt));
 
+  // #261 follow-up #3: rejected moments from the latest planner run
+  const [latestRun] = await db
+    .select({ rejected: plannerRuns.rejected })
+    .from(plannerRuns)
+    .where(and(eq(plannerRuns.testerId, tester.id), eq(plannerRuns.status, "succeeded")))
+    .orderBy(desc(plannerRuns.startedAt))
+    .limit(1);
+  const rejected = (latestRun?.rejected as { moment: string; reason: string }[] | null) ?? [];
+
+  // #261 follow-up #10: check if planner is currently running (try to acquire and immediately release)
+  const plannerRunning = !acquireLock(tester.id);
+  if (!plannerRunning) releaseLock(tester.id); // we didn't actually need it
+
   return {
     entries: entriesWithEvents,
     brief: briefs[0],
@@ -67,5 +81,7 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
     changelog,
     costUsd: briefs[0]?.costUsd ?? undefined,
     timeZone: tester.timeZone,
+    rejected: rejected.length > 0 ? rejected : undefined,
+    plannerRunning,
   };
 }

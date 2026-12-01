@@ -27,14 +27,27 @@ try {
 // #261: sync rule defaults from the seed file (idempotent, copies missing rules to all testers).
 // A failure here must never stop replies — log it, skip the planner, keep going.
 let ruleSeedFailed = false;
+let ruleSeedError: string | undefined;
 try {
   await syncRuleDefaults(db);
 } catch (err) {
   console.error("Rule default seeding failed (planner will be disabled):", safeError(err));
   ruleSeedFailed = true;
+  ruleSeedError = String(safeError(err));
+  // #261 follow-up #6: raise a founder alert for every tester so it's visible in the console
+  try {
+    const { raiseAlert } = await import("./console/alerts.js");
+    const { testers } = await import("./db/schema.js");
+    const rows = await db.select({ id: testers.id }).from(testers).limit(10);
+    const key = `rule_seed_failed:${new Date().toISOString().slice(0, 10)}`;
+    const body = `Rule defaults failed to sync: ${ruleSeedError}; the planner is off`;
+    for (const row of rows) {
+      await raiseAlert(db, { testerId: row.id, topic: "rule_seed_failed", key, body, at: new Date() });
+    }
+  } catch { /* alert failure must not block startup */ }
 }
 
-const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed });
+const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
 const { app, queue } = await buildApp(deps);
 let nudger: NudgeScheduler | undefined;
 let keeper: MemoryKeeper | undefined;
