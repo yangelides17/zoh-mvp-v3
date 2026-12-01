@@ -50,6 +50,7 @@
     "@types/node": "^22.20.5",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
+    "railway": "^3.20.1",
     "rolldown": "^1.2.15",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
