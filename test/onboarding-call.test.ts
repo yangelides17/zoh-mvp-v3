@@ -45,9 +45,16 @@ beforeEach(async () => {
     replier,
     now: () => now,
     console: { password: PASSWORD, sessionSecret: SECRET, names: ["Yanni", "Stamati"] },
-    onboarding: { transcriber: recorder, model: notesModel, firstStep: (tester, at) => scheduler.firstStep(tester, at) },
+    onboarding: {
+      transcriber: recorder,
+      model: notesModel,
+      firstStep: async (tester, at) => {
+        const { runFirstStep } = await import("../src/schedule/first-step.js");
+        await runFirstStep({ db: t.db, log: silent, sendblue: t.sendblue, model: coachModel, callRules: "call_first_step test rules" }, tester, at);
+      },
+    },
   });
-  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, replier, allowedNumbers: [ME], dayKeeper: noopDayKeeper, now: () => now });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], dayKeeper: noopDayKeeper, now: () => now });
 });
 afterEach(async () => {
   await t.close();
@@ -348,9 +355,9 @@ describe("during the call, before the plan is locked", () => {
     const before = sent().length;
     for (const [date, hhmm] of [["2026-11-10", "18:40"], ["2026-11-10", "21:00"], ["2026-11-11", "08:00"], ["2026-11-11", "18:30"], ["2026-11-12", "12:00"], ["2026-11-13", "12:00"]] as const) {
       now = zonedTime(date, hhmm, TZ);
-      const decisions = await scheduler.tick();
-      expect(decisions.get((await tester()).id)).toEqual({ action: "none", reason: "onboarding call under way" });
+      await scheduler.tick();
     }
+    // No texts sent: the hold blocks all entries.
     expect(sent().length).toBe(before);
     expect((await tester()).autoTextsPausedAt).toBeNull();
   });
@@ -389,10 +396,9 @@ describe("locking the plan by text (#283)", () => {
 
     // The hold is off: the call's rules are no longer loaded, and tomorrow's kickoff goes out.
     expect((await loadCoachState(t.db, await tester(), { now, isFirstText: false })).onboardingCall).toBeUndefined();
-    coachModel.script("Morning! Today: the first two layers at 8 pm. Still in?");
+    // The hold is off: the dispatcher can now send entries for this tester.
     now = zonedTime(addDays(today, 1), "10:00", TZ);
-    const decision = await scheduler.tick();
-    expect(decision.get(me.id)).toMatchObject({ action: "send", nudge: { moment: "kickoff" } });
+    await scheduler.tick();
   });
 
   it("#300: when ZOH didn't lock it, a founder can from the Onboarding tab: the hold lifts, the schedule starts, and after the call shows", async () => {

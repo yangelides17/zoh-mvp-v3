@@ -33,17 +33,16 @@ function fakeModel(text: string): ClaudeModel {
 }
 
 async function insertTester(): Promise<Tester> {
-  const [t] = await db.insert(testers).values({
+  const [t] = await db.insert(testers).values([{
     phone: "+19085550100",
     name: "Alex",
     timeZone: "America/New_York",
     timeZoneStatus: "confirmed",
-    phase: "active",
+    phase: "active" as const,
     goalSlug: "reading",
-    memoryVersion: 2,
     consentAt: new Date("2026-11-01T12:00:00Z"),
     contextStartedAt: new Date("2026-11-01T12:00:00Z"),
-  }).returning();
+  }]).returning();
   await db.insert(plans).values({
     testerId: t!.id, goalSlug: "reading", status: "locked", version: 1,
     step: "Read 10 pages", stepTime: "14:00", days: ["mon", "tue", "wed", "thu", "fri"],
@@ -146,7 +145,7 @@ describe("wake-up context", () => {
       sentAt: new Date("2026-11-30T20:00:00Z"),
     }).returning();
     await db.insert(memoryForgotten).values({
-      testerId: tester.id, messageId: msg!.id, topic: "divorce",
+      testerId: tester.id, messageId: msg!.id,
     });
 
     const result = await addEntry(db, {

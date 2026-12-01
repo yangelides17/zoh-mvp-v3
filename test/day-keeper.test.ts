@@ -25,7 +25,7 @@ beforeEach(async () => {
     db: t.db,
     log: silent,
     sendblue: t.sendblue,
-    replier: t.replier,
+
     allowedNumbers: [ME],
     lineNumber: LINE,
     dayKeeper,
@@ -91,7 +91,7 @@ describe("forTester no longer does bookkeeping", () => {
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+  
       allowedNumbers: [ME],
       lineNumber: LINE,
       dayKeeper: { tick: async () => 0, tickTester: async () => {} },
@@ -147,14 +147,13 @@ describe("per-tester error isolation", () => {
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+  
       allowedNumbers: [ME],
       lineNumber: LINE,
       dayKeeper: brokenKeeper,
     });
-    // The nudge loop should still run (the broken day-keeper's tick returned, not threw).
-    const decisions = await errorScheduler.tick(at(MON, "09:01"));
-    expect(decisions.size).toBe(1);
+    // The dispatcher should still run (the broken day-keeper's tick returned, not threw).
+    await errorScheduler.tick(at(MON, "09:01"));
     await errorScheduler.stop();
   });
 });

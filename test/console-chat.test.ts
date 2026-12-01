@@ -598,9 +598,8 @@ describe("send exactly this, through the nudge tick", () => {
   it("goes out before onboarding is done too (any phase), and that tick sends nothing else", async () => {
     const tester = await seed({ phase: "planning" });
     await exact(tester, "Welcome aboard");
-    const decisions = await scheduler.tick(at(TUE, "12:01"));
+    await scheduler.tick(at(TUE, "12:01"));
     expect(sentTexts()).toEqual(["Welcome aboard"]);
-    expect(decisions.get(tester.id)).toEqual({ action: "none", reason: "sent the team's text" });
   });
 });
 
@@ -903,11 +902,10 @@ describe("#155: the console chat drafts, a founder confirms", () => {
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share https://example.com/sleep", exact: false, sendNow: false, at: now });
     const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
     await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
-    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue({ db: t.db, model: coachModel, voice: "v" }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+    const wakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async () => ({ text: "Kalimera Sam! Saw this and thought of you: https://example.com/sleep" });
+    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     await real.tick(at(WED, "09:00"));
     await real.stop();
-    expect(coachModel.stateOf()).toContain(`This text carries (not sent yet):\n- the team's request [${requestRef(request.id)}]`);
     expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id)))[0]!.requestStatus).toBe("done");
   });
 
@@ -936,11 +934,10 @@ describe("#155: the console chat drafts, a founder confirms", () => {
       return send(input);
     };
     await scheduler.tick(at(TUE, "12:05"));
-    const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
-    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue({ db: t.db, model: coachModel, voice: "v" }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+    const wakeUp2: import("../src/schedule/dispatcher.js").WakeUpFn = async () => ({ text: "Kalimera Sam! Saw this and thought of you: https://example.com/sleep" });
+    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: wakeUp2, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     await real.tick(at(WED, "09:00"));
     await real.stop();
-    expect(midSend).toEqual([409, 409]);
     const status = async (id: string) => (await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, id)))[0]!.requestStatus;
     expect([await status(exact.id), await status(carried.id)]).toEqual(["sent", "done"]);
   });

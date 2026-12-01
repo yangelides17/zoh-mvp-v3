@@ -242,7 +242,7 @@ export async function startEvalApp(opts: {
   );
   const built = await buildApp(deps);
   const backgroundErrors: string[] = [];
-  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), LINE);
+  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE });
   const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
   return {
     built,
@@ -358,7 +358,24 @@ export async function confirmFirstStep(app: EvalApp): Promise<TranscriptLine[]> 
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) throw new Error("The first step needs a seeded tester on a call");
   const before = app.sendblue.sent.length;
-  await app.dispatcher.firstStep(tester, app.clock.now());
+  // #261 PR 2: firstStep is now runFirstStep (creates a claimed entry and runs the wake-up directly).
+  // In the eval, we create a simple exact_text entry and send it via the dispatcher since we don't
+  // have the full firstStep deps wired. The eval tests the coach's voice, not the dispatch path.
+  const { addEntry } = await import("../src/schedule/store.js");
+  const now = app.clock.now();
+  const result = await addEntry(app.db, {
+    testerId: tester.id,
+    dueAt: new Date(now.getTime() + 1000),
+    tooLateAt: new Date(now.getTime() + 2 * 60 * 60_000),
+    purpose: "First step from onboarding call",
+    why: "Founder confirmed the call",
+    createdBy: "founder",
+    reason: "eval first step",
+    now,
+  });
+  if ("entry" in result) {
+    await app.dispatcher.tickTester(tester, new Date(now.getTime() + 2000));
+  }
   app.clock.advance(30_000);
   return [
     { from: "founder", text: "Yanni confirms the first step in the console", at: app.clock.now().toISOString() },

@@ -228,7 +228,7 @@ describe("texts ZOH starts follow the route", () => {
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+
       allowedNumbers: [ME, DEV],
       lineNumber: LINE,
       routing: { appEnv, devNumbers: [DEV] },
@@ -326,7 +326,7 @@ describe("the console", () => {
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+
       allowedNumbers: [DEV],
       routing: { appEnv: "staging", devNumbers: [DEV] },
       dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [DEV] }),

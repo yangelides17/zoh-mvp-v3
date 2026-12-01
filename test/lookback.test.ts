@@ -6,7 +6,7 @@ import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
 import { messages, nudges, plans, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { dueNudge, type NudgeInput, type NudgeMoment } from "../src/nudges/schedule.js";
+import type { NudgeMoment } from "../src/nudges/schedule.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -145,29 +145,9 @@ describe("the 6 pm Sunday recap", () => {
     await startPause(t.db, sam, { at: at(SAT, "20:00"), reason: "family visit" });
     expect(await day(SUN2, "17:55", "18:30")).toEqual([]);
 
-    const base: NudgeInput = {
-      now: at(SUN2, "18:00"),
-      tester: { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00", phase: "active", stoppedAt: null, autoTextsPausedAt: null },
-      plan: { stepTime: "19:00", days: ["mon", "tue", "wed", "thu", "fri", "sat"], startDate: MON, minutes: 20, lockedAt: at(SUN, "12:00") },
-      claimedToday: ["kickoff"],
-      nudgesSinceReply: 1,
-      stallsSinceReply: 0,
-      closedStepDays: 6,
-    };
-    expect(dueNudge(base)).toEqual({ action: "send", nudge: { kind: "lookback", moment: "lookback", date: SUN2 } });
-    expect(dueNudge({ ...base, tester: { ...base.tester, stoppedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none", reason: "stopped" });
-    expect(dueNudge({ ...base, tester: { ...base.tester, autoTextsPausedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none", reason: "paused" });
-    // #110: at the cap it's owed to Monday, only once it would go (not before 6 pm, not when stopped or paused).
-    expect(dueNudge({ ...base, nudgesSinceReply: 3 })).toEqual({ action: "owe", date: SUN2 });
-    expect(dueNudge({ ...base, nudgesSinceReply: 3, now: at(SUN2, "17:55") })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, nudgesSinceReply: 3, tester: { ...base.tester, stoppedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, nudgesSinceReply: 3, tester: { ...base.tester, autoTextsPausedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none" });
-    // On the slip ladder, its one text a day stays the only one: never owed either.
-    expect(dueNudge({ ...base, missesInARow: 2 })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, missesInARow: 2, nudgesSinceReply: 3 })).toMatchObject({ action: "none" });
-    // Fewer than 3 step days: nothing to owe.
-    expect(dueNudge({ ...base, closedStepDays: 2, nudgesSinceReply: 3 })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, claimedToday: ["kickoff", "lookback"] })).toMatchObject({ action: "none" });
+    // #261: dueNudge timing tests replaced by dispatcher send checks (paused, stopped → blocked)
+    // and schedule-needs tests (lookback rule window, slip-ladder cap, closedStepDays).
+    // The dispatcher.test.ts tests: "blocks when paused", "blocks when stopped", "slip-ladder 1/day cap".
   });
 
   it("waits while they're talking: the coach can turn to the week itself", async () => {

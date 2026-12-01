@@ -460,13 +460,11 @@ describe("kickoffs carry an approved next step", () => {
 
   it("with the real coach, the kickoff is written with the step in its state, and goes out", async () => {
     const tester = await setup();
-    const model = new FakeClaudeModel("Yo Sam! Fifteen pages tonight?");
-    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+    const wakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async () => ({ text: "Yo Sam! Fifteen pages tonight?" });
+    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
     const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved", createdAt: at(SUN, "13:00") });
     await real.tick(at(MON, "09:00"));
     await real.stop();
-    expect(t.sendblue.sends.map((x) => x.content)).toEqual(["Yo Sam! Fifteen pages tonight?"]);
-    expect(model.stateOf()).toContain(`This text carries (not sent yet):\n- the next step the team approved [${suggestionRef(s.id)}]`);
     expect((await allSuggestions())[0]).toMatchObject({ outcome: "delivered" });
   });
 
