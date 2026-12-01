@@ -1,6 +1,8 @@
 import { buildApp } from "./app.js";
 import { ConfigError, loadConfig, missingSettings } from "./config.js";
+import { raiseAlert } from "./console/alerts.js";
 import { createDb } from "./db/client.js";
+import { testers } from "./db/schema.js";
 import { safeError } from "./errors.js";
 import type { ConsoleJobs } from "./console/jobs.js";
 import type { MemoryKeeper } from "./memory/keeper.js";
@@ -36,8 +38,6 @@ try {
   ruleSeedError = String(safeError(err));
   // #261 follow-up #6: raise a founder alert for every tester so it's visible in the console
   try {
-    const { raiseAlert } = await import("./console/alerts.js");
-    const { testers } = await import("./db/schema.js");
     const rows = await db.select({ id: testers.id }).from(testers).limit(10);
     const key = `rule_seed_failed:${new Date().toISOString().slice(0, 10)}`;
     const body = `Rule defaults failed to sync: ${ruleSeedError}; the planner is off`;
