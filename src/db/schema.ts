@@ -986,6 +986,8 @@ export const scheduleEntries = pgTable(
     exactText: text("exact_text"),
     /** They asked for this text (skips unanswered cap). */
     testerAsked: boolean("tester_asked").notNull().default(false),
+    /** Founder's "send now": skips quiet hours only (word-for-word texts). */
+    sendNow: boolean("send_now").notNull().default(false),
     createdBy: text("created_by", { enum: SCHEDULE_CREATED_BY }).notNull(),
     /** Founder name or message id. */
     createdByRef: text("created_by_ref"),

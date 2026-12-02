@@ -23,6 +23,8 @@ export interface FounderSendTextInput {
   body: string;
   reason: string;
   now: Date;
+  /** Founder's "send now": skips quiet hours only. */
+  sendNow?: boolean;
 }
 
 /** Create an exact_text entry due now for a founder's send_text request. */
@@ -33,12 +35,13 @@ export async function createSendTextEntry(
   const tooLateAt = await founderTooLate(db, input.tester, input.now);
   return addEntry(db, {
     testerId: input.tester.id,
-    dueAt: new Date(input.now.getTime() + 1000), // 1 second in the future (must be future)
+    dueAt: new Date(input.now.getTime() + 1000),
     tooLateAt,
     purpose: `Founder text: ${input.body.slice(0, 80)}`,
     why: input.reason || "Founder requested",
     exactText: input.body,
     createdBy: "founder",
+    sendNow: input.sendNow ?? false,
     reason: input.reason || "Founder send_text",
     now: input.now,
   });

@@ -86,13 +86,16 @@ export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date):
     testerRules = await activeRules(db, tester.id);
   }
   const needs = needsForDays(testerRules, plan, tester, [date]);
-  const pending = await pendingEntries(db, tester.id);
+  // Check ALL entries (pending, claimed, sent) — not just pending — to avoid duplicates.
+  const { scheduleEntries: seTable } = await import("../src/db/schema.js");
+  const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
+  const existing = await db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
 
   for (const need of needs) {
     if (!need.required) continue;
     if (need.windowEmpty) continue;
-    // Already met by a pending entry for this rule whose dueAt falls within today's window.
-    if (pending.some((e) => e.ruleId === need.ruleId && e.dueAt.getTime() >= need.windowFrom && e.dueAt.getTime() <= need.windowTo)) continue;
+    // Already met by any non-missed entry for this rule in today's window.
+    if (existing.some((e) => e.ruleId === need.ruleId && e.dueAt.getTime() >= need.windowFrom && e.dueAt.getTime() <= need.windowTo)) continue;
     // Create an entry at the window start.
     const dueAt = new Date(need.windowFrom);
     if (dueAt.getTime() <= now.getTime()) {

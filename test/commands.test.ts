@@ -97,14 +97,16 @@ async function tool(name: string, input: unknown, now: Date) {
 
 /** Ticks every 5 minutes between two local times and returns the moments of the texts ZOH started. */
 async function ticks(date: string, from: string, to: string): Promise<string[]> {
-  const [tester] = await t.db.select().from(testers);
-  if (!tester) return [];
+  // Re-read the tester fresh each time (phase, goals, etc. may have changed).
+  const [row] = await t.db.select().from(testers);
+  if (!row) return [];
+  const { getTester } = await import("../src/testers/testers.js");
+  const tester = (await getTester(t.db, row.id))!;
   const before = t.sendblue.sends.length;
   for (let ms = at(date, from).getTime(); ms <= at(date, to).getTime(); ms += 5 * 60_000) {
     await fakePlannerTick(t.db, tester, new Date(ms));
     await scheduler.tick(new Date(ms));
   }
-  // The echo wake-up returns "Yo, <purpose>"; extract the moment from the purpose.
   return t.sendblue.sends.slice(before).map((s) => entryMoment(s.content ?? ""));
 }
 

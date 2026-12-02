@@ -336,7 +336,7 @@ export const CAPABILITIES: Record<string, Capability> = {
             ...(media ? { media } : {}),
           });
           // #261 PR 2: also create a schedule entry for the dispatcher.
-          await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now });
+          await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours });
           return `Queued word for word [${requestRef(row.id)}], ${when}, unless ZOH already has 3 texts they haven't answered.`;
         },
       };

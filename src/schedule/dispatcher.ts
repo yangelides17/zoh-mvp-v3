@@ -221,10 +221,12 @@ export async function sendChecks(db: Db, tester: Tester, now: Date): Promise<Sen
   return { blocked: false };
 }
 
-/** tester_asked entries skip the unanswered cap. */
+/** Per-entry overrides: tester_asked skips the unanswered cap; sendNow skips quiet hours. */
 export async function sendChecksForEntry(db: Db, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SendCheck> {
   const base = await sendChecks(db, tester, now);
   if (!base.blocked) return base;
+  // sendNow (founder exact text "send now"): skips quiet hours only.
+  if (entry.sendNow && base.reason === "quiet hours") return { blocked: false };
   // tester_asked skips the unanswered cap only.
   if (entry.testerAsked && base.reason.includes("unanswered")) {
     // Re-check without the cap.

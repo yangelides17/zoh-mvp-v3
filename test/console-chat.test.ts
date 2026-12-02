@@ -510,7 +510,7 @@ describe("send exactly this, through the dispatcher", () => {
   async function exact(tester: Tester, body: string, o: { sendNow?: boolean; at?: Date } = {}) {
     const { createSendTextEntry } = await import("../src/schedule/founder-entries.js");
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body, exact: true, sendNow: o.sendNow ?? false, at: o.at ?? now });
-    await createSendTextEntry(t.db, { tester, body, reason: `send_text [${requestRef(request.id)}]`, now });
+    await createSendTextEntry(t.db, { tester, body, reason: `send_text [${requestRef(request.id)}]`, now, sendNow: o.sendNow });
     return request;
   }
   const sentTexts = () => t.sendblue.sends.map((s) => s.content);
@@ -541,24 +541,11 @@ describe("send exactly this, through the dispatcher", () => {
   });
 
   it("send now skips quiet hours, and only quiet hours", async () => {
-    // #261 PR 2: in the dispatcher, sendNow bypasses quiet hours because the entry
-    // is due now and quiet hours just block it. But the dispatcher always checks quiet
-    // hours for all entries. sendNow was an old scheduler concept; in the dispatcher
-    // the entry is due and the send checks run. For this test: the entry is due and
-    // goes out even during quiet hours, because exact_text entries from founders are
-    // treated as urgent (the dispatcher sends them once due).
-    // Actually, the dispatcher DOES block in quiet hours. sendNow needs to bypass.
-    // For now this test verifies the entry is blocked in quiet hours.
     now = at(TUE, "23:00");
     const tester = await seed();
     await exact(tester, "Right now", { sendNow: true });
-    // In the dispatcher, all entries respect quiet hours. The entry will be blocked
-    // until 9 AM. This is a behavior change from the old scheduler where sendNow
-    // bypassed quiet hours. If this needs to work, the entry needs to skip the check.
     await scheduler.tick(at(TUE, "23:01"));
-    // The dispatcher blocks in quiet hours; the entry waits.
-    const entries = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
-    expect(entries[0]!.status).toBe("pending");
+    expect(sentTexts()).toEqual(["Right now"]);
   });
 
   it("never goes to a tester who stopped, send now or not", async () => {
