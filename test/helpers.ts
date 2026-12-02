@@ -33,6 +33,35 @@ import { guessTimeZone } from "../src/testers/area-codes.js";
 /** A day-keeper that does nothing, for tests that don't need bookkeeping. */
 export const noopDayKeeper: DayKeeper = { tick: async () => 0, tickTester: async () => {} };
 
+/** #261: echo wake-up for tests: returns the entry's purpose as the text. */
+export const echoWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async (_db, _t, entries) => ({
+  text: `Yo, ${entries[0]!.purpose}`,
+  reasoning: "echo wake-up",
+});
+
+/** Map rule titles from RULE_DEFAULTS to old nudge moment names. */
+const TITLE_TO_MOMENT: Record<string, string> = {
+  Kickoff: "kickoff",
+  "Check-in": "checkin",
+  "Follow-up": "followup",
+  "Rest day": "rest_day",
+  "Week look-back": "lookback",
+  "Onboarding follow-up": "onboarding_followup",
+  "Setup reminder": "setup_reminder",
+};
+
+/** Extract the old nudge moment name from a sent text or entry purpose. */
+export function entryMoment(text: string): string {
+  const lower = text.toLowerCase();
+  for (const [title, moment] of Object.entries(TITLE_TO_MOMENT)) {
+    if (lower.includes(title.toLowerCase())) return moment;
+  }
+  if (lower.includes("founder")) return "team";
+  if (lower.includes("maintenance check-in")) return "checkin";
+  if (lower.includes("first step")) return "call_first_step";
+  return "unknown";
+}
+
 /**
  * #261: deterministic fake planner for tests. For each required need whose window
  * has opened, creates one entry at the window start. Used by jump tests and the eval's
@@ -44,27 +73,34 @@ export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date):
   const { serviceDate } = await import("../src/time.js");
   const { loadCurrentPlan } = await import("../src/coach/state.js");
   const { withDaySteps } = await import("../src/tracker/quiet.js");
+  const { copyRulesForTester } = await import("../src/schedule/seed.js");
 
   const clock = await withDaySteps(db, tester, now);
   const date = serviceDate(now, clock);
   const plan = await loadCurrentPlan(db, tester, date);
   if (!plan) return;
-  const testerRules = await activeRules(db, tester.id);
+  let testerRules = await activeRules(db, tester.id);
+  if (testerRules.length === 0) {
+    // Rules not yet copied for this tester (created after syncRuleDefaults).
+    await copyRulesForTester(db, tester.id);
+    testerRules = await activeRules(db, tester.id);
+  }
   const needs = needsForDays(testerRules, plan, tester, [date]);
   const pending = await pendingEntries(db, tester.id);
 
   for (const need of needs) {
     if (!need.required) continue;
     if (need.windowEmpty) continue;
-    // Already met by a pending or sent entry for this rule.
-    if (pending.some((e) => e.ruleId === need.ruleId)) continue;
+    // Already met by a pending or sent entry for this rule AND this date.
+    if (pending.some((e) => e.ruleId === need.ruleId && (!e.needDate || e.needDate === need.date))) continue;
     // Create an entry at the window start.
     const dueAt = new Date(need.windowFrom);
     if (dueAt.getTime() <= now.getTime()) {
-      // Window already open: due in 1 second.
+      // Window already open: due right now. Use an earlier "now" so addEntry accepts it (dueAt > now).
+      const createdAt = new Date(now.getTime() - 2000);
       await addEntry(db, {
         testerId: tester.id,
-        dueAt: new Date(now.getTime() + 1000),
+        dueAt: new Date(now.getTime() - 1000), // 1s before now → already due
         tooLateAt: new Date(need.windowTo),
         purpose: `${need.ruleTitle} (fake planner)`,
         why: `Required need: ${need.ruleTitle}`,
@@ -72,7 +108,7 @@ export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date):
         ruleId: need.ruleId,
         needDate: need.date,
         reason: "fake planner",
-        now,
+        now: createdAt,
       });
     } else {
       await addEntry(db, {

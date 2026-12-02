@@ -206,8 +206,8 @@ describe("founder entries", () => {
     let [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
     expect(entry!.status).toBe("pending");
 
-    // Tick past too_late_at: missed.
-    const pastTooLate = new Date(baseNow.getTime() + 3 * 60 * 60_000);
+    // Tick past too_late_at (end of next day's waking window, ~37h): missed.
+    const pastTooLate = new Date(baseNow.getTime() + 48 * 60 * 60_000);
     await d.tickTester(stopped[0]!, pastTooLate);
     [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
     expect(entry!.status).toBe("missed");

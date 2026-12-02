@@ -13,7 +13,9 @@ import { SYSTEM_DOWN_REPLY, type Logger } from "../src/pipeline/inbound.js";
 import { goalMetrics } from "../src/testers/goals.js";
 import { activePause, pausedOn } from "../src/testers/pauses.js";
 import { getTester } from "../src/testers/testers.js";
-import { LINE, ME, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
+import { LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { syncRuleDefaults } from "../src/schedule/seed.js";
+import { scheduleEntries } from "../src/db/schema.js";
 
 /**
  * Commands and safety (spec: GitHub issue "Commands and safety"): pause and resume, feedback,
@@ -38,7 +40,8 @@ let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+  await syncRuleDefaults(t.db);
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -94,9 +97,15 @@ async function tool(name: string, input: unknown, now: Date) {
 
 /** Ticks every 5 minutes between two local times and returns the moments of the texts ZOH started. */
 async function ticks(date: string, from: string, to: string): Promise<string[]> {
-  const before = t.replier.nudges.length;
-  for (let ms = at(date, from).getTime(); ms <= at(date, to).getTime(); ms += 5 * 60_000) await scheduler.tick(new Date(ms));
-  return t.replier.nudges.slice(before).map((n) => n.moment);
+  const [tester] = await t.db.select().from(testers);
+  if (!tester) return [];
+  const before = t.sendblue.sends.length;
+  for (let ms = at(date, from).getTime(); ms <= at(date, to).getTime(); ms += 5 * 60_000) {
+    await fakePlannerTick(t.db, tester, new Date(ms));
+    await scheduler.tick(new Date(ms));
+  }
+  // The echo wake-up returns "Yo, <purpose>"; extract the moment from the purpose.
+  return t.sendblue.sends.slice(before).map((s) => entryMoment(s.content ?? ""));
 }
 
 async function alerts(topic?: string) {
