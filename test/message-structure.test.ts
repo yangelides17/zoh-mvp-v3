@@ -75,8 +75,10 @@ function expectValidPlacement(req: ModelRequest): void {
 }
 
 /** Each message as its role and blocks, so a continuation that adds to the last assistant turn reads as adding. */
-const flat = (msgs: readonly Anthropic.MessageParam[]) =>
-  msgs.flatMap((m) => (typeof m.content === "string" ? [{ role: m.role, block: { type: "text", text: m.content } }] : m.content.map((block) => ({ role: m.role, block }))));
+const flat = (msgs: readonly Anthropic.MessageParam[]): { role: string; block: unknown }[] =>
+  msgs.flatMap((m): { role: string; block: unknown }[] =>
+    typeof m.content === "string" ? [{ role: m.role, block: { type: "text", text: m.content } }] : m.content.map((block) => ({ role: m.role, block })),
+  );
 
 /** #309: within one reply, each request is the one before it plus more: same instructions and tools, nothing moved. */
 function expectAppendOnly(requests: readonly ModelRequest[]): void {

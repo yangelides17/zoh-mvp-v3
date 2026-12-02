@@ -261,9 +261,22 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   (a goal switch brings in making the plan), never drop one. Tools depend only on the phase. That's
   4 cache breakpoints a request (core, parts, memory, the conversation): the API's maximum, so a new
   cached block means merging two. Each reply's parts are in its message's `timings.coach_sections`; each
-  nudge's in its log line (`sections`). The status sheet rides at the end of the latest message, labelled
-  as the app's (`SHEET_IN_MESSAGE` in `src/wiring.ts`; false puts it back last in the system prompt).
-  Onboarding's prompt is unchanged.
+  nudge's in its log line (`sections`). Onboarding's prompt is unchanged.
+- Append-only replies and app notes (#309): a reply is several calls, and each must repeat the one before
+  it exactly and only add at the end, or the API finds ZOH's earlier reasoning no longer matches its
+  conversation (and, once our account is held to that, drops it or refuses). So the instructions and the
+  tool list are fixed for the whole reply; the status sheet and the app's one-off notes go in as system
+  messages appended after a user turn ("app notes"); the sheet comes again only when a tool changed it; a
+  part reached partway through arrives in an app note; a spent web tool is withdrawn with `tool_removal`
+  (beta `mid-conversation-tool-changes-2026-07-01`), so a reply may search a little past 5 in a rare case
+  (Yanni, Dec 2: fine); the API caches up to the end itself (top-level `cache_control`), so no marker
+  moves. The coach sends `thinking-binding-controls-2026-08-01` with the enforcing field unset: each
+  mismatch is logged and kept as `timings.binding_mismatches` (and per case in eval reports); it should
+  stay at 0. Measured before the change: 2 in one planning case. A 400 over a system message redoes that
+  call the old way (an "unsupported" one switches the coach to it until restart). `APP_NOTES` in
+  `src/wiring.ts`; false puts back #200's placement (the sheet at the end of the latest message, labelled as
+  the app's, rebuilt every round). Mid-conversation system messages aren't on Claude Sonnet 5: a model
+  change must keep that in mind.
 - Photo and voice verification (#7): the coach judges proof in its reply (no second Claude call)
   and saves a verdict and a line on what it saw on the day. No proof, no done. Proof-gaming flags
   are saved only.
