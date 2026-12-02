@@ -259,6 +259,9 @@ export class FakeClaudeModel implements ClaudeModel {
   /** #162: the blocks Anthropic returns for searches and opened pages, read the way the real model reads them. */
   private webResponse(req: ModelRequest, step: FakeWebStep): ModelResponse {
     const raw: Record<string, unknown>[] = [];
+    // #309: as the API does, a continuation first finishes the search the paused call left pending (no results here).
+    const pausedOn = req.messages.at(-1)?.role === "assistant" ? (req.messages.at(-1)!.content as { type: string; id?: string }[]).at(-1) : undefined;
+    if (pausedOn?.type === "server_tool_use") raw.push({ type: "web_search_tool_result", tool_use_id: pausedOn.id, content: [] });
     if (step.preamble) raw.push({ type: "text", text: step.preamble });
     let searches = 0;
     let fetches = 0;
