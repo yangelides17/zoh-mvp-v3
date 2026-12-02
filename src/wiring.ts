@@ -286,6 +286,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
           apiKey: config.claude.apiKey,
           model: config.claude.model,
           maxTokens: Math.max(config.claude.maxTokens, COACH_MAX_TOKENS),
+          // #308: the default; the coach picks each call's own (`effortFor`: high only where it decides).
           effort: "medium",
           // #162: a reply that searches and opens pages takes 20 to 60 s.
           timeoutMs: WEB_TIMEOUT_MS,

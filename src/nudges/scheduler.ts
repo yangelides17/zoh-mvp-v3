@@ -530,7 +530,8 @@ async function send(
 ): Promise<void> {
   const { db, log } = deps;
   // #200: `sections` is filled in by the coach (the parts of its instructions this text loaded), so a wrong pick can be traced.
-  const ctx = { contact: maskNumber(tester.phone), kind: nudge.kind, sections: "" };
+  // #308: so are each Claude call's effort and why it stopped, in order.
+  const ctx = { contact: maskNumber(tester.phone), kind: nudge.kind, sections: "", effort: [] as string[], stop: [] as string[] };
   if (!deps.sendblue || !deps.replier?.nudge) return;
   const [claim] = await db
     .insert(nudges)
@@ -569,6 +570,10 @@ async function send(
       ...(carry ? { carry } : {}),
       ...(mayskip ? { mayskip } : {}),
       onSections: (s) => (ctx.sections = s.join(",")),
+      onCall: (c) => {
+        ctx.effort.push(c.effort);
+        ctx.stop.push(String(c.stopReason));
+      },
     });
   } catch (err) {
     // Free the slot: the next tick tries again while its window is open. Never the system-down text.

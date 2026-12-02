@@ -13,6 +13,7 @@ import {
   type Replier,
   type ReplyInput,
   type TokenUsage,
+  type Effort,
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
 import { MAX_CONTINUATIONS, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "./web.js";
@@ -32,6 +33,7 @@ import { memoryBlock, usesMemory } from "../memory/context.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, type Part } from "./prompt.js";
+import { effortFor } from "./effort.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 
@@ -138,10 +140,11 @@ export function readsAsSendDecision(text: string): boolean {
 }
 
 /**
- * Output budget per Claude call. Thinking counts against it, so it sits well above a text's
- * length (CLAUDE_MAX_TOKENS' default of 400 left some calls with no room for any text).
+ * Output budget per Claude call. Thinking counts against it and the model can't see it: past it, the call is cut off
+ * mid-thought (`max_tokens`, often with no text). #308: a ceiling, never a target (unused room costs nothing), so
+ * effort (`effortFor`) decides how much it thinks; 2,000 cut off the hardest calls.
  */
-export const COACH_MAX_TOKENS = 2000;
+export const COACH_MAX_TOKENS = 16_000;
 
 export interface CoachOptions {
   db: Db;
@@ -182,7 +185,7 @@ export function createCoach(opts: CoachOptions): Replier {
       ? { system: systemBlocks(blocks, undefined, memory), messages: withSheet(messages, state) }
       : { system: systemBlocks(blocks, state, memory), messages };
   return {
-    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onActivity, onLookup, interrupted, signal, dropped, media, carrying }: ReplyInput) {
+    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onCall, onActivity, onLookup, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
       // #16: the reply that replaces dropped drafts hears what they did and wrote.
@@ -239,13 +242,15 @@ export function createCoach(opts: CoachOptions): Replier {
        * #162: one round's call. A search that pauses (`pause_turn`) is let go on, up to `MAX_CONTINUATIONS`: the same
        * request with what it wrote so far, which the API resumes. Not a round, and no new sheet.
        */
-      async function ask(req: ModelRequest): Promise<ModelResponse> {
+      async function ask(req: ModelRequest & { effort: Effort }): Promise<ModelResponse> {
         let response = await model.create(req);
         account(response);
+        onCall?.({ effort: req.effort, stopReason: response.stopReason });
         for (let n = 0; response.stopReason === "pause_turn" && n < MAX_CONTINUATIONS; n++) {
           const sofar = response.raw ?? (response.content as Anthropic.ContentBlockParam[]);
           const next = await model.create({ ...req, messages: [...req.messages, { role: "assistant", content: sofar }], tools: [...req.tools.filter((t) => !isWebTool(t.name)), ...webTools(web)] });
           account(next);
+          onCall?.({ effort: req.effort, stopReason: next.stopReason });
           response = joinPaused(response, next);
         }
         if (response.stopReason === "pause_turn") onLookup?.(`search still paused after ${MAX_CONTINUATIONS} continuations`);
@@ -294,6 +299,8 @@ export function createCoach(opts: CoachOptions): Replier {
             // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
             tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
             toolChoice: last ? "none" : "auto",
+            // #308: decided again each round: a tool call that lands the reflection opens the next step at high effort.
+            effort: effortFor(state),
             ...(signal ? { signal } : {}),
             ...(onActivity ? { onActivity } : {}),
             // #162: once it has searched, a timed-out call isn't retried (each can take two minutes).
@@ -430,7 +437,7 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async nudge({ tester, turns, now, moment, previous, carry, mayskip, onSections }: NudgeRequest) {
+    async nudge({ tester, turns, now, moment, previous, carry, mayskip, onSections, onCall }: NudgeRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const carries = carry ? ` It also does what the state's "This text carries" says.` : "";
       // #42: a kickoff right after a morning chat that settled today's step only repeats it.
@@ -457,11 +464,14 @@ export function createCoach(opts: CoachOptions): Replier {
       let retried = false;
       for (;;) {
         const last = round >= rounds;
+        const effort = effortFor(state);
         const response = await model.create({
           ...request(instructions(tester.phase, parts), state, memory, messages),
           tools: nudgeTools,
           toolChoice: last ? "none" : "auto",
+          effort,
         });
+        onCall?.({ effort, stopReason: response.stopReason });
         const calls = last ? [] : response.content.filter((b) => b.type === "tool_use");
         if (calls.length) {
           const results: (Anthropic.ToolResultBlockParam | Anthropic.TextBlockParam)[] = [];

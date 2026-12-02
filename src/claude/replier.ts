@@ -44,6 +44,8 @@ export interface ReplyInput {
   media?: boolean;
   /** #200: told once, at the end, which parts of the instructions the reply loaded, for the log. */
   onSections?: (sections: string[]) => void;
+  /** #308: told each Claude call's effort and why it stopped, for the message's timings. */
+  onCall?: (call: CallRecord) => void;
   /** #162: told the moment a web search, page read or video watch starts, for a status text. */
   onActivity?: (kind: WebActivity) => void;
   /** #162: told each search, page and video as it finishes (a line on what it asked and found), for the record. */
@@ -108,6 +110,14 @@ export interface NudgeRequest {
   mayskip?: boolean;
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */
   onSections?: (sections: string[]) => void;
+  /** #308: told each Claude call's effort and why it stopped, for the log. */
+  onCall?: (call: CallRecord) => void;
+}
+
+/** #308: one Claude call, for the record: how hard it thought, and why it stopped (`max_tokens` is a cut-off). */
+export interface CallRecord {
+  effort: Effort;
+  stopReason: string | null;
 }
 
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
@@ -167,6 +177,8 @@ export interface ModelRequest {
   tools: ModelTool[];
   /** "none" forces a text answer (the coach's last tool round). */
   toolChoice?: "auto" | "none";
+  /** #308: this call's effort, in place of the model's default. */
+  effort?: Effort;
   /** Cuts the call off (#16: the draft was interrupted). */
   signal?: AbortSignal;
   /** #162: told when a web search or page read starts (the call streams, so it's the moment it happens). */
@@ -197,13 +209,16 @@ export interface ClaudeModel {
   check(): Promise<void>;
 }
 
+/** How hard Claude thinks: its thinking depth. */
+export type Effort = "low" | "medium" | "high";
+
 export interface ClaudeModelOptions {
   apiKey: string;
   model: string;
   /** Includes thinking tokens, so leave room beyond the visible reply. */
   maxTokens: number;
-  /** Thinking depth (the coach uses "medium"). */
-  effort?: "low" | "medium" | "high";
+  /** Thinking depth by default; a request's own `effort` wins (#308: the coach picks one per call). */
+  effort?: Effort;
   /**
    * Per request; defaults to 30 s. The overnight memory pass writes more and gets longer, and so does a reply or a
    * console answer that can search the web (#162: 20 to 60 s is normal).
@@ -220,6 +235,7 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
   return {
     async create(req) {
       const withTools = req.tools.length > 0;
+      const effort = req.effort ?? opts.effort;
       // Streamed (#162): a search or page read is known the moment it starts, for the status text.
       const stream = client.messages.stream(
         {
@@ -228,7 +244,7 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
           system: req.system,
           messages: req.messages,
           ...(withTools ? { tools: req.tools } : {}),
-          ...(opts.effort ? { output_config: { effort: opts.effort } } : {}),
+          ...(effort ? { output_config: { effort } } : {}),
           ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
         },
         { ...(req.signal ? { signal: req.signal } : {}), ...(req.noRetry ? { maxRetries: 0 } : {}) },

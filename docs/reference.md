@@ -83,6 +83,12 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   is Opus (`EVAL_STRONG_MODEL` overrides), about $0.30 a conversation.
 
 ## Decisions to carry forward (beyond `docs/coach-voice.md`)
+- Room to think (#308, Dec 2): every coach and console-chat call allows 16,000 output tokens (a ceiling the model
+  can't see; 2,000 cut off the hardest calls mid-thought). Effort by moment (`effortFor`, `src/coach/effort.ts`), read
+  from the state: high for the planning phase, an onboarding call, deciding the next step (today's step done, its
+  reflection closed, the next one not agreed) and the Sunday week talk (after the recap, and the 6 pm recap text);
+  medium for everything else, onboarding and an open reflection included (kept fast). Console chat stays medium.
+  Each reply's timings carry `claude_effort` and `claude_stop` per call. #312/#313/#314 keep it in step.
 - Onboarding calls (#282, #283, Nov 30): every new number starts in the `call` stage (a front desk: questions about
   ZOH and the call, no coaching, nothing ZOH starts; founders get an alert). A founder confirms the goal and first
   step on the tester's Onboarding tab (Dec 1: its own tab, first and opened by default, gone once the summary card
