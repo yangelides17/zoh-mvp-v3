@@ -517,7 +517,7 @@ describe("send exactly this, through the dispatcher", () => {
 
   it("goes out word for word, once, and the thread says so", async () => {
     const tester = await seed();
-    await exact(tester, "Hey Sam! Thought of you today 📚");
+    const request = await exact(tester, "Hey Sam! Thought of you today 📚");
     await scheduler.tick(at(TUE, "12:01"));
     await scheduler.tick(at(TUE, "12:02"));
     expect(sentTexts()).toEqual(["Hey Sam! Thought of you today 📚"]);
@@ -527,6 +527,10 @@ describe("send exactly this, through the dispatcher", () => {
     const entries = await t.db.select().from(scheduleEntries).where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "sent")));
     expect(entries).toHaveLength(1);
     expect(entries[0]!.createdBy).toBe("founder");
+    // The request is closed with the sent message.
+    const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
+    expect(row!.requestStatus).toBe("sent");
+    expect((await thread(tester.id)).at(-1)!.body).toContain("Done (sent word for word");
   });
 
   it("waits through quiet hours and goes when they end", async () => {
@@ -589,9 +593,9 @@ describe("send exactly this, through the dispatcher", () => {
     expect(sentTexts()).toEqual(["Hello"]);
   });
 
-  it("a failed send: exact_text entry is failed", async () => {
+  it("a failed send isn't retried: the request is cancelled and the thread says so", async () => {
     const tester = await seed();
-    await exact(tester, "Hello");
+    const request = await exact(tester, "Hello");
     t.sendblue.failSend = true;
     await scheduler.tick(at(TUE, "12:01"));
     t.sendblue.failSend = false;
@@ -600,6 +604,10 @@ describe("send exactly this, through the dispatcher", () => {
     expect(t.sendblue.sends).toHaveLength(1);
     const [entry] = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
     expect(entry!.status).toBe("failed");
+    // The request is cancelled and the thread says so.
+    const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
+    expect(row!.requestStatus).toBe("cancelled");
+    expect((await thread(tester.id)).at(-1)!.body).toContain("Couldn't send your text");
   });
 
   it("goes out before onboarding is done too (any phase), and that tick sends nothing else", async () => {

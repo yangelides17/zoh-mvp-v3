@@ -25,6 +25,7 @@ import { activePause } from "../testers/pauses.js";
 import { callHold } from "../onboarding/call.js";
 import { insertOutbound } from "../db/messages.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
+import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR } from "../console/requests.js";
 import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
@@ -315,12 +316,18 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
     });
     await db.update(scheduleEntries).set({ status: "sent", messageId: message.id, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
     await logEvent(db, entry.id, now, "sent", "dispatcher", "exact text sent");
+    // #261 PR 2: close the linked founder request so the console shows "sent".
+    if (entry.createdBy === "founder") {
+      await closeLinkedRequest(db, tester.id, entry, "sent", message.id, now);
+    }
     log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Exact text sent");
   } catch (err) {
     // No retry for exact texts: may have been sent.
     await markFailed(db, entry.id, `send failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`, now, log);
     if (entry.createdBy === "founder" || entry.testerAsked) {
       await alertFailure(db, tester.id, `A scheduled text didn't send: ${entry.purpose.slice(0, 100)}`, now);
+      // Cancel the linked request so the console shows the failure.
+      await cancelLinkedRequest(db, tester.id, entry, now);
     }
   }
 }
@@ -630,6 +637,28 @@ async function lastInboundAt(db: Db, tester: Tester): Promise<Date | undefined> 
 
 async function logEvent(db: Db, entryId: string, at: Date, kind: import("../db/schema.js").ScheduleEventKind, by: string, note: string): Promise<void> {
   await db.insert(scheduleEvents).values({ entryId, at, kind, by, note });
+}
+
+// ---- Request-status bridge: close/cancel the console request linked to a founder entry ----
+
+/** Close the linked founder request when the entry sends (exact text → "sent", others → "done"). */
+async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, status: "sent" | "done", messageId: string | undefined, now: Date): Promise<void> {
+  const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
+  const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
+  if (match) {
+    await closeRequest(db, { request: match, status, at: now, messageId, line: doneLine(match.body ?? "", status === "sent" ? "sent word for word" : "in ZOH's words", now) });
+  }
+}
+
+/** Cancel the linked founder request when the entry fails. */
+async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, now: Date): Promise<void> {
+  const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
+  const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
+  if (match) {
+    const { consoleMessages: cm } = await import("../db/schema.js");
+    await db.update(cm).set({ requestStatus: "cancelled", doneAt: now }).where(eq(cm.id, match.id));
+    await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Couldn't send your text (${founderTime(now)})`, at: now });
+  }
 }
 
 async function markFailed(db: Db, entryId: string, reason: string, now: Date, log: Logger): Promise<void> {
