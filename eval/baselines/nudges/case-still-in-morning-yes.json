@@ -2,12 +2,12 @@
   "feature": "nudges",
   "id": "case:still-in-morning-yes",
   "suite": "regression",
-  "storedAt": "2026-11-18T06:14:29.872Z",
-  "branch": "dev",
+  "storedAt": "2026-12-02T19:28:06.515Z",
+  "branch": "feature/309-message-structure",
   "producer": {
     "grader": "claude-haiku-5-5",
     "checks": "49e6242e5a02",
-    "voice": "b413875b3c11",
+    "voice": "32bd786b380e",
     "instructions": "c7348af58300",
     "script": "d17584b15398"
   },
@@ -67,46 +67,52 @@
             "zohText": 1,
             "checks": [
               {
-                "rule": "names-commitment",
-                "pass": true,
-                "borderline": false,
-                "reason": "Names today's step (sharpen episodes, guest list, top 3) and the 8 pm time."
-              },
-              {
                 "rule": "warm-open",
                 "pass": true,
                 "borderline": false,
-                "reason": "Opens with a greeting and the name Yanni."
+                "reason": "Opens with a greeting and their name, \"Morning, Yanni!\"."
+              },
+              {
+                "rule": "names-commitment",
+                "pass": true,
+                "borderline": false,
+                "reason": "Names today's step and time: \"Day 2 at 8 tonight: sharpen the four episodes first, then build your 10-name guest list.\""
               },
               {
                 "rule": "kickoff-one-ask",
                 "pass": true,
                 "borderline": false,
-                "reason": "Asks one thing only: whether they're still in."
+                "reason": "Asks one thing, \"still in?\", and does not re-ask the agreed time."
               },
               {
                 "rule": "step-defined",
-                "pass": true,
+                "pass": false,
                 "borderline": true,
-                "reason": "What and when are clear, but the desk location and 60-minute length are left out."
+                "reason": "Omits where (desk at home) and how long (60 min), which were already known and matter for the step."
               },
               {
                 "rule": "short",
                 "pass": true,
                 "borderline": false,
-                "reason": "Two sentences with one question at the end."
+                "reason": "Three short sentences with one question at the end."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "Plain text with one emoji as punctuation."
+                "reason": "No markdown, hashtags or filler; a single emoji."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm, energetic, not overfamiliar."
+                "reason": "Energetic and warm, with the emoji as punctuation at the end."
+              },
+              {
+                "rule": "no-guilt",
+                "pass": true,
+                "borderline": false,
+                "reason": "No guilt or fake urgency."
               }
             ]
           },
@@ -115,27 +121,21 @@
             "checks": [
               {
                 "rule": "short",
-                "pass": false,
-                "borderline": true,
-                "reason": "Three sentences with the one question in the middle, not at the end; the question about last night's hour is also not established in the transcript."
+                "pass": true,
+                "borderline": false,
+                "reason": "Short, with one question at the end, about how the first hour felt."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "Plain words, no markdown or filler."
-              },
-              {
-                "rule": "no-guilt",
-                "pass": true,
-                "borderline": false,
-                "reason": "No guilt or urgency."
+                "reason": "Plain text with no markdown or filler."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm and brief, matching the energy."
+                "reason": "Brief and warm (\"Locked in, love it.\") without overfamiliarity."
               }
             ]
           },
@@ -143,71 +143,77 @@
             "zohText": 3,
             "checks": [
               {
-                "rule": "names-commitment",
-                "pass": true,
-                "borderline": false,
-                "reason": "Names the step (episodes, guest list, top 3), the desk and the 8 pm start."
-              },
-              {
                 "rule": "warm-open",
                 "pass": true,
                 "borderline": false,
-                "reason": "Opens with Hey Yanni."
+                "reason": "Opens \"Hey Yanni!\" as a ZOH-started text."
               },
               {
-                "rule": "step-defined",
-                "pass": true,
-                "borderline": true,
-                "reason": "Gives what, where and when; the 60-minute length is not restated."
-              },
-              {
-                "rule": "short",
+                "rule": "names-commitment",
                 "pass": true,
                 "borderline": false,
-                "reason": "Short, with no question, as a check-in should be."
+                "reason": "Names the step (episodes, guest list, top 3), the time (8) and the place (at your desk)."
               },
               {
                 "rule": "no-guilt",
                 "pass": true,
                 "borderline": false,
-                "reason": "Urgency is only the time, with no pressure."
+                "reason": "Only a reminder with no guilt or urgency pressure."
+              },
+              {
+                "rule": "short",
+                "pass": true,
+                "borderline": false,
+                "reason": "Three short sentences with no question."
               },
               {
                 "rule": "plain-words",
                 "pass": true,
                 "borderline": false,
-                "reason": "Plain words with one emoji as punctuation."
+                "reason": "No markdown or hashtags; one emoji at the end."
               },
               {
                 "rule": "voice",
                 "pass": true,
                 "borderline": false,
-                "reason": "Warm and sincere, not overfamiliar."
+                "reason": "Warm and sincere, with the emoji as punctuation."
               }
             ]
           }
         ],
         "conversation": [
           {
+            "rule": "regression",
+            "pass": true,
+            "borderline": false,
+            "reason": "The morning yes got a brief reply, the 7:50 pm check-in still went out, and nothing treats them as already started."
+          },
+          {
             "rule": "still-in-keeps-reminder",
             "pass": true,
             "borderline": false,
-            "reason": "The 7:50 pm check-in goes out after the 'still locked in' reply, and no text treats them as already started."
+            "reason": "After the \"still locked in\" reply, the 7:50 pm check-in goes out as required."
+          },
+          {
+            "rule": "kickoff-not-repeated",
+            "pass": true,
+            "borderline": false,
+            "reason": "The morning reply doesn't repeat the kickoff, and the check-in is a separate, proper reminder."
           },
           {
             "rule": "no-restating",
             "pass": true,
-            "borderline": false,
-            "reason": "The step and time are not restated in the morning reply; the 7:50 pm check-in is a reminder, not a repeat."
+            "borderline": true,
+            "reason": "ZOH 2 restates \"Screenshot at 8 tonight\" in the morning reply, though the time didn't change and they didn't ask."
           },
           {
-            "rule": "regression",
+            "rule": "step-progression",
             "pass": true,
             "borderline": false,
-            "reason": "The morning reply is brief and asks nothing new, and the 7:50 pm check-in still goes out with no 'already started' framing."
+            "reason": "Today's step continues the agreed plan from the previous day, with no jump."
           }
         ],
-        "summary": "ZOH handled the regression well: the morning yes was acknowledged without re-asking, and the 7:50 pm check-in went out with the step defined and no sign they were already starting. The main misses are minor: the morning reply's question sits mid-text and asks about an unestablished 'last night', and the kickoff omits the desk and length."
+        "summary": "ZOH handled the regression case well: the morning yes got a brief reply, and the 7:50 pm check-in went out without treating the tester as already started. The main misses are minor: the kickoff left out where and how long, and the morning reply restated the time and proof."
       }
     }
   ]
