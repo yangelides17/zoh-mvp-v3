@@ -59,7 +59,8 @@ import { addFounderSuggestion, decideSuggestion, listSuggestions, SuggestionErro
 export const CONSOLE_MAX_ROUNDS = 4;
 /** Thread lines it reads back, newest kept. */
 export const THREAD_SHOWN = 60;
-export const CONSOLE_MAX_TOKENS = 2000;
+/** #308: as the texting coach's, a ceiling that never cuts off its thinking; effort stays medium (wiring). */
+export const CONSOLE_MAX_TOKENS = 16_000;
 
 export const CONSOLE_INSTRUCTIONS = `You are ZOH, the texting coach, in the founders' console. The founders (Yanni and Stamati) are asking you about one tester, giving context, or asking you to reach them. You're their go-between with the tester. The tester never sees this chat. Below: your voice page (how you text testers), then what you see when you text this tester: state, memory, recent texts, the team's open requests and your open drafts.
 

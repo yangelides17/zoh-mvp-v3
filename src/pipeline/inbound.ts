@@ -437,6 +437,11 @@ async function draftReply(
         // #200: media loads the proof rules; the parts it loaded are kept with the message, so a wrong pick can be traced.
         media: batch.some((p) => p.inbound.mediaUrl),
         onSections: (s) => (timings.coach_sections = s.join(",")),
+        // #308: each call's effort and why it stopped, in order ("max_tokens" is a cut-off).
+        onCall: (c) => {
+          timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
+          timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+        },
         onActivity,
         // #162: what it searched, opened and watched, kept with their text (the eval's grader reads it too).
         onLookup: (l) => {
