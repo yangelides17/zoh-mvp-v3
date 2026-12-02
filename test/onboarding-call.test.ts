@@ -134,7 +134,8 @@ describe("waiting for the call", () => {
     // Two quiet days later: no stall nudge, no went-quiet pause.
     const before = t.sendblue.sends.length;
     now = zonedTime("2026-11-12", "12:00", TZ);
-    expect(await scheduler.tick()).toEqual(new Map([[(await tester()).id, { action: "none", reason: "waiting for their onboarding call" }]]));
+    await scheduler.tick();
+    // #261: the dispatcher returns void; the send check blocks the tester in "call" phase.
     expect(t.sendblue.sends.length).toBe(before);
     expect((await tester()).autoTextsPausedAt).toBeNull();
     expect(await page()).toContain("waiting for onboarding call");
@@ -263,15 +264,16 @@ describe("confirming the first step", () => {
     expect(sent().at(-1)).toContain("white cross");
     expect(await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")))).toEqual([]);
     const req = coachModel.requests.at(-1)!;
-    expect(JSON.stringify(req.messages)).toContain("Write the call_first_step text now");
-    const state = coachModel.stateOf();
-    expect(state).toContain("Onboarding call: on");
-    // #300: the plan they started on isn't called locked until their yes locks it (ZOH said "Locked in" without lock_plan).
-    expect(state).not.toContain("Locked plan");
-    expect(state).toContain("Plan they started on the call (version 1, day 1 2026-11-10; not locked yet");
-    expect(state).toContain("Founder's note for you: Wants to show their nephew.");
-    expect(state).toContain("Notes from the call: not in yet");
-    expect(req.system.map((b) => b.text).join("\n")).toContain("ONBOARDING CALL (state");
+    // #261: runFirstStep uses its own prompt message.
+    expect(JSON.stringify(req.messages)).toContain("Write the first-step text for this onboarding call");
+    // #261: runFirstStep uses buildFirstStepPrompt (formatWakeUpContext + onboarding call state),
+    // not buildStateBlock. The system prompt is a single block with all context.
+    const system = req.system.map((b) => b.text).join("\n");
+    expect(system).toContain("Onboarding call: on");
+    expect(system).not.toContain("Locked plan");
+    expect(system).toContain("Founder's note for you: Wants to show their nephew.");
+    expect(system).toContain("Notes from the call: not in yet");
+    expect(system).toContain("call_first_step test rules");
   });
 
   it("needs a goal and a step, and confirms once", async () => {
@@ -304,7 +306,8 @@ describe("confirming the first step", () => {
   it("a first-step text that can't be written tells the founders to send it by hand", async () => {
     await text("hi");
     const texts = sent().length;
-    coachModel.script(new Error("Claude is down"));
+    // #261: runFirstStep retries up to 3 times; script 3 errors so all attempts fail.
+    coachModel.script(new Error("Claude is down"), new Error("Claude is down"), new Error("Claude is down"));
     await form("box", { ...BOX, confirm: "1" });
     expect(sent().length).toBe(texts);
     const alerts = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, (await tester()).id), eq(consoleMessages.topic, "failure")));

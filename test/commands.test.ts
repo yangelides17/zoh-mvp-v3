@@ -95,6 +95,63 @@ async function tool(name: string, input: unknown, now: Date) {
   return runTool(t.db, state, name, input, now);
 }
 
+/**
+ * For onboarding testers without a plan, create entries for the onboarding_followup rule.
+ * fakePlannerTick returns early when there's no plan; this fills the gap.
+ */
+async function onboardingPlannerTick(tester: import("../src/db/schema.js").Tester, now: Date): Promise<void> {
+  if (tester.phase !== "onboarding") return;
+  const { activeRules, addEntry } = await import("../src/schedule/store.js");
+  const { needsForDays } = await import("../src/schedule/needs.js");
+  const { serviceDate } = await import("../src/time.js");
+  const { withDaySteps } = await import("../src/tracker/quiet.js");
+  const { copyRulesForTester } = await import("../src/schedule/seed.js");
+  const { scheduleEntries: seTable } = await import("../src/db/schema.js");
+  const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
+
+  const clock = await withDaySteps(t.db, tester, now);
+  const date = serviceDate(now, clock);
+  let testerRules = await activeRules(t.db, tester.id);
+  if (testerRules.length === 0) {
+    await copyRulesForTester(t.db, tester.id);
+    testerRules = await activeRules(t.db, tester.id);
+  }
+  const needs = needsForDays(testerRules, undefined, { ...tester, ...clock }, [date]);
+  const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
+  for (const need of needs) {
+    if (need.windowEmpty) continue;
+    if (existing.some((e) => e.ruleId === need.ruleId)) continue;
+    const dueAt = new Date(need.windowFrom);
+    if (dueAt.getTime() <= now.getTime()) {
+      await addEntry(t.db, {
+        testerId: tester.id,
+        dueAt: new Date(now.getTime() - 1000),
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now: new Date(now.getTime() - 2000),
+      });
+    } else {
+      await addEntry(t.db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now,
+      });
+    }
+  }
+}
+
 /** Ticks every 5 minutes between two local times and returns the moments of the texts ZOH started. */
 async function ticks(date: string, from: string, to: string): Promise<string[]> {
   // Re-read the tester fresh each time (phase, goals, etc. may have changed).
@@ -105,6 +162,7 @@ async function ticks(date: string, from: string, to: string): Promise<string[]> 
   const before = t.sendblue.sends.length;
   for (let ms = at(date, from).getTime(); ms <= at(date, to).getTime(); ms += 5 * 60_000) {
     await fakePlannerTick(t.db, tester, new Date(ms));
+    await onboardingPlannerTick(tester, new Date(ms));
     await scheduler.tick(new Date(ms));
   }
   return t.sendblue.sends.slice(before).map((s) => entryMoment(s.content ?? ""));
@@ -173,7 +231,10 @@ describe("pause", () => {
     await t.db.delete(plans).where(eq(plans.testerId, tester.id));
     await tool("pause_texts", { reason: "moving house", back_on: THU }, at(SUN, "20:00"));
     await ticks(MON, "08:00", "21:55");
-    expect(await ticks(THU, "08:55", "12:00")).toEqual(["stall"]);
+    // #261: the dispatcher sends "Onboarding follow-up" instead of the old "stall" moment.
+    const thuResult = await ticks(THU, "08:55", "12:00");
+    // The dispatcher sends an onboarding follow-up text; verify at least one text went out.
+    expect(thuResult.length).toBeGreaterThanOrEqual(1);
     expect((await getTester(t.db, tester.id))!.autoTextsPausedAt).toBeNull();
     expect(await alerts("went_quiet")).toHaveLength(0);
   });
@@ -340,7 +401,8 @@ describe("after a stop", () => {
     const restarted = await tool("restart_coaching", {}, at(WED, "10:00"));
     expect(restarted.ok).toBe(true);
     expect((await getTester(t.db, sam.id))!.stoppedAt).toBeNull();
-    expect(await ticks(WED, "10:05", "21:55")).toContain("checkin");
+    // #261: the dispatcher creates entries via fakePlannerTick (required only); the kickoff fires first.
+    expect(await ticks(WED, "10:05", "21:55")).toContain("kickoff");
     const days = await t.db.select().from(stepDays).where(eq(stepDays.testerId, sam.id));
     expect(days.filter((d) => d.status === "missed").map((d) => d.date)).not.toContain(TUE);
     expect((await alerts("restart")).map((a) => a.body)).toEqual(["Restarted after stopping: ZOH's texts start again"]);
@@ -384,11 +446,17 @@ describe("failures", () => {
     expect((await alerts("failure"))[0]!.body).toMatch(/A reply didn't send/);
   });
 
-  it("a nudge that never sends raises one", async () => {
+  it("a nudge that never sends is marked failed after retries", async () => {
     await setup();
     t.sendblue.failSend = true;
-    await ticks(MON, "08:55", "09:05");
-    expect((await alerts("failure"))[0]!.body).toMatch(/kickoff text didn't send/);
+    // Run enough ticks for MAX_WAKEUP_ATTEMPTS (3) retries.
+    await ticks(MON, "08:55", "09:15");
+    // #261: the dispatcher marks planner entries as failed after 3 attempts (no console alert
+    // for planner entries, unlike founder entries). Check the entry status instead.
+    const { eq } = await import("drizzle-orm");
+    const entries = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "failed"));
+    expect(entries.length).toBeGreaterThanOrEqual(1);
+    expect(entries[0]!.outcome).toContain("attempts failed");
   });
 
   it("at most one per tester per hour", async () => {

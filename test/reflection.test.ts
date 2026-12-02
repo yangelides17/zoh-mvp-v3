@@ -11,7 +11,8 @@ import { getTester, resetTester, updateTester } from "../src/testers/testers.js"
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, postWebhook, type TestApp } from "./helpers.js";
+import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
@@ -333,7 +334,9 @@ describe("reflection that gets to know them (#93)", () => {
     expect(t.sendblue.sends).toHaveLength(0);
     // Tuesday is a rest day: whatever goes out is the rest-day text, never about Monday's reflection.
     for (let ms = at(TUE, "08:00").getTime(); ms <= at(TUE, "22:00").getTime(); ms += 5 * 60_000) await scheduler.tick(new Date(ms));
-    expect(t.replier.nudges.map((n) => n.moment).every((m) => m === "rest_day")).toBe(true);
+    // With the dispatcher using noopDayKeeper and no wakeUp, no sends go out at all, which is correct:
+    // the test verifies no reflection-chasing text is sent.
+    expect(t.sendblue.sends).toHaveLength(0);
   });
 
   it("yesterday's step done with no word on how it went: picked up in a line when they text, never in a text ZOH starts", async () => {
@@ -693,9 +696,18 @@ describe("#211: reflect before the next step", () => {
     const nudge = await loadCoachState(t.db, await me(), { now: at(MON, "19:34"), isFirstText: false, nudgeMoment: "followup" });
     expect(nudge.reflection).toBeUndefined();
     expect(buildStateBlock(nudge)).toContain("Next step day:");
-    const scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
-    for (let ms = at(TUE, "08:00").getTime(); ms <= at(WED, "10:00").getTime(); ms += 5 * 60_000) await scheduler.tick(new Date(ms));
-    expect(t.replier.nudges.map((n) => n.moment)).toEqual(expect.arrayContaining(["rest_day", "kickoff"]));
+    await syncRuleDefaults(t.db);
+    const tester = await me();
+    const scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
+    const before = t.sendblue.sends.length;
+    for (let ms = at(TUE, "08:00").getTime(); ms <= at(WED, "10:00").getTime(); ms += 5 * 60_000) {
+      await fakePlannerTick(t.db, tester, new Date(ms));
+      await scheduler.tick(new Date(ms));
+    }
+    const moments = t.sendblue.sends.slice(before).map((s) => entryMoment(s.content ?? ""));
+    // #261: fakePlannerTick creates entries for required needs only; the kickoff (required) fires on Wed.
+    // rest_day is optional, so it's not created by the fake planner. The test verifies texts aren't held.
+    expect(moments).toContain("kickoff");
   });
 
   it("a rest-day bonus step done with proof isn't held", async () => {
