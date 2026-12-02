@@ -120,6 +120,8 @@ export interface CallRecord {
   stopReason: string | null;
   /** #309: blocks of its earlier reasoning the API found the conversation had changed under (should be none). */
   mismatches?: string[];
+  /** #309: the API turned an app note down (its words): this call was made again the old way. */
+  notesRefused?: string;
 }
 
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
@@ -187,6 +189,11 @@ export interface ModelRequest {
   onActivity?: (kind: WebActivity) => void;
   /** #162: no retry of a timed-out call: once a search ran, a retry could double a minutes-long wait. */
   noRetry?: boolean;
+  /**
+   * #309: the API caches up to the last block itself (top-level automatic caching), so no marker is moved inside
+   * messages already sent.
+   */
+  cacheLast?: boolean;
 }
 
 export type ModelBlock =
@@ -269,6 +276,7 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
           ...(withTools ? { tools: req.tools } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
+          ...(req.cacheLast ? { cache_control: { type: "ephemeral" } } : {}),
         },
         {
           ...(req.signal ? { signal: req.signal } : {}),

@@ -17,7 +17,7 @@ import {
   type CallRecord,
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
-import { MAX_CONTINUATIONS, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "./web.js";
+import { MAX_CONTINUATIONS, MAX_PAGES, MAX_WEB_SEARCHES, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools, type WebBudget } from "./web.js";
 import type { Db } from "../db/client.js";
 import type { Tester } from "../db/schema.js";
 import type { MediaStore } from "../media/storage.js";
@@ -33,7 +33,7 @@ import {
 import { memoryBlock, usesMemory } from "../memory/context.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, type Part } from "./prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { effortFor } from "./effort.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
@@ -159,10 +159,11 @@ export interface CoachOptions {
   /** #163: re-watches a video for open_file, with their question. */
   watcher?: VideoWatcher;
   /**
-   * #200: the status sheet goes at the end of the latest message, labelled as the app's, instead of last in the
-   * system prompt (models attend most to what's nearest the end). Off unless wiring turns it on.
+   * #309: the app's notes (the status sheet and one-off notes) go in as system messages appended to the conversation,
+   * and a reply only ever adds to what it sent: instructions and tools stay fixed, nothing earlier is moved or removed.
+   * On unless false; false is #200's placement (the sheet at the end of the latest message, rebuilt every round).
    */
-  sheetInMessage?: boolean;
+  appNotes?: boolean;
 }
 
 /**
@@ -180,18 +181,31 @@ export function createCoach(opts: CoachOptions): Replier {
     const { core, moments } = instructionsFor(phase, parts, opts.voice);
     return moments ? [core, moments] : [core];
   };
-  /** One request's system and messages: the sheet last in the system prompt, or (the switch) last in their latest message. */
-  const request = (blocks: string[], state: CoachState, memory: string | undefined, messages: Anthropic.MessageParam[]) =>
-    opts.sheetInMessage
-      ? { system: systemBlocks(blocks, undefined, memory), messages: withSheet(messages, state) }
-      : { system: systemBlocks(blocks, state, memory), messages };
+  /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
+  let notesUnsupported = false;
+  /** #309: whether this coach sends app notes now. */
+  const notesOn = () => opts.appNotes !== false && !notesUnsupported;
+  /**
+   * #309: a call the API turned down over an app note (a 400 naming the system role). The reply carries on the old
+   * way and says so in its call record; an "unsupported" one switches this coach to the old way until restart.
+   */
+  const notesRefused = (err: unknown): string | undefined => {
+    const e = err as { status?: unknown; message?: unknown };
+    if (e?.status !== 400 || typeof e.message !== "string" || !/system/i.test(e.message)) return undefined;
+    if (/not supported/i.test(e.message)) notesUnsupported = true;
+    return e.message.slice(0, 200);
+  };
+  /** #309: the moment instructions for parts reached partway through a reply, for its next app note. */
+  const partsNote = (phase: Tester["phase"], added: readonly Part[]): string | undefined => {
+    if (added.length === 0 || (phase !== "planning" && phase !== "active")) return undefined;
+    return `${NEW_PARTS_HEADER}\n${instructionsFor(phase, added, opts.voice).moments}`;
+  };
   return {
     async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onCall, onActivity, onLookup, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
-      // #16: the reply that replaces dropped drafts hears what they did and wrote.
+      // #16: the reply that replaces dropped drafts hears what they did and wrote (#309: in the opening app note).
       const note = droppedDraftNote(dropped);
-      if (note) (messages.at(-1)!.content as Anthropic.ContentBlockParam[]).push({ type: "text", text: note });
       /** Actions this draft finished, handed on if it's dropped. */
       const done: string[] = [];
       // #162: the links it may send: everything in the texts, what a dropped draft found or wrote, and (below) the
@@ -220,6 +234,8 @@ export function createCoach(opts: CoachOptions): Replier {
       const usage: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
       /** #200: the parts this reply has loaded; a tool call can add one, never drop one. */
       let parts: Part[] = [];
+      /** #309: #200's placement for this reply: the switch is off, or the API turned an app note down. */
+      let inline = !notesOn();
       try {
         return await replyLoop();
       } finally {
@@ -249,7 +265,9 @@ export function createCoach(opts: CoachOptions): Replier {
         onCall?.(record(req.effort, response));
         for (let n = 0; response.stopReason === "pause_turn" && n < MAX_CONTINUATIONS; n++) {
           const sofar = response.raw ?? (response.content as Anthropic.ContentBlockParam[]);
-          const next = await model.create({ ...req, messages: [...req.messages, { role: "assistant", content: sofar }], tools: [...req.tools.filter((t) => !isWebTool(t.name)), ...webTools(web)] });
+          // #309: with app notes the tools stay as sent; the old way re-caps the web tools at what's left.
+          const tools = inline ? [...req.tools.filter((t) => !isWebTool(t.name)), ...webTools(web)] : req.tools;
+          const next = await model.create({ ...req, messages: [...req.messages, { role: "assistant", content: sofar }], tools });
           account(next);
           onCall?.(record(req.effort, next));
           response = joinPaused(response, next);
@@ -274,12 +292,29 @@ export function createCoach(opts: CoachOptions): Replier {
       // #162: the team's requests (and anything else on the sheet) may carry a link to pass on.
       addSeen(allowed, buildStateBlock(state));
       let fallbackText = "";
-      // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: only the
-      // web tools change, and only once a round used some of the reply's searches or pages (their caps go down).
+      // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: the old
+      // way re-caps the web tools at what's left each round; #309: with app notes a spent one is withdrawn by a note.
       const ownTools = [...toolsFor(initial), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
+      // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
+      const replyTools = initial.phase === "call" ? ownTools : [...ownTools, ...webTools(webBudget())];
+      const withdrawn = new Set<string>();
       // Onboarding keeps its condensed prompt so its rules stay sharp; afterwards, the core and what this moment needs.
       const reach = { media: !!media };
       parts = partsFor(state, reach);
+      /** #309: the parts the instructions (or an app note) have given it so far, and the newest sheet it has read. */
+      const fixedParts = parts;
+      let shownParts = parts;
+      let lastSheet = buildStateBlock(state);
+      messages.push(appNote([...(note ? [note] : []), lastSheet]));
+      /** #309: this round's request: the conversation as sent, or (the old way) #200's view of it. */
+      const build = (): Pick<ModelRequest, "system" | "messages" | "tools" | "cacheLast"> =>
+        inline
+          ? {
+              system: systemBlocks(instructions(initial.phase, parts), memory),
+              messages: inlineView(messages, state, true),
+              tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
+            }
+          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory), messages, tools: replyTools, cacheLast: true };
       /** Tool names and outcomes per round (never their inputs), for the error if no text comes back. */
       const trail: string[] = [];
       let retried = false;
@@ -291,26 +326,35 @@ export function createCoach(opts: CoachOptions): Replier {
       for (let round = 1; round <= MAX_ROUNDS; round++) {
         const last = round === MAX_ROUNDS;
         checkpoint(fallbackText);
-        // #162: the newest message is cached, so pages opened in one round are re-read from cache in the next.
-        cacheNewest(messages);
+        // #308: decided again each round: a tool call that lands the reflection opens the next step at high effort.
+        const effort = effortFor(state);
+        const once = async (): Promise<ModelResponse> => {
+          try {
+            return await ask({
+              ...build(),
+              toolChoice: last ? "none" : "auto",
+              effort,
+              ...(signal ? { signal } : {}),
+              ...(onActivity ? { onActivity } : {}),
+              // #162: once it has searched, a timed-out call isn't retried (each can take two minutes).
+              noRetry: web.searches + web.fetches + web.watches > 0,
+            });
+          } catch (err) {
+            // Cut off because they texted again: nothing from this call ran.
+            if (signal?.aborted) throw new DraftDroppedError(handOn(fallbackText));
+            throw err;
+          }
+        };
         let response: ModelResponse;
         try {
-          response = await ask({
-            ...request(instructions(initial.phase, parts), state, memory, messages),
-            // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
-            tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
-            toolChoice: last ? "none" : "auto",
-            // #308: decided again each round: a tool call that lands the reflection opens the next step at high effort.
-            effort: effortFor(state),
-            ...(signal ? { signal } : {}),
-            ...(onActivity ? { onActivity } : {}),
-            // #162: once it has searched, a timed-out call isn't retried (each can take two minutes).
-            noRetry: web.searches + web.fetches + web.watches > 0,
-          });
+          response = await once();
         } catch (err) {
-          // Cut off because they texted again: nothing from this call ran.
-          if (signal?.aborted) throw new DraftDroppedError(handOn(fallbackText));
-          throw err;
+          // #309: an app note turned down: this call again the old way, so they still get a reply.
+          const refused = inline || err instanceof DraftDroppedError ? undefined : notesRefused(err);
+          if (!refused) throw err;
+          inline = true;
+          onCall?.({ effort, stopReason: null, notesRefused: refused });
+          response = await once();
         }
         const text = response.content
           .filter((b) => b.type === "text")
@@ -423,12 +467,23 @@ export function createCoach(opts: CoachOptions): Replier {
         }
 
         trail.push(calls.map((c, i) => `${c.name}:${(results[i] as Anthropic.ToolResultBlockParam).is_error ? "error" : "ok"}`).join(","));
-        // #131: text written with tool calls never reaches them; say so, so the next round doesn't treat it as seen.
-        if (text) results.push({ type: "text", text: NOT_SENT_NOTE });
-        // The model sometimes answers a forced-text round with nothing unless it's told why.
-        if (round + 1 === MAX_ROUNDS) results.push({ type: "text", text: "No more tool calls for this reply: write your text to the tester now." });
         messages.push({ role: "assistant", content: settled(response.raw ?? (response.content as Anthropic.ContentBlockParam[])) });
         messages.push({ role: "user", content: results });
+        // #309: what changed, in one app note after the results: a moment just reached, a changed sheet, the notes.
+        const words: string[] = [];
+        const added = parts.filter((p) => !shownParts.includes(p));
+        shownParts = parts;
+        const rules = partsNote(initial.phase, added);
+        if (rules) words.push(rules);
+        const sheet = buildStateBlock(state);
+        if (sheet !== lastSheet) words.push((lastSheet = sheet));
+        // #131: text written with tool calls never reaches them; say so, so the next round doesn't treat it as seen.
+        if (text) words.push(NOT_SENT_NOTE);
+        // The model sometimes answers a forced-text round with nothing unless it's told why.
+        if (round + 1 === MAX_ROUNDS) words.push(NO_MORE_TOOLS_NOTE);
+        const spent = spentWebTools(web).filter((t) => !withdrawn.has(t));
+        for (const t of spent) withdrawn.add(t);
+        if (words.length || spent.length) messages.push(appNote(words, spent));
       }
       throw new Error("unreachable: the last round always returns");
       }
@@ -454,6 +509,16 @@ export function createCoach(opts: CoachOptions): Replier {
       const nudgeTools = toolsFor(tester).filter((t) => NUDGE_TOOLS.includes(t.name));
       // #200: exactly the parts its moment needs.
       let parts = partsFor(state);
+      /** #309: as in replies: app notes appended, or #200's placement (the switch is off, or a note was turned down). */
+      let inline = !notesOn();
+      const fixedParts = parts;
+      let shownParts = parts;
+      let lastSheet = buildStateBlock(state);
+      messages.push(appNote([lastSheet]));
+      const build = (): Pick<ModelRequest, "system" | "messages" | "cacheLast"> =>
+        inline
+          ? { system: systemBlocks(instructions(tester.phase, parts), memory), messages: inlineView(messages, state, false) }
+          : { system: systemBlocks(instructions(tester.phase, fixedParts), memory), messages, cacheLast: true };
       try {
         return await nudgeLoop();
       } finally {
@@ -466,16 +531,22 @@ export function createCoach(opts: CoachOptions): Replier {
       for (;;) {
         const last = round >= rounds;
         const effort = effortFor(state);
-        const response = await model.create({
-          ...request(instructions(tester.phase, parts), state, memory, messages),
-          tools: nudgeTools,
-          toolChoice: last ? "none" : "auto",
-          effort,
-        });
+        const once = () => model.create({ ...build(), tools: nudgeTools, toolChoice: last ? "none" : "auto", effort });
+        let response: ModelResponse;
+        try {
+          response = await once();
+        } catch (err) {
+          // #309: an app note turned down: this call again the old way.
+          const refused = inline ? undefined : notesRefused(err);
+          if (!refused) throw err;
+          inline = true;
+          onCall?.({ effort, stopReason: null, notesRefused: refused });
+          response = await once();
+        }
         onCall?.(record(effort, response));
         const calls = last ? [] : response.content.filter((b) => b.type === "tool_use");
         if (calls.length) {
-          const results: (Anthropic.ToolResultBlockParam | Anthropic.TextBlockParam)[] = [];
+          const results: Anthropic.ToolResultBlockParam[] = [];
           for (const call of calls) {
             const result = NUDGE_TOOLS.includes(call.name)
               ? await runTool(db, state, call.name, call.input, now)
@@ -486,10 +557,18 @@ export function createCoach(opts: CoachOptions): Replier {
             }
             results.push({ type: "tool_result", tool_use_id: call.id, ...(result.ok ? { content: result.message } : { content: result.error, is_error: true }) });
           }
-          // #131: as in replies, text written with tool calls isn't sent.
-          if (response.content.some((b) => b.type === "text" && b.text.trim())) results.push({ type: "text", text: NOT_SENT_NOTE });
           messages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
           messages.push({ role: "user", content: results });
+          // #309: as in replies, what changed in one app note after the results.
+          const words: string[] = [];
+          const rules = partsNote(tester.phase, parts.filter((p) => !shownParts.includes(p)));
+          shownParts = parts;
+          if (rules) words.push(rules);
+          const sheet = buildStateBlock(state);
+          if (sheet !== lastSheet) words.push((lastSheet = sheet));
+          // #131: as in replies, text written with tool calls isn't sent.
+          if (response.content.some((b) => b.type === "text" && b.text.trim())) words.push(NOT_SENT_NOTE);
+          if (words.length) messages.push(appNote(words));
           round++;
           continue;
         }
@@ -518,15 +597,62 @@ export function createCoach(opts: CoachOptions): Replier {
 
 /**
  * Fixed instructions first, each block cached (tools are cached with the first; #200: the core, then the parts this
- * moment loads); then the memory block once the plan is locked, cached too (it changes overnight); the state block,
- * rebuilt every call, last, unless it rides in the latest message (`withSheet`).
+ * moment loads); then the memory block once the plan is locked, cached too (it changes overnight). #309: the status
+ * sheet is never here: it's an app note in the conversation (or, the old way, the end of the latest message).
  */
-export function systemBlocks(fixed: string[], state: CoachState | undefined, memory?: string): Anthropic.TextBlockParam[] {
+export function systemBlocks(fixed: string[], memory?: string): Anthropic.TextBlockParam[] {
   return [
     ...fixed.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } })),
     ...(memory ? [{ type: "text" as const, text: memory, cache_control: { type: "ephemeral" as const } }] : []),
-    ...(state ? [{ type: "text" as const, text: buildStateBlock(state) }] : []),
   ];
+}
+
+/** #309: what opens an app note holding a moment's instructions the reply reached partway through. */
+export const NEW_PARTS_HEADER = "INSTRUCTIONS FOR A MOMENT THIS REPLY JUST REACHED (they apply from here on, like the ones above):";
+
+/** The forced-text round's note: the model sometimes answers it with nothing unless it's told why. */
+export const NO_MORE_TOOLS_NOTE = "No more tool calls for this reply: write your text to the tester now.";
+
+/**
+ * #309: an app note: a system message appended after a user turn (their texts or tool results), with the app's words
+ * and any spent web tool withdrawn. It is never edited or removed later.
+ */
+export function appNote(words: string[], withdraw: readonly string[] = []): Anthropic.MessageParam {
+  const content = [
+    ...words.map((text) => ({ type: "text" as const, text })),
+    ...withdraw.map((name) => ({ type: "tool_removal" as const, tool: { type: "tool_reference" as const, name } })),
+  ];
+  // A tool_removal block is a beta block the non-beta message types don't list; the rest is a plain system message.
+  return { role: "system", content } as unknown as Anthropic.MessageParam;
+}
+
+/** #309: the web tools a reply has spent its allowance of, by name, for withdrawal. */
+export function spentWebTools(used: WebBudget): string[] {
+  return [...(used.searches >= MAX_WEB_SEARCHES ? ["web_search"] : []), ...(used.fetches >= MAX_PAGES ? ["web_fetch"] : [])];
+}
+
+/**
+ * #309: the conversation as #200 sent it (the switch off, or an app note turned down): each app note's words joined to
+ * the end of the user turn before it, its sheet and moment instructions left out (the old way rebuilds those every
+ * call), the newest message cached (replies only), then the current sheet at the end of the latest message.
+ */
+export function inlineView(messages: readonly Anthropic.MessageParam[], state: CoachState, cache: boolean): Anthropic.MessageParam[] {
+  const out: Anthropic.MessageParam[] = [];
+  for (const m of messages) {
+    if (m.role !== "system") {
+      out.push(m);
+      continue;
+    }
+    const words = (typeof m.content === "string" ? [m.content] : m.content.flatMap((b) => (b.type === "text" ? [b.text] : [])))
+      .filter((t) => !t.startsWith(STATE_HEADER) && !t.startsWith(NEW_PARTS_HEADER));
+    const prev = out.at(-1);
+    if (!prev || words.length === 0) continue;
+    const content: Anthropic.ContentBlockParam[] = typeof prev.content === "string" ? [{ type: "text", text: prev.content }] : [...prev.content];
+    // Same role as before, more text blocks: the cast only re-joins the role and content the spread split apart.
+    out[out.length - 1] = { ...prev, content: [...content, ...words.map((text) => ({ type: "text" as const, text }))] } as Anthropic.MessageParam;
+  }
+  if (cache) cacheNewest(out);
+  return withSheet(out, state);
 }
 
 /** #200: what opens the status sheet when it rides in their latest message, so it's never read as their words. */
