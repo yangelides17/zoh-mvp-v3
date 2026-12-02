@@ -91,8 +91,8 @@ export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date):
   for (const need of needs) {
     if (!need.required) continue;
     if (need.windowEmpty) continue;
-    // Already met by a pending or sent entry for this rule AND this date.
-    if (pending.some((e) => e.ruleId === need.ruleId && (!e.needDate || e.needDate === need.date))) continue;
+    // Already met by a pending entry for this rule whose dueAt falls within today's window.
+    if (pending.some((e) => e.ruleId === need.ruleId && e.dueAt.getTime() >= need.windowFrom && e.dueAt.getTime() <= need.windowTo)) continue;
     // Create an entry at the window start.
     const dueAt = new Date(need.windowFrom);
     if (dueAt.getTime() <= now.getTime()) {
