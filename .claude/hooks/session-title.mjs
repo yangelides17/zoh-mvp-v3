@@ -4,7 +4,8 @@
 // "build <a short name Haiku gives the group> #80 #90 #120", so each terminal running a spec, plan, build or review
 // is easy to tell apart. Issue titles come from `gh`; if a lookup fails it falls back to the bare numbers, and if the
 // group name fails, to the first title plus "+2". Anything other than issue numbers (a /spec idea, "the nudges one")
-// is used as typed. Wired up as a UserPromptSubmit hook in .claude/settings.json. Any other prompt leaves the name
+// is used as typed. A command with issue numbers inside a sentence counts too ("post the spec and /plan 312 when
+// ready" → "plan <title> #312"). Wired up as a UserPromptSubmit hook in .claude/settings.json. Any other prompt leaves the name
 // as it is. It never blocks a prompt.
 
 import { execFile } from "node:child_process";
@@ -25,12 +26,9 @@ const clip = (text, max) => (text.length > max ? `${text.slice(0, Math.max(max -
  * `deps.issueTitle(n)` gives an issue's title (or null); `deps.groupName(titles)` one short name for several.
  */
 export async function titleFor(prompt, deps) {
-  const match = /^\s*\/(\w+)(?:\s+([\s\S]*))?$/.exec(prompt ?? "");
-  if (!match || !COMMANDS.includes(match[1])) return null;
-  const command = match[1];
-  const args = (match[2] ?? "").replace(/\s+/g, " ").trim();
-  const tokens = args.split(/[\s,]+/).filter(Boolean);
-  const numbers = tokens.every((t) => /^#?\d+$/.test(t)) ? tokens.map((t) => t.replace("#", "")) : [];
+  const parsed = parseCommand(prompt ?? "");
+  if (!parsed) return null;
+  const { command, args, numbers } = parsed;
   if (numbers.length === 0) return clip(`${command} ${args}`.trim(), MAX_CHARS);
 
   const tags = numbers.map((n) => `#${n}`).join(" ");
@@ -42,6 +40,26 @@ export async function titleFor(prompt, deps) {
   if (!name) return `${command} ${tags}`;
   // Shorten the name, never the numbers.
   return `${command} ${clip(name, MAX_CHARS - command.length - tags.length - 2)} ${tags}`;
+}
+
+const COMMAND = `\\/(${COMMANDS.join("|")})`;
+
+/**
+ * The flow command in a prompt: the whole prompt when it starts with one ("/build 80 90", "/spec an idea"), or a
+ * command followed by issue numbers anywhere in a sentence ("post the spec and /plan 312 when ready"). A command
+ * mentioned mid-sentence without numbers ("did /review finish?") doesn't count.
+ */
+function parseCommand(prompt) {
+  const start = new RegExp(`^\\s*${COMMAND}(?:\\s+([\\s\\S]*))?$`).exec(prompt);
+  if (start) {
+    const args = (start[2] ?? "").replace(/\s+/g, " ").trim();
+    const tokens = args.split(/[\s,]+/).filter(Boolean);
+    const numbers = tokens.every((t) => /^#?\d+$/.test(t)) ? tokens.map((t) => t.replace("#", "")) : [];
+    return { command: start[1], args, numbers };
+  }
+  const inside = new RegExp(`(?:^|\\s)${COMMAND}((?:[\\s,]+(?:and\\s+)?#?\\d+\\b)+)`).exec(prompt);
+  if (!inside) return null;
+  return { command: inside[1], args: "", numbers: inside[2].match(/\d+/g) };
 }
 
 /** An issue's title from GitHub, or null. */

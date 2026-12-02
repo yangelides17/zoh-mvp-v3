@@ -72,11 +72,21 @@ describe("session title hook", () => {
     expect(t.length).toBeLessThanOrEqual(80);
   });
 
-  it("leaves the name alone for anything else", () => {
+  it("finds a command with issue numbers inside a sentence", async () => {
+    expect(await titleFor("post the spec and /plan 316 when ready", fakes())).toBe(
+      "plan Prompt architecture cleanup (Phase 3) #316",
+    );
+    expect(await titleFor("looks good, /build #80, 90 and 120 next", fakes())).toBe("build Smarter nudges #80 #90 #120");
+    expect(await titleFor("please /review 316", fakes())).toBe("review Prompt architecture cleanup (Phase 3) #316");
+  });
+
+  it("leaves the name alone for anything else", async () => {
     expect(run("merge")).toBe("");
     expect(run("/status")).toBe("");
     expect(run("/release")).toBe("");
-    expect(run("please /build 12")).toBe("");
+    expect(run("did the /review finish?")).toBe("");
+    expect(run("see docs/plan 12")).toBe("");
+    expect(await titleFor("run /status 12 then decide", fakes())).toBe(null);
   });
 
   it("names the session from the real hook for a typed idea", () => {

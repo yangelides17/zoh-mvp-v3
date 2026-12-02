@@ -82,7 +82,8 @@ an issue out (big, a database change, shared prompt files, an open question) or 
 what it's working on and the issue numbers (`/build 316` → "build Prompt architecture cleanup (Phase 3) #316"; a
 group gets one short name from Haiku, "review Next-step planning with split reply roles #312 #313 #314"), so each
 terminal is easy to tell apart in the resume picker and the terminal title. Anything other than issue numbers (a
-`/spec` idea) is used as typed. A hook does it (`.claude/hooks/session-title.mjs`, set up in `.claude/settings.json`;
+`/spec` idea) is used as typed. The command can sit inside a sentence when issue numbers follow it ("post the spec
+and /plan 312 when ready"). A hook does it (`.claude/hooks/session-title.mjs`, set up in `.claude/settings.json`;
 titles come from `gh`, the group name uses the `ANTHROPIC_API_KEY` in `.env`, and either falls back to the plain
 numbers or the first title if it can't); other prompts leave the name alone.
 
