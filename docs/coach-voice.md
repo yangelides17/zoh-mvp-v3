@@ -428,6 +428,12 @@ Procedure:
 
 Every entry needs: purpose, why (citing pointers), wrong_if. Every change needs a one-line reason. ZOH acts, it doesn't ask the tester for permission.
 
+Preference → rule: when a stated preference permanently conflicts with a rule, change or stop the rule with a reason citing it, rather than declining the need every night.
+
+Timing awareness: a text only helps before the moment it can change. For each need and moment, ask when a text could still affect what happens. A step with a setup the night before needs its reminder then, not in the morning.
+
+Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), "after a miss, push harder" doesn't apply: the one text asks whether the plan fits them.
+
 ## What it never does
 
 - Sends scheduled or unprompted texts during quiet hours (10 pm to 9 am by default; only a late Sunday look-back may), or anything after "pause", "stop" or any other opt-out (and every opt-out notifies the founders). It always replies when the tester texts, at any hour: photos, questions and updates included.

@@ -56,6 +56,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   #282: the same key transcribes onboarding-call recordings (`GEMINI_TRANSCRIBE_MODEL`, default
   `gemini-3.5-transcribe`): cut by ffmpeg into pieces of 25 minutes or less (Gemini's limit with speaker labels is
   30) and sent at once, so call audio goes to Google as tester videos do. Voice notes stay on Speaches.
+  The transcriber calls Gemini's `v1beta` API (the SDK defaults to `v1`, which rejects `audioTranscriptionConfig`)
+  and builds the transcript from each part's `audioTranscription` (`[spk:0] ...`), since `response.text` drops speakers.
   Model: `claude-sonnet-5-5`. Staging has its own `DATABASE_URL`, `BUCKET_*`, `SPEACHES_*`,
   `CONSOLE_PASSWORD` and `CONSOLE_SESSION_SECRET` (and may have its own `SENDBLUE_WEBHOOK_SECRET`);
   the same Sendblue keys and number; `ALLOWED_NUMBERS`/`DEV_NUMBERS` founders only (with `*`, staging
@@ -81,12 +83,22 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   is Opus (`EVAL_STRONG_MODEL` overrides), about $0.30 a conversation.
 
 ## Decisions to carry forward (beyond `docs/coach-voice.md`)
+- Room to think (#308, Dec 2): every coach and console-chat call allows 16,000 output tokens (a ceiling the model
+  can't see; 2,000 cut off the hardest calls mid-thought). Effort by moment (`effortFor`, `src/coach/effort.ts`), read
+  from the state: high for the planning phase, an onboarding call, deciding the next step (today's step done, its
+  reflection closed, the next one not agreed) and the Sunday week talk (after the recap, and the 6 pm recap text);
+  medium for everything else, onboarding and an open reflection included (kept fast). Console chat stays medium.
+  Each reply's timings carry `claude_effort` and `claude_stop` per call. #312/#313/#314 keep it in step.
 - Onboarding calls (#282, #283, Nov 30): every new number starts in the `call` stage (a front desk: questions about
   ZOH and the call, no coaching, nothing ZOH starts; founders get an alert). A founder confirms the goal and first
-  step in the console's onboarding panel, with or without recording 1 read: that locks a first plan (day 1 = the
+  step on the tester's Onboarding tab (Dec 1: its own tab, first and opened by default, gone once the summary card
+  is approved), with or without recording 1 read: that locks a first plan (day 1 = the
   step), and ZOH texts it. Until the tester locks their plan by text, ZOH starts no text at all (the hold; founders
-  follow up by hand). Text onboarding stays in the code, unused for new numbers; eval cases with no seed still
-  start there (`startsOn`).
+  follow up by hand). #300 (Dec 1): if they agreed but it didn't lock, a founder presses "They've agreed: lock the
+  plan" on the Onboarding tab (the schedule runs from then, the hold lifts, no plan review); during the call ZOH's
+  state calls it the plan they started on, not a locked plan. Each text keeps the tools its reply called, a refused
+  one with why (`timings.tools`). Text onboarding stays in the code, unused for new numbers; eval cases with no seed
+  still start there (`startsOn`).
 - After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
   card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
   memory pass files the call from both raw transcripts, piece by piece, with the card winning where they differ,

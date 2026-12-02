@@ -530,9 +530,7 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
       consentAt: contextStart,
       contextStartedAt: contextStart,
       ...(seed.quiet_hours ? { quietHoursStart: seed.quiet_hours.start, quietHoursEnd: seed.quiet_hours.end, quietHoursChosen: true } : {}),
-      styleNotes: (seed.memory?.pages ?? [])
-        .flatMap((p) => (p.kind === "preferences" ? p.facts.filter((f) => f.section === "stated").map((f) => f.text) : []))
-        .join("; "),
+      styleNotes: "",
     })
     .returning();
   const a = seed.answers;
@@ -545,7 +543,7 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
     howLong: a.how_long,
     tracksWith: a.tracks_with,
   });
-  const earlierPlans = seed.memory?.earlier_plans ?? [];
+  const earlierPlans: { step: string; days_ago: number }[] = [];
   if (seed.plan) {
     const p = seed.plan;
     for (const [i, e] of earlierPlans.entries()) {
@@ -714,8 +712,8 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
     const shown = line.document ? `[document ${line.document.name}: ${line.document.text}] ${line.text}` : line.text;
     context.push({ from: line.from, text: shown, at: at.toISOString() });
   }
-  if (seed.memory_v2) await seedV2Memory(app, tester!, seed.memory_v2, now);
-  if (seed.memory_v2_fixture) await seedV2MemoryFromFixture(app, tester!, seed.memory_v2_fixture, now);
+  if (seed.memory) await seedMemory(app, tester!, seed.memory, now);
+  if (seed.memory_fixture) await seedMemoryFromFixture(app, tester!, seed.memory_fixture, now);
   // #168: a founder's file, as the grader needs it to judge the line ZOH writes about it.
   for (const t of seed.team.filter((x) => x.kind === "file")) {
     context.push({ from: "founder", text: `Yanni attached "${t.name ?? "file.txt"}" (what's in it: ${t.account ?? "not read"})`, at: new Date(now.getTime() - t.hours_ago * 60 * 60_000).toISOString() });
@@ -797,23 +795,12 @@ async function seedNextSteps(app: EvalApp, tester: schema.Tester, seed: Seed, ve
 
 /** How many days back a seed's memory reaches (0 without one). */
 function memoryDays(seed: Seed): number {
-  const v1 = seed.memory;
-  const v1Days = v1
-    ? Math.max(
-        0,
-        ...v1.pages.flatMap((p) => p.facts.map((f) => f.days_ago)),
-        ...v1.daily.map((d) => d.days_ago),
-        ...v1.earlier_plans.map((e) => e.days_ago),
-        ...v1.earlier_goals.map((g) => g.days_ago),
-      )
-    : 0;
-  // V2 memory doesn't use days_ago; use 30 as a safe upper bound when present (matches 28-day plans).
-  const v2Days = seed.memory_v2 || seed.memory_v2_fixture ? 30 : 0;
-  return Math.max(v1Days, v2Days);
+  // Memory doesn't use days_ago; use 30 as a safe upper bound when present (matches 28-day plans).
+  return seed.memory || seed.memory_fixture ? 30 : 0;
 }
 
-/** #253: seeds v2 memory — the page tree, entries, dailies and forget topics — from a case's memory_v2 field. */
-async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable<Seed["memory_v2"]>, now: Date): Promise<void> {
+/** #253: seeds memory — the page tree, entries, dailies and forget topics — from a case's memory field. */
+async function seedMemory(app: EvalApp, tester: schema.Tester, mem: NonNullable<Seed["memory"]>, now: Date): Promise<void> {
   const at = new Date(now.getTime() - 30 * DAY_MS); // pages created ~30 days ago
 
   // 1. Create a placeholder inbound message to use as source for entries.
@@ -823,7 +810,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
       direction: "inbound",
       contactNumber: app.phone,
       lineNumber: LINE,
-      content: "(v2 memory seed source)",
+      content: "(memory seed source)",
       createdAt: at,
       sentAt: at,
     })
@@ -841,7 +828,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   pageByTitle.set("Places", required.places);
 
   // 3. Update required pages with case data (about, entries on root, etc.).
-  for (const p of v2.pages) {
+  for (const p of mem.pages) {
     if (p.kind === "root" || p.kind === "coaching" || p.kind === "people" || p.kind === "places") {
       const page =
         p.kind === "root" ? required.root
@@ -873,7 +860,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   }
 
   // 4. Create tier-1 pages (area, project) first, so tier-2 pages can find their parent.
-  for (const p of v2.pages) {
+  for (const p of mem.pages) {
     if (p.kind !== "area" && p.kind !== "project") continue;
     const parentId = p.parent_title ? pageByTitle.get(p.parent_title)?.id ?? required.root.id : required.root.id;
     const result = await createPage(app.db, tester.id, {
@@ -885,7 +872,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
       goalSlug: p.goal_slug,
       parentId,
     }, at);
-    if (!result.ok) throw new Error(`seedV2Memory area/project: ${result.error}`);
+    if (!result.ok) throw new Error(`seedMemory area/project: ${result.error}`);
     pageByTitle.set(p.title, result.value);
     for (const e of p.entries) {
       const entry = await addEntry(app.db, {
@@ -904,14 +891,14 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   }
 
   // 5. Create tier-2 pages (goal, person, place).
-  for (const p of v2.pages) {
+  for (const p of mem.pages) {
     if (p.kind !== "goal" && p.kind !== "person" && p.kind !== "place") continue;
     const defaultParent =
       p.kind === "person" ? required.people
       : p.kind === "place" ? required.places
       : undefined; // goal needs an area parent
     const parentId = p.parent_title ? pageByTitle.get(p.parent_title)?.id ?? defaultParent?.id : defaultParent?.id;
-    if (!parentId) throw new Error(`seedV2Memory: ${p.kind} page "${p.title}" needs a parent (parent_title or a default)`);
+    if (!parentId) throw new Error(`seedMemory: ${p.kind} page "${p.title}" needs a parent (parent_title or a default)`);
     const result = await createPage(app.db, tester.id, {
       kind: p.kind,
       title: p.title,
@@ -921,7 +908,7 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
       goalSlug: p.goal_slug,
       parentId,
     }, at);
-    if (!result.ok) throw new Error(`seedV2Memory ${p.kind}: ${result.error}`);
+    if (!result.ok) throw new Error(`seedMemory ${p.kind}: ${result.error}`);
     pageByTitle.set(p.title, result.value);
     for (const e of p.entries) {
       const entry = await addEntry(app.db, {
@@ -940,32 +927,32 @@ async function seedV2Memory(app: EvalApp, tester: schema.Tester, v2: NonNullable
   }
 
   // 6. Daily summaries.
-  for (const d of v2.daily) {
+  for (const d of mem.daily) {
     await writeDaily(app.db, tester.id, d.date, d.summary, [sourceId], at);
   }
 
   // 7. Forget topics.
-  for (const topic of v2.forget_topics) {
+  for (const topic of mem.forget_topics) {
     await addForgetTopic(app.db, tester.id, topic, at);
   }
 
-  // 8. Mark v2 memory as filed through yesterday.
+  // 8. Mark memory as filed through yesterday.
   await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
 }
 
 /**
- * #258: seed v2 memory from a lab night-28 fixture (MemorySnapshot format).
+ * #258: seed memory from a lab night-28 fixture (MemorySnapshot format).
  * Reconstructs the page tree from page kinds and converts mapped facts back to entries.
  */
-async function seedV2MemoryFromFixture(app: EvalApp, tester: schema.Tester, fixtureName: string, now: Date): Promise<void> {
+async function seedMemoryFromFixture(app: EvalApp, tester: schema.Tester, fixtureName: string, now: Date): Promise<void> {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const fixturePath = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures", "memory-v2", `${fixtureName}-night-28.json`);
   const snapshot = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as import("./memory-lab/snapshot.js").MemorySnapshot;
 
-  // Convert the snapshot into the Seed["memory_v2"] format and delegate to seedV2Memory.
-  const pages: NonNullable<Seed["memory_v2"]>["pages"] = [];
-  const daily: NonNullable<Seed["memory_v2"]>["daily"] = [];
+  // Convert the snapshot into the Seed["memory"] format and delegate to seedMemory.
+  const pages: NonNullable<Seed["memory"]>["pages"] = [];
+  const daily: NonNullable<Seed["memory"]>["daily"] = [];
 
   // Separate daily pages from real pages; build a title-to-kind map for parent reconstruction.
   for (const p of snapshot.pages) {
@@ -982,7 +969,7 @@ async function seedV2MemoryFromFixture(app: EvalApp, tester: schema.Tester, fixt
     // Find this page's facts (entries in the snapshot)
     const pageFacts = snapshot.facts.filter((f) => f.pageId === pageId);
     const entries = pageFacts.map((f) => {
-      // section is "${type}:${status}" for v2 entries
+      // section is "${type}:${status}" for entries
       const [type, status] = f.section.split(":") as [string, string];
       return {
         type: type as "fact" | "note" | "unsure" | "todo" | "event" | "followup",
@@ -1003,7 +990,7 @@ async function seedV2MemoryFromFixture(app: EvalApp, tester: schema.Tester, fixt
       parent_title = area?.title;
     }
     pages.push({
-      kind: kind as NonNullable<Seed["memory_v2"]>["pages"][0]["kind"],
+      kind: kind as NonNullable<Seed["memory"]>["pages"][0]["kind"],
       title: p.title,
       about: p.summary ?? "",
       other_names: [],
@@ -1014,7 +1001,7 @@ async function seedV2MemoryFromFixture(app: EvalApp, tester: schema.Tester, fixt
     });
   }
 
-  await seedV2Memory(app, tester, { pages, daily, forget_topics: [] }, now);
+  await seedMemory(app, tester, { pages, daily, forget_topics: [] }, now);
 }
 
 /** Runs one conversation end to end against a fresh app and reads back what was saved. */
@@ -1171,9 +1158,14 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
     (q) => q.answerStatus,
   );
   const style = `Style now: ${tester.styleNotes ? `notes: ${tester.styleNotes}` : "no notes"}${tester.stoppedAt ? "; stopped" : ""}`;
+  // #300: on the onboarding call the plan they started on is locked in place (no new version), so say whether it was.
+  const [call] = await app.db.select({ lockedAt: schema.onboardingCalls.planLockedAt }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
+  const [callPlan] = call ? await app.db.select({ commitment: schema.plans.commitment }).from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))) : [];
+  const callLock = call ? [call.lockedAt ? `Their plan from the call: locked (lock_plan) on their words "${callPlan?.commitment ?? ""}"` : "Their plan from the call: not locked (lock_plan never succeeded)"] : [];
   // #158: a guidance line their own request overrode (save_preference named it).
   const overridden = (await listGuidance(app.db, tester.id)).filter((g) => g.overriddenBy);
   const lines = [
+    ...callLock,
     ...flagged.map((f) => `Flag ${f.kind}: ${f.detail ?? ""}`),
     ...paused.map((x) => `Pause: ${x.reason ?? "no reason"}${x.until ? `, back on ${x.until}` : ""}`),
     ...versions.map((x) => `New plan version ${x.version}${x.changeKind ? ` (${x.changeKind})` : ""}: ${x.step}, ${x.days.join(" ")} at ${x.stepTime}${x.endsOn ? `, until ${x.endsOn}` : ""}`),
@@ -1201,7 +1193,7 @@ export async function readMemory(app: EvalApp): Promise<string> {
     .where(eq(schema.stepDays.testerId, tester.id))
     .orderBy(desc(schema.stepDays.date));
   const record = `Step days on record, newest first: ${days.map((d) => `${d.date} ${d.status ?? "open"}`).join(", ") || "none"}`;
-  return `${v2 || "(no v2 memory)"}\n\n${record}`;
+  return `${v2 || "(no memory)"}\n\n${record}`;
 }
 
 /** JSON-friendly, with the (fake) number masked like everywhere else. */

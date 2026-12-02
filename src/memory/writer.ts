@@ -11,7 +11,7 @@ import { messageTime } from "./helpers.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
   addEntry,
-  deleteV2EntryWithHistory,
+  deleteEntryWithHistory,
   REF_LENGTH,
   addLink,
   closeEntry,
@@ -43,7 +43,7 @@ import {
 } from "./store.js";
 
 /**
- * The v2 nightly writer (#250). Runs at 3 am like today's keeper but writes into the v2
+ * The nightly writer (#250). Runs at 3 am like today's keeper but writes into the
  * tree with typed entries, a sensitive check, and read-before-write enforcement.
  */
 
@@ -443,7 +443,7 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
-      await deleteV2EntryWithHistory(ctx.db, ctx.tester.id, entry.id);
+      await deleteEntryWithHistory(ctx.db, ctx.tester.id, entry.id);
       return { ok: true, message: `Deleted ${entryRef(entry.id)}: ${entry.text}` };
     }
   }
@@ -451,7 +451,7 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
 
 // ─── Page rendering ─────────────────────────────────────────────────────
 
-/** Render a v2 page in full for the writer (About, entries with refs, children, links). */
+/** Render a page in full for the writer (About, entries with refs, children, links). */
 async function renderPageFull(db: Db, tester: Tester, page: MemoryPage): Promise<string> {
   const path = await pagePath(db, page);
   const lines = [`${pageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
@@ -621,7 +621,7 @@ async function writerContextBlock(db: Db, tester: Tester, date: string): Promise
 
 // ─── Goal page check (end of pass) ─────────────────────────────────────
 
-/** Check that every tracker goal has a v2 goal page. Returns missing slugs. */
+/** Check that every tracker goal has a goal page. Returns missing slugs. */
 async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
   // Get all tracker goals for this tester
   const testerGoalRows = await db.select({ goalSlug: testerGoals.goalSlug }).from(testerGoals).where(eq(testerGoals.testerId, tester.id));
@@ -633,7 +633,7 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
 // ─── Main writeDay ──────────────────────────────────────────────────────
 
 /**
- * Files one day for one v2 tester. Returns true if the day had inbound texts.
+ * Files one day for one tester. Returns true if the day had inbound texts.
  */
 /** The writer's tool loop: rounds of tool calls until it stops or runs out of rounds. Shared by days and (#284) the call. */
 async function runWriterRounds(ctx: WriterDayContext, writerModel: ClaudeModel, system: Anthropic.TextBlockParam[], claudeMessages: Anthropic.MessageParam[], tools: Anthropic.Tool[]): Promise<void> {
@@ -770,7 +770,7 @@ export async function writeDay(
 
   // If writer never wrote the daily summary, write a plain one
   if (!ctx.wroteDaily) {
-    log?.warn({ contact: maskNumber(tester.phone), date }, "V2 memory pass wrote no daily summary; saving a plain one");
+    log?.warn({ contact: maskNumber(tester.phone), date }, "Memory pass wrote no daily summary; saving a plain one");
     const theirs = texts.filter((m) => m.direction === "inbound").length;
     const allMsgIds = await allMessageIdsOn(db, tester, date);
     await writeDaily(db, tester.id, date, `${theirs} text${theirs === 1 ? "" : "s"} from them; no summary written.`, allMsgIds, at);
@@ -779,9 +779,9 @@ export async function writeDay(
   return true;
 }
 
-// ─── V2 render for snapshots ────────────────────────────────────────────
+// ─── Render for snapshots ────────────────────────────────────────────
 
-/** Render all v2 memory as text for lab snapshots and debugging. */
+/** Render all memory as text for lab snapshots and debugging. */
 export async function renderMemory(db: Db, tester: Tester): Promise<string> {
   const pages = await getPages(db, tester.id);
   const sections: string[] = [];
@@ -801,9 +801,9 @@ export async function renderMemory(db: Db, tester: Tester): Promise<string> {
   return sections.join("\n\n");
 }
 
-// ─── Coach-facing v2 functions (#253) ──────────────────────────────────
+// ─── Coach-facing functions (#253) ──────────────────────────────────
 
-/** Render a v2 page for the coach's open_pages tool. When history is true, include expired/done/dropped entries. */
+/** Render a page for the coach's open_pages tool. When history is true, include expired/done/dropped entries. */
 export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPage, opts: { history: boolean } = { history: false }): Promise<string> {
   const path = await pagePath(db, page);
   const lines = [`${pageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
@@ -854,7 +854,7 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
   return lines.join("\n");
 }
 
-/** Search hit from v2 memory. */
+/** Search hit from memory. */
 export interface SearchHit {
   ref: string;
   where: string;
@@ -863,7 +863,7 @@ export interface SearchHit {
 }
 
 /**
- * #258: Search v2 memory with Postgres full-text search (websearch_to_tsquery + ts_rank),
+ * #258: Search memory with Postgres full-text search (websearch_to_tsquery + ts_rank),
  * the same approach as v1's searchMemory. Searches entries (current/open), page titles + about +
  * other names, daily summaries, and messages (via v1 searchMemory). Merges all hits by rank.
  */
@@ -878,7 +878,7 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
   const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${q}`;
   const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
 
-  // 1. V2 entries (current/open), indexed WITH the page's title + other_names so
+  // 1. Entries (current/open), indexed WITH the page's title + other_names so
   //    "Emma app" matches entries on Emma's page even when the entry text doesn't say "Emma".
   const entryDoc = sql`${memoryEntries.text} || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
   const entryRows = await db
@@ -889,7 +889,7 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
     .orderBy(desc(rank(entryDoc)))
     .limit(limit);
 
-  // 2. V2 pages (title + about + other_names). When a page matches, also return its top entries.
+  // 2. Pages (title + about + other_names). When a page matches, also return its top entries.
   const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
   const pageRows = await db
     .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rank(pageDoc) })
@@ -908,7 +908,7 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
     for (const e of entries) (pageEntries.get(e.pageId) ?? (pageEntries.set(e.pageId, []), pageEntries.get(e.pageId)!)).push(e.text);
   }
 
-  // 3. V2 daily summaries
+  // 3. Daily summaries
   const dailyDoc = sql`${memoryDaily.summary}`;
   const dailyRows = await db
     .select({ date: memoryDaily.date, summary: memoryDaily.summary, score: rank(dailyDoc) })

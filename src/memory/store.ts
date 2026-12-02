@@ -29,7 +29,7 @@ import { memoryStart, sentTime } from "./helpers.js";
 import { addDays, zonedTime } from "../time.js";
 
 /**
- * V2 memory data layer (#250). Every write path is here, with the store-layer checks the
+ * Memory data layer (#250). Every write path is here, with the store-layer checks the
  * spec requires. The database handles type/status pairs, tier range and parent presence;
  * this code handles parent–tier consistency, placement rules and protected pages.
  */
@@ -73,6 +73,16 @@ export async function recordChange(
   });
 }
 
+/** #302: memory changes for the inspector's timeline. Newest night first. */
+export async function getChanges(db: Db, testerId: string, limit = 30): Promise<typeof memoryChanges.$inferSelect[]> {
+  return db
+    .select()
+    .from(memoryChanges)
+    .where(eq(memoryChanges.testerId, testerId))
+    .orderBy(desc(memoryChanges.night), desc(memoryChanges.createdAt))
+    .limit(limit);
+}
+
 /** #268: deduplicate other_names on every write path. */
 function dedupNames(names: string[]): string[] {
   return [...new Set(names.map((n) => n.trim()).filter(Boolean))];
@@ -107,7 +117,7 @@ export async function findEntry(db: Db, testerId: string, ref: string): Promise<
   return rows.length === 1 ? rows[0] : undefined;
 }
 
-export async function findV2Message(db: Db, tester: Tester, ref: string): Promise<Message | undefined> {
+export async function findMessage(db: Db, tester: Tester, ref: string): Promise<Message | undefined> {
   const prefix = prefixOf(ref, "m");
   if (!prefix) return undefined;
   const start = memoryStart(tester);
@@ -121,7 +131,7 @@ export async function findV2Message(db: Db, tester: Tester, ref: string): Promis
 
 // ─── Pages ──────────────────────────────────────────────────────────────
 
-export async function getV2Page(db: Db, pageId: string): Promise<MemoryPage | undefined> {
+export async function getPage(db: Db, pageId: string): Promise<MemoryPage | undefined> {
   const [row] = await db.select().from(memoryPages).where(eq(memoryPages.id, pageId)).limit(1);
   return row;
 }
@@ -178,7 +188,7 @@ export async function createPage(
   const tier = REQUIRED_KINDS.includes(input.kind) ? (input.kind === "root" ? 0 : 1) : input.kind === "area" || input.kind === "project" ? 1 : 2;
   let parent: MemoryPage | undefined;
   if (input.parentId) {
-    parent = await getV2Page(db, input.parentId);
+    parent = await getPage(db, input.parentId);
     if (!parent) return { ok: false, error: "Parent page not found." };
   }
   const err = validatePagePlacement(parent, input.kind, tier);
@@ -233,7 +243,7 @@ export async function deletePage(db: Db, page: MemoryPage): Promise<StoreResult<
   return { ok: true, value: undefined };
 }
 
-/** Create the four required pages (root, Coaching, People, Places) for a tester on v2. */
+/** Create the four required pages (root, Coaching, People, Places) for a tester. */
 export async function ensureRequiredPages(
   db: Db,
   tester: Tester,
@@ -288,7 +298,7 @@ export async function getGoalPage(db: Db, testerId: string, goalSlug: string): P
   return row;
 }
 
-/** Get all goal slugs that have a v2 goal page for this tester. */
+/** Get all goal slugs that have a goal page for this tester. */
 export async function getGoalSlugs(db: Db, testerId: string): Promise<string[]> {
   const rows = await db
     .select({ goalSlug: memoryPages.goalSlug })
@@ -299,7 +309,7 @@ export async function getGoalSlugs(db: Db, testerId: string): Promise<string[]> 
 
 // ─── Entries ────────────────────────────────────────────────────────────
 
-export interface CreateV2EntryInput {
+export interface CreateEntryInput {
   pageId: string;
   testerId: string;
   type: MemoryEntryType;
@@ -321,7 +331,7 @@ export interface ChangelogCtx {
   timeZone: string;
 }
 
-export async function addEntry(db: Db, input: CreateV2EntryInput, at: Date, changelog?: ChangelogCtx): Promise<MemoryEntry> {
+export async function addEntry(db: Db, input: CreateEntryInput, at: Date, changelog?: ChangelogCtx): Promise<MemoryEntry> {
   const status: MemoryEntryStatus = ["todo", "event", "followup"].includes(input.type) ? "open" : "current";
   const [entry] = await db
     .insert(memoryEntries)
@@ -391,7 +401,7 @@ export async function correctEntry(
 export async function replaceEntry(
   db: Db,
   oldEntry: MemoryEntry,
-  newInput: Omit<CreateV2EntryInput, "replacesId">,
+  newInput: Omit<CreateEntryInput, "replacesId">,
   at: Date,
   changelog?: ChangelogCtx,
 ): Promise<MemoryEntry> {
@@ -494,13 +504,40 @@ export async function getReplacesChain(db: Db, entryId: string): Promise<string[
 }
 
 /**
+ * #307: scrub memory_changes summaries for entries that are about to be deleted.
+ * Must be called BEFORE the entry delete (which sets entry_id to null via FK).
+ */
+export async function scrubChangesForEntries(db: Db, entryIds: string[]): Promise<void> {
+  if (!entryIds.length) return;
+  await db
+    .update(memoryChanges)
+    .set({ summary: "(forgotten)" })
+    .where(inArray(memoryChanges.entryId, entryIds));
+}
+
+/**
+ * #307: scrub memory_changes summaries for a page that is about to be deleted.
+ * Covers page_created rows (whose summary holds the page title) and any other
+ * change row referencing this page. Must be called BEFORE deletePage.
+ */
+export async function scrubChangesForPage(db: Db, pageId: string): Promise<void> {
+  await db
+    .update(memoryChanges)
+    .set({ summary: "(forgotten)" })
+    .where(eq(memoryChanges.pageId, pageId));
+}
+
+/**
  * Deletes an entry with its whole history (what it replaced and what replaced it), as "forget" does. A text it came
  * from is marked forgotten, so the overnight pass never files it again; an entry from the onboarding call (#284) has
  * no text to mark, since the call is filed only once. Returns the texts marked.
  */
-export async function deleteV2EntryWithHistory(db: Db, testerId: string, entryId: string): Promise<string[]> {
+export async function deleteEntryWithHistory(db: Db, testerId: string, entryId: string): Promise<string[]> {
   const marked: string[] = [];
-  for (const id of [entryId, ...(await getReplacesChain(db, entryId))]) {
+  const allIds = [entryId, ...(await getReplacesChain(db, entryId))];
+  // #307: scrub change summaries before delete (entry_id becomes null via FK cascade)
+  await scrubChangesForEntries(db, allIds);
+  for (const id of allIds) {
     const [e] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
     if (e?.sourceMessageId) {
       await db.insert(memoryForgotten).values({ testerId, messageId: e.sourceMessageId }).onConflictDoNothing();
@@ -523,6 +560,17 @@ export async function getLinks(db: Db, pageId: string): Promise<MemoryLink[]> {
     .select()
     .from(memoryLinks)
     .where(sql`${memoryLinks.fromPageId} = ${pageId} or ${memoryLinks.toPageId} = ${pageId}`);
+}
+
+/** #302: all links across all of a tester's pages. */
+export async function getAllLinks(db: Db, testerId: string): Promise<MemoryLink[]> {
+  const pages = await getPages(db, testerId);
+  if (pages.length === 0) return [];
+  const ids = pages.map((p) => p.id);
+  return db
+    .select()
+    .from(memoryLinks)
+    .where(sql`${memoryLinks.fromPageId} = ANY(${ids}) or ${memoryLinks.toPageId} = ANY(${ids})`);
 }
 
 // ─── Daily summaries ────────────────────────────────────────────────────
@@ -585,6 +633,15 @@ export async function getForgetTopics(db: Db, testerId: string): Promise<string[
   return rows.map((r) => r.topic);
 }
 
+/** #302: forget topics with their dates, for the inspector's Forget view. */
+export async function getForgetTopicsWithDates(db: Db, testerId: string): Promise<{ topic: string; at: Date }[]> {
+  return db
+    .select({ topic: memoryForgetTopics.topic, at: memoryForgetTopics.at })
+    .from(memoryForgetTopics)
+    .where(eq(memoryForgetTopics.testerId, testerId))
+    .orderBy(desc(memoryForgetTopics.at));
+}
+
 export async function clearForgetTopics(db: Db, testerId: string): Promise<void> {
   await db.delete(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
 }
@@ -622,7 +679,7 @@ export async function findMessageForSource(db: Db, tester: Tester): Promise<stri
 
 // ─── Bulk delete for rebuild ────────────────────────────────────────────
 
-/** Delete all v2 memory for a tester (for rebuild). Never touches v1 tables. */
+/** Delete all memory for a tester (for rebuild). Never touches v1 tables. */
 export async function deleteMemory(db: Db, testerId: string): Promise<void> {
   await db.delete(memoryLinks).where(
     sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
@@ -633,13 +690,15 @@ export async function deleteMemory(db: Db, testerId: string): Promise<void> {
   await db.delete(memoryPages).where(eq(memoryPages.testerId, testerId));
 }
 
-/** Delete v2 memory for rebuild, but keep forget topics and memory_forgotten (#268). */
+/** Delete memory for rebuild, but keep forget topics and memory_forgotten (#268). */
 export async function deleteMemoryKeepForget(db: Db, testerId: string): Promise<void> {
   await db.delete(memoryLinks).where(
     sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
   );
   // Keep memoryForgetTopics (the tester's forget topics survive the rebuild)
   await db.delete(memoryDaily).where(eq(memoryDaily.testerId, testerId));
+  // #307: delete stale memory_changes — a rebuilt memory's timeline starts at the rebuild
+  await db.delete(memoryChanges).where(eq(memoryChanges.testerId, testerId));
   // Entries and entry_people cascade from pages
   await db.delete(memoryPages).where(eq(memoryPages.testerId, testerId));
 }

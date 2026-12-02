@@ -25,7 +25,7 @@ import {
   getDailiesWithMessages,
   getEntries,
   getForgetTopics,
-  deleteV2EntryWithHistory,
+  deleteEntryWithHistory,
   updateDailySummary,
   entryRef,
   pageRef,
@@ -86,7 +86,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "open_pages",
-    description: `Read v2 memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.`,
+    description: `Read memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.`,
     input_schema: {
       type: "object",
       properties: { pages: { type: "array", items: { type: "string" } }, history: { type: "boolean", description: "Include expired/done/dropped entries" } },
@@ -95,7 +95,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "search_memory",
-    description: `Word search over v2 entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
+    description: `Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   },
   {
@@ -180,7 +180,7 @@ export async function runMemoryTool(
   switch (name as MemoryToolName) {
     case "save_preference": {
       const { preference, replaces, overrides_guidance } = parsed.data as z.infer<typeof schemas.save_preference>;
-      // Drop v2 learned entries being replaced
+      // Drop learned entries being replaced
       const dropped: string[] = [];
       for (const ref of replaces ?? []) {
         const entry = await findEntry(db, tester.id, ref);
@@ -289,23 +289,27 @@ export async function runMemoryTool(
       {
         const {
           addEntry: addEntry, getEntriesByTester, getForgetTopics,
-          findMessageForSource, getPages: getAllV2Pages, getDailies,
+          findMessageForSource, getPages: getAllPages, getDailies,
         } = await import("./store.js");
         const doSensitiveCheck = await loadSensitiveCheck();
         const { renderMemory } = await import("./writer.js");
         const topicText = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
 
-        // 1. Delete v2 entries/pages by ref (when the caller passes e:/p: refs, e.g. from the lab)
+        // 1. Delete entries/pages by ref (when the caller passes e:/p: refs, e.g. from the lab)
         for (const ref of facts ?? []) {
           const entry = await findEntry(db, tester.id, ref);
           if (!entry) continue;
-          forgottenMsgIds.push(...(await deleteV2EntryWithHistory(db, tester.id, entry.id)));
+          forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
           removed.push(entry.text);
         }
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
           const entries = await getEntries(db, page.id);
+          // #307: scrub change summaries before page delete cascades entry_id/page_id to null
+          const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
+          if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
+          await scrubChangesForPage(db, page.id);
           for (const e of entries) {
             if (e.sourceMessageId) {
               await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
@@ -317,10 +321,10 @@ export async function runMemoryTool(
         }
 
         const rewrittenDailies = new Set<string>();
-        // 2. Model-based identification: ask Haiku which v2 entries, pages and summaries
+        // 2. Model-based identification: ask Haiku which entries, pages and summaries
         //    are ABOUT the topic, then delete/rewrite only those.
         if (topicText && ctx.checker) {
-          const v2Memory = await renderMemory(db, tester);
+          const memTree = await renderMemory(db, tester);
           const identifyPrompt = `The tester asked to forget: "${topicText}"
 
 Here is their memory. Identify which entries, pages and daily summaries are ABOUT this topic and should be removed or rewritten. Be precise: only items directly about the topic, not items that merely mention a person or place also involved in unrelated context. For example, if forgetting "the divorce and Karen", delete Karen's page and entries about the divorce, but do NOT delete Emma's page or entries about Emma that aren't about the divorce.
@@ -329,7 +333,7 @@ Return JSON only:
 { "entries": ["e:ref", ...], "pages": ["p:ref", ...], "summaries": ["YYYY-MM-DD", ...] }
 
 MEMORY:
-${v2Memory}`;
+${memTree}`;
           // Try up to 2 attempts to get valid JSON from the identification model.
           let identified: { entries?: string[]; pages?: string[]; summaries?: string[] } | undefined;
           for (let attempt = 0; attempt < 2; attempt++) {
@@ -345,7 +349,7 @@ ${v2Memory}`;
               break;
             } catch {
               if (attempt === 1) {
-                console.error("V2 forget identification failed after retry", { testerId: tester.id, topic: topicText });
+                console.error("Forget identification failed after retry", { testerId: tester.id, topic: topicText });
                 return { ok: false, error: "Could not identify what to forget — please try again." };
               }
             }
@@ -356,13 +360,17 @@ ${v2Memory}`;
             for (const ref of identified.entries ?? []) {
               const entry = await findEntry(db, tester.id, ref);
               if (!entry) continue;
-              forgottenMsgIds.push(...(await deleteV2EntryWithHistory(db, tester.id, entry.id)));
+              forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
             }
             // Delete identified pages
             for (const ref of identified.pages ?? []) {
               const page = await findPage(db, tester.id, ref);
               if (!page) continue;
               const entries = await getEntries(db, page.id);
+              // #307: scrub change summaries before page delete cascades entry_id/page_id to null
+              const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
+              if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
+              await scrubChangesForPage(db, page.id);
               for (const e of entries) {
                 if (e.sourceMessageId) {
                   await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();

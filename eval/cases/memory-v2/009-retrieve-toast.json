@@ -30,7 +30,7 @@
       { "days_ago": 1, "status": "done" },
       { "days_ago": 3, "status": "done" }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         { "kind": "root", "title": "Sam", "about": "Nurse, ER, works nights. Near Forest Park." },
         { "kind": "coaching", "title": "Coaching", "about": "How Sam likes to be coached" },

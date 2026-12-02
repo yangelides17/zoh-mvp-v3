@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { memoryForgetTopics, memoryPages, messages, scheduleEntries, schedulePointers, testers } from "../src/db/schema.js";
+import { memoryChanges, memoryForgetTopics, memoryPages, messages, scheduleEntries, schedulePointers, testers } from "../src/db/schema.js";
 import { deleteMemoryKeepForget, ensureRequiredPages, addEntry as addMemoryEntry } from "../src/memory/store.js";
 import { isTesterActiveForPlanner, INACTIVE_DAYS } from "../src/schedule/planner-guard.js";
 import { addEntry, pendingEntries, entryPointers } from "../src/schedule/store.js";
@@ -38,19 +38,28 @@ beforeEach(async () => {
 });
 
 describe("deleteMemoryKeepForget", () => {
-  it("deletes v2 pages/entries/daily but keeps forget topics", async () => {
+  it("deletes pages/entries/daily/changes but keeps forget topics", async () => {
     const { root } = await ensureRequiredPages(db, (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!, now);
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100", content: "test", createdAt: now, updatedAt: now,
     }).returning();
-    await addMemoryEntry(db, { pageId: root.id, testerId, type: "fact", text: "a fact", sourceMessageId: msg!.id }, now);
+    // Create entry with changelog so a memory_changes row exists
+    await addMemoryEntry(db, { pageId: root.id, testerId, type: "fact", text: "a fact", sourceMessageId: msg!.id }, now, { timeZone: TZ });
     await db.insert(memoryForgetTopics).values({ testerId, topic: "divorce", at: now });
+
+    // Verify memory_changes exist before rebuild
+    const changesBefore = await db.select().from(memoryChanges).where(eq(memoryChanges.testerId, testerId));
+    expect(changesBefore.length).toBeGreaterThan(0);
 
     await deleteMemoryKeepForget(db, testerId);
 
     // Pages and entries gone
     const pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, testerId));
     expect(pages.length).toBe(0);
+
+    // #307: memory_changes gone — rebuilt memory's timeline starts fresh
+    const changesAfter = await db.select().from(memoryChanges).where(eq(memoryChanges.testerId, testerId));
+    expect(changesAfter.length).toBe(0);
 
     // Forget topics preserved
     const topics = await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, testerId));
@@ -90,7 +99,7 @@ describe("isTesterActiveForPlanner", () => {
 });
 
 describe("post-rebuild: cancel broken pointers", () => {
-  it("a schedule entry pointing at a deleted v2 page can be cancelled", async () => {
+  it("a schedule entry pointing at a deleted page can be cancelled", async () => {
     const tester = (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!;
     const { root } = await ensureRequiredPages(db, tester, now);
 
@@ -108,7 +117,7 @@ describe("post-rebuild: cancel broken pointers", () => {
     expect("entry" in added).toBe(true);
     const entryId = (added as { entry: { id: string } }).entry.id;
 
-    // Delete v2 memory (simulating a rebuild)
+    // Delete memory (simulating a rebuild)
     await deleteMemoryKeepForget(db, testerId);
 
     // The page no longer exists

@@ -741,15 +741,15 @@ export const memoryForgotten = pgTable(
   (t) => [unique("memory_forgotten_unique").on(t.testerId, t.messageId)],
 );
 
-// --- Memory v2 tables (#250) ---
+// --- Memory tables (#250) ---
 
-export const MEMORY_V2_PAGE_KINDS = ["root", "coaching", "people", "places", "area", "project", "goal", "person", "place"] as const;
-export type MemoryPageKind = (typeof MEMORY_V2_PAGE_KINDS)[number];
-export const MEMORY_V2_PAGE_STATUSES = ["active", "paused", "done", "past"] as const;
-export type MemoryPageStatus = (typeof MEMORY_V2_PAGE_STATUSES)[number];
+export const MEMORY_PAGE_KINDS = ["root", "coaching", "people", "places", "area", "project", "goal", "person", "place"] as const;
+export type MemoryPageKind = (typeof MEMORY_PAGE_KINDS)[number];
+export const MEMORY_PAGE_STATUSES = ["active", "paused", "done", "past"] as const;
+export type MemoryPageStatus = (typeof MEMORY_PAGE_STATUSES)[number];
 
 /**
- * #250: the v2 memory tree. At most 3 tiers (0-2). Root, Coaching, People and Places are required
+ * #250: the memory tree. At most 3 tiers (0-2). Root, Coaching, People and Places are required
  * (one each per tester, created by code). Person pages sit under People, place pages under Places,
  * goal pages under an area. The tree is the only structure code walks.
  */
@@ -762,13 +762,13 @@ export const memoryPages = pgTable(
       .references(() => testers.id, { onDelete: "cascade" }),
     parentId: uuid("parent_id").references((): AnyPgColumn => memoryPages.id, { onDelete: "cascade" }),
     tier: integer("tier").notNull(),
-    kind: text("kind", { enum: MEMORY_V2_PAGE_KINDS }).notNull(),
+    kind: text("kind", { enum: MEMORY_PAGE_KINDS }).notNull(),
     title: text("title").notNull(),
     /** Alternate names (Ana / Anna, Marc / Marco). */
     otherNames: text("other_names").array().notNull().default(sql`'{}'::text[]`),
     /** 1 to 3 sentences, permanent facts only. */
     about: text("about").notNull().default(""),
-    status: text("status", { enum: MEMORY_V2_PAGE_STATUSES }).notNull().default("active"),
+    status: text("status", { enum: MEMORY_PAGE_STATUSES }).notNull().default("active"),
     /** Goal pages only; references the tracker goal. */
     goalSlug: text("goal_slug").references(() => goals.slug),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -794,15 +794,15 @@ export const memoryPages = pgTable(
   ],
 );
 
-export const MEMORY_V2_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup"] as const;
-export type MemoryEntryType = (typeof MEMORY_V2_ENTRY_TYPES)[number];
-export const MEMORY_V2_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
-export type MemoryEntryStatus = (typeof MEMORY_V2_ENTRY_STATUSES)[number];
-export const MEMORY_V2_ORIGINS = ["stated", "inferred"] as const;
-export type MemoryOrigin = (typeof MEMORY_V2_ORIGINS)[number];
+export const MEMORY_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup"] as const;
+export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
+export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
+export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
+export const MEMORY_ORIGINS = ["stated", "inferred"] as const;
+export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
 
 /**
- * #250: typed entries on v2 pages. Six types with status and optional dates.
+ * #250: typed entries on pages. Six types with status and optional dates.
  * A changed fact is a new entry that replaces the old one (replaces_id); corrections edit in place.
  */
 export const memoryEntries = pgTable(
@@ -815,15 +815,15 @@ export const memoryEntries = pgTable(
     testerId: uuid("tester_id")
       .notNull()
       .references(() => testers.id, { onDelete: "cascade" }),
-    type: text("type", { enum: MEMORY_V2_ENTRY_TYPES }).notNull(),
-    status: text("status", { enum: MEMORY_V2_ENTRY_STATUSES }).notNull(),
+    type: text("type", { enum: MEMORY_ENTRY_TYPES }).notNull(),
+    status: text("status", { enum: MEMORY_ENTRY_STATUSES }).notNull(),
     text: text("text").notNull(),
     detail: text("detail"),
     /** Required for todo, event, followup. */
     when: date("when", { mode: "string" }),
     /** The date the fact was true as of. */
     asOf: date("as_of", { mode: "string" }),
-    origin: text("origin", { enum: MEMORY_V2_ORIGINS }).notNull().default("stated"),
+    origin: text("origin", { enum: MEMORY_ORIGINS }).notNull().default("stated"),
     /** The tester's own text this came from. Exactly one of this and `sourceCallId` is set. */
     sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
     /** #284: or their onboarding call, filed from its transcripts once a founder approved its summary card. */
@@ -874,10 +874,10 @@ export const memoryEntryPeople = pgTable(
   ],
 );
 
-export const MEMORY_V2_LINK_KINDS = ["related", "leads_to"] as const;
-export type MemoryLinkKind = (typeof MEMORY_V2_LINK_KINDS)[number];
+export const MEMORY_LINK_KINDS = ["related", "leads_to"] as const;
+export type MemoryLinkKind = (typeof MEMORY_LINK_KINDS)[number];
 
-/** #250: hint links between v2 pages. Shown to the model, never followed by code. */
+/** #250: hint links between pages. Shown to the model, never followed by code. */
 export const memoryLinks = pgTable(
   "memory_links",
   {
@@ -888,7 +888,7 @@ export const memoryLinks = pgTable(
     toPageId: uuid("to_page_id")
       .notNull()
       .references(() => memoryPages.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: MEMORY_V2_LINK_KINDS }).notNull(),
+    kind: text("kind", { enum: MEMORY_LINK_KINDS }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1162,7 +1162,7 @@ export const plannerBriefs = pgTable(
     runId: text("run_id"),
     /** Cost of this planner run in dollars. */
     costUsd: text("cost_usd"),
-    /** What triggered this run: nightly (after v2 pass), console, replan, review. */
+    /** What triggered this run: nightly (after memory pass), console, replan, review. */
     trigger: text("trigger", { enum: PLANNER_TRIGGERS }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1186,6 +1186,8 @@ export const plannerRuns = pgTable(
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     costUsd: text("cost_usd"),
     error: text("error"),
+    /** #261 follow-up #3: moments the planner considered and rejected (moment, why not). */
+    rejected: jsonb("rejected").$type<{ moment: string; reason: string }[]>().default([]),
   },
   (t) => [
     index("planner_runs_tester_started_idx").on(t.testerId, t.startedAt),
@@ -1193,10 +1195,10 @@ export const plannerRuns = pgTable(
 );
 export type PlannerRun = typeof plannerRuns.$inferSelect;
 
-export const MEMORY_V2_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
-export type MemoryChangeKind = (typeof MEMORY_V2_CHANGE_KINDS)[number];
+export const MEMORY_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
+export type MemoryChangeKind = (typeof MEMORY_CHANGE_KINDS)[number];
 
-/** #261: the nightly changelog from the v2 memory store. The planner's sweep reads it. */
+/** #261: the nightly changelog from the memory store. The planner's sweep reads it. */
 export const memoryChanges = pgTable(
   "memory_changes",
   {
@@ -1206,7 +1208,7 @@ export const memoryChanges = pgTable(
       .references(() => testers.id, { onDelete: "cascade" }),
     /** The local date of the change (the night being processed, or today for live changes). */
     night: date("night", { mode: "string" }).notNull(),
-    kind: text("kind", { enum: MEMORY_V2_CHANGE_KINDS }).notNull(),
+    kind: text("kind", { enum: MEMORY_CHANGE_KINDS }).notNull(),
     entryId: uuid("entry_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     pageId: uuid("page_id").references(() => memoryPages.id, { onDelete: "set null" }),
     summary: text("summary").notNull(),

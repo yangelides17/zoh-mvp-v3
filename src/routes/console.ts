@@ -26,7 +26,7 @@ import { decideSuggestion, SuggestionError, type Decision, type SuggestionKind }
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
 import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
-import { memoryCards, memoryPageView } from "../console/memory-view.js";
+import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
 import { metricsView } from "../console/views/metrics.js";
 import { progressTabHtml } from "../console/views/progress.js";
@@ -53,7 +53,11 @@ import { storeAttachment } from "../console/attachments.js";
 import type { TaskQueue } from "../pipeline/task-queue.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { RecordingTranscriber } from "../transcription/recordings.js";
-import { approveCard, BOX_FIELDS, confirmCall, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
+import { memoryBlock } from "../memory/context.js";
+import { searchMemory, renderPageForCoach } from "../memory/writer.js";
+import { findPage, getForgetTopics } from "../memory/store.js";
+import { readTexts, formatText, forgottenMessageIds } from "../schedule/portrait.js";
+import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
 
 /**
@@ -76,6 +80,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   build?: BuildInfo;
   /** #261: run the planner for a tester on demand. */
   runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */
+  ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
   now?: () => Date;
@@ -152,7 +158,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return row ? testerNow(row, clock()) : clock();
   };
 
-  const back = (reply: FastifyReply, testerId: string, hash: string) => reply.redirect(`/console/testers/${encodeURIComponent(testerId)}?tab=console#${hash}`, 303);
+  const back = (reply: FastifyReply, testerId: string, hash: string, tab: Tab = "console") => reply.redirect(`/console/testers/${encodeURIComponent(testerId)}?tab=${tab}#${hash}`, 303);
 
   /** Alerts and pending next steps, signed so the page swaps them only when they change. */
   const side = (data: SideSection, ctx: ThreadContext) => {
@@ -200,24 +206,33 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
 
   /** A tester's page (#63): the header, then one tab. Undefined for an unknown tester. `msg`: the text to open the texts at (#218). */
-  const testerHtml = async (reply: FastifyReply, id: string, tab: Tab, name: string, notice?: string, code = 200, msg?: string) => {
+  const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string, memView?: string) => {
     const now = await nowFor(id);
     const header = await testerHeader(opts.db, id, now);
     if (!header) return undefined;
+    const tab = asTab(want, header.onboarding);
     const ctx: ThreadContext = { testerId: id, titles: header.titles, now };
     let content: string;
-    if (tab === "console") {
+    if (tab === "onboarding") {
+      content = onboardingPanelHtml(header.tester, header.call, await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
+    } else if (tab === "console") {
       const data = await consoleTab(opts.db, id);
-      const panel = onboardingPanelHtml(header.tester, await getCall(opts.db, id), await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
-      content = panel + consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
+      content = consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
       content = from
         ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg })
         : textsTabHtml(await textsChunk(opts.db, header.tester), header.tester, now, CHUNK, { missing: msg !== undefined });
     }
-    else if (tab === "memory") content = memoryTabHtml(await memoryCards(opts.db, header.tester, now), id);
-    else if (tab === "schedule") content = scheduleTabHtml(await loadScheduleTab(opts.db, header.tester, now), id);
+    else if (tab === "memory") {
+      const { data, timeline } = await memoryInspector(opts.db, header.tester, now);
+      content = memoryTabHtml(data, id, timeline, undefined, memView || "structure");
+    }
+    else if (tab === "schedule") {
+      const schedData = await loadScheduleTab(opts.db, header.tester, now);
+      if (opts.ruleSeedError) schedData.seedError = opts.ruleSeedError;
+      content = scheduleTabHtml(schedData, id);
+    }
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     return html(reply, testerView(header, tab, content, name, notice), code);
   };
@@ -225,8 +240,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   app.get("/console/testers/:id", page(async (request, reply, name) => {
     const { id } = request.params;
     if (!isUuid(id)) return html(reply, "Not found", 404);
-    const { tab, msg } = query(request);
-    return (await testerHtml(reply, id, asTab(tab), name, undefined, 200, typeof msg === "string" ? msg : undefined)) ?? html(reply, "Not found", 404);
+    const q = query(request);
+    const { tab, msg } = q;
+    const memView = typeof q.view === "string" ? q.view : undefined;
+    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ?? html(reply, "Not found", 404);
   }));
 
   // #158: the Coaching card's changes, each saved with the founder's name; back to the card, or the card saying why not.
@@ -282,14 +299,87 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     await opts.db.update(consoleMessages).set({ doneAt: now }).where(eq(consoleMessages.id, note.id));
   }));
 
-  // One memory page (#63), only under its own tester.
+  // One memory page (#302): clicking a page in the tree opens it in the inspector.
   app.get("/console/testers/:id/memory/:pid", page(async (request, reply, name) => {
     const { id, pid } = request.params;
     if (!isUuid(id) || !isUuid(pid)) return html(reply, "Not found", 404);
-    const header = await testerHeader(opts.db, id, await nowFor(id));
-    const view = header && (await memoryPageView(opts.db, id, pid));
-    if (!header || !view) return html(reply, "Not found", 404);
-    return html(reply, testerView(header, "memory", memoryPageHtml(view, id), name));
+    const now = await nowFor(id);
+    const header = await testerHeader(opts.db, id, now);
+    if (!header) return html(reply, "Not found", 404);
+    const { data, timeline, inspector } = await memoryPageInspector(opts.db, header.tester, now, pid);
+    if (!inspector) return html(reply, "Not found", 404);
+    return html(reply, testerView(header, "memory", memoryTabHtml(data, id, timeline, inspector, "structure"), name));
+  }));
+
+  // #302: Memory inspector tool endpoints — read-only, same code paths the coach uses.
+  app.post("/console/testers/:id/memory/tools/memory-map", action(async (request, reply) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const text = await memoryBlock(opts.db, tester);
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/search", action(async (request, reply) => {
+    const { id } = request.params;
+    const q = (request.query as Record<string, string | undefined>).q ?? "";
+    if (!isUuid(id) || !q) return reply.code(400).send({ error: "missing query" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const hits = await searchMemory(opts.db, tester, q, 20);
+    const text = hits.length
+      ? hits.map((h, i) => `${i + 1}. ${h.ref} (${h.where})\n   "${h.text}" — ${h.date ?? ""}`).join("\n\n")
+      : "No results.";
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/read-page", action(async (request, reply) => {
+    const { id } = request.params;
+    const pageId = (request.query as Record<string, string | undefined>).pageId ?? "";
+    if (!isUuid(id) || !isUuid(pageId)) return reply.code(400).send({ error: "missing pageId" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const page = await findPage(opts.db, tester.id, pageId);
+    if (!page) return reply.code(404).send({ error: "page not found" });
+    const text = await renderPageForCoach(opts.db, tester, page, { history: true });
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/read-texts", action(async (request, reply) => {
+    const { id } = request.params;
+    const q = request.query as Record<string, string | undefined>;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const from = q.from ? new Date(`${q.from}T00:00:00Z`) : new Date(Date.now() - 72 * 3600_000);
+    const to = q.to ? new Date(`${q.to}T23:59:59Z`) : new Date();
+    const forgotten = await forgottenMessageIds(opts.db, tester.id);
+    const rows = await readTexts(opts.db, tester, from, to, new Date(), forgotten.length ? forgotten : undefined);
+    const text = rows.length
+      ? rows.map((r) => formatText(r, tester)).join("\n")
+      : "No messages in this range.";
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
+  }));
+
+  app.post("/console/testers/:id/memory/tools/forget-check", action(async (request, reply) => {
+    const { id } = request.params;
+    const topic = (request.query as Record<string, string | undefined>).topic ?? "";
+    if (!isUuid(id) || !topic) return reply.code(400).send({ error: "missing topic" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const hits = await searchMemory(opts.db, tester, topic, 10);
+    const block = await memoryBlock(opts.db, tester);
+    const inBlock = block.toLowerCase().includes(topic.toLowerCase());
+    const lines: string[] = [];
+    if (hits.length) {
+      lines.push(`Found in ${hits.length} search result(s):`);
+      for (const h of hits) lines.push(`  ${h.ref} (${h.where}): "${h.text}"`);
+    }
+    if (inBlock) lines.push(`\nTopic "${topic}" appears in the memory map.`);
+    if (!hits.length && !inBlock) lines.push(`Clear. "${topic}" not found in search results or memory map.`);
+    const text = lines.join("\n");
+    return reply.send({ text, size: Buffer.byteLength(text, "utf-8") });
   }));
 
   // Older items for a thread, as the founder scrolls up (#63).
@@ -392,7 +482,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       }
       return handler(tester, request, reply, name, testerNow(tester, clock()));
     });
-  const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding");
+  const toOnboarding = (reply: FastifyReply, id: string) => back(reply, id, "onboarding", "onboarding");
   const background = (work: () => Promise<void>) => (opts.queue ? opts.queue.run(work) : work());
   // #284: testers whose card is being made right now (the panel says so and refreshes), and why the last try failed.
   const makingCard = new Set<string>();
@@ -436,7 +526,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
         ? "This comes after the call, once their plan is locked."
         : undefined;
     if (!why) return false;
-    await testerHtml(reply, tester.id, "console", name, `Not done: ${why}`, 409);
+    await testerHtml(reply, tester.id, "onboarding", name, `Not done: ${why}`, 409);
     if (!reply.sent) await reply.code(409).send({ error: why });
     return true;
   };
@@ -454,11 +544,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     } catch (err) {
       if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
         const why = `That recording is over ${MAX_RECORDING_BYTES / 1024 / 1024} MB. An audio-only recording (Voice Memos) is much smaller.`;
-        return (await testerHtml(reply, tester.id, "console", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+        return (await testerHtml(reply, tester.id, "onboarding", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
       }
       throw err;
     }
-    if (!file) return (await testerHtml(reply, tester.id, "console", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
+    if (!file) return (await testerHtml(reply, tester.id, "onboarding", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
     await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now, which);
     void background(() => readRecording(tester.id, which));
     return toOnboarding(reply, tester.id);
@@ -483,7 +573,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (await refuse(tester, reply, name, true)) return reply;
     const text = typeof request.body?.card === "string" ? request.body.card : "";
     const done = request.body?.approve ? await approveCard(opts.db, tester.id, text, name, now) : await saveCard(opts.db, tester.id, text, now);
-    if (typeof done === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
+    if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
     return request.body?.approve ? back(reply, tester.id, "chat") : toOnboarding(reply, tester.id);
   }));
   // #284: a recording played back from the Memory tab's onboarding call item.
@@ -496,6 +586,13 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const object = rec?.key && opts.media ? await opts.media.get(rec.key) : undefined;
     if (!object) return reply.code(404).send({ error: "not found" });
     return reply.header("cache-control", "private, max-age=300").type(object.contentType).send(Buffer.from(object.bytes));
+  }));
+
+  // #300: they agreed their plan on the call but ZOH didn't lock it: a founder does, and the hold lifts.
+  app.post("/console/testers/:id/onboarding/lock", callAction(async (tester, _request, reply, name, now) => {
+    const why = await founderLock(opts.db, tester, now);
+    if (why) return (await testerHtml(reply, tester.id, "onboarding", name, `Not locked: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+    return toOnboarding(reply, tester.id);
   }));
 
   app.post("/console/testers/:id/onboarding/box", callAction(async (tester, request, reply, name, now) => {
@@ -513,10 +610,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // Only what the founder changed is theirs: a field left as ZOH filled it can still take a newer suggestion.
     const edit = Object.fromEntries(BOX_FIELDS.filter((f) => posted[f] !== current[f]).map((f) => [f, posted[f]])) as CallBox;
     const saved = await saveBox(opts.db, tester.id, edit, now);
-    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "console", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
+    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
     if (form.confirm) {
       const confirmed = await confirmCall(opts.db, tester, name, now);
-      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "console", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
+      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
       const firstStep = opts.onboarding?.firstStep;
       if (firstStep) void background(() => firstStep(confirmed, now));
     }
@@ -672,7 +769,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return back(reply, id, "chat");
   }));
 
-  // #261: run the planner for a tester on demand.
+  // #261: run the planner for a tester on demand. #261 follow-up #10: runs in the background.
   app.post("/console/testers/:id/schedule/run-planner", action(async (request, reply, name) => {
     const { id } = request.params;
     if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
@@ -680,7 +777,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     if (!opts.runPlanner) return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
     const now = await nowFor(id);
-    await opts.runPlanner(tester, now);
+    // Fire and forget: the tab shows "Running…" via the lock check
+    void opts.runPlanner(tester, now).catch((err: unknown) => console.error("Console planner run failed:", err));
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
   }));
 

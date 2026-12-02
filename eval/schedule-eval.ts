@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * #261: single planner eval. Seeds a database from Rob's v2 memory fixture
+ * #261: single planner eval. Seeds a database from Rob's memory fixture
  * (rob-night-28.json) + lab fixture texts and tracker through day 28, seeds
  * rule defaults, then runs the planner once at day 29's 3am.
  * Prints the brief, needs, and every entry.
@@ -31,7 +31,7 @@ import { addDays, localClock, serviceDate, weekdayOf } from "../src/time.js";
 import { scheduleNeeds, scheduleEntries, testers } from "../src/db/schema.js";
 import type { Db } from "../src/db/client.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { seedV2MemoryFromFixture } from "./harness-seed.js";
+import { seedMemoryFromFixture } from "./harness-seed.js";
 
 // ---- .env loading (same as eval/run.ts, with worktree fallback) ----
 
@@ -61,7 +61,7 @@ if (process.env.ANTHROPIC_BASE_URL) console.log(`  Base URL override: ${process.
 
 /** The coach's Sonnet model (same as config's CLAUDE_MODEL default). */
 const COACH_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
-/** The Haiku model for the v2 sensitive check (same as wiring.ts CHECKER_MODEL). */
+/** The Haiku model for the sensitive check (same as wiring.ts CHECKER_MODEL). */
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 
 // ---- Fixtures ----
@@ -109,9 +109,9 @@ async function main() {
   if (fresh) tester = fresh;
   console.log(`  Tester: ${tester.name}, phase ${tester.phase}, goal ${tester.goalSlug}`);
 
-  // 2. Seed v2 memory from the night-28 fixture (no v2 writer needed)
-  console.log("Seeding v2 memory from rob-night-28.json...");
-  await seedV2MemoryFromFixture(db, tester, "rob", cutoff);
+  // 2. Seed memory from the night-28 fixture (no nightly writer needed)
+  console.log("Seeding memory from rob-night-28.json...");
+  await seedMemoryFromFixture(db, tester, "rob", cutoff);
   tester = await updateTester(db, tester.id, { memoryThrough: resolveDate(START_DATE, THROUGH_DAY) });
   console.log("  Done.");
 
@@ -127,7 +127,9 @@ async function main() {
   const plannerModel = createClaudeModel({ apiKey: apiKey!, model: COACH_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
   const checkerModel = createClaudeModel({ apiKey: apiKey!, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
 
-  const result = await runPlanner({ db, log, model: plannerModel, checker: checkerModel, now: plannerNow }, tester);
+  const { recordRunStart } = await import("../src/schedule/planner-guard.js");
+  const plannerRunId = await recordRunStart(db, tester.id, "console", plannerNow);
+  const result = await runPlanner({ db, log, model: plannerModel, checker: checkerModel, now: plannerNow, plannerRunId }, tester);
 
   // 5. Print results
   console.log("\n========== RESULTS ==========\n");
@@ -175,7 +177,34 @@ async function main() {
     console.log(`    id: ${e.id}${e.ruleId ? ` rule: ${e.ruleId.slice(0, 8)}` : ""}`);
   }
 
-  console.log(`\n\nSUMMARY: ${result.entriesCreated} entries created, ${result.entriesChanged} changed, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}`);
+  // Rejected moments (#261 follow-up #3)
+  if (result.rejected.length > 0) {
+    console.log(`\n\nREJECTED MOMENTS (${result.rejected.length}):`);
+    for (const r of result.rejected) {
+      console.log(`  ${r.moment}: ${r.reason}`);
+    }
+  } else {
+    console.log("\n\nREJECTED MOMENTS: none");
+  }
+
+  // #261 follow-up #12: Stamati's quiet hours and Monday's computed need windows
+  // (using Rob's tester as a proxy — in production, Stamati's tester would be queried)
+  console.log("\n\nQUIET HOURS AND NEED WINDOWS (Rob's tester, as proxy for #12):");
+  console.log(`  Quiet hours: ${tester.quietHoursStart}–${tester.quietHoursEnd} (${tester.timeZone})`);
+  const monday = dates.find((d) => weekdayOf(d) === "mon") ?? addDays(date, (8 - new Date(date).getDay()) % 7 || 7);
+  const mondayNeeds = needs.filter((n) => n.date === monday);
+  if (mondayNeeds.length > 0) {
+    console.log(`  Monday ${monday} needs:`);
+    for (const n of mondayNeeds) {
+      const from = new Date(n.windowFrom);
+      const to = new Date(n.windowTo);
+      console.log(`    "${n.ruleTitle}" (${n.required ? "required" : "optional"}) window ${localClock(from, tz)}–${localClock(to, tz)}${n.windowEmpty ? ` ⚠️ ${n.windowEmpty}` : ""}`);
+    }
+  } else {
+    console.log(`  No Monday needs in the computed range.`);
+  }
+
+  console.log(`\n\nSUMMARY: ${result.entriesCreated} entries created, ${result.entriesChanged} changed, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}, brief written: ${result.briefWritten}`);
 
   await client.close();
 }

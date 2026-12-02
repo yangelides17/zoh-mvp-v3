@@ -36,8 +36,9 @@ export const ffmpegSplit: AudioSplitter = async (recording, seconds) => {
   }
 };
 
-export function createGeminiRecordingTranscriber(opts: { apiKey: string; model: string; client?: GoogleGenAI; split?: AudioSplitter }): RecordingTranscriber {
-  const ai = opts.client ?? new GoogleGenAI({ apiKey: opts.apiKey });
+export function createGeminiRecordingTranscriber(opts: { apiKey: string; model: string; split?: AudioSplitter }): RecordingTranscriber {
+  // v1beta: the SDK defaults to v1, which rejects audioTranscriptionConfig ("Cannot find field").
+  const ai = new GoogleGenAI({ apiKey: opts.apiKey, httpOptions: { apiVersion: "v1beta" } });
   const split = opts.split ?? ffmpegSplit;
   return {
     async transcribe(audio, onPiece) {
@@ -53,7 +54,10 @@ export function createGeminiRecordingTranscriber(opts: { apiKey: string; model: 
             contents: [{ role: "user", parts: [{ inlineData: { mimeType: "audio/mp4", data: Buffer.from(piece).toString("base64") } }] }],
             config: { audioTranscriptionConfig: { diarization: true, languageCodes: ["en-US"] } },
           });
-          const text = response.text?.trim();
+          // One part per turn; the speaker is only on audioTranscription (response.text drops it and runs turns together).
+          const text = (response.candidates?.[0]?.content?.parts ?? [])
+            .flatMap(({ audioTranscription: t }) => (t?.text?.trim() ? [t.speakerLabel ? `[${t.speakerLabel}] ${t.text.trim()}` : t.text.trim()] : []))
+            .join("\n");
           if (!text) throw new Error("Gemini returned no transcript for a piece");
           onPiece?.(++done, pieces.length);
           return text;

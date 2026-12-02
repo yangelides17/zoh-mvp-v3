@@ -17,6 +17,12 @@ export interface ScheduleTabData {
   changelog: MemoryChange[];
   costUsd?: string;
   timeZone: string;
+  /** #261 follow-up #3: moments the planner considered and rejected. */
+  rejected?: { moment: string; reason: string }[];
+  /** #261 follow-up #6: seeding failure banner. */
+  seedError?: string;
+  /** #261 follow-up #10: whether the planner is currently running for this tester. */
+  plannerRunning?: boolean;
 }
 
 /** Format a Date as "Mon Nov 30, 3:30 pm CT" in the tester's time zone. */
@@ -32,6 +38,11 @@ export function scheduleTabHtml(data: ScheduleTabData, testerId: string): string
   const tz = data.timeZone;
   const sections: string[] = [];
 
+  // #261 follow-up #6: seeding failure banner
+  if (data.seedError) {
+    sections.push(`<section class="card" style="background:#fee2e2;border-left:4px solid #dc2626"><p><strong>Rule defaults failed to sync:</strong> ${esc(data.seedError)}; the planner is off.</p></section>`);
+  }
+
   // Situation brief
   if (data.brief) {
     sections.push(`<section class="card">
@@ -39,6 +50,16 @@ export function scheduleTabHtml(data: ScheduleTabData, testerId: string): string
 <p>${esc(data.brief.brief)}</p>
 ${data.brief.costUsd ? `<p class="meta">Cost: $${esc(data.brief.costUsd)}</p>` : ""}
 ${Object.keys(data.brief.refs).length > 0 ? `<details><summary>Refs</summary><pre>${esc(JSON.stringify(data.brief.refs, null, 2))}</pre></details>` : ""}
+</section>`);
+  }
+
+  // #261 follow-up #3: moments the planner considered and rejected
+  if (data.rejected && data.rejected.length > 0) {
+    const rejRows = data.rejected.map((r) => `<tr><td>${esc(r.moment)}</td><td>${esc(r.reason)}</td></tr>`);
+    sections.push(`<section class="card">
+<h3>Considered and rejected</h3>
+<table class="compact"><thead><tr><th>Moment</th><th>Why not</th></tr></thead>
+<tbody>${rejRows.join("")}</tbody></table>
 </section>`);
   }
 
@@ -120,11 +141,13 @@ ${data.pastBriefs.slice(1).map((b) => `<details><summary>${esc(localStamp(b.at, 
 </section>`);
   }
 
-  // Action buttons
+  // Action buttons (#261 follow-up #10: running state)
+  const btnLabel = data.plannerRunning ? "Running…" : "Run planner now";
+  const btnDisabled = data.plannerRunning ? ' disabled' : "";
   sections.push(`<section class="card">
 <h3>Actions</h3>
 <form method="POST" action="/console/testers/${esc(testerId)}/schedule/run-planner" style="display:inline">
-<button type="submit" class="btn">Run planner now</button>
+<button type="submit" class="btn"${btnDisabled}>${esc(btnLabel)}</button>
 </form>
 </section>`);
 

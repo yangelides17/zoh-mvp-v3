@@ -559,8 +559,22 @@ describe("#211: reflect before the next step", () => {
     await text("I sprinted the start of it and ran out of gas halfway");
     expect(JSON.stringify(model.requests[0])).not.toContain(NEXT_STEP_GUIDANCE);
     expect(JSON.stringify(model.requests[1])).toContain(NEXT_STEP_GUIDANCE);
+    // #308: the reflection at medium effort; once it lands, the next step at high.
+    expect(model.requests.map((r) => r.effort)).toEqual(["medium", "high", "high"]);
     expect(await row(WED)).toMatchObject({ step: NEXT });
     expect(await row(MON)).toMatchObject({ landedReason: "Pacing is the gap: they sprint the hill's start", landedBy: "understood", landedAt: at(MON, "19:35") });
+  });
+
+  it("#308: the 6 pm Sunday recap text thinks at high effort, a kickoff at medium, and each call is reported", async () => {
+    const model = new FakeClaudeModel();
+    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const tester = await setup();
+    const calls: string[] = [];
+    const onCall = (c: { effort: string; stopReason: string | null }) => calls.push(`${c.effort}:${c.stopReason}`);
+    await coach.nudge!({ tester, turns: [], now: at(MON, "18:00"), moment: "lookback", onCall });
+    await coach.nudge!({ tester, turns: [], now: at(TUE, "08:00"), moment: "kickoff", onCall });
+    expect(model.requests.map((r) => r.effort)).toEqual(["high", "medium"]);
+    expect(calls).toEqual(["high:end_turn", "medium:end_turn"]);
   });
 
   it("both in one round: the next step goes through only after the landing", async () => {

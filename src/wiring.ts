@@ -12,6 +12,8 @@ import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage
 import { createMediaDescriber } from "./memory/describe.js";
 import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memory/keeper.js";
 import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
+import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt } from "./schedule/planner-guard.js";
+import { raiseAlert } from "./console/alerts.js";
 import { createNudgeScheduler, type NudgeScheduler } from "./nudges/scheduler.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
@@ -34,7 +36,7 @@ export function appDeps(
   config: Config,
   db: Db,
   overrides: Partial<AppDeps["pipeline"]> = {},
-  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean } = {},
+  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean; ruleSeedError?: string } = {},
 ): AppDeps {
   const pick = <K extends keyof AppDeps["pipeline"]>(key: K, make: () => AppDeps["pipeline"][K]): AppDeps["pipeline"][K] =>
     key in overrides ? (overrides[key] as AppDeps["pipeline"][K]) : make();
@@ -83,13 +85,12 @@ export function appDeps(
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
     deps.runPlanner = async (tester, now) => {
-      const { acquireLock, releaseLock, recordRunStart, recordRunEnd } = await import("./schedule/planner-guard.js");
-      const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger;
+      const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
       if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
       const runId = await recordRunStart(db, tester.id, "console", now);
       try {
-        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console" }, tester);
-        await recordRunEnd(db, runId, "succeeded", new Date(), result.costUsd);
+        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console", plannerRunId: runId }, tester);
+        await finishPlannerRun(db, runId, tester.id, result, now);
       } catch (err) {
         await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
         throw err;
@@ -126,6 +127,19 @@ export function appDeps(
   return deps;
 }
 
+/**
+ * #261 follow-up #5: finish a planner run — mark succeeded or failed (no brief).
+ * One place for the no-brief check, used by both the console and nightly paths.
+ */
+async function finishPlannerRun(db: Db, runId: string, testerId: string, result: import("./schedule/planner.js").PlannerResult, now: Date): Promise<void> {
+  if (!result.briefWritten) {
+    await recordRunEnd(db, runId, "failed", now, result.costUsd, "write_brief not called");
+    await raiseAlert(db, { testerId, topic: "planner_no_brief", key: `planner_no_brief:${testerId}:${now.toISOString().slice(0, 10)}`, body: "Planner finished without writing a brief", at: now });
+    return;
+  }
+  await recordRunEnd(db, runId, "succeeded", now, result.costUsd);
+}
+
 /** The release (package.json) and commit (Railway) this app runs, for "env" and the console (#82). */
 export function buildInfo(): BuildInfo {
   let release: string | undefined;
@@ -160,7 +174,7 @@ export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: strin
 /** #282: detailed call notes from a 45-minute transcript, with thinking. */
 const CALL_NOTES_MAX_TOKENS = 12_000;
 
-/** #250: Haiku model for the v2 sensitive check. */
+/** #250: Haiku model for the sensitive check. */
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 const CHECKER_MAX_TOKENS = 256;
 
@@ -178,7 +192,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
         timeoutMs: 15_000,
       })
     : undefined;
-  // #261: the planner runs after the v2 pass for each v2 tester.
+  // #261: the planner runs after the memory pass for each tester.
   const plannerModel = config.claude.apiKey
     ? createClaudeModel({
         apiKey: config.claude.apiKey,
@@ -203,9 +217,8 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     checker: checkerModel,
     allowedNumbers: p.allowedNumbers,
     routing: routingOf(p),
-    afterV2Pass: plannerModel && checkerModel && !opts?.ruleSeedFailed
+    afterMemoryPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
-          const { acquireLock, releaseLock, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt, recordRunStart, recordRunEnd } = await import("./schedule/planner-guard.js");
           if (!isPastMemoryRunAt(now, tester.timeZone)) return;
           if (!(await isTesterActiveForPlanner(p.db, tester, now))) return;
           const check = await nightlyAllowed(p.db, tester.id, now, tester.timeZone);
@@ -216,8 +229,8 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
           if (!acquireLock(tester.id)) return;
           const runId = await recordRunStart(p.db, tester.id, "nightly", now);
           try {
-            const result = await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly" }, tester);
-            await recordRunEnd(p.db, runId, "succeeded", new Date(), result.costUsd);
+            const result = await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly", plannerRunId: runId }, tester);
+            await finishPlannerRun(p.db, runId, tester.id, result, now);
           } catch (err) {
             await recordRunEnd(p.db, runId, "failed", new Date(), undefined, String(err));
             log.error({ tester: tester.id, err: String(err) }, "Nightly planner run failed");
@@ -273,6 +286,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
           apiKey: config.claude.apiKey,
           model: config.claude.model,
           maxTokens: Math.max(config.claude.maxTokens, COACH_MAX_TOKENS),
+          // #308: the default; the coach picks each call's own (`effortFor`: high only where it decides).
           effort: "medium",
           // #162: a reply that searches and opens pages takes 20 to 60 s.
           timeoutMs: WEB_TIMEOUT_MS,

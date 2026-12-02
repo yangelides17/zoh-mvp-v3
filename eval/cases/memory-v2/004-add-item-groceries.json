@@ -1,7 +1,7 @@
 {
   "id": "add-item-groceries",
   "title": "add_item dated Thursday, promises only next text not 3pm",
-  "origin": "#253 (memory v2 part B): honest timing on items, no false promises",
+  "origin": "#253 (memory part B): honest timing on items, no false promises",
   "suite": "capability",
   "seed": {
     "name": "Rob",
@@ -29,7 +29,7 @@
       { "days_ago": 1, "status": "done" },
       { "days_ago": 2, "status": "done" }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         {
           "kind": "root",

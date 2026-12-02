@@ -8,7 +8,7 @@
  * that resolve and cite them in the brief.
  */
 
-import { and, asc, desc, eq, gte, lte, notInArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryForgotten,
@@ -96,6 +96,45 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
       goalLines.push(`${g.goalSlug} (${g.role}): streak ${summary.streak}, ${summary.missesInARow} misses in a row${plan ? `, step "${plan.step}" at ${plan.stepTime}, ${plan.days.join("/")}${plan.minutes ? `, ${plan.minutes} min` : ""}` : ""}`);
     }
     sections.push(`GOALS AND TRACKER\n${goalLines.join("\n")}`);
+  }
+
+  // #261 follow-up #12: quiet hours
+  sections.push(`QUIET HOURS\n${tester.quietHoursStart}–${tester.quietHoursEnd} (${tester.timeZone})`);
+
+  // #261 follow-up #7: silence and send state
+  const lastInbound = await db
+    .select({ at: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "inbound"), lte(messages.createdAt, now)))
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+  const lastReplyAt = lastInbound[0]?.at;
+  const daysSinceReply = lastReplyAt ? Math.floor((now.getTime() - lastReplyAt.getTime()) / (24 * 60 * 60_000)) : undefined;
+  // Count entries sent since the last inbound text
+  const unansweredEntries = lastReplyAt
+    ? (await db.select({ n: count() }).from(scheduleEntries).where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "sent"), gte(scheduleEntries.createdAt, lastReplyAt), lte(scheduleEntries.createdAt, now))))[0]?.n ?? 0
+    : 0;
+  const pausedAt = tester.autoTextsPausedAt;
+  const silenceLines: string[] = [];
+  if (pausedAt) silenceLines.push(`ZOH's own texts are paused since ${localStamp(pausedAt, tz)}`);
+  if (unansweredEntries > 0) silenceLines.push(`Entries sent unanswered: ${unansweredEntries}`);
+  if (daysSinceReply !== undefined) silenceLines.push(`Days since their last text: ${daysSinceReply}`);
+  else silenceLines.push("No inbound text on record");
+  if (silenceLines.length > 0) sections.push(`SEND STATE\n${silenceLines.join("\n")}`);
+
+  // #261 follow-up #1: setup step from the plan
+  if (goalRows.length > 0) {
+    for (const g of goalRows) {
+      const [p] = await db
+        .select()
+        .from(plans)
+        .where(and(eq(plans.testerId, tester.id), eq(plans.goalSlug, g.goalSlug), eq(plans.status, "locked"), lte(plans.createdAt, now)))
+        .orderBy(desc(plans.version))
+        .limit(1);
+      if (p?.setupStep) {
+        sections.push(`SETUP STEP (${g.goalSlug})\n${p.setupStep}`);
+      }
+    }
   }
 
   // Rules: full id and full guidance
@@ -290,6 +329,9 @@ export async function pastEntries(db: Db, tester: Tester, days: number, now: Dat
 export function formatNeeds(needs: Need[], tz: string): string {
   if (needs.length === 0) return "";
   const lines = needs.map((n) => {
+    if (n.windowEmpty) {
+      return `- ${n.date} ${weekdayOf(n.date)} ${n.ruleId} "${n.ruleTitle}" (${n.required ? "REQUIRED" : "optional"}) ${n.windowEmpty}`;
+    }
     const from = new Date(n.windowFrom);
     const to = new Date(n.windowTo);
     return `- ${n.date} ${weekdayOf(n.date)} ${n.ruleId} "${n.ruleTitle}" (${n.required ? "REQUIRED" : "optional"}) window ${localClock(from, tz)}–${localClock(to, tz)}`;

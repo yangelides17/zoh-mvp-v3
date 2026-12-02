@@ -17,7 +17,7 @@ import { mediaLabel, messageRef, messageTime } from "./helpers.js";
 
 /**
  * The overnight memory pass. At 3 am in each tester's time zone it reads the day that just
- * ended and files it into v2 memory (pages, entries, daily summaries). One run per tester-day.
+ * ended and files it into memory (pages, entries, daily summaries). One run per tester-day.
  */
 
 /** Local time the pass runs for the day before. */
@@ -51,7 +51,7 @@ export function stepLine(row: StepDay | undefined): string {
 }
 
 /** The days a tester's memory still needs, oldest first, as of `now`. */
-export function daysDueV2(tester: Tester, now: Date): string[] {
+export function daysDue(tester: Tester, now: Date): string[] {
   const today = localDate(now, tester.timeZone);
   const last = localClock(now, tester.timeZone) >= MEMORY_RUN_AT ? addDays(today, -1) : addDays(today, -2);
   const firstAllowed = localDate(tester.memorySince && tester.memorySince > tester.contextStartedAt ? tester.memorySince : tester.contextStartedAt, tester.timeZone);
@@ -67,14 +67,14 @@ export interface MemoryKeeperDeps {
   log: Logger;
   /** Without a model the pass never runs (and never marks a day done). */
   model?: ClaudeModel;
-  /** Haiku model for the v2 sensitive check. Without it the pass doesn't run. */
+  /** Haiku model for the sensitive check. Without it the pass doesn't run. */
   checker?: ClaudeModel;
   /** Only these testers get memory (ALLOWED_NUMBERS). */
   allowedNumbers: string[];
   /** Staging and production (#82): only numbers this app owns. Production-only when missing. */
   routing?: Routing;
-  /** #261: runs after the v2 pass for each v2 tester (the planner). Runs even if the v2 pass failed. */
-  afterV2Pass?: (tester: Tester, now: Date, v2Failed: boolean) => Promise<void>;
+  /** #261: runs after the memory pass for each tester (the planner). Runs even if the memory pass failed. */
+  afterMemoryPass?: (tester: Tester, now: Date, memoryFailed: boolean) => Promise<void>;
   now?: () => Date;
 }
 
@@ -93,7 +93,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
   let timer: NodeJS.Timeout | undefined;
 
   /** After a failed day, that tester waits this long before the next try, so an outage can't burn calls every minute. */
-  const retryAfterV2 = new Map<string, number>();
+  const retryAfter = new Map<string, number>();
 
   async function run(now: Date): Promise<Map<string, string[]>> {
     const written = new Map<string, string[]>();
@@ -130,10 +130,10 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
   async function forTester(tester: Tester, now: Date): Promise<string[]> {
     const written: string[] = [];
     if (!deps.model || !deps.checker) return written;
-    if ((retryAfterV2.get(tester.id) ?? 0) > now.getTime()) return written;
+    if ((retryAfter.get(tester.id) ?? 0) > now.getTime()) return written;
     const ctx = { contact: maskNumber(tester.phone) };
     let failed = false;
-    for (const date of daysDueV2(tester, now)) {
+    for (const date of daysDue(tester, now)) {
       try {
         await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
         await updateTester(deps.db, tester.id, { memoryThrough: date });
@@ -141,7 +141,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         written.push(date);
       } catch (err) {
         deps.log.error({ ...ctx, date, err: safeError(err) }, "Memory pass failed; will retry in an hour");
-        retryAfterV2.set(tester.id, now.getTime() + RETRY_AFTER_MS);
+        retryAfter.set(tester.id, now.getTime() + RETRY_AFTER_MS);
         failed = true;
         break;
       }
@@ -153,15 +153,15 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         await fileCall(tester, now);
       } catch (err) {
         deps.log.error({ ...ctx, err: safeError(err) }, "Filing the onboarding call failed; will retry in an hour");
-        retryAfterV2.set(tester.id, now.getTime() + RETRY_AFTER_MS);
+        retryAfter.set(tester.id, now.getTime() + RETRY_AFTER_MS);
         failed = true;
       }
     }
     // #267: the nightly planner runs once per local day after 3 am, once the memory pass
     // has tried (filed, nothing due, or failed).
-    if (deps.afterV2Pass) {
+    if (deps.afterMemoryPass) {
       try {
-        await deps.afterV2Pass(tester, now, failed);
+        await deps.afterMemoryPass(tester, now, failed);
       } catch (err) {
         deps.log.error({ ...ctx, err: safeError(err) }, "Planner run failed");
       }

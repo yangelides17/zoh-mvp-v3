@@ -42,11 +42,10 @@ export interface ReplayOptions {
   scenario: string;
   startDate: Date;
   throughDay?: number;
-  /** Memory version: "current" uses the real writeDay; "v2" uses the v2 writer. */
-  memoryVersion?: string;
+  /** Memory version: uses the real writeDay; uses the nightly writer. */
   /** Keeper model (the one that writes memory). */
   keeperModel: ClaudeModel;
-  /** #250: checker model (Haiku, for the v2 sensitive check). Required when memoryVersion is "v2". */
+  /** #250: checker model (Haiku, for the sensitive check). */
   checkerModel?: ClaudeModel;
   /** Grader model (scores checkpoints). */
   graderModel: ClaudeModel;
@@ -221,7 +220,7 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayResult> {
       const [freshAfterLoad] = await db.select().from(testers).where(eq(testers.id, tester.id)).limit(1);
       if (freshAfterLoad) tester = freshAfterLoad;
 
-      // 1. stated_preference events: v2 writer discovers these from texts, so skip them.
+      // 1. stated_preference events: nightly writer discovers these from texts, so skip them.
 
       // 2. Apply forget events for this day
       for (const w of inc.liveWrites) {
@@ -245,7 +244,7 @@ ${fullMemory}`;
           const text = response.content.find((b) => b.type === "text")?.text ?? "{}";
           const jsonStr = text.replace(/^```json?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
           const forgetInput = JSON.parse(jsonStr) as Record<string, unknown>;
-          // #250: for v2, remap "facts" key to use e: refs (the model returns e: refs from v2 rendering)
+          // #250: for v2, remap "facts" key to use e: refs (the model returns e: refs from rendering)
           const budget: LookupBudget = { lookups: 0, searches: 0 };
           const result = await runMemoryTool(db, tester, "forget", forgetInput, {
             at: forgetAt, budget, checker: opts.checkerModel,
@@ -327,7 +326,7 @@ ${fullMemory}`;
       }
 
       // 5. Snapshot
-      const snapshot = await takeSnapshot(db, tester.id, true);
+      const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
 
       // 6. Save snapshot
@@ -374,7 +373,6 @@ ${fullMemory}`;
       scenario: opts.scenario,
       startDate: opts.startDate.toISOString().slice(0, 10),
       throughDay,
-      memoryVersion: opts.memoryVersion ?? "current",
       nights: nights.map((n) => ({
         day: n.day,
         date: n.date,

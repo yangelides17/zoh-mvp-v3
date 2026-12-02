@@ -63,7 +63,8 @@ export const PROMPT_BUDGET_CHARS = {
   team: 900,
   memory: 1350,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
-  planner: 2000,
+  // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
+  planner: 2700,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
@@ -86,7 +87,7 @@ export const NEXT_STEPS = [PAGE.rules.nextSteps, PAGE.rules.nextStepsTeam].join(
 /** The founders behind the console (spec: GitHub issue "Founder console"). Every phase. */
 export const TEAM = PAGE.rules.team;
 /** Memory rules, loaded after onboarding once the plan is locked. */
-export const MEMORY_V2 = PAGE.rules.memory;
+export const MEMORY = PAGE.rules.memory;
 
 /**
  * Condensed docs/coach-voice.md, for onboarding only (after onboarding the coach reads the page itself).
@@ -261,7 +262,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
 export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice): { core: string; moments: string } {
   const sections = voiceSections(voice);
   const coreVoice = sections.filter((v) => !PART_HEADINGS.has(v.heading)).map((v) => v.text).join("\n\n");
-  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [MEMORY_V2] : [])].join("\n\n");
+  const core = [FULL_VOICE_INTRO, `VOICE PAGE\n${coreVoice}`, TOOL_RULES, TEAM, ...(phase === "active" ? [MEMORY] : [])].join("\n\n");
   const loaded = parts.flatMap((p) => {
     const { heading, rule } = PART_SOURCES[p];
     return [...sections.filter((v) => heading && v.heading === heading).map((v) => v.text), ...(rule ? [PAGE.rules[rule]] : [])];
@@ -475,7 +476,12 @@ function planLines(s: CoachState): string[] {
   const t = s.tester;
   const lines: string[] = [];
   if (t.phase === "active" && s.plan) {
-    lines.push(`Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}`);
+    // #300: on the call the plan isn't theirs until their yes locks it; "Locked plan" here let ZOH say so without lock_plan.
+    lines.push(
+      s.onboardingCall
+        ? `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}`
+        : `Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}`,
+    );
     if (s.plan.endsOn) lines.push(`This is a temporary lighter plan through ${s.plan.endsOn}; then their usual plan comes back.`);
     if (!s.plan.destination) lines.push("Destination: none yet.");
     if (s.plan.commitment) lines.push(`Their words when they committed: "${s.plan.commitment}"`);

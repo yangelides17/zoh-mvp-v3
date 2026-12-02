@@ -60,7 +60,7 @@
         "status": "done"
       }
     ],
-    "memory_v2": {
+    "memory": {
       "pages": [
         {
           "kind": "root",

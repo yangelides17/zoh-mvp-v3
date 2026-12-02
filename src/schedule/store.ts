@@ -4,10 +4,11 @@
  */
 
 import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
-import { localClock, serviceDate, weekdayOf } from "../time.js";
+import { localClock, quietNow, serviceDate, weekdayOf } from "../time.js";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
+  memoryForgotten,
   memoryPages,
   messages,
   plans,
@@ -60,6 +61,8 @@ export interface AddEntryInput {
   reason: string;
   /** Tester's IANA time zone, for local-time error messages. */
   timeZone?: string;
+  /** Quiet hours config for the quiet-hours check (#12). Only planner entries are rejected. */
+  quietClock?: import("../time.js").QuietClock;
   now: Date;
 }
 
@@ -77,6 +80,9 @@ export interface ChangeEntryInput {
   wrongIf?: string;
   status?: ScheduleEntryStatus;
   outcome?: string;
+  /** #261 follow-up #11: link an entry to a need without cancelling it. */
+  ruleId?: string;
+  needDate?: string;
   reason: string;
   by: string;
   now: Date;
@@ -146,6 +152,11 @@ async function checkPointers(
         const prefix = refPrefix(p.ref, "m");
         const [row] = await db.select({ id: messages.id }).from(messages).where(uuidLike(messages.id, prefix)).limit(1);
         if (!row) return `Pointer to message ${p.ref} does not resolve`;
+        // #261 follow-up #9: reject pointer to a forgotten message
+        if (row) {
+          const [forgotten] = await db.select({ messageId: memoryForgotten.messageId }).from(memoryForgotten).where(and(eq(memoryForgotten.testerId, testerId), eq(memoryForgotten.messageId, row.id))).limit(1);
+          if (forgotten) return `Pointer to message ${p.ref} refers to a forgotten message`;
+        }
         break;
       }
       case "plan": {
@@ -188,6 +199,14 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   // Check: reason required
   if (!reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
+  }
+  // #261 follow-up #11: add_wakeup with rule_id but no need_date is an error
+  if (input.ruleId && !input.needDate) {
+    return { ok: false, error: `rule_id requires need_date (the local date this entry meets)` };
+  }
+  // #261 follow-up #12: planner entries inside quiet hours are rejected (founder/first-step entries are timed by send checks)
+  if (input.quietClock && createdBy === "planner" && quietNow(dueAt, input.quietClock)) {
+    return { ok: false, error: `due_at (${fmtTime(dueAt, tz)}) is in quiet hours` };
   }
   // Check: due_at within the rule's window for that day
   if (input.ruleId && input.ruleWindow) {
@@ -292,9 +311,19 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
   if (input.wrongIf !== undefined) set.wrongIf = input.wrongIf;
   if (input.status !== undefined) set.status = input.status;
   if (input.outcome !== undefined) set.outcome = input.outcome;
+  // #261 follow-up #11: link to a need without cancelling
+  if (input.ruleId !== undefined) set.ruleId = input.ruleId;
 
   await db.update(scheduleEntries).set(set).where(eq(scheduleEntries.id, input.entryId));
   await logEvent(db, { entryId: input.entryId, at: input.now, kind: "changed", by: input.by, note: input.reason });
+
+  // Auto-mark the need met when rule_id and need_date are provided
+  if (input.ruleId && input.needDate) {
+    // Read the entry to get testerId
+    const [entry] = await db.select({ testerId: scheduleEntries.testerId }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId));
+    if (entry) await meetNeed(db, input.ruleId, entry.testerId, input.needDate, input.entryId);
+  }
+
   return { ok: true };
 }
 

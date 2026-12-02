@@ -1,6 +1,6 @@
 {
   "name": "zoh-mvp-v3",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "ZOH MVP v3: text-based coach over iMessage (Sendblue + Claude)",
   "type": "module",
@@ -50,6 +50,7 @@
     "@types/node": "^22.20.5",
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
+    "railway": "^3.20.1",
     "rolldown": "^1.2.15",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
