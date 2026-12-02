@@ -30,10 +30,11 @@ export async function createSendTextEntry(
   db: Db,
   input: FounderSendTextInput,
 ): Promise<AddEntryResult | StoreError> {
+  const tooLateAt = await founderTooLate(db, input.tester, input.now);
   return addEntry(db, {
     testerId: input.tester.id,
     dueAt: new Date(input.now.getTime() + 1000), // 1 second in the future (must be future)
-    tooLateAt: new Date(input.now.getTime() + FOUNDER_TOO_LATE_MS),
+    tooLateAt,
     purpose: `Founder text: ${input.body.slice(0, 80)}`,
     why: input.reason || "Founder requested",
     exactText: input.body,
@@ -55,10 +56,11 @@ export async function createOwnTextEntry(
   db: Db,
   input: FounderOwnTextInput,
 ): Promise<AddEntryResult | StoreError> {
+  const tooLateAt = await founderTooLate(db, input.tester, input.now);
   return addEntry(db, {
     testerId: input.tester.id,
     dueAt: new Date(input.now.getTime() + 1000),
-    tooLateAt: new Date(input.now.getTime() + FOUNDER_TOO_LATE_MS),
+    tooLateAt,
     purpose: `Founder asked ZOH to text about: ${input.body.slice(0, 100)}`,
     why: input.reason || "Founder requested",
     createdBy: "founder",
@@ -192,6 +194,17 @@ export async function createCheckinEntry(
 }
 
 // ---- Helpers ----
+
+/**
+ * tooLateAt for founder entries: end of the next day's waking window.
+ * Quiet hours can be 10+ hours; a fixed 2-hour window would expire overnight.
+ */
+async function founderTooLate(db: Db, tester: Tester, now: Date): Promise<Date> {
+  const clock = await withDaySteps(db, tester, now);
+  const tomorrow = addDays(serviceDate(now, clock), 1);
+  const { end } = dayBounds(tomorrow, clock);
+  return new Date(end);
+}
 
 /**
  * Find the due time for a "morning" entry: the pending kickoff entry's time,

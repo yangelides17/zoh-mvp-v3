@@ -33,6 +33,64 @@ import { guessTimeZone } from "../src/testers/area-codes.js";
 /** A day-keeper that does nothing, for tests that don't need bookkeeping. */
 export const noopDayKeeper: DayKeeper = { tick: async () => 0, tickTester: async () => {} };
 
+/**
+ * #261: deterministic fake planner for tests. For each required need whose window
+ * has opened, creates one entry at the window start. Used by jump tests and the eval's
+ * "advance to" lines where the real planner isn't wired.
+ */
+export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date): Promise<void> {
+  const { activeRules, pendingEntries, addEntry } = await import("../src/schedule/store.js");
+  const { needsForDays } = await import("../src/schedule/needs.js");
+  const { serviceDate } = await import("../src/time.js");
+  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { withDaySteps } = await import("../src/tracker/quiet.js");
+
+  const clock = await withDaySteps(db, tester, now);
+  const date = serviceDate(now, clock);
+  const plan = await loadCurrentPlan(db, tester, date);
+  if (!plan) return;
+  const testerRules = await activeRules(db, tester.id);
+  const needs = needsForDays(testerRules, plan, tester, [date]);
+  const pending = await pendingEntries(db, tester.id);
+
+  for (const need of needs) {
+    if (!need.required) continue;
+    if (need.windowEmpty) continue;
+    // Already met by a pending or sent entry for this rule.
+    if (pending.some((e) => e.ruleId === need.ruleId)) continue;
+    // Create an entry at the window start.
+    const dueAt = new Date(need.windowFrom);
+    if (dueAt.getTime() <= now.getTime()) {
+      // Window already open: due in 1 second.
+      await addEntry(db, {
+        testerId: tester.id,
+        dueAt: new Date(now.getTime() + 1000),
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Required need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now,
+      });
+    } else {
+      await addEntry(db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Required need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now,
+      });
+    }
+  }
+}
+
 export const SECRET = "test-webhook-secret";
 export const ME = "+19085550100";
 export const LINE = "+19177412162";
