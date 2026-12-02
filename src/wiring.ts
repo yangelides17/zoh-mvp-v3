@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
-import { createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
+import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
 import { COACH_MAX_TOKENS, createCoach } from "./coach/coach.js";
 import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
@@ -290,6 +290,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
           effort: "medium",
           // #162: a reply that searches and opens pages takes 20 to 60 s.
           timeoutMs: WEB_TIMEOUT_MS,
+          betas: COACH_BETAS,
         }),
       })
     : undefined;

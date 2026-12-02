@@ -118,6 +118,8 @@ export interface NudgeRequest {
 export interface CallRecord {
   effort: Effort;
   stopReason: string | null;
+  /** #309: blocks of its earlier reasoning the API found the conversation had changed under (should be none). */
+  mismatches?: string[];
 }
 
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
@@ -201,6 +203,11 @@ export interface ModelResponse {
   found?: string[];
   /** #162: a line per search or page ("searched "…": links", "opened link"), for the message's record. */
   lookups?: string[];
+  /**
+   * #309: what the API's binding report (`input_transformations`) says about earlier reasoning in this request: one
+   * "<reason> at <path>" per block whose conversation was changed since it was written. Empty when the history is intact.
+   */
+  mismatches?: string[];
 }
 
 /** The seam between the coach and Anthropic's API; `test/helpers.ts` has a scripted fake. */
@@ -225,6 +232,22 @@ export interface ClaudeModelOptions {
    */
   timeoutMs?: number;
   client?: Anthropic;
+  /** #309: Anthropic beta features this model's requests use (the coach: `COACH_BETAS`). */
+  betas?: readonly string[];
+}
+
+/**
+ * #309: the coach's betas. The binding report lists each block of earlier reasoning whose conversation changed (the
+ * field that would enforce it is left unset, so nothing else changes); tool changes let a spent web tool be withdrawn
+ * by appending, never by editing the tool list.
+ */
+export const COACH_BETAS = ["thinking-binding-controls-2026-08-01", "mid-conversation-tool-changes-2026-07-01"] as const;
+
+/** #309: one entry of the API's binding report, as much of it as the log needs. */
+interface InputTransformation {
+  type: string;
+  reason?: string;
+  path?: string;
 }
 
 /** #162: a reply or console answer that may search and open pages waits this long per call. */
@@ -247,7 +270,11 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
           ...(effort ? { output_config: { effort } } : {}),
           ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
         },
-        { ...(req.signal ? { signal: req.signal } : {}), ...(req.noRetry ? { maxRetries: 0 } : {}) },
+        {
+          ...(req.signal ? { signal: req.signal } : {}),
+          ...(req.noRetry ? { maxRetries: 0 } : {}),
+          ...(opts.betas?.length ? { headers: { "anthropic-beta": opts.betas.join(",") } } : {}),
+        },
       );
       const told = req.onActivity;
       if (told) {
@@ -267,7 +294,16 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
         searches: u.server_tool_use?.web_search_requests ?? 0,
         fetches: u.server_tool_use?.web_fetch_requests ?? 0,
       };
-      return { ...readBlocks(response.content), raw: response.content as Anthropic.ContentBlockParam[], stopReason: response.stop_reason, usage };
+      // #309: a beta field the non-beta Message type doesn't list.
+      const report = (response as { input_transformations?: InputTransformation[] | null }).input_transformations ?? [];
+      const mismatches = report.map((t) => `${t.reason ?? t.type} at ${t.path ?? "?"}`);
+      return {
+        ...readBlocks(response.content),
+        raw: response.content as Anthropic.ContentBlockParam[],
+        stopReason: response.stop_reason,
+        usage,
+        ...(mismatches.length ? { mismatches } : {}),
+      };
     },
     async check() {
       await client.models.retrieve(opts.model);

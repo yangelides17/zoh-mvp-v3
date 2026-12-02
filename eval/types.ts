@@ -370,6 +370,8 @@ export interface ConversationResult {
   /** Rows in the database that belong to this tester, other than messages. */
   savedState: Record<string, unknown[]>;
   messageCount: number;
+  /** #309: blocks of ZOH's earlier reasoning the API found its conversation changed under, across the replies (should be 0). */
+  bindingMismatches?: number;
   /** Errors the app recorded on messages (e.g. a failed Claude call that fell back to "Got it"). */
   appErrors: string[];
   usage: TokenUsage;

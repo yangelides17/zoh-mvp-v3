@@ -14,6 +14,7 @@ import {
   type ReplyInput,
   type TokenUsage,
   type Effort,
+  type CallRecord,
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
 import { MAX_CONTINUATIONS, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "./web.js";
@@ -245,12 +246,12 @@ export function createCoach(opts: CoachOptions): Replier {
       async function ask(req: ModelRequest & { effort: Effort }): Promise<ModelResponse> {
         let response = await model.create(req);
         account(response);
-        onCall?.({ effort: req.effort, stopReason: response.stopReason });
+        onCall?.(record(req.effort, response));
         for (let n = 0; response.stopReason === "pause_turn" && n < MAX_CONTINUATIONS; n++) {
           const sofar = response.raw ?? (response.content as Anthropic.ContentBlockParam[]);
           const next = await model.create({ ...req, messages: [...req.messages, { role: "assistant", content: sofar }], tools: [...req.tools.filter((t) => !isWebTool(t.name)), ...webTools(web)] });
           account(next);
-          onCall?.({ effort: req.effort, stopReason: next.stopReason });
+          onCall?.(record(req.effort, next));
           response = joinPaused(response, next);
         }
         if (response.stopReason === "pause_turn") onLookup?.(`search still paused after ${MAX_CONTINUATIONS} continuations`);
@@ -471,7 +472,7 @@ export function createCoach(opts: CoachOptions): Replier {
           toolChoice: last ? "none" : "auto",
           effort,
         });
-        onCall?.({ effort, stopReason: response.stopReason });
+        onCall?.(record(effort, response));
         const calls = last ? [] : response.content.filter((b) => b.type === "tool_use");
         if (calls.length) {
           const results: (Anthropic.ToolResultBlockParam | Anthropic.TextBlockParam)[] = [];
@@ -562,6 +563,11 @@ function joinPaused(paused: ModelResponse, next: ModelResponse): ModelResponse {
     stopReason: next.stopReason,
     found: [...(paused.found ?? []), ...(next.found ?? [])],
   };
+}
+
+/** #308, #309: one call for the log: its effort, why it stopped, and any earlier reasoning the API found changed under it. */
+function record(effort: Effort, r: ModelResponse): CallRecord {
+  return { effort, stopReason: r.stopReason, ...(r.mismatches?.length ? { mismatches: r.mismatches } : {}) };
 }
 
 /** #200: the parts loaded so far, plus any the reply can now reach; never fewer. */
