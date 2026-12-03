@@ -27,6 +27,8 @@ export interface WakeUpDeps {
   model?: ClaudeModel;
   /** The coach replier — writes the text through the full voice + status sheet path. */
   replier?: Replier;
+  /** Override the NudgeMoment (for eval or entries that know their moment). */
+  momentOverride?: NudgeMoment;
 }
 
 export interface WakeUpResult {
@@ -129,7 +131,7 @@ export async function runWakeUp(
   }
 
   // ---- Phase 2: Write through the coach's replier.nudge ----
-  const moment = await momentFor(db, entry);
+  const moment = deps.momentOverride ?? await momentFor(db, entry);
 
   // Load the conversation for the coach (same as the reply path).
   const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
@@ -226,6 +228,7 @@ async function decideWithModel(
     system: [{ type: "text", text: systemPrompt }],
     messages: [{ role: "user", content: userMessage }],
     tools: [DECIDE_TOOL],
+    toolChoice: { type: "tool", name: "decide" },
   });
 
   // Extract the tool call (preferred).

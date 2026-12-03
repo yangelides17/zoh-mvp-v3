@@ -49,6 +49,10 @@ interface WakeUpCase {
   brief: string;
   /** What we expect: skip, move, reshape, or send. */
   expected: "skip" | "move" | "reshape" | "send";
+  /** Override the clock for this case (ISO string). Default: 2026-12-02T14:00:00Z (Wednesday 9am ET). */
+  nowOverride?: string;
+  /** Override the NudgeMoment for this case (e.g. "one_a_day" to bypass the 3-unanswered hold). */
+  moment?: import("../src/nudges/schedule.js").NudgeMoment;
 }
 
 const CASES: WakeUpCase[] = [
@@ -121,8 +125,20 @@ const CASES: WakeUpCase[] = [
     why: "Monday step day, also the Sunday look-back was missed yesterday",
     wrongIf: "They already talked about last week in a recent conversation",
     recentText: "Had a quiet weekend, didn't text much.",
-    brief: "Alex missed the Sunday look-back (was quiet all weekend). 4 of 5 step days done last week. Monday kickoff should cover the week's recap.",
+    brief: "Sam missed the Sunday look-back (was quiet all weekend). 4 of 5 step days done last week. Monday kickoff should cover the week's recap.",
     expected: "reshape",
+    nowOverride: "2026-11-30T14:00:00Z", // Monday 9 am ET
+  },
+  {
+    name: "Two unanswered texts → one-a-day must still produce a text",
+    purpose: "One text today: a new angle on starting the reading habit",
+    why: "2 consecutive missed step days, slip-ladder one-a-day",
+    wrongIf: undefined,
+    recentText: "", // no reply — that's the point
+    brief: "Sam has missed the last 2 step days. No reply to the last 2 kickoff texts. The plan is 10 pages of Atomic Habits daily.",
+    expected: "send",
+    /** Use the one_a_day moment so the coach's 3-unanswered hold doesn't apply. */
+    moment: "one_a_day" as const,
   },
 ];
 
@@ -139,7 +155,8 @@ async function main() {
 
   // Create a real coach replier for the write phase.
   const model = createClaudeModel({ apiKey: apiKey!, model: COACH_MODEL, maxTokens: COACH_MAX_TOKENS, effort: "medium", timeoutMs: 60_000 });
-  const decideModel = createClaudeModel({ apiKey: apiKey!, model: DECIDE_MODEL, maxTokens: 256, effort: "low", timeoutMs: 30_000 });
+  // No effort (no thinking) so tool_choice: { type: "tool" } works.
+  const decideModel = createClaudeModel({ apiKey: apiKey!, model: DECIDE_MODEL, maxTokens: 256, timeoutMs: 30_000 });
 
   const replier = createCoach({
     db,
@@ -151,23 +168,18 @@ async function main() {
   const deps: WakeUpDeps = { db, log, model: decideModel, replier };
 
   console.log(`\n${"=".repeat(80)}`);
-  console.log("Wake-up stale-context cases: 8 cases, real models");
+  console.log(`Wake-up stale-context cases: ${CASES.length} cases, real models`);
   console.log(`${"=".repeat(80)}\n`);
-
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
 
   for (const c of CASES) {
     console.log(`\n--- ${c.name} ---`);
     console.log(`  Purpose: ${c.purpose}`);
     console.log(`  Wrong if: ${c.wrongIf ?? "(none)"}`);
-    console.log(`  Recent text: "${c.recentText}"`);
+    console.log(`  Recent text: "${c.recentText || "(none)"}"`);
     console.log(`  Brief: "${c.brief}"`);
     console.log(`  Expected: ${c.expected}`);
 
-    // Fresh tester for each case.
-    const now = new Date("2026-12-02T14:00:00Z"); // 9 am ET
-    // Truncate relevant tables.
+    const now = new Date(c.nowOverride ?? "2026-12-02T14:00:00Z");
     await client.exec("TRUNCATE messages, testers, plans, schedule_entries, schedule_events, schedule_pointers, planner_briefs, planner_runs CASCADE");
 
     const [tester] = await db.insert(schema.testers).values({
@@ -188,33 +200,43 @@ async function main() {
       lockedAt: new Date("2026-11-20T12:00:00Z"),
     });
 
-    // Recent tester text.
-    await db.insert(schema.messages).values({
-      direction: "inbound", contactNumber: "+19085550100",
-      content: c.recentText,
-      createdAt: new Date(now.getTime() - 2 * 60 * 60_000),
-      sentAt: new Date(now.getTime() - 2 * 60 * 60_000),
-    });
+    // For the slip-ladder case: insert 2 prior ZOH texts with no reply.
+    if (c.moment === "one_a_day") {
+      await db.insert(schema.messages).values({
+        direction: "outbound", contactNumber: "+19085550100",
+        content: "Kalimera Sam! 10 pages of Atomic Habits tonight. You in?",
+        createdAt: new Date(now.getTime() - 48 * 60 * 60_000),
+        sentAt: new Date(now.getTime() - 48 * 60 * 60_000),
+      });
+      await db.insert(schema.messages).values({
+        direction: "outbound", contactNumber: "+19085550100",
+        content: "Still here, Sam. 10 pages before bed?",
+        createdAt: new Date(now.getTime() - 24 * 60 * 60_000),
+        sentAt: new Date(now.getTime() - 24 * 60 * 60_000),
+      });
+    }
 
-    // Brief.
+    // Recent tester text (if any).
+    if (c.recentText) {
+      await db.insert(schema.messages).values({
+        direction: "inbound", contactNumber: "+19085550100",
+        content: c.recentText,
+        createdAt: new Date(now.getTime() - 2 * 60 * 60_000),
+        sentAt: new Date(now.getTime() - 2 * 60 * 60_000),
+      });
+    }
+
     await writeBrief(db, {
-      testerId: tester!.id,
-      brief: c.brief,
-      refs: {},
-      runId: "eval-run",
-      at: new Date(now.getTime() - 60 * 60_000), // 1 hour ago
+      testerId: tester!.id, brief: c.brief, refs: {}, runId: "eval-run",
+      at: new Date(now.getTime() - 60 * 60_000),
     });
 
-    // Schedule entry.
     const result = await addEntry(db, {
       testerId: tester!.id,
-      dueAt: new Date(now.getTime() - 60_000), // due 1 min ago
+      dueAt: new Date(now.getTime() - 60_000),
       tooLateAt: new Date(now.getTime() + 2 * 60 * 60_000),
-      purpose: c.purpose,
-      why: c.why,
-      wrongIf: c.wrongIf,
-      createdBy: "planner",
-      reason: "eval case",
+      purpose: c.purpose, why: c.why, wrongIf: c.wrongIf,
+      createdBy: "planner", reason: "eval case",
       now: new Date(now.getTime() - 3 * 60 * 60_000),
     });
 
@@ -224,7 +246,8 @@ async function main() {
     }
 
     try {
-      const wakeUp = await runWakeUp(deps, tester!, [result.entry], now);
+      const caseDeps = c.moment ? { ...deps, momentOverride: c.moment } : deps;
+      const wakeUp = await runWakeUp(caseDeps, tester!, [result.entry], now);
       if (wakeUp.text) {
         console.log(`  DECISION: send/reshape`);
         console.log(`  REASON: ${wakeUp.reasoning ?? "(none)"}`);
