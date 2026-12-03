@@ -711,3 +711,28 @@ async function markFailed(db: Db, entryId: string, reason: string, now: Date, lo
   await logEvent(db, entryId, now, "failed", "dispatcher", reason);
   log.warn({ entryId }, `Entry failed: ${reason}`);
 }
+
+// ---- Fire now (console) ----
+
+export type FireResult = { fired: true } | { fired: false; reason: string };
+
+/**
+ * Fire a pending entry immediately from the console. Send checks still apply;
+ * if blocked, returns why instead of dispatching.
+ */
+export async function fireEntry(
+  deps: DispatcherDeps,
+  tester: Tester,
+  entryId: string,
+  now: Date,
+): Promise<FireResult> {
+  const { db } = deps;
+  const [entry] = await db.select().from(scheduleEntries).where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
+  if (!entry) return { fired: false, reason: "entry not found or not pending" };
+
+  const check = await sendChecksForEntry(db, tester, entry, now);
+  if (check.blocked) return { fired: false, reason: check.reason };
+
+  await dispatchEntry(deps, tester, entry, [entry], now);
+  return { fired: true };
+}

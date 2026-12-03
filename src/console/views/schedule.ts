@@ -8,7 +8,7 @@ import type { ScheduleEntry, PlannerBrief, Rule, RuleDefault, ScheduleNeed, Memo
 import { esc } from "./shared.js";
 
 export interface ScheduleTabData {
-  entries: (ScheduleEntry & { events?: ScheduleEvent[] })[];
+  entries: (ScheduleEntry & { events?: ScheduleEvent[]; sentText?: string; replyText?: string })[];
   brief?: PlannerBrief;
   pastBriefs: PlannerBrief[];
   rules: Rule[];
@@ -23,6 +23,8 @@ export interface ScheduleTabData {
   seedError?: string;
   /** #261 follow-up #10: whether the planner is currently running for this tester. */
   plannerRunning?: boolean;
+  /** #261 PR 2: shown when a "fire now" was blocked. */
+  fireBlocked?: string;
 }
 
 /** Format a Date as "Mon Nov 30, 3:30 pm CT" in the tester's time zone. */
@@ -37,6 +39,11 @@ function localStamp(at: Date, tz: string): string {
 export function scheduleTabHtml(data: ScheduleTabData, testerId: string): string {
   const tz = data.timeZone;
   const sections: string[] = [];
+
+  // #261 PR 2: blocked fire-now banner
+  if (data.fireBlocked) {
+    sections.push(`<section class="card" style="background:#fef3c7;border-left:4px solid #d97706"><p><strong>Fire blocked:</strong> ${esc(data.fireBlocked)}</p></section>`);
+  }
 
   // #261 follow-up #6: seeding failure banner
   if (data.seedError) {
@@ -67,19 +74,34 @@ ${Object.keys(data.brief.refs).length > 0 ? `<details><summary>Refs</summary><pr
   if (data.entries.length > 0) {
     const rows = data.entries.map((e) => {
       const statusClass = e.status === "pending" ? "warn" : e.status === "sent" ? "ok" : "";
+      const fireBtn = e.status === "pending"
+        ? `<form method="POST" action="/console/testers/${esc(testerId)}/schedule/fire/${esc(e.id)}" style="display:inline"><button type="submit" class="btn btn-sm">Fire now</button></form>`
+        : "";
+      // #261 PR 2: event timeline + sent text and reply.
+      const timeline: string[] = [];
+      if (e.events?.length) {
+        for (const ev of e.events) {
+          timeline.push(`<small>${esc(localStamp(ev.at, tz))}: ${esc(ev.kind)} — ${esc(ev.note ?? "")}</small>`);
+        }
+      }
+      if (e.sentText) timeline.push(`<small><strong>Sent:</strong> ${esc(e.sentText)}</small>`);
+      if (e.replyText) timeline.push(`<small><strong>Reply:</strong> ${esc(e.replyText)}</small>`);
+      const details = timeline.length > 0
+        ? `<details><summary>timeline</summary>${timeline.join("<br>")}</details>`
+        : "";
       return `<tr class="${statusClass}">
 <td style="white-space:nowrap">${esc(localStamp(e.dueAt, tz))}</td>
-<td>${esc(e.status)}</td>
+<td>${esc(e.status)}${fireBtn ? ` ${fireBtn}` : ""}</td>
 <td>${esc(e.purpose)}</td>
 <td>${esc(e.createdBy)}</td>
 <td>${esc(e.why)}</td>
 <td>${e.wrongIf ? esc(e.wrongIf) : ""}</td>
-<td>${e.outcome ? esc(e.outcome) : ""}</td>
+<td>${e.outcome ? esc(e.outcome) : ""}${details}</td>
 </tr>`;
     });
     sections.push(`<section class="card">
 <h3>Schedule entries</h3>
-<table class="compact" style="table-layout:auto"><thead><tr><th>Due</th><th>Status</th><th>Purpose</th><th>By</th><th>Why</th><th>Wrong if</th><th>Outcome</th></tr></thead>
+<table class="compact" style="table-layout:auto"><thead><tr><th>Due</th><th>Status</th><th>Purpose</th><th>By</th><th>Why</th><th>Wrong if</th><th>Outcome / Timeline</th></tr></thead>
 <tbody>${rows.join("")}</tbody></table>
 </section>`);
   } else {

@@ -2,9 +2,9 @@
  * #261: data loading for the console Schedule tab.
  */
 
-import { and, asc, desc, eq, gte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { memoryChanges, plannerRuns, ruleDefaults, rules, scheduleEntries, scheduleEvents, scheduleNeeds, plannerBriefs } from "../db/schema.js";
+import { memoryChanges, messages, plannerRuns, ruleDefaults, rules, scheduleEntries, scheduleEvents, scheduleNeeds, plannerBriefs } from "../db/schema.js";
 import { addDays, serviceDate } from "../time.js";
 import { acquireLock, releaseLock } from "../schedule/planner-guard.js";
 import type { ScheduleTabData } from "./views/schedule.js";
@@ -71,8 +71,33 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
   const plannerRunning = !acquireLock(tester.id);
   if (!plannerRunning) releaseLock(tester.id); // we didn't actually need it
 
+  // #261 PR 2: load sent text and reply for sent entries.
+  const sentMessageIds = entries.filter((e) => e.messageId).map((e) => e.messageId!);
+  const sentTexts = new Map<string, { text: string; reply?: string }>();
+  if (sentMessageIds.length > 0) {
+    const sentMsgs = await db.select({ id: messages.id, content: messages.content, sentAt: messages.sentAt, contactNumber: messages.contactNumber })
+      .from(messages).where(inArray(messages.id, sentMessageIds));
+    for (const msg of sentMsgs) {
+      // Find the next inbound message after this one (the reply).
+      const [reply] = msg.sentAt ? await db.select({ content: messages.content })
+        .from(messages)
+        .where(and(
+          eq(messages.contactNumber, msg.contactNumber),
+          eq(messages.direction, "inbound"),
+          gte(messages.createdAt, msg.sentAt),
+        ))
+        .orderBy(asc(messages.createdAt))
+        .limit(1) : [];
+      sentTexts.set(msg.id, { text: msg.content ?? "", reply: reply?.content ?? undefined });
+    }
+  }
+
   return {
-    entries: entriesWithEvents,
+    entries: entriesWithEvents.map((e) => ({
+      ...e,
+      sentText: e.messageId ? sentTexts.get(e.messageId)?.text : undefined,
+      replyText: e.messageId ? sentTexts.get(e.messageId)?.reply : undefined,
+    })),
     brief: briefs[0],
     pastBriefs: briefs,
     rules: testerRules,

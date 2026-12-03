@@ -14,7 +14,7 @@ import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memo
 import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
 import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt } from "./schedule/planner-guard.js";
 import { raiseAlert } from "./console/alerts.js";
-import { createDispatcher, type Dispatcher } from "./schedule/dispatcher.js";
+import { createDispatcher, fireEntry as fireEntryFn, type Dispatcher } from "./schedule/dispatcher.js";
 import { createWakeUpFn } from "./schedule/wakeup.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
@@ -96,6 +96,19 @@ export function appDeps(
         await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
         throw err;
       } finally { releaseLock(tester.id); }
+    };
+  }
+  // #261 PR 2: wire "fire now" for the console. Builds minimal DispatcherDeps on each call.
+  if (deps.pipeline.sendblue) {
+    const p = deps.pipeline;
+    deps.fireEntry = async (tester, entryId, now) => {
+      const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
+      const dk = createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
+      const dispatcherDeps = {
+        db: p.db, log, sendblue: p.sendblue, allowedNumbers: p.allowedNumbers, routing: routingOf(p),
+        dayKeeper: dk, runPlanner: deps.runPlanner, now: p.now,
+      };
+      return fireEntryFn(dispatcherDeps, tester, entryId, now);
     };
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
