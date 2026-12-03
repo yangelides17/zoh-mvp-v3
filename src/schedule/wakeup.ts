@@ -139,11 +139,13 @@ export async function runWakeUp(
 
   // The entry's context goes into the moment note (the coach sees it as the nudge's goal).
   // "what's new since planned" is included so the coach can reshape if needed.
+  const canSkip = moment === "kickoff" || moment === "kickoff_checkin";
   const entryNote = [
     `Purpose: ${entry.purpose}`,
     entry.why ? `Why: ${entry.why}` : "",
     ctx.newSincePlanned !== "(nothing new since planned)" ? `What's new since planned: ${ctx.newSincePlanned}` : "",
     decision.decision === "reshape" ? `Reshaping: ${decision.reason}` : "",
+    !canSkip ? "This text must go out (the scheduler has already decided to send it)" : "",
   ].filter(Boolean).join(". ");
 
   try {
