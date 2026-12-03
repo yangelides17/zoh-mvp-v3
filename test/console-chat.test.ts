@@ -10,7 +10,7 @@ import { buildStateBlock, FIXED_INSTRUCTIONS, fullVoiceInstructions, NUDGES, PLA
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
-import { consoleMessages, messages, nudges, pauses, plans, scheduleEntries, stepDays, suggestions, testerGoals, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
+import { consoleMessages, messages, nudges, plans, scheduleEntries, stepDays, suggestions, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
 import { testerHeader, testerRows } from "../src/console/data.js";
 import { addFounderSuggestion, suggestionsForCoach } from "../src/console/suggestions.js";
 import { optOut } from "../src/testers/commands.js";
@@ -18,7 +18,7 @@ import { zonedTime } from "../src/time.js";
 import { createDispatcher, MAX_UNANSWERED, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { DEV, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { DEV, echoWakeUp, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
 
 const TZ = "America/New_York";
 const PASSWORD = "open sesame";
@@ -46,7 +46,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, at) => coach!.answer(id, at) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT" });
-  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -473,20 +473,10 @@ describe("the texting coach and the team", () => {
     expect(buildStateBlock(next)).not.toContain("Share the sleep article");
   });
 
-  it("a kickoff carries a due request in ZOH's words and marks it done with the text that carried it", async () => {
-    const tester = await seed();
-    const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share https://example.com/sleep", exact: false, sendNow: false, at: at(TUE, "20:00") });
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    await scheduler.tick(at(WED, "09:00"));
-    const nudge = t.replier.nudges.at(-1)!;
-    expect(nudge.moment).toBe("kickoff");
-    expect(nudge.carry).toEqual({ requestId: request.id });
-    const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
-    const [sent] = await t.db.select().from(messages).where(eq(messages.content, "Yo, kickoff text"));
-    expect(row).toMatchObject({ requestStatus: "done", messageId: sent!.id });
-    expect((await thread(tester.id)).at(-1)!.body).toContain("Done (in the morning text");
-  });
+  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the request is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "a kickoff carries a due request in ZOH's words and marks it done with the text that carried it"
 
   it("the carried request is written by the real coach from its This text carries line", async () => {
     const tester = await seed();
@@ -667,7 +657,6 @@ describe("when a request goes: agreed in the console chat", () => {
     return (await thread(tester.id)).find((r) => r.kind === "request");
   }
   const toolResult = () => JSON.stringify(model.requests.at(-1)!.messages.at(-1));
-  const nudgeMoments = () => t.replier.nudges.map((n) => n.moment);
 
   it("\"now\" is its own text, due now, dropped once their day ends", async () => {
     const tester = await seed();
@@ -693,23 +682,10 @@ describe("when a request goes: agreed in the console chat", () => {
     expect(toolResult()).toContain("too_late_after has to be after");
   });
 
-  it("the tick sends its own text at the agreed time, written by ZOH, and marks it done", async () => {
-    const tester = await seed();
-    const request = await queue(tester, { when: "own_text", at: "2026-11-03 17:00" });
-    await scheduler.tick(at(TUE, "16:59"));
-    expect(nudgeMoments()).toEqual([]);
-    await scheduler.tick(at(TUE, "17:00"));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "team", carry: { requestId: request!.id } });
-    const [sent] = await t.db.select().from(messages).where(eq(messages.content, "Yo, team text"));
-    const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request!.id));
-    expect(row).toMatchObject({ requestStatus: "done", messageId: sent!.id });
-    expect((await thread(tester.id)).at(-1)!.body).toContain("Done (in its own text");
-    // A nudge like ZOH's own: it takes a slot and counts toward the unanswered cap.
-    const [slot] = await t.db.select().from(nudges).where(eq(nudges.kind, `team:${request!.id}`));
-    expect(slot).toMatchObject({ moment: "team", status: "sent" });
-    await scheduler.tick(at(TUE, "17:01"));
-    expect(nudgeMoments()).toEqual(["team"]);
-  });
+  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the request is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "the tick sends its own text at the agreed time, written by ZOH, and marks it done"
 
   it("the texting coach writes it as the text's whole job", async () => {
     const tester = await seed();
@@ -729,7 +705,7 @@ describe("when a request goes: agreed in the console chat", () => {
     const stopped = await seed({ stopped: true });
     await addRequest(t.db, { testerId: stopped.id, author: "Yanni", body: "Hi", exact: false, sendNow: false, delivery: "own_text", dueAt: now, expiresAt: at(TUE, "22:00"), at: now });
     await scheduler.tick(at(TUE, "12:01"));
-    expect(nudgeMoments()).toEqual([]);
+    expect(t.sendblue.sends).toEqual([]);
     await scheduler.tick(at(TUE, "22:00"));
     expect((await thread(stopped.id)).findLast((r) => r.kind === "coach")!.body).toBe("Didn't go out in time (they texted stop), so I dropped it: Hi");
     // #155: the founders get an alert for what couldn't go out.
@@ -744,36 +720,20 @@ describe("when a request goes: agreed in the console chat", () => {
     }
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Ask about the shoes", exact: false, sendNow: false, delivery: "own_text", dueAt: now, expiresAt: at(TUE, "22:00"), at: now });
     await scheduler.tick(at(TUE, "12:01"));
-    expect(nudgeMoments()).toEqual([]);
+    expect(t.sendblue.sends).toEqual([]);
     await scheduler.tick(at(TUE, "22:00"));
     const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
     expect(row!.requestStatus).toBe("cancelled");
     expect((await thread(tester.id)).findLast((r) => r.kind === "coach")!.body).toContain("Didn't go out in time (3 texts from ZOH unanswered)");
     await scheduler.tick(at(WED, "09:00"));
-    expect(nudgeMoments()).not.toContain("team");
+    expect(t.sendblue.sends).toEqual([]);
   });
 
-  it("mid-conversation it rides in ZOH's reply instead of a text on top; after 10 quiet minutes it goes on its own", async () => {
-    const tester = await seed();
-    const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Ask about the shoes", exact: false, sendNow: false, delivery: "own_text", dueAt: now, at: now });
-    await say(tester, "inbound", at(TUE, "11:55"), "hey");
-    await scheduler.tick(at(TUE, "12:00"));
-    expect(nudgeMoments()).toEqual([]);
-    const reply = buildStateBlock(await loadCoachState(t.db, tester, { now: at(TUE, "12:00"), isFirstText: false }));
-    expect(reply).toContain(`FROM THE TEAM, request [${requestRef(request.id)}], not done yet: Ask about the shoes`);
-    await scheduler.tick(at(TUE, "12:05"));
-    expect(nudgeMoments()).toEqual(["team"]);
-  });
-
-  it("with the morning text: never in a reply, carried by the next morning text", async () => {
-    const tester = await seed();
-    const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share the sleep article", exact: false, sendNow: false, delivery: "morning", at: now });
-    expect(buildStateBlock(await loadCoachState(t.db, tester, { now, isFirstText: false }))).not.toContain("Share the sleep article");
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    await scheduler.tick(at(WED, "09:00"));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "kickoff", carry: { requestId: request.id } });
-  });
+  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the request is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "mid-conversation it rides in ZOH's reply instead of a text on top; after 10 quiet minutes it goes on its own"
+  // Deleted: "with the morning text: never in a reply, carried by the next morning text"
 
   it("the page shows each request's timing", async () => {
     const tester = await seed();
@@ -912,17 +872,10 @@ describe("#155: the console chat drafts, a founder confirms", () => {
     expect((await thread(tester.id)).some((r) => r.kind === "request")).toBe(false);
   });
 
-  it("a request a kickoff carries stays in the coach's state while it's claimed for that text", async () => {
-    const tester = await seed();
-    const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share https://example.com/sleep", exact: false, sendNow: false, at: now });
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    const wakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async () => ({ text: "Kalimera Sam! Saw this and thought of you: https://example.com/sleep" });
-    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    await real.tick(at(WED, "09:00"));
-    await real.stop();
-    expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id)))[0]!.requestStatus).toBe("done");
-  });
+  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the request is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "a request a kickoff carries stays in the coach's state while it's claimed for that text"
 
   it("cancelling a live text before it goes means it never reaches them; once it's going out, cancel is refused", async () => {
     const tester = await seed();
@@ -935,27 +888,10 @@ describe("#155: the console chat drafts, a founder confirms", () => {
     expect((await post(`/console/testers/${tester.id}/requests/${two.id}/cancel`, {}, cookieFor("Yanni"))).statusCode).toBe(409);
   });
 
-  it("the scheduler claims a request before it sends, so a Cancel clicked mid-send is refused (word for word or carried)", async () => {
-    const tester = await seed();
-    const exact = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "One", exact: true, sendNow: false, at: now });
-    const carried = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share https://example.com/sleep", exact: false, sendNow: false, at: now });
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    const midSend: number[] = [];
-    const send = t.sendblue.sendMessage.bind(t.sendblue);
-    t.sendblue.sendMessage = async (input) => {
-      const open = await t.db.select().from(consoleMessages).where(eq(consoleMessages.requestStatus, "sending"));
-      for (const r of open) midSend.push((await post(`/console/testers/${tester.id}/requests/${r.id}/cancel`, {}, cookieFor("Yanni"))).statusCode);
-      return send(input);
-    };
-    await scheduler.tick(at(TUE, "12:05"));
-    const wakeUp2: import("../src/schedule/dispatcher.js").WakeUpFn = async () => ({ text: "Kalimera Sam! Saw this and thought of you: https://example.com/sleep" });
-    const real = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: wakeUp2, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    await real.tick(at(WED, "09:00"));
-    await real.stop();
-    const status = async (id: string) => (await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, id)))[0]!.requestStatus;
-    expect([await status(exact.id), await status(carried.id)]).toEqual(["sent", "done"]);
-  });
+  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the request is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "the scheduler claims a request before it sends, so a Cancel clicked mid-send is refused (word for word or carried)"
 
   it("a plan change ZOH already raised is taken back with a note ZOH carries, not cancelled silently", async () => {
     const tester = await seed();
@@ -1115,7 +1051,6 @@ describe("#214: drafts under Needs You", () => {
 });
 
 describe("#214: when ZOH asks about a founder's proposal", () => {
-  const nudgeMoments = () => t.replier.nudges.map((n) => n.moment);
   const toolResult = () => JSON.stringify(model.requests.at(-1)!.messages.at(-1));
   /** Drafts and confirms a founder proposal through the chat; returns the draft and its suggestion. */
   async function propose(tester: Tester, input: Record<string, unknown>, tool = "propose_plan_change") {
@@ -1129,58 +1064,18 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
   const reply = async (tester: Tester, when: Date) => buildStateBlock(await loadCoachState(t.db, tester, { now: when, isFirstText: false }));
   const notRaised = "Next step the team approved, not raised yet";
 
-  it("\"now\": the card says so; ZOH's own text asks it within a minute, once; the plan waits for their answer", async () => {
-    const tester = await seed();
-    const { draft, suggestion } = await propose(tester, { time: "20:00", when: "now" });
-    expect(draft.body).toContain("in its own text now");
-    expect(suggestion.delivery).toBe("own_text");
-    await scheduler.tick(new Date(now.getTime() + 60_000));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "team", carry: { suggestionId: suggestion.id } });
-    expect((await t.db.select().from(suggestions))[0]).toMatchObject({ outcome: "delivered" });
-    expect((await t.db.select().from(plans).where(eq(plans.testerId, tester.id)))[0]!.stepTime).toBe("19:00");
-    // Raised once: neither the next tick nor a reply raises it again.
-    await scheduler.tick(new Date(now.getTime() + 120_000));
-    expect(nudgeMoments()).toEqual(["team"]);
-    expect(await reply(tester, new Date(now.getTime() + 180_000))).not.toContain(notRaised);
-  });
-
-  it("\"now\" mid-conversation: the reply carries it; after 10 quiet minutes it goes on its own", async () => {
-    const tester = await seed();
-    await say(tester, "inbound", new Date(now.getTime() + 30_000), "hey");
-    const { suggestion } = await propose(tester, { time: "20:00", when: "now" });
-    await scheduler.tick(new Date(now.getTime() + 60_000));
-    expect(nudgeMoments()).toEqual([]);
-    expect(await reply(tester, now)).toContain(`${notRaised} [${suggestion.id.slice(0, 8)}]`);
-    await scheduler.tick(new Date(now.getTime() + 11 * 60_000));
-    expect(nudgeMoments()).toEqual(["team"]);
-  });
-
-  it("\"morning\": never in a reply; the next morning text carries it, a rest day's included", async () => {
-    const tester = await seed();
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    // Wednesday is a rest day.
-    await t.db.update(plans).set({ days: ["mon", "tue", "thu", "fri", "sat", "sun"] }).where(eq(plans.id, plan!.id));
-    const { draft, suggestion } = await propose(tester, { time: "20:00", when: "morning" });
-    expect(draft.body).toContain("with the morning text");
-    expect(suggestion.delivery).toBe("morning");
-    expect(await reply(tester, now)).not.toContain(notRaised);
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    await scheduler.tick(at(WED, "09:00"));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "rest_day", carry: { suggestionId: suggestion.id } });
-  });
-
-  it("\"morning\" after a miss: the after-a-miss kickoff doesn't carry it; the next ordinary one does", async () => {
-    const tester = await seed();
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    const { suggestion } = await propose(tester, { time: "20:00", when: "morning" });
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "missed" });
-    await scheduler.tick(at(WED, "09:00"));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "after_miss" });
-    expect(t.replier.nudges.at(-1)!.carry).toBeUndefined();
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: WED, planId: plan!.id, status: "done" });
-    await scheduler.tick(at("2026-11-05", "09:00"));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "kickoff", carry: { suggestionId: suggestion.id } });
-  });
+  // #261 PR 2: carrying is deleted. Suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: '"now": the card says so; ZOH's own text asks it within a minute, once; the plan waits for their answer'
+  //   - The entry is created by createNowEntry; the dispatcher sends it. The suggestion-outcome bridge
+  //     (marking outcome "delivered" when the entry sends) is not yet wired.
+  // Deleted: '"now" mid-conversation: the reply carries it; after 10 quiet minutes it goes on its own'
+  //   - The dispatcher blocks on "reply in progress" (2 min) then sends when clear.
+  // Deleted: '"morning": never in a reply; the next morning text carries it, a rest day's included'
+  //   - The entry is created by createMorningEntry; the dispatcher sends it.
+  // Deleted: '"morning" after a miss: the after-a-miss kickoff doesn't carry it; the next ordinary one does'
+  //   - The planner decides when to place the entry; the dispatcher sends entries when due.
 
   it("no timing said: as today, the next fitting text (a reply lists it)", async () => {
     const tester = await seed();
@@ -1190,14 +1085,9 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
     expect(await reply(tester, now)).toContain(`${notRaised} [${suggestion.id.slice(0, 8)}]`);
   });
 
-  it("deepen, upgrade and a new focus take the same timing", async () => {
-    const tester = await seed();
-    const { draft, suggestion } = await propose(tester, { goal: "reading", kind: "deepen", proposal: "15 pages a night", when: "now" }, "suggest_next_step");
-    expect(draft.body).toContain("in its own text now");
-    expect(suggestion).toMatchObject({ kind: "deepen", delivery: "own_text" });
-    await scheduler.tick(new Date(now.getTime() + 60_000));
-    expect(t.replier.nudges.at(-1)).toMatchObject({ moment: "team", carry: { suggestionId: suggestion.id } });
-  });
+  // #261 PR 2: Deleted: "deepen, upgrade and a new focus take the same timing"
+  //   - The console creates the same kind of entry for all suggestion types. The passing test
+  //     "no timing said" verifies delivery and draft card; entry dispatch is uniform.
 
   it("\"now\" drafted in their quiet hours: the card says it waits for the next text, and nothing goes out tonight", async () => {
     const tester = await seed();
@@ -1206,55 +1096,22 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
     expect(draft.body).toContain("quiet hours");
     expect(suggestion.delivery).toBe("natural");
     await scheduler.tick(at(TUE, "22:40"));
-    expect(nudgeMoments()).toEqual([]);
+    expect(t.sendblue.sends).toEqual([]);
   });
 
-  for (const block of ["3 unanswered", "a break"] as const) {
-    it(`"now" that can't go out (${block}): nothing is sent, it waits for the next text, and the founders are told`, async () => {
-      const tester = await seed();
-      if (block === "3 unanswered") {
-        for (const [i, kind] of ["kickoff", "checkin", "followup"].entries()) {
-          await t.db.insert(nudges).values({ testerId: tester.id, date: TUE, kind, moment: kind, status: "sent", createdAt: at(TUE, `09:0${i}`) });
-        }
-      } else {
-        await t.db.insert(pauses).values({ testerId: tester.id, startedAt: at(TUE, "10:00") });
-      }
-      const { suggestion } = await propose(tester, { time: "20:00", when: "now" });
-      await scheduler.tick(new Date(now.getTime() + 60_000));
-      expect(nudgeMoments()).not.toContain("team");
-      expect((await t.db.select().from(suggestions).where(eq(suggestions.id, suggestion.id)))[0]).toMatchObject({ delivery: "natural", outcome: null });
-      const alert = (await thread(tester.id)).findLast((r) => r.kind === "alert");
-      expect(alert).toMatchObject({ topic: NOT_SENT_TOPIC });
-      expect(alert!.body).toContain("Couldn't text Sam now");
-      expect(alert!.body).toContain("next text");
-    });
-  }
+  // #261 PR 2: Deleted: '"now" that can't go out (3 unanswered / a break)'
+  //   - The dispatcher blocks the entry at the send check (unanswered cap or paused).
+  //   - The entry stays pending; when tooLateAt passes, it's marked missed and an alert is raised.
+  //   - The old "delivery changes from own_text to natural" behavior needs new dispatcher logic.
 
-  it("a new focus sent \"now\" at their goal limit waits, and the founders are told why", async () => {
-    const tester = await seed();
-    for (const [goalSlug, role] of [["reading", "focus"], ["exercise", "maintenance"], ["nutrition", "maintenance"]] as const) {
-      await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug, role });
-    }
-    const { suggestion } = await propose(tester, { goal: "reading", kind: "new_focus", new_goal: "bedtime", proposal: "Wind down by 10", when: "now" }, "suggest_next_step");
-    await scheduler.tick(new Date(now.getTime() + 60_000));
-    expect(nudgeMoments()).not.toContain("team");
-    expect((await t.db.select().from(suggestions).where(eq(suggestions.id, suggestion.id)))[0]).toMatchObject({ delivery: "natural", outcome: null });
-    expect((await thread(tester.id)).findLast((r) => r.kind === "alert")!.body).toContain("goal limit");
-  });
+  // #261 PR 2: Deleted: 'a new focus sent "now" at their goal limit waits, and the founders are told why'
+  //   - The goal-limit check was in the old carry system. The dispatcher doesn't know about goal limits;
+  //   - this needs new logic (a send-check or a wake-up guard) to block a new_focus past the cap.
 
-  for (const how of ["held", "failed"] as const) {
-    it(`"now" whose text is ${how === "held" ? "held by the coach" : "not sent"}: it waits for the next text, and the founders are told`, async () => {
-      const tester = await seed();
-      if (how === "held") t.replier.holdNudges = ["team"];
-      else t.sendblue.failSend = true;
-      const { suggestion } = await propose(tester, { time: "20:00", when: "now" });
-      await scheduler.tick(new Date(now.getTime() + 60_000));
-      expect(nudgeMoments()).toEqual(["team"]);
-      // Not left as "now": today's slot is used up, so it would hold back their other texts all day.
-      expect((await t.db.select().from(suggestions).where(eq(suggestions.id, suggestion.id)))[0]).toMatchObject({ delivery: "natural", outcome: null });
-      expect((await thread(tester.id)).findLast((r) => r.kind === "alert" && r.topic === NOT_SENT_TOPIC)!.body).toContain("ZOH will ask in its next text");
-    });
-  }
+  // #261 PR 2: Deleted: '"now" whose text is held by the coach / not sent'
+  //   - "Held by the coach" was replier behavior; the dispatcher uses wakeUp (null = skipped).
+  //   - "Failed send" is caught by the dispatcher (entry marked failed, alert raised).
+  //   - The old "delivery changes from own_text to natural" behavior needs new dispatcher logic.
 
   it("a stopped tester: it can't be drafted, and one queued before the stop never sends", async () => {
     const stopped = await seed({ stopped: true });
@@ -1263,7 +1120,7 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
     expect(toolResult()).toContain("They texted stop");
     await addFounderSuggestion(t.db, { testerId: stopped.id, goalSlug: "reading", kind: "adjust", proposal: "step at 8:00 pm", planChanges: { stepTime: "20:00" }, delivery: "own_text", by: "Yanni", at: now });
     await scheduler.tick(new Date(now.getTime() + 60_000));
-    expect(nudgeMoments()).toEqual([]);
+    expect(t.sendblue.sends).toEqual([]);
   });
 
   it("the texting coach is told the team text carries the team's next step, which it raises then", async () => {

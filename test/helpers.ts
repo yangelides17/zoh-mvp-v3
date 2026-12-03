@@ -39,15 +39,25 @@ export const echoWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = asyn
   reasoning: "echo wake-up",
 });
 
-/** Map rule titles from RULE_DEFAULTS to old nudge moment names. */
+/**
+ * Map rule titles to old nudge moment names. Includes both display titles ("Rest day")
+ * and DB keys ("rest_day") since syncRuleDefaults stores the key as the title on first insert.
+ */
 const TITLE_TO_MOMENT: Record<string, string> = {
   Kickoff: "kickoff",
+  kickoff: "kickoff",
   "Check-in": "checkin",
+  checkin: "checkin",
   "Follow-up": "followup",
+  followup: "followup",
   "Rest day": "rest_day",
+  rest_day: "rest_day",
   "Week look-back": "lookback",
+  week_lookback: "lookback",
   "Onboarding follow-up": "onboarding_followup",
+  onboarding_followup: "onboarding_followup",
   "Setup reminder": "setup_reminder",
+  setup_reminder: "setup_reminder",
 };
 
 /** Extract the old nudge moment name from a sent text or entry purpose. */
@@ -545,7 +555,7 @@ export async function makeApp(
               log,
               sendblue,
               dayKeeper,
-              dispatcher: createDispatcher({ db, log, sendblue, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
+              dispatcher: createDispatcher({ db, log, sendblue, wakeUp: echoWakeUp, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
               now: pipelineOverrides.now,
             });
           },
