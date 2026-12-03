@@ -127,6 +127,7 @@ export function appDeps(
         log: { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger,
         sendblue: deps.pipeline.sendblue as SendblueClient | undefined,
         model: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: COACH_MAX_TOKENS, effort: "medium", timeoutMs: 60_000 }) : undefined,
+        replier: deps.pipeline.replier,
         routing: routingOf(deps.pipeline),
         lineNumber: config.sendblue.number,
         callRules: ONBOARDING_CALL_RULES,
@@ -181,8 +182,8 @@ export function buildInfo(): BuildInfo {
 export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?: string; wakeUpModel?: import("./claude/replier.js").ClaudeModel; wakeUpChecker?: import("./claude/replier.js").ClaudeModel; wakeUp?: import("./schedule/dispatcher.js").WakeUpFn }, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): Dispatcher {
   const p = deps.pipeline;
   const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
-  const wakeUp = config.wakeUp ?? (config.wakeUpModel
-    ? createWakeUpFn({ db: p.db, log, model: config.wakeUpModel })
+  const wakeUp = config.wakeUp ?? (p.replier?.nudge
+    ? createWakeUpFn({ db: p.db, log, model: config.wakeUpModel, replier: p.replier })
     : undefined);
   return createDispatcher({
     db: p.db,

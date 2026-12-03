@@ -1,35 +1,82 @@
 /**
- * #261 PR 2: the wake-up agent. Replaces replier.nudge. Gets the entry with its full context,
- * decides whether to send as planned, reshape, skip, or move, writes the text, tidies up other
- * entries, and logs its reasoning. 3–4 rounds using NUDGE_TOOLS, read_texts, and schedule tools.
+ * #261 PR 2: the wake-up. Two phases:
+ * 1. Decide: check wrong_if, decide send/reshape/skip/move, log a real reason. "Move" moves
+ *    the entry through the store.
+ * 2. Write: hand to the coach's replier.nudge — full voice, status sheet, memory, tools,
+ *    tool-name scrubbing. The entry's purpose/reason/"what's new" go in as the moment's goal.
  */
 
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import type { ScheduleEntry, Tester } from "../db/schema.js";
-import type { ClaudeModel } from "../claude/replier.js";
+import { rules, ruleDefaults, type ScheduleEntry, type Tester } from "../db/schema.js";
+import type { ClaudeModel, HeldNudge, Replier } from "../claude/replier.js";
 import type { Logger } from "../pipeline/inbound.js";
+import type { NudgeMoment } from "../nudges/schedule.js";
 import { buildWakeUpContext, formatWakeUpContext } from "./wakeup-context.js";
-import { cancelEntry, changeEntry } from "./store.js";
+import { changeEntry } from "./store.js";
+import { coachHistory } from "../memory/context.js";
+import { COACH_HISTORY_CAP } from "../coach/coach.js";
+import { toTurns } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
-
-/** Maximum rounds the wake-up agent can take. */
-export const MAX_WAKEUP_ROUNDS = 4;
+import { localTime } from "../coach/state.js";
 
 export interface WakeUpDeps {
   db: Db;
   log: Logger;
+  /** A light model for the decide phase (can be the same as the coach's). */
   model?: ClaudeModel;
+  /** The coach replier — writes the text through the full voice + status sheet path. */
+  replier?: Replier;
 }
 
 export interface WakeUpResult {
   /** The text to send. Null means skip. */
   text: string | null;
-  /** One-line reasoning from the agent. */
+  /** One-line reasoning. */
   reasoning?: string;
 }
 
+type Decision = "send" | "reshape" | "skip" | "move";
+interface DecideResult {
+  decision: Decision;
+  reason: string;
+  /** For "move": new due_at ISO string, from the decide call. */
+  moveTo?: string;
+}
+
+/** Map a rule's key to the NudgeMoment the coach uses for that moment's rules and state. */
+const RULE_KEY_TO_MOMENT: Record<string, NudgeMoment> = {
+  kickoff: "kickoff",
+  checkin: "checkin",
+  followup: "followup",
+  rest_day: "rest_day",
+  week_lookback: "lookback",
+  onboarding_followup: "stall",
+  setup_reminder: "kickoff",
+};
+
+/** Look up which NudgeMoment an entry maps to, via its ruleId → rule → default key. */
+async function momentFor(db: Db, entry: ScheduleEntry): Promise<NudgeMoment> {
+  if (!entry.ruleId) return "team"; // planner's ad-hoc moments or founder entries
+  const [rule] = await db.select({ defaultId: rules.defaultId, title: rules.title })
+    .from(rules).where(eq(rules.id, entry.ruleId)).limit(1);
+  if (!rule) return "team";
+  // Try the default's key first (most reliable).
+  if (rule.defaultId) {
+    const [def] = await db.select({ title: ruleDefaults.title })
+      .from(ruleDefaults).where(eq(ruleDefaults.id, rule.defaultId)).limit(1);
+    if (def) {
+      const key = def.title.toLowerCase().replace(/[^a-z_]/g, "");
+      if (key in RULE_KEY_TO_MOMENT) return RULE_KEY_TO_MOMENT[key]!;
+    }
+  }
+  // Fallback: match rule title.
+  const title = rule.title.toLowerCase().replace(/[^a-z_]/g, "");
+  return RULE_KEY_TO_MOMENT[title] ?? "team";
+}
+
 /**
- * Run the wake-up agent for a group of entries. Returns the text to send or null to skip.
+ * Run the wake-up for a group of entries. Returns the text to send or null to skip.
  * The dispatcher handles sending, failure retries, and status updates.
  */
 export async function runWakeUp(
@@ -38,50 +85,152 @@ export async function runWakeUp(
   entries: ScheduleEntry[],
   now: Date,
 ): Promise<WakeUpResult> {
-  const { db, log, model } = deps;
-  if (!model) return { text: null, reasoning: "no model configured" };
+  const { db, log, replier } = deps;
+  if (!replier?.nudge) return { text: null, reasoning: "no replier configured" };
 
+  const entry = entries[0]!;
   const ctx = await buildWakeUpContext(db, tester, entries, now);
-  const systemPrompt = formatWakeUpContext(ctx, tester, now);
 
-  const userMessage = [
-    `Write the text for this wake-up. The entry's purpose is: "${ctx.entry.purpose}".`,
-    ctx.entry.wrongIf ? `Wrong if: ${ctx.entry.wrongIf}. Check the recent texts first.` : "",
-    "",
-    "Decide: send as planned, reshape (adjust based on what's new), skip (today's conversation already covered it), or move (reschedule if the moment has passed).",
-    "",
-    "If sending or reshaping, write the text. If skipping, explain why in one line.",
-    "Respond with ONLY the text to send, or SKIP: <reason> to skip.",
-  ].filter(Boolean).join("\n");
+  // ---- Phase 1: Decide ----
+  const decision = await decide(deps, ctx, tester, now);
+  log.info({ entryId: entry.id, decision: decision.decision, reason: decision.reason }, "Wake-up decided");
+
+  if (decision.decision === "skip") {
+    return { text: null, reasoning: decision.reason };
+  }
+
+  if (decision.decision === "move") {
+    // Move the entry through the store. Extend tooLateAt by the same shift.
+    if (decision.moveTo) {
+      const newDue = new Date(decision.moveTo);
+      const shift = newDue.getTime() - entry.dueAt.getTime();
+      const newTooLate = new Date(entry.tooLateAt.getTime() + shift);
+      const result = await changeEntry(db, {
+        entryId: entry.id,
+        dueAt: newDue,
+        tooLateAt: newTooLate,
+        reason: decision.reason,
+        by: "wakeup",
+        now,
+      });
+      if (!result.ok) {
+        log.warn({ entryId: entry.id, error: result.error }, "Wake-up move failed");
+      }
+    }
+    return { text: null, reasoning: `moved: ${decision.reason}` };
+  }
+
+  // ---- Phase 2: Write through the coach's replier.nudge ----
+  const moment = await momentFor(db, entry);
+
+  // Load the conversation for the coach (same as the reply path).
+  const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
+  const turns = toTurns(history, new Map());
+
+  // The entry's context goes into the moment note (the coach sees it as the nudge's goal).
+  // "what's new since planned" is included so the coach can reshape if needed.
+  const entryNote = [
+    `Purpose: ${entry.purpose}`,
+    entry.why ? `Why: ${entry.why}` : "",
+    ctx.newSincePlanned !== "(nothing new since planned)" ? `What's new since planned: ${ctx.newSincePlanned}` : "",
+    decision.decision === "reshape" ? `Reshaping: ${decision.reason}` : "",
+  ].filter(Boolean).join(". ");
 
   try {
-    const response = await model.create({
-      system: [{ type: "text", text: systemPrompt }],
-      messages: [{ role: "user", content: userMessage }],
-      tools: [],
+    const result = await replier.nudge({
+      tester,
+      turns,
+      now,
+      moment,
+      carry: undefined,
+      mayskip: decision.decision === "send", // the coach can still skip if the conversation already covered it
     });
 
-    const text = response.content
-      .filter((b): b is { type: "text"; text: string } => b.type === "text")
-      .map((b) => b.text)
-      .join("\n")
-      .trim();
-
-    // Check for skip.
-    if (/^\s*SKIP\b/i.test(text)) {
-      const reason = text.replace(/^\s*SKIP:?\s*/i, "").trim() || "wake-up decided to skip";
-      return { text: null, reasoning: reason };
+    if (result === null) {
+      return { text: null, reasoning: "coach skipped (conversation already covered it)" };
     }
-
-    if (!text) {
-      throw new Error("wake-up returned empty text");
+    if (typeof result === "object" && "held" in result) {
+      return { text: null, reasoning: `coach declined: ${(result as HeldNudge).wrote.slice(0, 100)}` };
     }
-
-    return { text, reasoning: `sent as ${ctx.entry.purpose}` };
+    return { text: result as string, reasoning: decision.reason };
   } catch (err) {
-    log.error({ err: safeError(err) }, "Wake-up model call failed");
+    log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.nudge failed");
     throw err;
   }
+}
+
+// ---- Decide phase ----
+
+async function decide(
+  deps: WakeUpDeps,
+  ctx: import("./wakeup-context.js").WakeUpContext,
+  tester: Tester,
+  now: Date,
+): Promise<DecideResult> {
+  const entry = ctx.entry;
+
+  // Simple cases that don't need a model call:
+  // No wrong_if and nothing new since planned → send as planned.
+  if (!entry.wrongIf && ctx.newSincePlanned === "(nothing new since planned)") {
+    return { decision: "send", reason: `${entry.purpose}: nothing new, sending as planned` };
+  }
+
+  // If we have a model, use it for the decision.
+  if (deps.model) {
+    return decideWithModel(deps.model, ctx, tester, now);
+  }
+
+  // No model and there is a wrong_if or new events: send anyway (the coach will adapt).
+  return { decision: "send", reason: `${entry.purpose}: no decide model, sending` };
+}
+
+async function decideWithModel(
+  model: ClaudeModel,
+  ctx: import("./wakeup-context.js").WakeUpContext,
+  tester: Tester,
+  now: Date,
+): Promise<DecideResult> {
+  const systemPrompt = formatWakeUpContext(ctx, tester, now);
+  const userMessage = [
+    `Decide what to do with this entry. Its purpose is: "${ctx.entry.purpose}".`,
+    ctx.entry.wrongIf ? `Wrong if: ${ctx.entry.wrongIf}` : "",
+    "",
+    "Options:",
+    "SEND: <one-line reason> — send as planned",
+    "RESHAPE: <one-line reason> — the purpose still fits but what's new changes how to say it",
+    "SKIP: <one-line reason> — today's conversation already covered it, or the reason no longer applies",
+    "MOVE <ISO datetime>: <one-line reason> — the moment has passed, reschedule",
+    "",
+    "Respond with exactly one line: the option and reason.",
+  ].filter(Boolean).join("\n");
+
+  const response = await model.create({
+    system: [{ type: "text", text: systemPrompt }],
+    messages: [{ role: "user", content: userMessage }],
+    tools: [],
+  });
+
+  const text = response.content
+    .filter((b): b is { type: "text"; text: string } => b.type === "text")
+    .map((b) => b.text)
+    .join("\n")
+    .trim();
+
+  // Parse the decision.
+  const moveMatch = /^MOVE\s+(\S+):\s*(.+)/i.exec(text);
+  if (moveMatch) return { decision: "move", moveTo: moveMatch[1], reason: moveMatch[2]!.trim() };
+
+  const skipMatch = /^SKIP:\s*(.+)/i.exec(text);
+  if (skipMatch) return { decision: "skip", reason: skipMatch[1]!.trim() };
+
+  const reshapeMatch = /^RESHAPE:\s*(.+)/i.exec(text);
+  if (reshapeMatch) return { decision: "reshape", reason: reshapeMatch[1]!.trim() };
+
+  const sendMatch = /^SEND:\s*(.+)/i.exec(text);
+  if (sendMatch) return { decision: "send", reason: sendMatch[1]!.trim() };
+
+  // Default: treat as send with the raw text as reason.
+  return { decision: "send", reason: text.slice(0, 100) || "decided to send" };
 }
 
 /**

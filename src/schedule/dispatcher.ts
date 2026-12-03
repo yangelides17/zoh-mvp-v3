@@ -8,6 +8,7 @@ import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
 import { tickTesters, type DayKeeper } from "../tracker/day-keeper.js";
 import type { Db } from "../db/client.js";
 import {
+  consoleMessages,
   messages,
   scheduleEntries,
   scheduleEvents,
@@ -677,8 +678,7 @@ async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntr
   const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
   const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
   if (match) {
-    const { consoleMessages: cm } = await import("../db/schema.js");
-    await db.update(cm).set({ requestStatus: "cancelled", doneAt: now }).where(eq(cm.id, match.id));
+    await db.update(consoleMessages).set({ requestStatus: "cancelled", doneAt: now }).where(eq(consoleMessages.id, match.id));
     await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Couldn't send your text (${founderTime(now)})`, at: now });
   }
 }
@@ -701,8 +701,7 @@ async function notifyFounderSkip(db: Db, testerId: string, entry: ScheduleEntry,
   const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
   const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
   if (match) {
-    const { consoleMessages: cm } = await import("../db/schema.js");
-    await db.update(cm).set({ requestStatus: "cancelled", doneAt: now }).where(eq(cm.id, match.id));
+    await db.update(consoleMessages).set({ requestStatus: "cancelled", doneAt: now }).where(eq(consoleMessages.id, match.id));
   }
 }
 

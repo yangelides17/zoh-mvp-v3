@@ -15,7 +15,10 @@ import { alertFailure } from "../console/alerts.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
 import type { SendblueClient } from "../sendblue/client.js";
-import type { ClaudeModel } from "../claude/replier.js";
+import type { ClaudeModel, Replier, HeldNudge } from "../claude/replier.js";
+import { coachHistory } from "../memory/context.js";
+import { COACH_HISTORY_CAP } from "../coach/coach.js";
+import { toTurns } from "../pipeline/inbound.js";
 import { buildWakeUpContext, formatWakeUpContext } from "./wakeup-context.js";
 import { getCall } from "../onboarding/call.js";
 
@@ -27,8 +30,10 @@ export interface FirstStepDeps {
   db: Db;
   log: Logger;
   sendblue?: SendblueClient;
-  /** The model that writes the first-step text. */
+  /** The model that writes the first-step text (used if replier is unavailable). */
   model?: ClaudeModel;
+  /** The coach replier — writes through the full voice + status sheet path. */
+  replier?: Replier;
   routing?: Routing;
   lineNumber?: string;
   /** The <!-- rules: onboardingCall --> section from the voice page. */
@@ -84,41 +89,47 @@ export async function runFirstStep(
     updatedAt: now,
   }).returning();
 
-  if (!deps.model || !deps.sendblue) {
-    await markFailed(db, entry!.id, "no model or sendblue configured", now);
+  if ((!deps.replier?.nudge && !deps.model) || !deps.sendblue) {
+    await markFailed(db, entry!.id, "no replier/model or sendblue configured", now);
     await alertFailure(db, tester.id, ALERT_TEXT, now);
     return;
   }
 
-  // 3. Build the wake-up context with the onboarding call rules and state.
-  const systemPrompt = await buildFirstStepPrompt(deps, tester, entry!, now);
-
-  const userMessage = [
-    "Write the first-step text for this onboarding call.",
-    "Follow the call_first_step instructions from the onboarding call rules.",
-    "2 to 4 short sentences: their name, welcome, their first step as confirmed, tied to something from the call.",
-    "",
-    "Respond with ONLY the text to send.",
-  ].join("\n");
-
-  // 4. Try the wake-up up to 3 times.
+  // 3. Write the first-step text through the coach's replier.nudge path.
+  //    The call_first_step moment loads the onboardingCall rules.
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     await db.insert(scheduleEvents).values({
       entryId: entry!.id, at: now, kind: "woke", by: "firstStep", note: `attempt ${attempt}`,
     });
 
     try {
-      const response = await deps.model.create({
-        system: [{ type: "text", text: systemPrompt }],
-        messages: [{ role: "user", content: userMessage }],
-        tools: [],
-      });
+      let text: string | undefined;
 
-      const text = response.content
-        .filter((b): b is { type: "text"; text: string } => b.type === "text")
-        .map((b) => b.text)
-        .join("\n")
-        .trim();
+      if (deps.replier?.nudge) {
+        // Write through the coach's full voice + status sheet path.
+        const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
+        const turns = toTurns(history, new Map());
+        const result = await deps.replier.nudge({
+          tester,
+          turns,
+          now,
+          moment: "call_first_step",
+        });
+        if (result === null || (typeof result === "object" && "held" in result)) {
+          text = undefined; // coach declined
+        } else {
+          text = result as string;
+        }
+      } else if (deps.model) {
+        // Fallback: bare model call (kept for tests without a full replier).
+        const systemPrompt = await buildFirstStepPrompt(deps, tester, entry!, now);
+        const response = await deps.model.create({
+          system: [{ type: "text", text: systemPrompt }],
+          messages: [{ role: "user", content: "Write the first-step text for this onboarding call. 2 to 4 short sentences: their name, welcome, their first step as confirmed, tied to something from the call. Respond with ONLY the text to send." }],
+          tools: [],
+        });
+        text = response.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n").trim() || undefined;
+      }
 
       if (!text) {
         log.warn({ contact: maskNumber(tester.phone), attempt }, "firstStep: empty answer");
@@ -130,7 +141,7 @@ export async function runFirstStep(
         continue;
       }
 
-      // 5. Send via sendblue.
+      // 4. Send via sendblue.
       const sent = await deps.sendblue.sendMessage({ number: tester.phone, content: text });
       const message = await insertOutbound(db, {
         contactNumber: tester.phone,
