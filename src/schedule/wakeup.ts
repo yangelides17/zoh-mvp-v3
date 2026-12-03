@@ -227,7 +227,9 @@ async function decideWithModel(
   const response = await model.create({
     system: [{ type: "text", text: systemPrompt }],
     messages: [{ role: "user", content: userMessage }],
+    // The decide model must support forced tool_choice (e.g. Sonnet 4.6; Sonnet 5.5 does not).
     tools: [DECIDE_TOOL],
+    toolChoice: { type: "tool", name: "decide" },
   });
 
   // Extract the tool call (preferred).
