@@ -1,7 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { Writable } from "node:stream";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CallRecord, ModelRequest, ModelResponse } from "../src/claude/replier.js";
+import { createClaudeModel, type CallRecord, type ModelRequest, type ModelResponse } from "../src/claude/replier.js";
 import { createCoach, MAX_ROUNDS, NO_MORE_TOOLS_NOTE, SHEET_LABEL } from "../src/coach/coach.js";
 import { buildStateBlock, STATE_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
@@ -298,5 +299,54 @@ describe("the binding report", () => {
     await text(ME, "hi");
     const [inbound] = await t.db.select().from(messageRows).where(eq(messageRows.direction, "inbound"));
     expect(inbound!.timings).toMatchObject({ binding_mismatches: 1 });
+  });
+});
+
+describe("the binding report, as the API sends it (#309)", () => {
+  /** The real model wrapper over a client that answers with this message. */
+  const modelAnswering = (extra: Record<string, unknown>) =>
+    createClaudeModel({
+      apiKey: "k",
+      model: "m",
+      maxTokens: 100,
+      client: {
+        messages: {
+          stream: () => ({
+            on: () => undefined,
+            finalMessage: async () => ({ content: [{ type: "text", text: "hi" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 }, ...extra }),
+          }),
+        },
+      } as unknown as Anthropic,
+    });
+  const ask = (m: ReturnType<typeof modelAnswering>) => m.create({ system: [], messages: [{ role: "user", content: "hi" }], tools: [] });
+
+  it("names each mismatch it reports", async () => {
+    const r = await ask(modelAnswering({ input_transformations: [{ type: "prefix_binding_mismatch", path: "messages.2" }, null] }));
+    expect(r.mismatches).toEqual(["prefix_binding_mismatch at messages.2"]);
+  });
+
+  it("a report in a shape it doesn't expect is ignored, and the reply still comes back", async () => {
+    const r = await ask(modelAnswering({ input_transformations: "unexpected" }));
+    expect(r.mismatches).toBeUndefined();
+    expect(r.content).toEqual([{ type: "text", text: "hi" }]);
+  });
+});
+
+describe("a refused app note is logged (#309)", () => {
+  it("the pipeline warns with the API's reason, and the tester still gets a reply", async () => {
+    const lines: Record<string, unknown>[] = [];
+    const stream = new Writable({
+      write(chunk, _enc, done) {
+        for (const l of String(chunk).split("\n").filter(Boolean)) lines.push(JSON.parse(l) as Record<string, unknown>);
+        done();
+      },
+    });
+    const { db } = await makeDb();
+    await t.close();
+    t = await makeApp({ replier: createCoach({ db, model }), logger: { level: "info", stream } });
+    model.script(Object.assign(new Error("messages.1: role 'system' is not supported on this model"), { status: 400 }), "Hey! I'm ZOH.");
+    await text(ME, "hi");
+    expect(lines.find((l) => l.msg === "Coach call: app note refused; redone the old way")).toMatchObject({ notesRefused: expect.stringContaining("not supported") });
+    expect(t.sendblue.sends.at(-1)?.content).toBe("Hey! I'm ZOH.");
   });
 });

@@ -303,7 +303,9 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
         fetches: u.server_tool_use?.web_fetch_requests ?? 0,
       };
       // #309: a beta field the non-beta Message type doesn't list.
-      const report = (response as { input_transformations?: InputTransformation[] | null }).input_transformations ?? [];
+      // Report only: a shape we don't expect is ignored rather than failing a reply that went through.
+      const given = (response as { input_transformations?: unknown }).input_transformations;
+      const report = Array.isArray(given) ? (given as (InputTransformation | null)[]).filter((t): t is InputTransformation => !!t && typeof t === "object") : [];
       const mismatches = report.map((t) => `${t.reason ?? t.type} at ${t.path ?? "?"}`);
       return {
         ...readBlocks(response.content),
