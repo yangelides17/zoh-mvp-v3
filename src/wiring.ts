@@ -165,12 +165,12 @@ export function buildInfo(): BuildInfo {
 }
 
 /** #261 PR 2: the dispatcher replaces the nudge scheduler. */
-export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?: string; wakeUpModel?: import("./claude/replier.js").ClaudeModel; wakeUpChecker?: import("./claude/replier.js").ClaudeModel }, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): Dispatcher {
+export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?: string; wakeUpModel?: import("./claude/replier.js").ClaudeModel; wakeUpChecker?: import("./claude/replier.js").ClaudeModel; wakeUp?: import("./schedule/dispatcher.js").WakeUpFn }, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): Dispatcher {
   const p = deps.pipeline;
   const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
-  const wakeUp = config.wakeUpModel
+  const wakeUp = config.wakeUp ?? (config.wakeUpModel
     ? createWakeUpFn({ db: p.db, log, model: config.wakeUpModel })
-    : undefined;
+    : undefined);
   return createDispatcher({
     db: p.db,
     log,

@@ -242,7 +242,15 @@ export async function startEvalApp(opts: {
   );
   const built = await buildApp(deps);
   const backgroundErrors: string[] = [];
-  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE });
+  // #261 PR 2: seed rules and wire an echo wake-up so "advance to" lines can send entries.
+  const { syncRuleDefaults } = await import("../src/schedule/seed.js");
+  try { await syncRuleDefaults(db as unknown as Db); } catch { /* non-fatal in eval */ }
+  const { createWakeUpFn } = await import("../src/schedule/wakeup.js");
+  const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
+    opts.replier
+      ? async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" })
+      : async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
+  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: evalWakeUp });
   const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
   return {
     built,
@@ -341,6 +349,14 @@ export async function advanceTo(app: EvalApp, hhmm: string, timeZone: string): P
   if (target <= now) target = zonedDate(localDate(now, timeZone, 1), hhmm, timeZone);
   const before = app.sendblue.sent.length;
   let next = Math.ceil(now.getTime() / 60_000) * 60_000;
+
+  // #261 PR 2: seed entries for the dispatcher (the fake planner creates entries from rules).
+  const tester = await getTesterByPhone(app.db, app.phone);
+  if (tester) {
+    const { fakePlannerTick } = await import("../test/helpers.js");
+    await fakePlannerTick(app.db, tester, new Date(next));
+  }
+
   for (; next <= target.getTime(); next += 60_000) {
     app.clock.set(new Date(next));
     await app.dispatcher.tick(app.clock.now());
