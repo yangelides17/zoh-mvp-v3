@@ -11,9 +11,9 @@ import { esc, hitRatePct, initials, phaseLabel } from "./shared.js";
  */
 
 /** "onboarding" shows only while onboarding is open (`TesterHeader.onboarding`). */
-export const TABS = ["onboarding", "console", "texts", "memory", "progress", "schedule"] as const;
+export const TABS = ["onboarding", "console", "texts", "memory", "artifacts", "progress", "schedule"] as const;
 export type Tab = (typeof TABS)[number];
-const TAB_LABELS: Record<Tab, string> = { onboarding: "Onboarding", console: "Console", texts: "Texts", memory: "Memory", progress: "Progress", schedule: "Schedule" };
+const TAB_LABELS: Record<Tab, string> = { onboarding: "Onboarding", console: "Console", texts: "Texts", memory: "Memory", artifacts: "Artifacts", progress: "Progress", schedule: "Schedule" };
 
 const ICON = (path: string) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 const TAB_ICONS: Record<Tab, string> = {
@@ -21,6 +21,8 @@ const TAB_ICONS: Record<Tab, string> = {
   console: ICON(`<path d="M4 5h16v11H9l-5 4z"/>`),
   texts: ICON(`<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>`),
   memory: ICON(`<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>`),
+  // #324: a picture frame (a photo with a hill and a sun).
+  artifacts: ICON(`<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/>`),
   progress: ICON(`<path d="M4 19h16M7 16v-4M12 16V7M17 16v-6"/>`),
   schedule: ICON(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4V2M15 4V2"/>`),
 };

@@ -3,25 +3,19 @@
  * Read-only: no writes to memory from the console.
  */
 
-import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import type { Db } from "../db/client.js";
 import {
   memoryChanges,
   memoryDaily,
-  messages,
-  stepDays,
   type MemoryChange,
   type MemoryDaily,
   type MemoryEntry,
   type MemoryLink,
   type MemoryPage,
-  type Message,
-  type OnboardingCall,
   type Tester,
 } from "../db/schema.js";
-import { getCall } from "../onboarding/call.js";
-import { messageTime } from "../memory/helpers.js";
 import {
   getAllLinks,
   getChanges,
@@ -31,7 +25,6 @@ import {
   getLinks,
   getPages,
 } from "../memory/store.js";
-import type { MediaItem } from "./memory-view.js";
 
 // ─── Forgotten-content filter ───────────────────────────────────────────
 
@@ -118,8 +111,6 @@ export interface InspectorData {
   warnings: ShapeWarning[];
   allPages: MemoryPage[];
   forgetTopics: ForgetItem[];
-  media: MediaItem[];
-  call?: OnboardingCall;
   timeZone: string;
   today: string;
 }
@@ -277,25 +268,6 @@ export async function loadInspectorData(db: Db, tester: Tester, now: Date): Prom
   const tree = buildTree(allPages, entryCounts, warnings);
   const forgetTopics = await getForgetTopicsWithDates(db, tester.id);
 
-  // Media items (same as old memory tab)
-  const sent = await db
-    .select()
-    .from(messages)
-    .where(and(eq(messages.contactNumber, tester.phone), isNotNull(messages.mediaUrl)));
-  const stepDates = new Set(
-    (await db.select({ date: stepDays.date }).from(stepDays).where(eq(stepDays.testerId, tester.id))).map((d) => d.date),
-  );
-  const media = sent
-    .map((message) => {
-      const at = messageTime(message);
-      const day = localDate(at, tester.timeZone);
-      const search = [message.description, message.transcript, message.content].filter(Boolean).join(" ").toLowerCase();
-      return { message, at, day, stepDay: stepDates.has(day), search };
-    })
-    .sort((a, b) => b.at.getTime() - a.at.getTime());
-
-  const call = await getCall(db, tester.id);
-
   // Summary strip: last pass info from memory_daily
   const [latestDaily] = await db
     .select()
@@ -319,8 +291,6 @@ export async function loadInspectorData(db: Db, tester: Tester, now: Date): Prom
     warnings,
     allPages,
     forgetTopics,
-    media,
-    ...(call?.cardApprovedAt ? { call } : {}),
     timeZone: tester.timeZone,
     today: localDate(now, tester.timeZone),
   };

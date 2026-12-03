@@ -140,7 +140,8 @@ describe("waiting for the call", () => {
     const plain = await get("");
     expect(plain).toContain('data-tab="onboarding"');
     expect(plain).toContain('id="onboarding"');
-    expect(plain).toContain('data-tabs="onboarding,console,texts,memory,progress,schedule"');
+    // #324: Artifacts right after Memory, during onboarding too (seven tabs).
+    expect(plain).toContain('data-tabs="onboarding,console,texts,memory,artifacts,progress,schedule"');
     expect(await get("?tab=console")).not.toContain('id="onboarding"');
     expect((await form("box", BOX)).headers.location).toBe(`/console/testers/${id}?tab=onboarding#onboarding`);
     expect((await upload()).headers.location).toBe(`/console/testers/${id}?tab=onboarding#onboarding`);

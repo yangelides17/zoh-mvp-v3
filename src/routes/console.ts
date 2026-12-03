@@ -28,6 +28,8 @@ import { listPage } from "../console/views/home.js";
 import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
 import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
+import { artifactsData } from "../console/artifacts-view.js";
+import { artifactsTabHtml } from "../console/views/artifacts.js";
 import { metricsView } from "../console/views/metrics.js";
 import { progressTabHtml } from "../console/views/progress.js";
 import { scheduleTabHtml } from "../console/views/schedule.js";
@@ -228,6 +230,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       const { data, timeline } = await memoryInspector(opts.db, header.tester, now);
       content = memoryTabHtml(data, id, timeline, undefined, memView || "structure");
     }
+    else if (tab === "artifacts") content = artifactsTabHtml(await artifactsData(opts.db, header.tester), id);
     else if (tab === "schedule") {
       const schedData = await loadScheduleTab(opts.db, header.tester, now);
       if (opts.ruleSeedError) schedData.seedError = opts.ruleSeedError;
@@ -576,7 +579,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
     return request.body?.approve ? back(reply, tester.id, "chat") : toOnboarding(reply, tester.id);
   }));
-  // #284: a recording played back from the Memory tab's onboarding call item.
+  // #284: a recording played back from the onboarding call item (on the Artifacts tab since #324).
   app.get("/console/testers/:id/onboarding/recording/:which", action(async (request, reply) => {
     const { id } = request.params;
     const which = (request.params as { which?: string }).which;
