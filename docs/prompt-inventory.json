@@ -7324,6 +7324,62 @@
    "rule": false
   },
   {
+   "text": "PRECEDENCE (every wake-up decision): **newest texts > tracker > memory > situation brief > the entry's own \"why\".**",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "When the dispatcher fires an entry, the wake-up reads the entry (purpose, why, wrong_if, pointers), the situation brief, the last 72 hours of texts, the next 48 hours of schedule, memory and what changed since the entry was planned. Then:",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "1. **Bearings.** Read the recent texts and the brief.",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "2. **Check wrong_if.** Does the entry's wrong_if apply, given what's new? If so, reshape or skip.",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "3. **Decide:** send as planned, reshape (adjust for what's new), skip (today's conversation already covered it — log why), or move (the moment has passed — reschedule with a reason).",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "4. **Write.** 1 to 3 short sentences, one job per text. The entry's purpose is the job; its pointers ground the details. Open warm with their name when the entry is a kickoff.",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "5. **Tidy.** If what you wrote makes a later entry redundant or wrong, cancel or change it with a reason.",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
+   "text": "6. **Log.** One line: what you did and why (sent, reshaped, skipped, moved).",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new"
+  },
+  {
    "text": "## What it never does",
    "file": "docs/coach-voice.md",
    "where": "What it never does",

@@ -19,6 +19,7 @@ import { pendingEntries, entryPointers } from "./store.js";
 import { localClock, serviceDate, weekdayOf } from "../time.js";
 import { localDate } from "../coach/state.js";
 import { memoryBlock, usesMemory } from "../memory/context.js";
+import { WAKEUP_RULES } from "../coach/prompt.js";
 
 const HOURS_72 = 72 * 60 * 60_000;
 const HOURS_48 = 48 * 60 * 60_000;
@@ -126,6 +127,7 @@ export function formatWakeUpContext(ctx: WakeUpContext, tester: Tester, now: Dat
   const sections: string[] = [];
 
   sections.push(`# Wake-up context — ${localStamp(now, tz)}`);
+  sections.push(`\n## Instructions\n${WAKEUP_RULES}`);
   sections.push(`\n## This entry\nPurpose: ${ctx.entry.purpose}\nWhy: ${ctx.entry.why}${ctx.entry.wrongIf ? `\nWrong if: ${ctx.entry.wrongIf}` : ""}\nDue: ${localStamp(ctx.entry.dueAt, tz)}\nPointers: ${ctx.pointers.length > 0 ? ctx.pointers.map((p) => `${p.kind}:${p.ref}`).join(", ") : "none"}`);
 
   if (ctx.groupEntries.length > 1) {

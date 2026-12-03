@@ -65,6 +65,8 @@ export const PROMPT_BUDGET_CHARS = {
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
   planner: 2700,
+  // #261 PR 2: the wake-up's rules, read by the wake-up agent (not the reply coach).
+  wakeup: 1200,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
@@ -74,6 +76,8 @@ const PAGE = splitVoicePage(loadVoiceDoc());
 export const TOOL_RULES = PAGE.rules.tools;
 /** #261 PR 2: the onboarding call rules, loaded by the first-step wake-up. */
 export const ONBOARDING_CALL_RULES = PAGE.rules.onboardingCall;
+/** #261 PR 2: the wake-up procedure and precedence, loaded by the wake-up agent. */
+export const WAKEUP_RULES = PAGE.rules.wakeup;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
 /** Feature 6, nudges (spec: GitHub issue "Nudge scheduler"). In both prompts: stalled onboarding gets nudged too. */
