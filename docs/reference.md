@@ -50,6 +50,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   iPhone .caf voice notes are stored as AAC .m4a so the console plays them in Chrome: AAC is copied,
   anything else re-encoded, #217: iMessage notes are Opus with no header in the .caf, so they can't be
   copied into .ogg; `/health` reports `ffmpeg`; without it voice notes stay .caf and nothing else breaks).
+  Likewise iPhone HEIC photos are stored as full-size JPEGs (Dec 3 2026, `heic-convert` in the app, no new
+  service), since Chrome can't show HEIC; if conversion fails the HEIC is kept. Those stored before were
+  converted once inside each app with `node dist/media/heic-backfill-cli.js` (lists) then `--write`.
   `GEMINI_API_KEY` (#163: Gemini watches videos; a separate key per app, prepaid credits with
   auto-reload and a monthly limit in Google AI Studio; without it the coach is told it can't watch
   videos) and optional `GEMINI_MODEL` (default `gemini-3.8-flash`). `/health?deep=1` pings Gemini.

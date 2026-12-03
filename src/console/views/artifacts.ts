@@ -25,7 +25,7 @@ function mediaItem(item: MediaItem, testerId: string, timeZone: string): string 
 
 /**
  * #284: their onboarding call, one item: both recordings (audio and full transcript), the call notes and the approved
- * card. The search box finds words in the transcripts. It stays after onboarding.
+ * card (folded, like the rest). The search box finds words in the transcripts. It stays after onboarding.
  */
 function callItem(call: OnboardingCall, testerId: string, timeZone: string): string {
   const base = `/console/testers/${esc(testerId)}/onboarding/recording`;
@@ -38,11 +38,18 @@ function callItem(call: OnboardingCall, testerId: string, timeZone: string): str
   return `<div class="card media-item call-item" data-search="${esc(search)}"><div class="muted">${esc(dayAndTime(call.confirmedAt ?? call.createdAt, timeZone))} <span class="chip">Onboarding call</span> · ${filed}</div>
 ${rec(1, call.recordingKey, call.transcript)}${rec(2, call.rec2Key, call.rec2Transcript)}
 ${call.notes ? `<details><summary>Call notes</summary><pre class="wrap">${esc(call.notes)}</pre></details>` : ""}
-<details open><summary>Summary card</summary><pre class="wrap">${esc(call.card ?? "")}</pre></details></div>`;
+<details><summary>Summary card</summary><pre class="wrap">${esc(call.card ?? "")}</pre></details></div>`;
 }
 
 export function artifactsTabHtml(data: ArtifactsData, testerId: string): string {
-  const items = [...(data.call ? [callItem(data.call, testerId, data.timeZone)] : []), ...data.media.map((m) => mediaItem(m, testerId, data.timeZone))];
+  // Newest first, the call among the rest by its date (not pinned).
+  const call = data.call;
+  const items = [
+    ...(call ? [{ at: call.confirmedAt ?? call.createdAt, html: callItem(call, testerId, data.timeZone) }] : []),
+    ...data.media.map((m) => ({ at: m.at, html: mediaItem(m, testerId, data.timeZone) })),
+  ]
+    .sort((a, b) => b.at.getTime() - a.at.getTime())
+    .map((i) => i.html);
   return `<section class="artifacts">
 <input type="search" class="art-search" placeholder="Search their artifacts" aria-label="Search their artifacts">
 ${items.length ? `<div class="grid">${items.join("")}</div>` : `<p class="empty">Nothing sent yet.</p>`}</section>`;

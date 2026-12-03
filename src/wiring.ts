@@ -309,7 +309,7 @@ function makeConsoleCoach(config: Config, db: Db, files: { media?: MediaStore; s
     : undefined;
 }
 
-function makeMedia(config: Config) {
+export function makeMedia(config: Config) {
   const b = config.bucket;
   return b.endpoint && b.name && b.accessKeyId && b.secretAccessKey
     ? createS3MediaStore({

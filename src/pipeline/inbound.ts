@@ -7,7 +7,7 @@ import type { Db } from "../db/client.js";
 import { insertOutbound, mergeTimings, updateMessage } from "../db/messages.js";
 import { coachHistory } from "../memory/context.js";
 import { consoleMessages, messages, type Message, type Tester } from "../db/schema.js";
-import { prepareImageForClaude, type ClaudeImage } from "../media/images.js";
+import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
 import type { MediaDescriber } from "../memory/describe.js";
 import { MAX_DOCUMENT_PAGES, readDocument, type ReadDocument } from "../media/documents.js";
 import type { AudioRewrapper } from "../media/rewrap.js";
@@ -879,6 +879,17 @@ async function handleMedia(
       deps.log.warn({ messageId: inbound.id, err: safeError(err) }, "Rewrapping a voice note failed; keeping the .caf");
     }
   }
+  // An iPhone photo often comes as HEIC, which Chrome can't show the founders: kept as a JPEG instead.
+  if (sniffImageFormat(downloaded.bytes) === "heic") {
+    try {
+      const t0 = Date.now();
+      stored = { bytes: await heicToJpeg(downloaded.bytes), ext: "jpg", contentType: "image/jpeg" };
+      timings.heic_to_jpeg_ms = Date.now() - t0;
+    } catch (err) {
+      timings.heic_to_jpeg_error = errorMessage(err).slice(0, 200);
+      deps.log.warn({ messageId: inbound.id, err: safeError(err) }, "Turning a HEIC photo into a JPEG failed; keeping the HEIC");
+    }
+  }
   const key = `media/${inbound.contactNumber.replace(/\D/g, "")}/${inbound.id}.${stored.ext}`;
   if (deps.media) {
     await deps.media.put(key, stored.bytes, stored.contentType);
@@ -901,7 +912,8 @@ async function handleMedia(
 
   // Anything else may be a photo, whatever the CDN labels it: check the bytes.
   const t0 = Date.now();
-  const image = await prepareImageForClaude(downloaded.bytes);
+  // The stored copy: a HEIC already turned into a JPEG isn't decoded twice.
+  const image = await prepareImageForClaude(stored.bytes);
   if (!image) {
     // Or a document with no telling name (a PDF says so in its first bytes); otherwise one it can't open.
     return { document: await prepareDocument(deps, inbound, downloaded, ext, timings) };

@@ -28,6 +28,16 @@ export interface ClaudeImage {
   height?: number;
 }
 
+async function decodeHeic(bytes: Uint8Array): Promise<Buffer> {
+  const converted = await heicConvert({ buffer: Buffer.from(bytes), format: "JPEG", quality: 0.9 });
+  return converted instanceof ArrayBuffer ? Buffer.from(new Uint8Array(converted)) : Buffer.from(converted);
+}
+
+/** An iPhone HEIC photo as a full-size, upright JPEG: Chrome can't show HEIC, and every browser shows JPEG. */
+export async function heicToJpeg(bytes: Uint8Array): Promise<Buffer> {
+  return sharp(await decodeHeic(bytes)).rotate().jpeg({ quality: 90 }).toBuffer();
+}
+
 /** Claude resizes anything larger than this on its side; sending smaller saves tokens and time. */
 const MAX_EDGE = 1568;
 
@@ -39,11 +49,7 @@ export async function prepareImageForClaude(bytes: Uint8Array): Promise<ClaudeIm
   const format = sniffImageFormat(bytes);
   if (!format) return undefined;
 
-  let input: Buffer = Buffer.from(bytes);
-  if (format === "heic") {
-    const converted = await heicConvert({ buffer: input, format: "JPEG", quality: 0.9 });
-    input = converted instanceof ArrayBuffer ? Buffer.from(new Uint8Array(converted)) : Buffer.from(converted);
-  }
+  const input = format === "heic" ? await decodeHeic(bytes) : Buffer.from(bytes);
 
   const { data, info } = await sharp(input, { animated: false })
     .rotate() // respect EXIF orientation

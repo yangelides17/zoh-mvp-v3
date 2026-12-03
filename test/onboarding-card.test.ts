@@ -180,8 +180,11 @@ describe("after the call", () => {
 
   it("approving completes onboarding: the panel goes away, the call moves to the Artifacts tab, and nothing is filed yet", async () => {
     const tester = await afterCall();
-    // A photo sent after the call, so the call's place (first) is checked against something newer.
-    await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", mediaUrl: "https://cdn.example/cube.jpg", mediaKey: "media/cube.jpg", mediaContentType: "image/jpeg", createdAt: zonedTime("2026-11-10", "19:00", TZ) });
+    // A photo sent after the call: newest first, so it comes before the call (#324 follow-up: no pinning).
+    const photoAt = async (time: string) =>
+      (await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", mediaUrl: "https://cdn.example/cube.jpg", mediaKey: "media/cube.jpg", mediaContentType: "image/jpeg", createdAt: zonedTime("2026-11-10", time, TZ) }).returning())[0]!;
+    const newer = await photoAt("19:00");
+    const older = await photoAt("17:00");
     await uploadRecording2();
     const sends = t.sendblue.sends.length;
     await form("card", { card: CARD, approve: "1" });
@@ -191,17 +194,19 @@ describe("after the call", () => {
     expect(after).not.toContain('id="onboarding"');
     expect(after).toContain('data-tab="console"');
     expect(after).not.toContain("?tab=onboarding");
-    // #324: the call's home is Artifacts, first, with both recordings, the notes, the card and its search text.
+    // #324: the call's home is Artifacts, in date order, with both recordings, the notes, the card and its search text.
     const artifacts = await page("artifacts");
     const item = artifacts.slice(artifacts.indexOf('<section class="artifacts"'));
-    expect(item.indexOf("call-item")).toBeGreaterThan(0);
-    expect(item.indexOf("call-item")).toBeLessThan(item.indexOf('class="card media-item" data-id='));
+    const order = [`data-id="${newer.id}"`, "call-item", `data-id="${older.id}"`].map((m) => item.indexOf(m));
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(item).toContain("Onboarding call");
     expect(item).toContain("I&#39;m a nurse, 12-hour shifts.");
     expect(item).toContain("Texting ZOH felt like a friend.");
     expect(item).toContain("<summary>Call notes</summary>");
     expect(item).toContain("the Rubik&#39;s cube, to surprise their nephew Leo.");
-    expect(item).toContain("<details open><summary>Summary card</summary>");
+    // Folded like the recordings and notes, so the grid opens evenly.
+    expect(item).toContain("<details><summary>Summary card</summary>");
     expect(item).toContain("Filed into memory tonight");
     expect(item).toMatch(/call-item" data-search="[^"]*the cube, for my nephew leo\./);
     expect(item).toContain(`src="/console/testers/${tester.id}/onboarding/recording/1"`);
