@@ -36,10 +36,13 @@ branches, whether you'd build them as parallel agents (see `/build`) and why it'
 4. **Write the appendix** for `/build` and `/review` (Yanni may skip it): the modules and files; **patterns to copy**
    (for each kind of code the build adds, such as a scheduled text, a coach tool or a test, one existing file that
    already does it the way this repo does); any database change
-   (one migration at most, for a group too); one line per **Must** saying how it's tested; the eval (only with
-   **Should** items): rubric entries copied close to word for word from the spec, the cases to run and the spend (see
-   the eval budget in `CLAUDE.md`; in a group, one run at the end covers every issue); overlaps with work in flight;
-   size (small, medium, large).
+   (one migration at most, for a group too); one line per **Must** saying how it's tested; the side-by-side's
+   estimated spend if one is recommended (`npm run side -- <cases> --dry-run`, free; the budget in `CLAUDE.md`; in a
+   group, one run at the end covers every issue); overlaps with work in flight; size (small, medium, large).
+   **The side-by-side goes in the briefing**, as one short line after section 4: recommended or not (recommend it
+   when ZOH's words or the coach's behavior change; it's optional, the builder decides), and if so the case names
+   only, no per-case detail: up to 5, the 2 or 3 closest to the change plus 1 or 2 from neighboring moments, from
+   `eval/short-list.md` first (skip its **(time)** cases while it says to). The old graded eval is paused (#310).
 5. Present the briefing (the appendix on request) and revise until Yanni approves. If planning shows the spec is wrong,
    say so and ask; don't quietly change it.
 6. On approval: `gh issue comment $ARGUMENTS --body-file <tmp file>` with the briefing, then `### Appendix`, under the

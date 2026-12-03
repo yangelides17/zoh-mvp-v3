@@ -50,7 +50,8 @@ body (a small bug can be a few lines: what's wrong, what should happen, Must and
    ## Done means
    **Must** (automated tests, all must pass):
    - <scenario>
-   **Should** (judgment checks graded by the eval; only if this changes what ZOH says; target: 80% unless Yanni says otherwise):
+   **Should** (only if this changes what ZOH says: what a good reply does, in plain words, for Yanni to read in a
+   side-by-side; never graded or scored, #310):
    - ...
    **Watch** (Yanni tries these on his phone on staging after merge, before the release):
    - ...

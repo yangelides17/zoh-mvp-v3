@@ -16,8 +16,9 @@ import { budgetFor, currentBranch, overBudgetMessage, readLedger, recordSpend, R
 import { billedDollars, estimateCost, type Estimate } from "./cost.js";
 import { FEATURES, REPO_ROOT, REPORTS_DIR, getFeature, readPages, rubricFor, type FeatureDef, type RubricRule } from "./features.js";
 import { gradeConversation, mapLimit, regradeConversations } from "./grader.js";
-import { createMeter, guardFetch, runConversation, scriptedTester } from "./harness.js";
+import { createMeter, guardFetch } from "./harness.js";
 import { loadCases, loadScenarios, planConversations } from "./load.js";
+import { playPlan } from "./play.js";
 import {
   aggregate,
   diffRuns,
@@ -29,7 +30,6 @@ import {
   type ReportData,
 } from "./report.js";
 import { caseIdOf, compareScores, groupScores, scoreCases, type CaseScore } from "./score.js";
-import { caseTester, simulatedTester, WAITS_PER_CASE, WAITS_PER_LINE } from "./simulator.js";
 import type { ConversationPlan, GradedConversation } from "./types.js";
 
 /** One feature's share of the run: what to play (or re-grade), and the baseline to compare with. */
@@ -271,15 +271,7 @@ async function play(
   const { feature, plans, rubric, pages } = job;
   let done = 0;
   const graded = await mapLimit(plans, args.concurrency, async (plan, index): Promise<GradedConversation> => {
-    const c = plan.regression;
-    // #230: a case whose lines wait for their moment gets the case tester; plain cases replay as before.
-    const waits = c?.testerLines.some((l) => typeof l !== "string") ?? false;
-    const tester = c ? (waits ? caseTester(c, deps.caseSimulate) : scriptedTester(c.testerLines)) : simulatedTester(plan.scenario!, deps.simulate, feature.doneWhen);
-    // A case gets one turn past its script (and any extra replies a waiting line may take) so it ends "by script", not by the cap.
-    // Optional lines' extra replies come on top of the case's (a dropped one's are given back).
-    const optional = c?.testerLines.filter((l) => typeof l !== "string" && l.optional).length ?? 0;
-    const maxTurns = c ? c.testerLines.length + (waits ? WAITS_PER_CASE + WAITS_PER_LINE * optional : 0) + 1 : (plan.scenario!.maxTurns ?? args.maxTurns);
-    const result = await runConversation(plan, tester, { maxTurns, index, env: deps.env, memory: feature.memory, saved: feature.saved, record: feature.record });
+    const result = await playPlan(plan, feature, { index, env: deps.env, maxTurns: args.maxTurns, simulate: deps.simulate, caseSimulate: deps.caseSimulate });
     const out: GradedConversation = { ...result };
     const zohCount = result.transcript.filter((l) => l.from === "zoh").length;
     // Every run is graded, so no ZOH mistake is hidden (#230). A case problem's grade is shown beside it but kept

@@ -162,15 +162,20 @@ export function loadEvalEnv(repoRoot: string): void {
     process.loadEnvFile(`${repoRoot}.env`);
     return;
   }
+  const mainRoot = mainCheckout();
+  const mainEnv = mainRoot ? join(mainRoot, ".env") : undefined;
+  if (mainEnv && existsSync(mainEnv)) process.loadEnvFile(mainEnv);
+}
+
+/** The main folder (the checkout that isn't under .claude/worktrees), or undefined outside git. */
+export function mainCheckout(): string | undefined {
   try {
-    const mainRoot = execSync("git worktree list --porcelain", { encoding: "utf8" })
+    return execSync("git worktree list --porcelain", { encoding: "utf8" })
       .split("\n")
       .find((l) => l.startsWith("worktree ") && !l.includes(".claude/worktrees"))
       ?.slice("worktree ".length);
-    const mainEnv = mainRoot ? join(mainRoot, ".env") : undefined;
-    if (mainEnv && existsSync(mainEnv)) process.loadEnvFile(mainEnv);
   } catch {
-    /* no worktree list available */
+    return undefined; // no worktree list available
   }
 }
 

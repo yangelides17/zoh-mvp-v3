@@ -21,6 +21,7 @@
     "grader-check": "tsx eval/grader-check.ts",
     "sim-check": "tsx eval/sim-check.ts",
     "real": "tsx eval/real.ts",
+    "side": "tsx eval/side.ts",
     "schedule-eval": "tsx eval/schedule-eval.ts",
     "memory": "tsx src/memory/show-cli.ts",
     "memory:rebuild": "tsx src/memory/rebuild-cli.ts",

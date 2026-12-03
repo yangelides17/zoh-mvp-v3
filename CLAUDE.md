@@ -17,7 +17,8 @@ Watch list is left as a "Live checks" comment on the issue, tried on staging (`e
 One feature, one flow, using the commands in `.claude/commands/`:
 1. `/spec <idea>`: shape it with Yanni; the approved spec becomes the issue. **Gate 1.**
 2. `/plan <n>`: read the code, propose the build; the approved plan is posted on the issue. **Gate 2.**
-3. `/build <n>`: build on `feature/<n>-<slug>` from `dev`, tests first, draft PR into `dev` early, eval if ZOH's words change.
+3. `/build <n>`: build on `feature/<n>-<slug>` from `dev`, tests first, draft PR into `dev` early, a side-by-side if the plan
+   recommends one and the builder chooses it.
 4. `/review <n>`: a fresh session checks the PR against the spec and plan and that the design held up; merges into
    `dev` (staging) when Yanni says so.
 5. Live checks on staging from Yanni's phone (from the issue's "Live checks" comment); problems become `bug` issues.
@@ -71,24 +72,28 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
 - `npm run build`: compile to `dist/`.
 - `npm run db:generate`: after editing `src/db/schema.ts`, generate a migration in `drizzle/`. Commit both.
 - `npm run dev`: run locally with `tsx` (needs a `.env`, see `.env.example`).
-- `npm run eval -- <feature> --case <id>`: replays only the cases a change touches against the real coach, graded
-  by Haiku (billed about $0.02 a case plus $0.02 a ZOH reply, nearly all the coach); when done, `--compare` runs
-  each once against the stored baseline, and only the cases it says did worse are rerun with `--runs 3 --compare
-  --store-baseline` (more cases beat more runs; see "How to test a change to ZOH's words" in `eval/README.md`). Costs money: **$1 per issue on the branch, up to $3**, enforced. A full run (no `--case`) only
-  for changes that affect every conversation, with Yanni's OK; `/release` does one at each release.
-  `npm run check` is free: tests never call Claude.
+- `npm run side -- <feature>/<case id>...` (#310): old ZOH (`dev`; `--release`: the last release) and new ZOH (this
+  branch) on the same simulated cases, each once, written to a page in `eval/side-by-side/` for Yanni to read
+  (committed, linked from the PR). No grading. Optional: Claude recommends one when ZOH's words or the coach's
+  behavior change, up to 5 cases for a feature (from `eval/short-list.md` first), up to 20 for a release with
+  significant prompt changes; the builder decides. Costs money (billed about $0.05–$0.15 a case per side, nearly all
+  the coach; `--dry-run` shows the estimate free): **$1 per issue on the branch, up to $3**, enforced; a release's
+  run has its own $4.50, over which it asks Yanni. `npm run check` is free: tests never call Claude.
+- The old graded eval (`npm run eval`) is **paused** (Dec 3, #310): nothing runs it or gates on it until a full
+  review designs a better one. It stays runnable.
 
 ## Development speed
 - **Quick lane.** Under about 150 lines, no prompt change: build, self-review the diff, CI, merge.
   No separate `/review` session or extra review agent.
 - **During development:** `npx vitest related <changed files>` for fast feedback; the full `npm run check`
   once before the PR.
-- **Evals** run only when the prompt inventory changes or coach, writer or planner behavior changes.
-  Otherwise the PR says "No eval: <reason>" (e.g. "no prompt change", "config only", "tests only").
+- **Side-by-sides** are recommended only when the prompt inventory changes or coach, writer or planner behavior
+  changes, and are the builder's call. The PR says "Side-by-side: n cases, <page>" or "No side-by-side: <reason>"
+  (e.g. "no prompt change", "config only", "tests only").
 - **Waiting for CI:** `gh pr checks <PR> --watch` or `gh run watch <run-id>` (blocks until done).
   Never a fixed sleep over 30 seconds.
 - **Waiting for a deploy:** poll `/health` every 30 seconds until it reports the new commit (10-minute cap).
-- **The eval CLI** falls back to the main checkout's `.env` from a worktree automatically.
+- **The side-by-side and eval CLIs** fall back to the main checkout's `.env` from a worktree automatically.
 
 ## Layout
 - `src/index.ts`: startup. `src/wiring.ts`: builds every dependency (production and the eval share it).
@@ -103,7 +108,8 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
 - `src/db/`: Drizzle schema, queries, migration runner.
 - `src/sendblue/`, `src/claude/`, `src/media/`, `src/transcription/`: one small client each.
 - `test/`: Vitest with an in-memory Postgres (PGlite) and fakes for every outside service.
-- `eval/`: the judgment harness, its stored baselines (`eval/baselines/`), the grader check (`npm run grader-check`,
+- `eval/`: the side-by-side (`npm run side`, #310: `side.ts`, `play.ts`, `side-page.ts`, the short list in
+  `short-list.md`, pages in `eval/side-by-side/`), the cases it plays (`eval/cases/`), and the paused graded eval: the judgment harness, its stored baselines (`eval/baselines/`), the grader check (`npm run grader-check`,
   known answers in `eval/known/`) and real replays (`npm run real`, read-only). `docs/coach-voice.md`: how ZOH talks
   (applies to every feature).
 - `docs/reference.md`: infrastructure, decisions to carry forward and outside limits (read once). Where things
@@ -140,15 +146,17 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
   sections under headings marked `<!-- rules: <key> -->` (#196; four of them are read during onboarding
   too), and **`src/coach/prompt.ts`** holds the condensed voice and rules for onboarding plus the state
   block. Any edit to either changes the live coach: flag it for Yanni, keep the condensed voice in sync
-  with the page, stay within the prompt budgets, and run the eval cases it touches. Mark sections for
+  with the page, stay within the prompt budgets, and recommend a side-by-side of the cases it touches. Mark sections for
   features that aren't built yet "Not active yet" (the coach is told not to act on them). Every line ZOH
   reads is listed in `docs/prompt-inventory.json`: after changing one, `npm run inventory -- --write`.
 - Follow the method in the voice page's people-only header ("How to change what ZOH says", #201): principle,
-  placement, reason, conflicts, a contrasting pair only for a judgment call, then cases, a grader check and a record.
+  placement, reason, conflicts, a contrasting pair only for a judgment call, then a side-by-side and a record.
 - Keep instructions lean: sharpen an existing line before adding one, fix the cause rather than the
   instance, keep examples in `eval/cases/` rather than the prompt, and stay within the prompt budgets.
-- When the coach gets something wrong (eval, live or beta): save the exchange as a regression case in
-  `eval/cases/<feature>/`, fix it at the source, and rerun the eval within the budget.
+- When the coach gets something wrong (side-by-side, live or beta), judge it by "would a real person feel this?",
+  not by whether a rule was broken. If so, fix it at the source by sharpening the principle it comes from, not by
+  adding a rule for the instance; add a case to `eval/cases/<feature>/` only when the moment is worth reading in
+  future side-by-sides.
 
 ## Commits
 End commit messages with the co-author and session lines the session asks for.

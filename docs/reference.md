@@ -247,6 +247,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   billed, the coach inside the app included (Nov 15): it had been estimated at a fifth of its cost, which hid most
   of the $25 to $32 days of Nov 14 and 15 on the dev key. The release's full run (about $34 estimated) waits for
   Yanni's OK every time rather than raising its $4.50 cap (Yanni, Nov 15).
+- **The graded eval is paused** (Yanni, Dec 3, #310): its literal checks and Haiku grading were noisy, sometimes
+  wrong and costly, and turning every miss into a rule helped grow the prompt to ~51k characters. Nothing runs it or
+  gates on it (builds, reviews, releases, including the release's full run and baseline refresh) until a full review
+  designs a better one; the code stays runnable. In its place, an optional **side-by-side** (`npm run side`): old ZOH
+  (`dev`, or the last release) and new ZOH on the same simulated cases, each once, no grading, a page committed in
+  `eval/side-by-side/` that Yanni reads at `/review` (better / same / worse per case). Up to 5 cases for a feature
+  (from `eval/short-list.md` first), up to 20 for a release with significant prompt changes. Same budget: $1 per
+  issue, up to $3, and $4.50 for a release's run, spend recorded in the same ledger. Simulated cases only: real
+  conversations are for live testing and the beta. The old side runs from its own checkout
+  (`.claude/worktrees/side-old`, refreshed every run), never the main folder, which can be stale or dirty.
 - Coach memory (#8) is a small wiki per tester in Postgres (no outside search service): pages of
   facts that each cite the text they came from, written by one pass per tester at 3 am their time
   (first run reads back up to 14 days). Photos get a one-line description as they arrive. Search
