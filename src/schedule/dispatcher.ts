@@ -222,8 +222,13 @@ export async function sendChecks(db: Db, tester: Tester, now: Date): Promise<Sen
   return { blocked: false };
 }
 
-/** Per-entry overrides: tester_asked skips the unanswered cap; sendNow skips quiet hours. */
+/** Per-entry overrides: tester_asked skips the unanswered cap; sendNow skips quiet hours; goal cap blocks new-focus. */
 export async function sendChecksForEntry(db: Db, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SendCheck> {
+  // Goal cap: a new-focus suggestion entry at the cap waits until there's room.
+  if (entry.createdByRef?.startsWith("new_focus:")) {
+    const goalCap = await checkGoalCap(db, tester);
+    if (goalCap) return goalCap;
+  }
   const base = await sendChecks(db, tester, now);
   if (!base.blocked) return base;
   // sendNow (founder exact text "send now"): skips quiet hours only.
@@ -263,6 +268,16 @@ async function dispatchEntry(
   if (check.blocked) {
     // Log the block; entry stays pending for the next tick.
     await logEvent(db, entry.id, now, "blocked", "dispatcher", check.reason);
+    // Goal limit: one alert per entry so founders know why it's waiting.
+    if (check.reason === "goal limit" && entry.createdBy === "founder") {
+      await raiseAlert(db, {
+        testerId: tester.id,
+        topic: "goal_limit",
+        key: `goal_limit:${entry.id}`,
+        body: `${tester.name ?? "They"} ${tester.name ? "is" : "are"} at their goal limit, so ZOH will ask once there's room`,
+        at: now,
+      });
+    }
     return;
   }
 
@@ -360,8 +375,13 @@ async function sendWithWakeUp(
     const result = await deps.wakeUp(db, tester, group, now);
     if (!result) {
       // Wake-up decided to skip.
-      await db.update(scheduleEntries).set({ status: "skipped", outcome: "wake-up skipped", updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
-      await logEvent(db, entry.id, now, "skipped", "wakeup", "wake-up decided to skip");
+      const reason = "wake-up skipped";
+      await db.update(scheduleEntries).set({ status: "skipped", outcome: reason, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
+      await logEvent(db, entry.id, now, "skipped", "wakeup", reason);
+      // Founder entries: tell the founders why in the console thread.
+      if (entry.createdBy === "founder") {
+        await notifyFounderSkip(db, tester.id, entry, reason, now);
+      }
       log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Wake-up skipped entry");
       return;
     }
@@ -658,6 +678,31 @@ async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntr
     const { consoleMessages: cm } = await import("../db/schema.js");
     await db.update(cm).set({ requestStatus: "cancelled", doneAt: now }).where(eq(cm.id, match.id));
     await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Couldn't send your text (${founderTime(now)})`, at: now });
+  }
+}
+
+/** Goal cap check: a new-focus entry at the cap is blocked until there's room. */
+async function checkGoalCap(db: Db, tester: Tester): Promise<SendCheck | null> {
+  const { fitsGoalCap } = await import("../coach/tools.js");
+  const { testerGoals: tgTable } = await import("../db/schema.js");
+  const goals = await db.select().from(tgTable).where(eq(tgTable.testerId, tester.id));
+  const cap = parseInt(process.env.GOAL_CAP ?? "3", 10) || 3;
+  if (!fitsGoalCap({ testerGoals: goals, goalCap: cap }, "")) {
+    return { blocked: true, reason: "goal limit" };
+  }
+  return null;
+}
+
+/** Notify founders when the wake-up skips or holds a founder entry. */
+async function notifyFounderSkip(db: Db, testerId: string, entry: ScheduleEntry, reason: string, now: Date): Promise<void> {
+  const short = entry.purpose.slice(0, 100);
+  await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Skipped: ${short} — ${reason} (${founderTime(now)})`, at: now });
+  // Also update the linked request status if there is one.
+  const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
+  const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
+  if (match) {
+    const { consoleMessages: cm } = await import("../db/schema.js");
+    await db.update(cm).set({ requestStatus: "cancelled", doneAt: now }).where(eq(cm.id, match.id));
   }
 }
 

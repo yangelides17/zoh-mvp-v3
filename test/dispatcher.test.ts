@@ -3,14 +3,15 @@ import { and, eq } from "drizzle-orm";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  messages, plans, scheduleEntries, scheduleEvents,
-  testers, type ScheduleEntry, type Tester,
+  consoleMessages, messages, plans, scheduleEntries, scheduleEvents,
+  testerGoals, testers, type ScheduleEntry, type Tester,
 } from "../src/db/schema.js";
 import { addEntry, type AddEntryInput } from "../src/schedule/store.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import {
   createDispatcher,
   sendChecks,
+  sendChecksForEntry,
   MAX_UNANSWERED,
   STALE_CLAIM_MS,
   MAX_WAKEUP_ATTEMPTS,
@@ -20,7 +21,6 @@ import {
   type DispatcherDeps,
   type WakeUpFn,
 } from "../src/schedule/dispatcher.js";
-import { consoleMessages } from "../src/db/schema.js";
 import type { Routing } from "../src/testers/env.js";
 import { noopDayKeeper } from "./helpers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -650,6 +650,112 @@ describe("slip-ladder 1/day cap", () => {
     const sentEntries = await db.select().from(scheduleEntries)
       .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "sent")));
     expect(sentEntries.length).toBeGreaterThanOrEqual(2); // at least the already-sent + new ones
+  });
+});
+
+describe("goal limit", () => {
+  it("sendChecksForEntry blocks a new-focus entry at goal cap", async () => {
+    await db.insert(testerGoals).values([
+      { testerId: tester.id, goalSlug: "reading", role: "focus" },
+      { testerId: tester.id, goalSlug: "bedtime", role: "maintenance" },
+      { testerId: tester.id, goalSlug: "fun_skill", role: "maintenance" },
+    ]);
+    const result = await addEntry(db, {
+      ...entryInput(), createdBy: "founder", createdByRef: "new_focus:cooking",
+      now: new Date(baseNow.getTime() - 60 * 60_000),
+    });
+    if (!("entry" in result)) throw new Error("entry not created");
+    const check = await sendChecksForEntry(db, tester, result.entry, baseNow);
+    expect(check.blocked).toBe(true);
+    if (check.blocked) expect(check.reason).toBe("goal limit");
+  });
+
+  it("new-focus entry at goal cap is blocked; founders alerted once; goes when there's room", async () => {
+    const sb = new FakeSendblue();
+    // Fill the goal cap (default 3) using existing goal slugs.
+    await db.insert(testerGoals).values([
+      { testerId: tester.id, goalSlug: "reading", role: "focus" },
+      { testerId: tester.id, goalSlug: "bedtime", role: "maintenance" },
+      { testerId: tester.id, goalSlug: "fun_skill", role: "maintenance" },
+    ]);
+    // A new-focus suggestion entry (founder-created). Use exactText so it goes through sendExact (no wakeUp needed).
+    await addEntry(db, {
+      ...entryInput(),
+      purpose: "Suggestion: try cooking",
+      createdBy: "founder",
+      createdByRef: "new_focus:cooking",
+      exactText: "Have you thought about cooking?",
+      now: new Date(baseNow.getTime() - 60 * 60_000),
+    });
+
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient }));
+    await d.tickTester(tester, baseNow);
+
+    // Blocked: nothing sent.
+    expect(sb.sent).toHaveLength(0);
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("pending");
+
+    // Alert raised once.
+    const alerts = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "goal_limit")));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.body).toContain("goal limit");
+
+    // Second tick: no second alert (same event key).
+    await d.tickTester(tester, new Date(baseNow.getTime() + 60_000));
+    const alerts2 = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "goal_limit")));
+    expect(alerts2).toHaveLength(1);
+
+    // Drop a goal → room opens.
+    await db.delete(testerGoals).where(and(eq(testerGoals.testerId, tester.id), eq(testerGoals.goalSlug, "fun_skill")));
+    await d.tickTester(tester, new Date(baseNow.getTime() + 2 * 60_000));
+    expect(sb.sent).toHaveLength(1);
+    expect(sb.sent[0]!.content).toBe("Have you thought about cooking?");
+  });
+});
+
+describe("wake-up skip notifies founders", () => {
+  it("skipped founder entry: founders told in the thread", async () => {
+    const sb = new FakeSendblue();
+    const skipWakeUp: WakeUpFn = async () => null; // Always skips.
+    await addEntry(db, {
+      ...entryInput(),
+      purpose: "Founder asked ZOH to text about: the shoes",
+      createdBy: "founder",
+      now: new Date(baseNow.getTime() - 60 * 60_000),
+    });
+
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: skipWakeUp }));
+    await d.tickTester(tester, baseNow);
+
+    // Nothing sent.
+    expect(sb.sent).toHaveLength(0);
+    // Entry is skipped.
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("skipped");
+    // Thread says why (addThreadLine uses kind "coach").
+    const thread = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "coach")));
+    expect(thread.some((t) => t.body?.includes("Skipped"))).toBe(true);
+  });
+
+  it("skipped planner entry: no thread line", async () => {
+    const sb = new FakeSendblue();
+    const skipWakeUp: WakeUpFn = async () => null;
+    await addEntry(db, {
+      ...entryInput(),
+      purpose: "Morning kickoff",
+      createdBy: "planner",
+      now: new Date(baseNow.getTime() - 60 * 60_000),
+    });
+
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: skipWakeUp }));
+    await d.tickTester(tester, baseNow);
+
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("skipped");
+    // No thread line for planner entries.
+    const thread = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "coach")));
+    expect(thread).toHaveLength(0);
   });
 });
 

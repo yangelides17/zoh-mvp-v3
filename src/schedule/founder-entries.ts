@@ -103,6 +103,8 @@ export interface FounderNowInput {
   purpose: string;
   why: string;
   now: Date;
+  /** Tag for the dispatcher (e.g. "new_focus:<slug>" for goal-cap check). */
+  createdByRef?: string;
 }
 
 /**
@@ -124,6 +126,7 @@ export async function createNowEntry(
     purpose: input.purpose,
     why: input.why,
     createdBy: "founder",
+    createdByRef: input.createdByRef,
     reason: "founder now",
     now: input.now,
   });
@@ -136,6 +139,7 @@ export interface MorningEntryInput {
   purpose: string;
   why: string;
   now: Date;
+  createdByRef?: string;
 }
 
 /**
@@ -158,6 +162,7 @@ export async function createMorningEntry(
     purpose: input.purpose,
     why: input.why,
     createdBy: "founder",
+    createdByRef: input.createdByRef,
     reason: "founder morning",
     now: input.now,
   });
