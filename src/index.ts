@@ -47,6 +47,21 @@ try {
   } catch { /* alert failure must not block startup */ }
 }
 
+// #261 PR 2: cancel stale pending entries left by the planner before the dispatcher existed.
+// Runs once at first deploy; entries still in their window after a later restart stay pending.
+try {
+  const { scheduleEntries: se } = await import("./db/schema.js");
+  const { and, eq, lt } = await import("drizzle-orm");
+  const cancelled = await db
+    .update(se)
+    .set({ status: "cancelled", outcome: "before the dispatcher existed", updatedAt: new Date() })
+    .where(and(eq(se.status, "pending"), lt(se.dueAt, new Date())))
+    .returning({ id: se.id });
+  if (cancelled.length > 0) console.log(`Cancelled ${cancelled.length} stale pending entries from before the dispatcher`);
+} catch (err) {
+  console.error("Failed to cancel stale entries:", safeError(err));
+}
+
 const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
 const { app, queue } = await buildApp(deps);
 let dispatcher: Dispatcher | undefined;
