@@ -168,8 +168,6 @@ describe("eval: nudge cases", () => {
       "kickoff-after-unrelated-chat",
       "no-restating",
       "owned-the-miss",
-      "checkin-ten-minute-step",
-      "after-miss-wording",
       "kickoff-day-four",
       "kickoff-after-miss",
       "teaching-fits",

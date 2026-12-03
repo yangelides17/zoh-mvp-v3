@@ -1,8 +1,9 @@
-# Regression cases
+# Cases
 
-Every time ZOH gets something wrong (caught by the grader, by Yanni live, or by a beta tester), the
-exchange goes here so the fix stays fixed. `npm run eval -- <feature>` replays **every** case in
-`eval/cases/<feature>/` on every run and grades it alongside the simulated conversations.
+Moments worth replaying against ZOH. Since #310 they're played by the side-by-side (`npm run side`, old and new
+ZOH, read by a person; `eval/short-list.md` names the ones picked first); the graded eval that also replays them
+(`npm run eval -- <feature>`) is paused. Add a case only when a moment is worth reading in future side-by-sides and
+no existing one covers it; a miss is fixed by sharpening a principle, not by adding a case and a rule.
 
 A case scripts the tester's side only. ZOH's replies are generated fresh by the current coach each
 run, then the grader checks them against the feature's checks **and** against `shouldHaveHappened`
