@@ -731,13 +731,13 @@ function statusLines(s: CoachState): string[] {
   return lines;
 }
 
-/** The part of the system prompt rebuilt on every call: the moments, what this text carries, then the facts by group. */
 /**
  * #309: the sheet's first line. Within a reply it's sent again only when a tool changed it, so the conversation can
  * hold an earlier copy: the newest one is right.
  */
 export const STATE_HEADER = "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ, it's right)";
 
+/** The status sheet: the moments, what this text carries, then the facts by group. */
 export function buildStateBlock(s: CoachState): string {
   const t = s.tester;
   const plan = t.phase === "active" ? s.plan : undefined;
