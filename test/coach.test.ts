@@ -99,7 +99,9 @@ describe("first text", () => {
     expect(state).toContain(`Goal list:\n${GOAL_LINES.join("\n")}\n`);
     expect(state).not.toContain("• Something else");
     expect(state).toContain("Time zone: Eastern (assumed");
-    expect(req.messages).toEqual([{ role: "user", content: [{ type: "text", text: "Start", cache_control: { type: "ephemeral" } }] }]);
+    // #309: their text, then the app note with the sheet; the API caches up to the end itself.
+    expect(req.messages).toEqual([{ role: "user", content: [{ type: "text", text: "Start" }] }, { role: "system", content: [{ type: "text", text: state }] }]);
+    expect(req.cacheLast).toBe(true);
     expect(sent()).toEqual(["Yo! I'm ZOH…"]);
   });
 
@@ -315,7 +317,7 @@ describe("finishing onboarding", () => {
     expect(handoff).not.toMatch(/buffering|on its way/);
     expect(handoff).toContain("Still open, required: none");
     expect(handoff).toContain("Plan: not proposed yet");
-    expect(model.requests.at(-1)!.messages.at(-1)!.content).toEqual([
+    expect(model.requests.at(-1)!.messages.findLast((m) => m.role === "user")!.content).toEqual([
       expect.objectContaining({ content: expect.stringContaining("Onboarding finished: ask the next thing the plan needs, or bridge into the plan") }),
     ]);
     // The reply that finishes onboarding can already propose the plan.
@@ -403,8 +405,9 @@ describe("memory", () => {
   it("sees the whole conversation since context start, past 12 messages", async () => {
     for (let i = 1; i <= 10; i++) await text(ME, `text ${i}`);
     const msgs = model.requests.at(-1)!.messages;
-    // 10 inbound + 9 replies, merged into alternating turns.
-    expect(msgs).toHaveLength(19);
+    // 10 inbound + 9 replies, merged into alternating turns, then the app note (#309).
+    expect(msgs).toHaveLength(20);
+    expect(msgs.at(-1)!.role).toBe("system");
     expect(msgs[0]).toEqual({ role: "user", content: [{ type: "text", text: "text 1" }] });
     expect(COACH_HISTORY_CAP).toBeGreaterThanOrEqual(200);
   });
@@ -414,7 +417,8 @@ describe("memory", () => {
     await text(DEV, "more old stuff");
     await text(DEV, "reset");
     expect(model.stateOf()).toContain("First text from this tester: yes");
-    expect(model.requests.at(-1)!.messages).toEqual([{ role: "user", content: [{ type: "text", text: "reset", cache_control: { type: "ephemeral" } }] }]);
+    expect(model.requests.at(-1)!.messages[0]).toEqual({ role: "user", content: [{ type: "text", text: "reset" }] });
+    expect(model.requests.at(-1)!.messages).toHaveLength(2);
     await text(DEV, "hey");
     const contents = JSON.stringify(model.requests.at(-1)!.messages);
     expect(contents).not.toContain("old stuff");
@@ -424,7 +428,7 @@ describe("memory", () => {
     await text(ME, "look", { media_url: "https://cdn.example/photo.jpg" });
     const content = model.requests.at(-1)!.messages[0]!.content as { type: string }[];
     expect(content.map((b) => b.type)).toEqual(["image", "text"]);
-    expect(content[1]).toEqual({ type: "text", text: "[Sent a photo]\nlook", cache_control: { type: "ephemeral" } });
+    expect(content[1]).toEqual({ type: "text", text: "[Sent a photo]\nlook" });
   });
 });
 
@@ -494,7 +498,7 @@ describe("opting out and failures", () => {
 });
 
 describe("skipping a kickoff (#42)", () => {
-  const lastNote = () => JSON.stringify(model.requests.at(-1)!.messages.at(-1));
+  const lastNote = () => JSON.stringify(model.requests.at(-1)!.messages.findLast((m) => m.role === "user"));
 
   it("SKIP skips only when it was offered; otherwise it's held, never sent (#109)", async () => {
     await text(ME, "Start");
@@ -576,7 +580,7 @@ describe("a tool's name written as text (#108)", () => {
 });
 
 describe("a text ZOH starts that it declines (#109)", () => {
-  const lastNote = () => JSON.stringify(model.requests.at(-1)!.messages.at(-1));
+  const lastNote = () => JSON.stringify(model.requests.at(-1)!.messages.findLast((m) => m.role === "user"));
   // Delivered live on Nov 1: the coach's reasons for not texting, sent as texts.
   const LEAKED = [
     "I'm not sending this text. Yanni opted out with “STOP\" on Nov 22. His \"hi\" afterward didn't ask to restart, and I've already asked once whether he wants to. Until he says he wants to restart, I won't text him.",

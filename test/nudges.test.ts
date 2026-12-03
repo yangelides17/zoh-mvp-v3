@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { raiseAlert } from "../src/console/alerts.js";
-import { createCoach, NUDGE_TOOLS, SHEET_LABEL } from "../src/coach/coach.js";
+import { createCoach, NEW_PARTS_HEADER, NUDGE_TOOLS, SHEET_LABEL } from "../src/coach/coach.js";
 import { buildStateBlock, FIXED_INSTRUCTIONS, NUDGES, TODAYS_STEP } from "../src/coach/prompt.js";
 import { loadCoachState, loadCurrentPlan } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
@@ -625,8 +625,11 @@ describe("#200: what a reply loads, in the real coach", () => {
     await reply(createCoach({ db: t.db, model }), tester, "my knee's wrecked, I want to switch to eating better", { onSections: (s: string[]) => (sections = s) });
     expect(model.requests).toHaveLength(2);
     expect(systemText(model, 0)).not.toContain("- With everything in hand: save it with propose_plan");
-    expect(systemText(model, 1)).toContain("- With everything in hand: save it with propose_plan");
-    expect(model.requests[1]!.system[0]).toEqual(model.requests[0]!.system[0]);
+    // #309: the instructions stay as sent; the plan's rules arrive in an app note after the tool's result.
+    expect(model.requests[1]!.system).toEqual(model.requests[0]!.system);
+    const note = model.notesOf(1).at(-1)!;
+    expect(note).toContain(NEW_PARTS_HEADER);
+    expect(note).toContain("- With everything in hand: save it with propose_plan");
     // Logged: what the reply read, the plan included.
     expect(sections).toEqual(expect.arrayContaining(["core", "plan", "planChange"]));
   });
@@ -646,27 +649,28 @@ describe("#200: what a reply loads, in the real coach", () => {
     expect(model.requests[1]!.system[0]).toEqual(model.requests[0]!.system[0]);
   });
 
-  it("the sheet switch: on, exactly one sheet, last in the latest message, every round; off, last in the system prompt", async () => {
+  it("the app-notes switch (#309): on, sheets only in app notes, a fresh one when a tool changed it; off, #200's placement every round", async () => {
     const tester = await setup();
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "mark_agreed", input: {} }] }, "Locked in for 7.");
-    await reply(createCoach({ db: t.db, model, sheetInMessage: true }), tester, "yes I'm in");
+    await reply(createCoach({ db: t.db, model }), tester, "yes I'm in");
     expect(model.requests).toHaveLength(2);
     for (const req of model.requests) {
       expect(req.system.some((b) => b.text.startsWith("STATE ("))).toBe(false);
-      const blocks = req.messages.flatMap((m) => (typeof m.content === "string" ? [m.content] : m.content.map((c) => ("text" in c ? c.text : ""))));
-      expect(blocks.filter((x) => x.startsWith(SHEET_LABEL))).toHaveLength(1);
+      expect(JSON.stringify(req.messages)).not.toContain(SHEET_LABEL);
+    }
+    // The second round's newest sheet shows what the first round's tool did.
+    expect(model.notesOf(1)).toHaveLength(2);
+    expect(model.stateOf(1)).toContain("They said yes to it today");
+
+    const off = new FakeClaudeModel();
+    off.script({ tools: [{ name: "mark_agreed", input: {} }] }, "ok");
+    await reply(createCoach({ db: t.db, model: off, appNotes: false }), tester, "cool");
+    for (const req of off.requests) {
+      expect(req.messages.some((m) => m.role === "system")).toBe(false);
       const last = req.messages.at(-1)!.content as { type: string; text?: string }[];
       expect(last.at(-1)!.text).toMatch(new RegExp(`^\\${SHEET_LABEL.slice(0, 20)}[\\s\\S]*\\nSTATE \\(`));
     }
-    // The second round's sheet shows what the first round's tool did.
-    expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("They said yes to it today");
-
-    const off = new FakeClaudeModel();
-    off.script("ok");
-    await reply(createCoach({ db: t.db, model: off }), tester, "cool");
-    expect(off.stateOf()).toMatch(/^STATE \(/);
-    expect(JSON.stringify(off.requests[0]!.messages)).not.toContain(SHEET_LABEL);
   });
 });
 
@@ -724,8 +728,9 @@ describe("the coach writing a nudge", () => {
     expect(model.stateOf()).toMatch(/Moments now: Nudges; Today's step/);
     expect(model.stateOf()).toContain("Next step day: Tue 2026-11-03.");
     expect(model.stateOf()).toContain('Their words when they committed: "I\'m in"');
-    const last = req.messages.at(-1)!;
-    expect(last.role).toBe("user");
+    // #309: the note stays in place of a tester text; the sheet follows it as an app note.
+    expect(req.messages.at(-1)!.role).toBe("system");
+    const last = req.messages.findLast((m) => m.role === "user")!;
     expect(JSON.stringify(last.content)).toContain("[No new text from them. It's Mon 9:00 AM. Write the kickoff text now. The app already checked");
   });
 

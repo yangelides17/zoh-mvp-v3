@@ -81,7 +81,7 @@ describe("a team request carried in a reply (#169 part 0)", () => {
     await t.queue.idle();
 
     // The redraft was told it carries the request, though it didn't mark it again.
-    expect(JSON.stringify(model.requests[2]!.system)).toContain(`the team's request [${requestRef(r.id)}] (you marked it done)`);
+    expect(model.stateOf(2)).toContain(`the team's request [${requestRef(r.id)}] (you marked it done)`);
     const [reply] = await replies();
     expect(reply!.content).toBe("Ha, fair. Quick one though: what's made mornings hardest?");
     expect(await row(r.id)).toMatchObject({ requestStatus: "done", messageId: reply!.id });

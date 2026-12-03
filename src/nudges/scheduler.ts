@@ -573,6 +573,10 @@ async function send(
       onCall: (c) => {
         ctx.effort.push(c.effort);
         ctx.stop.push(String(c.stopReason));
+        // #309: earlier reasoning the API found the conversation changed under: should stay at none.
+        if (c.mismatches?.length) log.warn({ ...ctx, mismatches: c.mismatches }, "Nudge call: earlier reasoning no longer matched its conversation");
+        // #309: an app note the API turned down: this call was redone the old way ("not supported": until restart).
+        if (c.notesRefused) log.warn({ ...ctx, notesRefused: c.notesRefused }, "Nudge call: app note refused; redone the old way");
       },
     });
   } catch (err) {

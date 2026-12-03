@@ -5,6 +5,8 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { buildApp, type AppDeps } from "../src/app.js";
 import type Anthropic from "@anthropic-ai/sdk";
 import { DraftDroppedError, readBlocks } from "../src/claude/replier.js";
+import { SHEET_LABEL } from "../src/coach/coach.js";
+import { STATE_HEADER } from "../src/coach/prompt.js";
 import type {
   ClaudeModel,
   ModelBlock,
@@ -257,6 +259,9 @@ export class FakeClaudeModel implements ClaudeModel {
   /** #162: the blocks Anthropic returns for searches and opened pages, read the way the real model reads them. */
   private webResponse(req: ModelRequest, step: FakeWebStep): ModelResponse {
     const raw: Record<string, unknown>[] = [];
+    // #309: as the API does, a continuation first finishes the search the paused call left pending (no results here).
+    const pausedOn = req.messages.at(-1)?.role === "assistant" ? (req.messages.at(-1)!.content as { type: string; id?: string }[]).at(-1) : undefined;
+    if (pausedOn?.type === "server_tool_use") raw.push({ type: "web_search_tool_result", tool_use_id: pausedOn.id, content: [] });
     if (step.preamble) raw.push({ type: "text", text: step.preamble });
     let searches = 0;
     let fetches = 0;
@@ -301,9 +306,26 @@ export class FakeClaudeModel implements ClaudeModel {
     };
   }
   async check() {}
-  /** The state block (last system block, after the memory block when there is one) of a request. */
+  /**
+   * The newest status sheet a request carries (#309: the latest app note holding one; with the switch off, the end of
+   * the latest message, after `SHEET_LABEL`).
+   */
   stateOf(i = -1): string {
-    return this.requests.at(i)?.system.at(-1)?.text ?? "";
+    const req = this.requests.at(i);
+    for (const m of [...(req?.messages ?? [])].reverse()) {
+      const texts = typeof m.content === "string" ? [m.content] : m.content.flatMap((b) => (b.type === "text" ? [b.text] : []));
+      for (const t of [...texts].reverse()) {
+        if (t.startsWith(STATE_HEADER)) return t;
+        if (t.startsWith(SHEET_LABEL)) return t.slice(SHEET_LABEL.length + 1);
+      }
+    }
+    return "";
+  }
+  /** #309: the app notes (system messages) of a request, each as its words joined. */
+  notesOf(i = -1): string[] {
+    return (this.requests.at(i)?.messages ?? [])
+      .filter((m) => m.role === "system")
+      .map((m) => (typeof m.content === "string" ? m.content : m.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n")));
   }
   /** The memory block of a request, when the tester's plan is locked (#200: found by its header, as the blocks before it vary). */
   memoryOf(i = -1): string | undefined {

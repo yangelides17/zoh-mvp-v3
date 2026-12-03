@@ -441,6 +441,13 @@ async function draftReply(
         onCall: (c) => {
           timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
           timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+          // #309: earlier reasoning the API found the conversation changed under: should stay at none.
+          if (c.mismatches?.length) {
+            timings.binding_mismatches = Number(timings.binding_mismatches ?? 0) + c.mismatches.length;
+            log.warn({ ...ctx, mismatches: c.mismatches }, "Coach call: earlier reasoning no longer matched its conversation");
+          }
+          // #309: an app note the API turned down: this call was redone the old way ("not supported": until restart).
+          if (c.notesRefused) log.warn({ ...ctx, notesRefused: c.notesRefused }, "Coach call: app note refused; redone the old way");
         },
         onActivity,
         // #162: what it searched, opened and watched, kept with their text (the eval's grader reads it too).

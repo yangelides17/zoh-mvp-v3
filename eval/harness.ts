@@ -1057,8 +1057,9 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
   }
   try {
     const savedState = await readSavedState(app.client, phone);
-    const messages = await app.client.query<{ n: number; errors: string[] | null }>(
-      "select count(*)::int as n, array_remove(array_agg(distinct error), null) as errors from messages",
+    // #309: binding mismatches the replies' calls reported (earlier reasoning whose conversation changed), summed.
+    const messages = await app.client.query<{ n: number; errors: string[] | null; mismatches: number }>(
+      "select count(*)::int as n, array_remove(array_agg(distinct error), null) as errors, coalesce(sum((timings->>'binding_mismatches')::int), 0)::int as mismatches from messages",
     );
     const row = messages.rows[0];
     return {
@@ -1076,6 +1077,7 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
       ...(opts.memory ? { memory: `--- At the start of the conversation ---\n${memoryBefore}\n\n--- At the end ---\n${await readMemory(app)}` } : {}),
       savedState,
       messageCount: row?.n ?? 0,
+      ...(row?.mismatches ? { bindingMismatches: row.mismatches } : {}),
       appErrors: [...new Set([...(row?.errors ?? []), ...app.backgroundErrors])],
       usage: tester.usage(),
     };

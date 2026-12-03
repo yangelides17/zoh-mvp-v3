@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
-import { createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
+import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
 import { COACH_MAX_TOKENS, createCoach } from "./coach/coach.js";
 import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
@@ -269,10 +269,11 @@ function makeSendblue(config: Config) {
 }
 
 /**
- * #200: the status sheet rides at the end of their latest message rather than last in the system prompt. On, so
- * staging and the retest after #201 try it; false puts it back on its own, with nothing else changed.
+ * #309: the app's notes (the status sheet, one-off notes) go in as system messages appended to each reply's
+ * conversation, which only ever grows. False puts back #200's placement (the sheet at the end of their latest message,
+ * rebuilt every round), with nothing else changed.
  */
-export const SHEET_IN_MESSAGE = true;
+export const APP_NOTES = true;
 
 function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined) {
   return config.claude.apiKey
@@ -281,7 +282,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         media,
         watcher,
         goalCap: config.goalCap,
-        sheetInMessage: SHEET_IN_MESSAGE,
+        appNotes: APP_NOTES,
         model: createClaudeModel({
           apiKey: config.claude.apiKey,
           model: config.claude.model,
@@ -290,6 +291,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
           effort: "medium",
           // #162: a reply that searches and opens pages takes 20 to 60 s.
           timeoutMs: WEB_TIMEOUT_MS,
+          betas: COACH_BETAS,
         }),
       })
     : undefined;

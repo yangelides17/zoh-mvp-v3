@@ -308,7 +308,7 @@ async function play(
           : result.lines?.missed
             ? `graded (${result.lines.missed})`
             : "graded";
-    console.log(`  [${done}/${plans.length}] ${feature.name} ${plan.key}: ${zohCount} ZOH texts, ended by ${result.endedBy}, ${status}`);
+    console.log(`  [${done}/${plans.length}] ${feature.name} ${plan.key}: ${zohCount} ZOH texts, ended by ${result.endedBy}, ${status}${result.bindingMismatches ? `, ${result.bindingMismatches} binding mismatches` : ""}`);
     return out;
   });
   return graded;
