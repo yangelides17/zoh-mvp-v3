@@ -102,6 +102,8 @@ export interface NudgeRequest {
   now: Date;
   /** Which nudge to write (kickoff, rest_day, checkin…); the coach's prompt defines each. */
   moment: NudgeMoment;
+  /** #261 PR 2: the scheduled entry's purpose and context, shown to the coach as the moment's goal. */
+  goal?: string;
   /** The last text ZOH sent them for this same moment, so this one reads differently. */
   previous?: string;
   /** A kickoff that also raises an approved next step or asks a maintenance check-in. */

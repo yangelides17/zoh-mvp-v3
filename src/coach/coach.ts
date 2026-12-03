@@ -493,14 +493,16 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async nudge({ tester, turns, now, moment, previous, carry, mayskip, onSections, onCall }: NudgeRequest) {
+    async nudge({ tester, turns, now, moment, goal, previous, carry, mayskip, onSections, onCall }: NudgeRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const carries = carry ? ` It also does what the state's "This text carries" says.` : "";
       // #42: a kickoff right after a morning chat that settled today's step only repeats it.
       const skip = mayskip
         ? ` They've already texted today. If today's conversation already covered what this text would say (today's step and time agreed, they're on it or moved it, or they owned a miss and talked through today's plan), answer only ${SKIP} and nothing goes out. Otherwise write it without repeating what was already said.`
         : "";
-      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${carries}${fresh}${skip}${DECLINE_NOTE}]`;
+      // #261 PR 2: the scheduled entry's purpose, so the coach knows what this text is for.
+      const goalNote = goal ? ` Goal: ${goal}.` : "";
+      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${skip}${DECLINE_NOTE}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;

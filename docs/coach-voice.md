@@ -447,7 +447,7 @@ When the dispatcher fires an entry, the wake-up reads the entry (purpose, why, w
 
 1. **Bearings.** Read the recent texts and the brief.
 2. **Check wrong_if.** Does the entry's wrong_if apply, given what's new? If so, reshape or skip.
-3. **Decide:** send as planned, reshape (adjust for what's new), skip (today's conversation already covered it — log why), or move (the moment has passed — reschedule with a reason).
+3. **Decide:** send as planned, reshape (adjust for what's new), skip (today's conversation already covered it — log why), or move (the moment has passed — reschedule with a reason). When something new matters, reshape; move when the conflict is about timing; skip only when a text would add nothing.
 4. **Write.** 1 to 3 short sentences, one job per text. The entry's purpose is the job; its pointers ground the details. Open warm with their name when the entry is a kickoff.
 5. **Tidy.** If what you wrote makes a later entry redundant or wrong, cancel or change it with a reason.
 6. **Log.** One line: what you did and why (sent, reshaped, skipped, moved).

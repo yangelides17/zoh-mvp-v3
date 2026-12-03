@@ -93,6 +93,14 @@ export async function runWakeUp(
 
   // ---- Phase 1: Decide ----
   const decision = await decide(deps, ctx, tester, now);
+
+  // Unparseable decision: never send. Keep the entry pending; throw so the dispatcher
+  // retries. On the second failure (attempt 2+), the dispatcher alerts the founders.
+  if (!decision) {
+    log.warn({ entryId: entry.id }, "Wake-up decide returned unparseable result; keeping entry pending");
+    throw new Error("wake-up decide: unparseable decision");
+  }
+
   log.info({ entryId: entry.id, decision: decision.decision, reason: decision.reason }, "Wake-up decided");
 
   if (decision.decision === "skip") {
@@ -142,6 +150,7 @@ export async function runWakeUp(
       turns,
       now,
       moment,
+      goal: entryNote,
       carry: undefined,
       mayskip: decision.decision === "send", // the coach can still skip if the conversation already covered it
     });
@@ -166,7 +175,7 @@ async function decide(
   ctx: import("./wakeup-context.js").WakeUpContext,
   tester: Tester,
   now: Date,
-): Promise<DecideResult> {
+): Promise<DecideResult | null> {
   const entry = ctx.entry;
 
   // Simple cases that don't need a model call:
@@ -184,53 +193,56 @@ async function decide(
   return { decision: "send", reason: `${entry.purpose}: no decide model, sending` };
 }
 
+/** The tool the decide model calls to return its structured decision. */
+const DECIDE_TOOL = {
+  name: "decide",
+  description: "Return your decision for this wake-up entry.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      decision: { type: "string" as const, enum: ["send", "reshape", "skip", "move"], description: "What to do with this entry." },
+      reason: { type: "string" as const, description: "One-line reason for the decision." },
+      move_to: { type: "string" as const, description: "ISO 8601 datetime to reschedule to (only when decision is 'move')." },
+    },
+    required: ["decision", "reason"],
+  },
+};
+
 async function decideWithModel(
   model: ClaudeModel,
   ctx: import("./wakeup-context.js").WakeUpContext,
   tester: Tester,
   now: Date,
-): Promise<DecideResult> {
+): Promise<DecideResult | null> {
   const systemPrompt = formatWakeUpContext(ctx, tester, now);
   const userMessage = [
     `Decide what to do with this entry. Its purpose is: "${ctx.entry.purpose}".`,
     ctx.entry.wrongIf ? `Wrong if: ${ctx.entry.wrongIf}` : "",
     "",
-    "Options:",
-    "SEND: <one-line reason> — send as planned",
-    "RESHAPE: <one-line reason> — the purpose still fits but what's new changes how to say it",
-    "SKIP: <one-line reason> — today's conversation already covered it, or the reason no longer applies",
-    "MOVE <ISO datetime>: <one-line reason> — the moment has passed, reschedule",
-    "",
-    "Respond with exactly one line: the option and reason.",
+    "Call the decide tool with your decision (send, reshape, skip, or move) and a one-line reason.",
   ].filter(Boolean).join("\n");
 
   const response = await model.create({
     system: [{ type: "text", text: systemPrompt }],
     messages: [{ role: "user", content: userMessage }],
-    tools: [],
+    tools: [DECIDE_TOOL],
+    toolChoice: "auto",
   });
 
-  const text = response.content
-    .filter((b): b is { type: "text"; text: string } => b.type === "text")
-    .map((b) => b.text)
-    .join("\n")
-    .trim();
+  // Extract the tool call.
+  const call = response.content.find((b) => b.type === "tool_use" && b.name === "decide");
+  if (!call || call.type !== "tool_use") return null; // unparseable
 
-  // Parse the decision.
-  const moveMatch = /^MOVE\s+(\S+):\s*(.+)/i.exec(text);
-  if (moveMatch) return { decision: "move", moveTo: moveMatch[1], reason: moveMatch[2]!.trim() };
+  const input = call.input as Record<string, unknown>;
+  const decision = input.decision as string | undefined;
+  const reason = input.reason as string | undefined;
+  if (!decision || !reason || !["send", "reshape", "skip", "move"].includes(decision)) return null;
 
-  const skipMatch = /^SKIP:\s*(.+)/i.exec(text);
-  if (skipMatch) return { decision: "skip", reason: skipMatch[1]!.trim() };
-
-  const reshapeMatch = /^RESHAPE:\s*(.+)/i.exec(text);
-  if (reshapeMatch) return { decision: "reshape", reason: reshapeMatch[1]!.trim() };
-
-  const sendMatch = /^SEND:\s*(.+)/i.exec(text);
-  if (sendMatch) return { decision: "send", reason: sendMatch[1]!.trim() };
-
-  // Default: treat as send with the raw text as reason.
-  return { decision: "send", reason: text.slice(0, 100) || "decided to send" };
+  return {
+    decision: decision as Decision,
+    reason,
+    moveTo: decision === "move" ? (input.move_to as string | undefined) : undefined,
+  };
 }
 
 /**
