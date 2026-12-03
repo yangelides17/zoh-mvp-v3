@@ -23,7 +23,7 @@ import { getFeature, REPO_ROOT, REPORTS_DIR } from "./features.js";
 import type { Meter } from "./harness.js";
 import { loadCases, planConversations } from "./load.js";
 import type { Played, PlayInput, PlayOutput } from "./play.js";
-import { renderSidePage, type SidePair } from "./side-page.js";
+import { flags, renderSidePage, type SidePair } from "./side-page.js";
 import type { RegressionCase } from "./types.js";
 
 export const PAGES_DIR = `${REPO_ROOT}eval/side-by-side/`;
@@ -84,6 +84,11 @@ export async function playBothSides(opts: { oldRoot: string; newRoot: string; ca
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
+}
+
+/** Cases the build reruns: a side that couldn't run, or anything the page flags (an error, ZOH silent, a moment never reached). */
+export function brokenCases(pairs: SidePair[]): string[] {
+  return pairs.filter((p) => [p.old, p.new].some((s) => !s.result || flags(s.result).length > 0)).map((p) => `${p.feature}/${p.id}`);
 }
 
 /** The old side's own checkout at `ref`, clean, with packages: the main folder's when the lockfiles match. */
@@ -190,8 +195,8 @@ async function main(): Promise<number> {
 
   for (const [model, u] of Object.entries(byModel)) console.log(`  ${model}: $${billedDollars(u, model).toFixed(2)}`);
   console.log(`Cost $${costUsd.toFixed(2)} as billed (estimated $${total.low.toFixed(2)}–$${total.high.toFixed(2)}); $${ledger[branch]!.spentUsd.toFixed(2)} of $${budgetUsd.toFixed(2)} spent on ${branch}.`);
-  const broken = pairs.filter((p) => !p.old.result || !p.new.result || p.old.result.error || p.new.result.error);
-  if (broken.length) console.log(`Broken runs (fix and rerun just these): ${broken.map((p) => `${p.feature}/${p.id}`).join(" ")}`);
+  const broken = brokenCases(pairs);
+  if (broken.length) console.log(`Broken runs (fix and rerun just these): ${broken.join(" ")}`);
   console.log(`Page: ${page.slice(REPO_ROOT.length)} (commit it with the branch)`);
   if (!values["no-open"] && process.platform === "darwin") spawn("open", [page], { stdio: "ignore", detached: true }).unref();
   return 0;

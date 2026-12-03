@@ -10,7 +10,7 @@ import type { Completer } from "../eval/claude.js";
 import { REPO_ROOT } from "../eval/features.js";
 import { loadCases } from "../eval/load.js";
 import { playCases, type Played } from "../eval/play.js";
-import { playBothSides, resolveCases } from "../eval/side.js";
+import { brokenCases, playBothSides, resolveCases } from "../eval/side.js";
 import { renderSidePage, verdictMarker, type SidePair } from "../eval/side-page.js";
 import type { ConversationResult, TranscriptLine } from "../eval/types.js";
 
@@ -77,6 +77,18 @@ describe("side by side: the page (#310)", () => {
     expect(oldA).toContain("old saved a");
     expect(newA).toContain("new saved a");
     expect(html).toContain("$0.42");
+  });
+
+  it("lists for a rerun every case with a side that couldn't run, errored, sent nothing or never reached a moment", () => {
+    const ok = (id: string): Played => ({ feature: "reflection", id, result: result([zoh("hi")]) });
+    const missed = result([zoh("hi")], { lines: { exact: 0, adapted: 0, waited: 0, skipped: 0, passed: 0, missed: "never proposed a step", log: [] } });
+    const broken = brokenCases([
+      pair("fine", ok("fine"), ok("fine")),
+      pair("no-run", { feature: "reflection", id: "no-run", error: "stopped" }, ok("no-run")),
+      pair("silent", ok("silent"), { feature: "reflection", id: "silent", result: result([tester("hello")]) }),
+      pair("missed", ok("missed"), { feature: "reflection", id: "missed", result: missed }),
+    ]);
+    expect(broken).toEqual(["reflection/no-run", "reflection/silent", "reflection/missed"]);
   });
 
   it("labels a line that never got its moment, a placeholder text, a side that couldn't run, and an error", () => {
