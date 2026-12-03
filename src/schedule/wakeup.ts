@@ -154,7 +154,9 @@ export async function runWakeUp(
       moment,
       goal: entryNote,
       carry: undefined,
-      mayskip: decision.decision === "send", // the coach can still skip if the conversation already covered it
+      // Only kickoff-type moments can be skipped (conversation may have covered today's step).
+      // Slip-ladder (one_a_day, after_miss, day_three) and scheduled moments must always write.
+      mayskip: decision.decision === "send" && (moment === "kickoff" || moment === "kickoff_checkin"),
     });
 
     if (result === null) {
