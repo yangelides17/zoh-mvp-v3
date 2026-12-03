@@ -12,6 +12,7 @@ import {
   scheduleEntries,
   scheduleEvents,
   scheduleNeeds,
+  testerGoals,
   type ScheduleEntry,
   type Tester,
 } from "../db/schema.js";
@@ -27,6 +28,7 @@ import { insertOutbound } from "../db/messages.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
 import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR } from "../console/requests.js";
 import { updateTester } from "../testers/testers.js";
+import { fitsGoalCap } from "../coach/tools.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
 import { needsForDays } from "./needs.js";
@@ -683,9 +685,7 @@ async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntr
 
 /** Goal cap check: a new-focus entry at the cap is blocked until there's room. */
 async function checkGoalCap(db: Db, tester: Tester): Promise<SendCheck | null> {
-  const { fitsGoalCap } = await import("../coach/tools.js");
-  const { testerGoals: tgTable } = await import("../db/schema.js");
-  const goals = await db.select().from(tgTable).where(eq(tgTable.testerId, tester.id));
+  const goals = await db.select().from(testerGoals).where(eq(testerGoals.testerId, tester.id));
   const cap = parseInt(process.env.GOAL_CAP ?? "3", 10) || 3;
   if (!fitsGoalCap({ testerGoals: goals, goalCap: cap }, "")) {
     return { blocked: true, reason: "goal limit" };
