@@ -61,7 +61,7 @@ function afterTheCall(base: string, call: OnboardingCall, now: Date, making: boo
 }
 
 /**
- * #282/#284: the Onboarding tab, while onboarding is open (the call then lives in the Memory tab's Media section).
+ * #282/#284: the Onboarding tab, while onboarding is open (the call then lives on the Artifacts tab, #324).
  * Waiting for the call and until their plan is locked by text: recording 1 and the box (goal, first step, Confirm).
  * Once the plan is locked: "After the call".
  */

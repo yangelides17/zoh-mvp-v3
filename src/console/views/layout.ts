@@ -85,7 +85,9 @@ main.wide { max-width: none; padding: 0; }
   .tester-main { padding-bottom: 84px; }
   .rail, .rail.closed { position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 6; height: auto; width: auto; flex-direction: row; justify-content: space-around; border-right: none; border-top: 1px solid var(--line); padding: 4px 8px calc(4px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--soft) 92%, transparent); backdrop-filter: blur(10px); }
   .rail .rail-toggle { display: none; }
-  .rail a, .rail.closed a { flex-direction: column; gap: 1px; font-size: 11px; padding: 4px 10px; }
+  /* #324: up to seven tabs (Onboarding and Artifacts) fit a phone's width with their labels. */
+  .rail a, .rail.closed a { flex-direction: column; gap: 1px; font-size: 11px; padding: 4px 3px; min-width: 0; }
+  .rail .tlabel { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .rail .tlabel, .rail.closed .tlabel { display: inline; }
   .rail .badge, .rail.closed .badge { position: absolute; top: 0; right: 2px; margin: 0; }
   .minis { margin-left: 0; }
@@ -128,7 +130,7 @@ video { display: block; max-width: 100%; max-height: 260px; border-radius: 14px;
 .media-item { display: grid; gap: 6px; margin: 0; align-content: start; } .media-item audio { width: 100%; }
 .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-.memory .mem-search { width: 100%; border-radius: 999px; padding: 10px 16px; margin: 6px 0 10px; }
+.artifacts .art-search { width: 100%; border-radius: 999px; padding: 10px 16px; margin: 6px 0 10px; }
 .chips { margin-bottom: 14px; }
 .chip-btn { border-radius: 999px; padding: 5px 14px; font-size: 14px; }
 .chip-btn.on { background: var(--fg); color: var(--bg); border-color: var(--fg); } .chip-btn.on .muted { color: inherit; opacity: .7; }
@@ -203,36 +205,14 @@ const SCRIPT = `(function () {
       if (fold) fold.open = true;
     });
   });
-  var memory = document.querySelector(".memory");
-  if (memory) {
-    var chip = "all", search = memory.querySelector(".mem-search");
-    var grid = memory.querySelector(".mem-grid"), line = memory.querySelector(".mem-timeline"), none = memory.querySelector(".mem-none");
-    // #98: Media shows on its own chip; without this script it simply sits below the cards.
-    var media = document.querySelector(".mem-media");
-    function filter() {
-      var q = search.value.trim().toLowerCase(), shown = 0;
-      grid.hidden = chip === "timeline" || chip === "media";
-      line.hidden = chip !== "timeline";
-      if (media) {
-        media.hidden = chip !== "media";
-        media.querySelectorAll(".media-item").forEach(function (m) { m.hidden = !!q && m.dataset.search.indexOf(q) < 0; });
-      }
-      memory.querySelectorAll("a.mem").forEach(function (c) {
-        var ok = (chip === "all" || chip === "timeline" || c.dataset.group === chip) && (!q || c.dataset.search.indexOf(q) >= 0);
-        c.hidden = !ok;
-        if (ok && grid.contains(c)) shown++;
-      });
-      none.hidden = chip === "timeline" || chip === "media" || shown > 0;
-    }
-    filter();
-    memory.querySelectorAll("[data-chip]").forEach(function (b) {
-      b.addEventListener("click", function () {
-        chip = b.dataset.chip;
-        memory.querySelectorAll("[data-chip]").forEach(function (x) { x.classList.toggle("on", x === b); });
-        filter();
-      });
+  // #98, #324: the Artifacts search hides what doesn't match what was said or seen; without this script everything shows.
+  var artifacts = document.querySelector(".artifacts");
+  if (artifacts) {
+    var artSearch = artifacts.querySelector(".art-search");
+    artSearch.addEventListener("input", function () {
+      var q = artSearch.value.trim().toLowerCase();
+      artifacts.querySelectorAll(".media-item").forEach(function (m) { m.hidden = !!q && m.dataset.search.indexOf(q) < 0; });
     });
-    search.addEventListener("input", filter);
   }
   // #97: where iPhone voice notes can't play (Chrome), show their download link.
   var cafPlays = !!document.createElement("audio").canPlayType("audio/x-caf");

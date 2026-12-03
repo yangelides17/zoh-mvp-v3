@@ -3,11 +3,11 @@
  * Structure (tree + page inspector), Tools, Timeline, Forget.
  */
 
-import type { MemoryChange, MemoryPage, MemoryPageKind, OnboardingCall } from "../../db/schema.js";
+import type { MemoryChange, MemoryPage, MemoryPageKind } from "../../db/schema.js";
 import type { InspectorData, EntryWithMeta, ForgetItem, NightRow, PageInspector, ShapeWarning, TimelineData, TreeNode } from "../memory-inspector.js";
 import { nightSummary } from "../memory-inspector.js";
-import type { MediaItem, MemoryPageView } from "../memory-view.js";
-import { dayAndTime, esc, proofHtml, when } from "./shared.js";
+import type { MemoryPageView } from "../memory-view.js";
+import { esc, when } from "./shared.js";
 
 const KIND_LABELS: Record<MemoryPageKind, string> = {
   root: "Root", coaching: "Coaching", people: "People", places: "Places",
@@ -153,35 +153,11 @@ function nightRowHtml(row: NightRow, testerId: string): string {
 <div class="insp-night-detail">${dailyHtml}${changes || `<p class="muted">No changes recorded.</p>`}</div></details>`;
 }
 
-function timelineViewHtml(timeline: TimelineData, testerId: string, media: MediaItem[], call: OnboardingCall | undefined, timeZone: string): string {
-  if (!timeline.nights.length && !media.length && !call) return `<p class="empty">No timeline data yet.</p>`;
+function timelineViewHtml(timeline: TimelineData, testerId: string): string {
+  if (!timeline.nights.length) return `<p class="empty">No timeline data yet.</p>`;
   const nights = timeline.nights.map((n) => nightRowHtml(n, testerId)).join("");
   const more = timeline.hasMore ? `<div style="text-align:center;padding:12px"><button class="small" disabled>Load more nights (coming soon)</button></div>` : "";
-  // Media items on their own section
-  const mediaCount = media.length + (call ? 1 : 0);
-  const mediaSection = mediaCount > 0
-    ? `<details class="insp-group" style="margin-top:16px"><summary class="muted">Media (${mediaCount})</summary><div class="grid" style="margin-top:8px">${call ? callItemHtml(call, testerId, timeZone) : ""}${media.map((m) => mediaItemHtml(m, testerId, timeZone)).join("")}</div></details>`
-    : "";
-  return `<div>${nights}${more}${mediaSection}</div>`;
-}
-
-function mediaItemHtml(item: MediaItem, testerId: string, timeZone: string): string {
-  const base = `/console/testers/${esc(testerId)}`;
-  const sent = item.message.direction === "outbound" ? ` <span class="chip">Sent by ZOH</span>` : "";
-  return `<div class="card media-item" data-id="${esc(item.message.id)}" data-search="${esc(item.search)}"><div class="muted">${esc(dayAndTime(item.at, timeZone))}${sent}</div>${proofHtml(item.message)}
-<div class="row muted"><a href="${base}?tab=texts&amp;msg=${esc(item.message.id)}">see in chat</a>${item.stepDay ? ` · <a href="${base}?tab=progress#day-${esc(item.day)}">that day's step</a>` : ""}</div></div>`;
-}
-
-function callItemHtml(call: OnboardingCall, testerId: string, timeZone: string): string {
-  const base = `/console/testers/${esc(testerId)}/onboarding/recording`;
-  const rec = (which: 1 | 2, key: string | null, transcript: string | null) =>
-    key || transcript
-      ? `<details><summary>Recording ${which}</summary>${key ? `<audio controls preload="none" src="${base}/${which}"></audio>` : ""}${transcript ? `<pre class="wrap">${esc(transcript)}</pre>` : ""}</details>`
-      : "";
-  const filed = call.filedAt ? `Filed into memory ${esc(when(call.filedAt))}` : "Filed into memory tonight";
-  return `<div class="card media-item call-item"><div class="muted">${esc(dayAndTime(call.confirmedAt ?? call.createdAt, timeZone))} <span class="chip">Onboarding call</span> · ${filed}</div>
-${rec(1, call.recordingKey, call.transcript)}${rec(2, call.rec2Key, call.rec2Transcript)}
-${call.card ? `<details><summary>Summary card</summary><pre class="wrap">${esc(call.card)}</pre></details>` : ""}</div>`;
+  return `<div>${nights}${more}</div>`;
 }
 
 // ─── Forget ─────────────────────────────────────────────────────────────
@@ -348,7 +324,7 @@ export function memoryTabHtml(
 
   const structureContent = structureViewHtml(data, testerId, inspector);
   const toolsContent = toolsViewHtml(testerId);
-  const timelineContent = timelineViewHtml(timeline, testerId, data.media, data.call, data.timeZone);
+  const timelineContent = timelineViewHtml(timeline, testerId);
   const forgetContent = forgetViewHtml(data.forgetTopics, testerId);
   const warn = warningsHtml(data.warnings, testerId);
 

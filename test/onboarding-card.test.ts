@@ -178,8 +178,10 @@ describe("after the call", () => {
     expect(await page()).toContain("confirm('Make the card again? Your edits will be replaced.')");
   });
 
-  it("approving completes onboarding: the panel goes away, the call moves to the Memory tab, and nothing is filed yet", async () => {
-    await afterCall();
+  it("approving completes onboarding: the panel goes away, the call moves to the Artifacts tab, and nothing is filed yet", async () => {
+    const tester = await afterCall();
+    // A photo sent after the call, so the call's place (first) is checked against something newer.
+    await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", mediaUrl: "https://cdn.example/cube.jpg", mediaKey: "media/cube.jpg", mediaContentType: "image/jpeg", createdAt: zonedTime("2026-11-10", "19:00", TZ) });
     await uploadRecording2();
     const sends = t.sendblue.sends.length;
     await form("card", { card: CARD, approve: "1" });
@@ -189,12 +191,23 @@ describe("after the call", () => {
     expect(after).not.toContain('id="onboarding"');
     expect(after).toContain('data-tab="console"');
     expect(after).not.toContain("?tab=onboarding");
-    const memory = await page("memory");
-    expect(memory).toContain("Onboarding call");
-    expect(memory).toContain("I&#39;m a nurse, 12-hour shifts.");
-    expect(memory).toContain("Texting ZOH felt like a friend.");
-    expect(memory).toContain("Filed into memory tonight");
-    expect(memory).toContain('src="/console/testers/');
+    // #324: the call's home is Artifacts, first, with both recordings, the notes, the card and its search text.
+    const artifacts = await page("artifacts");
+    const item = artifacts.slice(artifacts.indexOf('<section class="artifacts"'));
+    expect(item.indexOf("call-item")).toBeGreaterThan(0);
+    expect(item.indexOf("call-item")).toBeLessThan(item.indexOf('class="card media-item" data-id='));
+    expect(item).toContain("Onboarding call");
+    expect(item).toContain("I&#39;m a nurse, 12-hour shifts.");
+    expect(item).toContain("Texting ZOH felt like a friend.");
+    expect(item).toContain("<summary>Call notes</summary>");
+    expect(item).toContain("the Rubik&#39;s cube, to surprise their nephew Leo.");
+    expect(item).toContain("<details open><summary>Summary card</summary>");
+    expect(item).toContain("Filed into memory tonight");
+    expect(item).toMatch(/call-item" data-search="[^"]*the cube, for my nephew leo\./);
+    expect(item).toContain(`src="/console/testers/${tester.id}/onboarding/recording/1"`);
+    expect(item).toContain(`src="/console/testers/${tester.id}/onboarding/recording/2"`);
+    // …and no longer the Memory tab.
+    expect(await page("memory")).not.toContain("Onboarding call");
     expect(await t.db.select().from(memoryEntries)).toHaveLength(0);
     // Nothing reaches the tester.
     expect(t.sendblue.sends.length).toBe(sends);
@@ -250,13 +263,13 @@ describe("filing the call into memory overnight", () => {
     expect(entries.every((e) => e.sourceCallId === callId && e.sourceMessageId === null)).toBe(true);
     expect(await call()).toMatchObject({ piecesFiled: 3, filedAt: now });
     expect(await memoryBlock(t.db, (await t.db.select().from(testers).where(eq(testers.id, tester.id)))[0]!)).not.toContain(NOTES);
-    // A second night files nothing more, and the Memory tab says it's filed.
+    // A second night files nothing more, and the Artifacts tab says it's filed (#324).
     const again = new FakeClaudeModel("Done");
     now = zonedTime("2026-11-13", "03:30", TZ);
     await keeper(again).tick();
     expect(again.requests).toHaveLength(0);
-    expect(await page("memory")).toContain("Filed into memory");
-    expect(await page("memory")).not.toContain("Filed into memory tonight");
+    expect(await page("artifacts")).toContain("Filed into memory");
+    expect(await page("artifacts")).not.toContain("Filed into memory tonight");
   });
 
   it("a filing that leaves nothing from the call in memory tells the founders", async () => {
