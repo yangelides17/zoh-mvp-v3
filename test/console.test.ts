@@ -1,3 +1,4 @@
+import { Writable } from "node:stream";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
@@ -509,6 +510,26 @@ describe("tester list and page", () => {
     expect(texts).toContain(`<audio controls preload="none" src="/console/media/${caf!.id}"`);
     expect(texts).toContain(`<a class="media-download" href="/console/media/${caf!.id}" download hidden>`);
     expect(texts).not.toContain(`href="/console/media/${m4a!.id}" download`);
+  });
+});
+
+describe("a tester page is answered once", () => {
+  it("logs a page and an error page with the code it sent, never a second Not found", async () => {
+    const lines: Record<string, unknown>[] = [];
+    const stream = new Writable({
+      write(chunk, _enc, done) {
+        for (const l of String(chunk).split("\n").filter(Boolean)) lines.push(JSON.parse(l) as Record<string, unknown>);
+        done();
+      },
+    });
+    await t.close();
+    t = await makeApp({ console: { password: PASSWORD, sessionSecret: SECRET, names: NAMES }, now: () => now, logger: { level: "info", stream } });
+    const s = await seed();
+    expect((await get(`/console/testers/${s.tester.id}?tab=artifacts`, cookieFor("Yanni"))).statusCode).toBe(200);
+    expect((await post(`/console/testers/${s.tester.id}/name`, { name: "" }, cookieFor("Yanni"))).statusCode).toBe(400);
+    const codes = lines.filter((l) => l.msg === "request completed").map((l) => (l.res as { statusCode: number }).statusCode);
+    expect(codes).toEqual([200, 400]);
+    expect(JSON.stringify(lines)).not.toContain("Reply was already sent");
   });
 });
 

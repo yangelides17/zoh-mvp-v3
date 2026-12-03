@@ -237,7 +237,9 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       content = scheduleTabHtml(schedData, id);
     }
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
-    return html(reply, testerView(header, tab, content, name, notice), code);
+    html(reply, testerView(header, tab, content, name, notice), code);
+    // Sent. Not the reply itself: awaiting a Fastify reply gives undefined, which callers read as "no such tester".
+    return true;
   };
 
   app.get("/console/testers/:id", page(async (request, reply, name) => {
@@ -246,7 +248,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const q = query(request);
     const { tab, msg } = q;
     const memView = typeof q.view === "string" ? q.view : undefined;
-    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ?? html(reply, "Not found", 404);
+    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ? reply : html(reply, "Not found", 404);
   }));
 
   // #158: the Coaching card's changes, each saved with the founder's name; back to the card, or the card saying why not.
@@ -258,12 +260,12 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (!tester) return reply.code(404).send({ error: "not found" });
       if (!owns(routing, tester.phone, tester.route)) {
         const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't change their coaching.`;
-        return (await testerHtml(reply, id, "progress", name, `Not saved: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+        return (await testerHtml(reply, id, "progress", name, `Not saved: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
       }
       try {
         await handler(tester, request, name, await nowFor(id));
       } catch (err) {
-        if (err instanceof CoachingError) return (await testerHtml(reply, id, "progress", name, `Not saved: ${err.message}`, 409)) ?? reply.code(409).send({ error: err.message });
+        if (err instanceof CoachingError) return (await testerHtml(reply, id, "progress", name, `Not saved: ${err.message}`, 409)) ? reply : reply.code(409).send({ error: err.message });
         throw err;
       }
       return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=progress#coaching`, 303);
@@ -462,11 +464,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     const value = typeof request.body?.name === "string" ? request.body.name.trim() : "";
     if (!value || value.length > NAME_MAX) {
-      return (await testerHtml(reply, id, "console", name, `Not saved: a name is 1 to ${NAME_MAX} characters.`, 400)) ?? reply.code(400).send({ error: "bad name" });
+      return (await testerHtml(reply, id, "console", name, `Not saved: a name is 1 to ${NAME_MAX} characters.`, 400)) ? reply : reply.code(400).send({ error: "bad name" });
     }
     if (!owns(routing, tester.phone, tester.route)) {
       const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't change their name.`;
-      return (await testerHtml(reply, id, "console", name, `Not saved: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+      return (await testerHtml(reply, id, "console", name, `Not saved: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     }
     await updateTester(opts.db, id, { name: value });
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}`, 303);
@@ -481,7 +483,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (!tester) return reply.code(404).send({ error: "not found" });
       if (!owns(routing, tester.phone, tester.route)) {
         const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't run their onboarding call.`;
-        return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+        return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
       }
       return handler(tester, request, reply, name, testerNow(tester, clock()));
     });
@@ -547,11 +549,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     } catch (err) {
       if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
         const why = `That recording is over ${MAX_RECORDING_BYTES / 1024 / 1024} MB. An audio-only recording (Voice Memos) is much smaller.`;
-        return (await testerHtml(reply, tester.id, "onboarding", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+        return (await testerHtml(reply, tester.id, "onboarding", name, `Not uploaded: ${why}`, 413)) ? reply : reply.code(413).send({ error: why });
       }
       throw err;
     }
-    if (!file) return (await testerHtml(reply, tester.id, "onboarding", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
+    if (!file) return (await testerHtml(reply, tester.id, "onboarding", name, "Not uploaded: pick a recording first.", 400)) ? reply : reply.code(400).send({ error: "no file" });
     await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now, which);
     void background(() => readRecording(tester.id, which));
     return toOnboarding(reply, tester.id);
@@ -576,7 +578,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (await refuse(tester, reply, name, true)) return reply;
     const text = typeof request.body?.card === "string" ? request.body.card : "";
     const done = request.body?.approve ? await approveCard(opts.db, tester.id, text, name, now) : await saveCard(opts.db, tester.id, text, now);
-    if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
+    if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ? reply : reply.code(409).send({ error: done });
     return request.body?.approve ? back(reply, tester.id, "chat") : toOnboarding(reply, tester.id);
   }));
   // #284: a recording played back from the onboarding call item (on the Artifacts tab since #324).
@@ -594,7 +596,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   // #300: they agreed their plan on the call but ZOH didn't lock it: a founder does, and the hold lifts.
   app.post("/console/testers/:id/onboarding/lock", callAction(async (tester, _request, reply, name, now) => {
     const why = await founderLock(opts.db, tester, now);
-    if (why) return (await testerHtml(reply, tester.id, "onboarding", name, `Not locked: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+    if (why) return (await testerHtml(reply, tester.id, "onboarding", name, `Not locked: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     return toOnboarding(reply, tester.id);
   }));
 
@@ -613,10 +615,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // Only what the founder changed is theirs: a field left as ZOH filled it can still take a newer suggestion.
     const edit = Object.fromEntries(BOX_FIELDS.filter((f) => posted[f] !== current[f]).map((f) => [f, posted[f]])) as CallBox;
     const saved = await saveBox(opts.db, tester.id, edit, now);
-    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
+    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${saved}`, 409)) ? reply : reply.code(409).send({ error: saved });
     if (form.confirm) {
       const confirmed = await confirmCall(opts.db, tester, name, now);
-      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
+      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not confirmed: ${confirmed}`, 409)) ? reply : reply.code(409).send({ error: confirmed });
       const firstStep = opts.onboarding?.firstStep;
       if (firstStep) void background(() => firstStep(confirmed, now));
     }
@@ -666,7 +668,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       await decideSuggestion(opts.db, { testerId: id, suggestionId: sid, by: name, at: await nowFor(id), ...decision });
     } catch (err) {
       // The page again, saying why ("Someone else just decided it"), with the decision that stands.
-      if (err instanceof SuggestionError) return (await testerHtml(reply, id, "console", name, `Not saved: ${err.message}.`, 409)) ?? reply.code(409).send({ error: err.message });
+      if (err instanceof SuggestionError) return (await testerHtml(reply, id, "console", name, `Not saved: ${err.message}.`, 409)) ? reply : reply.code(409).send({ error: err.message });
       throw err;
     }
     return back(reply, id, "pending");
@@ -690,7 +692,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       } catch (err) {
         if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
           const why = "That file is over 100 MB, Sendblue's limit, so it wasn't attached.";
-          return (await testerHtml(reply, id, "console", name, `Not sent: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+          return (await testerHtml(reply, id, "console", name, `Not sent: ${why}`, 413)) ? reply : reply.code(413).send({ error: why });
         }
         throw err;
       }
@@ -711,10 +713,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     if (!owns(routing, tester.phone, tester.route)) {
       const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't act for them.`;
-      return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+      return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     }
     const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), files: { media: opts.media, sendblue: opts.sendblue } });
-    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ?? reply.code(409).send({ error: done.error });
+    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
 
@@ -738,7 +740,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const field = draft?.draftAction === "send_text" ? "words" : draft?.draftAction === "plan_request" ? "what" : undefined;
     if (!field) return reply.code(409).send({ error: "only a text's or a request's words can be edited here" });
     const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input) => ({ ...input, [field]: words }) });
-    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ?? reply.code(409).send({ error: done.error });
+    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
 
