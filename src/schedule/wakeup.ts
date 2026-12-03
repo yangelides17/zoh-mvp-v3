@@ -228,7 +228,6 @@ async function decideWithModel(
     system: [{ type: "text", text: systemPrompt }],
     messages: [{ role: "user", content: userMessage }],
     tools: [DECIDE_TOOL],
-    toolChoice: { type: "tool", name: "decide" },
   });
 
   // Extract the tool call (preferred).
@@ -246,15 +245,21 @@ async function decideWithModel(
     }
   }
 
-  // Fallback: parse text if the model didn't call the tool (strict — only the four keywords).
+  // Fallback: parse text if the model didn't call the tool.
   const text = response.content
     .filter((b): b is { type: "text"; text: string } => b.type === "text")
     .map((b) => b.text).join("\n").trim();
-  for (const [keyword, dec] of [["SKIP", "skip"], ["RESHAPE", "reshape"], ["SEND", "send"], ["MOVE", "move"]] as const) {
-    const m = new RegExp(`^${keyword}[:\\s]+(.+)`, "i").exec(text);
+  const firstLine = text.split("\n")[0] ?? "";
+  // Match the keyword anywhere in the first line (handles "I would SKIP: ...", "Decision: SKIP ..." etc.)
+  for (const [keyword, dec] of [["SKIP", "skip"], ["RESHAPE", "reshape"], ["MOVE", "move"], ["SEND", "send"]] as const) {
+    const m = new RegExp(`\\b${keyword}\\b[:\\s]*(.*)`, "i").exec(firstLine);
     if (m) {
-      const moveMatch = dec === "move" ? /^(\S+)\s+(.+)/.exec(m[1]!) : null;
-      return { decision: dec, reason: moveMatch ? moveMatch[2]!.trim() : m[1]!.trim(), moveTo: moveMatch?.[1] };
+      const rest = m[1]?.trim() || text.split("\n").slice(1).join(" ").trim() || `decided to ${dec}`;
+      if (dec === "move") {
+        const moveMatch = /^(\d{4}-\d{2}-\d{2}[\w:.+-]*)\s+(.+)/.exec(rest);
+        return { decision: dec, reason: moveMatch ? moveMatch[2]!.trim() : rest, moveTo: moveMatch?.[1] };
+      }
+      return { decision: dec, reason: rest };
     }
   }
 
