@@ -39,5 +39,7 @@ describe("turning stored HEIC photos into JPEGs, once", () => {
     expect(media.objects.has("console/t1/c.heic")).toBe(true);
 
     expect(await run(true)).toMatchObject({ found: 0, converted: 0 });
+    // Keys hold their number: the log names messages only.
+    expect(log.join("\n")).not.toContain("19085550100");
   });
 });

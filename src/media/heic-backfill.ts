@@ -34,7 +34,7 @@ export async function convertStoredHeic(db: Db, media: MediaStore, opts: { write
       }
       const newKey = key.replace(/\.[^./]+$/, "") + ".jpg";
       if (!opts.write) {
-        opts.log(`would convert ${row.id}: ${key} -> ${newKey}`);
+        opts.log(`would convert ${row.id}`);
         continue;
       }
       await media.put(newKey, await heicToJpeg(object.bytes), "image/jpeg");
