@@ -219,30 +219,43 @@ async function decideWithModel(
     `Decide what to do with this entry. Its purpose is: "${ctx.entry.purpose}".`,
     ctx.entry.wrongIf ? `Wrong if: ${ctx.entry.wrongIf}` : "",
     "",
-    "Call the decide tool with your decision (send, reshape, skip, or move) and a one-line reason.",
+    "You MUST call the decide tool with your decision (send, reshape, skip, or move) and a one-line reason. Do not write text — call the tool.",
   ].filter(Boolean).join("\n");
 
   const response = await model.create({
     system: [{ type: "text", text: systemPrompt }],
     messages: [{ role: "user", content: userMessage }],
     tools: [DECIDE_TOOL],
-    toolChoice: { type: "tool", name: "decide" },
   });
 
-  // Extract the tool call.
+  // Extract the tool call (preferred).
   const call = response.content.find((b) => b.type === "tool_use" && b.name === "decide");
-  if (!call || call.type !== "tool_use") return null; // unparseable
+  if (call && call.type === "tool_use") {
+    const input = call.input as Record<string, unknown>;
+    const decision = input.decision as string | undefined;
+    const reason = input.reason as string | undefined;
+    if (decision && reason && ["send", "reshape", "skip", "move"].includes(decision)) {
+      return {
+        decision: decision as Decision,
+        reason,
+        moveTo: decision === "move" ? (input.move_to as string | undefined) : undefined,
+      };
+    }
+  }
 
-  const input = call.input as Record<string, unknown>;
-  const decision = input.decision as string | undefined;
-  const reason = input.reason as string | undefined;
-  if (!decision || !reason || !["send", "reshape", "skip", "move"].includes(decision)) return null;
+  // Fallback: parse text if the model didn't call the tool (strict — only the four keywords).
+  const text = response.content
+    .filter((b): b is { type: "text"; text: string } => b.type === "text")
+    .map((b) => b.text).join("\n").trim();
+  for (const [keyword, dec] of [["SKIP", "skip"], ["RESHAPE", "reshape"], ["SEND", "send"], ["MOVE", "move"]] as const) {
+    const m = new RegExp(`^${keyword}[:\\s]+(.+)`, "i").exec(text);
+    if (m) {
+      const moveMatch = dec === "move" ? /^(\S+)\s+(.+)/.exec(m[1]!) : null;
+      return { decision: dec, reason: moveMatch ? moveMatch[2]!.trim() : m[1]!.trim(), moveTo: moveMatch?.[1] };
+    }
+  }
 
-  return {
-    decision: decision as Decision,
-    reason,
-    moveTo: decision === "move" ? (input.move_to as string | undefined) : undefined,
-  };
+  return null; // truly unparseable
 }
 
 /**
