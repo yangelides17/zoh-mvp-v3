@@ -181,8 +181,8 @@ export interface ModelRequest {
   system: Anthropic.TextBlockParam[];
   messages: Anthropic.MessageParam[];
   tools: ModelTool[];
-  /** "none" forces a text answer (the coach's last tool round). */
-  toolChoice?: "auto" | "none";
+  /** "none" forces a text answer; { type: "tool", name } forces a specific tool. */
+  toolChoice?: "auto" | "none" | { type: "tool"; name: string };
   /** #308: this call's effort, in place of the model's default. */
   effort?: Effort;
   /** Cuts the call off (#16: the draft was interrupted). */
@@ -277,7 +277,9 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
           messages: req.messages,
           ...(withTools ? { tools: req.tools } : {}),
           ...(effort ? { output_config: { effort } } : {}),
-          ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
+          ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } }
+            : withTools && typeof req.toolChoice === "object" ? { tool_choice: { type: "tool" as const, name: req.toolChoice.name } }
+            : {}),
           ...(req.cacheLast ? { cache_control: { type: "ephemeral" } } : {}),
         },
         {

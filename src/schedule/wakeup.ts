@@ -226,7 +226,7 @@ async function decideWithModel(
     system: [{ type: "text", text: systemPrompt }],
     messages: [{ role: "user", content: userMessage }],
     tools: [DECIDE_TOOL],
-    toolChoice: "auto",
+    toolChoice: { type: "tool", name: "decide" },
   });
 
   // Extract the tool call.
