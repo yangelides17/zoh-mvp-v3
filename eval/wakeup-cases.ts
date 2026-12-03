@@ -32,8 +32,8 @@ loadEvalEnv(repoRoot + "/");
 const apiKey = evalApiKey(process.env);
 if (!apiKey) { console.error("No ANTHROPIC_API_KEY or EVAL_ANTHROPIC_API_KEY found in .env"); process.exit(1); }
 
-const COACH_MODEL = "claude-sonnet-4-20250514";
-const DECIDE_MODEL = "claude-sonnet-4-20250514";
+const COACH_MODEL = "claude-sonnet-5-5";
+const DECIDE_MODEL = "claude-sonnet-5-5";
 
 // ---- Case definitions ----
 
