@@ -315,3 +315,48 @@ function cost(model: string, u: TokenUsage): string {
   const usd = (u.input * p.input + u.cacheRead * p.input * 0.1 + u.cacheWrite * p.input * 1.25 + u.output * p.output) / 1_000_000;
   return usd.toFixed(4);
 }
+
+/** #312: the reply's tool: ZOH asks the designer, then presents and saves what comes back. */
+export const DESIGN_STEP_TOOL: Anthropic.Tool = {
+  name: "design_step",
+  description:
+    "Ask the step designer for a step (it takes a while, so call it once): next_step once today's reflection has landed, week at the end of the week talk, step_change for a different step they asked for (said: their words, exactly; day: whose step). It returns a design to present in your own words; then save it with set_today_step.",
+  input_schema: {
+    type: "object",
+    properties: {
+      purpose: { type: "string", enum: ["next_step", "week", "step_change"] },
+      day: { type: "string", enum: ["today", "next"], description: "step_change only: today's step or the next step day's" },
+      said: { type: "string", description: "step_change: their words asking for it, exactly" },
+    },
+    required: ["purpose"],
+  },
+};
+
+export const designStepInput = z.object({
+  purpose: z.enum(["next_step", "week", "step_change"]),
+  day: z.enum(["today", "next"]).optional(),
+  said: z.string().trim().min(1).max(600).optional(),
+});
+
+/** What the reply reads back: the design in labelled lines it must never send as they are, and how to save it. */
+export function designForCoach(result: DesignResult, day: "today" | "next", date: string): string {
+  const lines = [
+    `The step designer's step for ${date} (present it in your own words as in TODAY'S STEP; never these labels):`,
+    `Step: ${result.step}`,
+    `Why it fits them: ${result.why}`,
+    ...(result.toward ? [`Toward their destination: ${result.toward}`] : []),
+    ...(result.ifThen ? [`If-then: ${result.ifThen}`] : []),
+    ...(result.fallback ? [`Smaller version for a rough day: ${result.fallback}`] : []),
+    ...(result.resource ? [`Resource: ${result.resource}`] : []),
+    ...(result.alternatives?.length ? [`Alternatives: ${result.alternatives.join(" | ")}`] : []),
+    ...(result.ask ? [`Ask them first: ${result.ask}`] : []),
+    result.ask ? "Ask that first; once they've answered, set it with set_today_step." : `Then set_today_step day ${day}, kind ${result.kind}, with the why as its reason.`,
+  ];
+  return lines.join("\n");
+}
+
+/** What the reply reads when no design came: the plan's usual step, or today's again when today went well. */
+export function fallbackForCoach(why: string, usual: string, today: string | undefined, day: "today" | "next"): string {
+  const offer = today ? `today's step again ("${today}"), since today went well, or the plan's usual step (${usual})` : `the plan's usual step (${usual})`;
+  return `No design this time (${why}). Offer ${offer}, fully defined, and save it with set_today_step day ${day} as usual.`;
+}

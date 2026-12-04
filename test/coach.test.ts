@@ -668,7 +668,8 @@ describe("instructions", () => {
   });
 
   it("let the coach pick each day's step, and send only a new goal to the team (#76)", () => {
-    expect(TODAYS_STEP).toContain("the same or easier, never a jump");
+    // #312: how a step is chosen is the step designer's section now.
+    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("the same or easier, never a jump");
     expect(TODAYS_STEP).toContain("ask, don't assume");
     expect(NEXT_STEPS).not.toContain("Never raise a level-up, a harder step");
     expect(NEXT_STEPS).toContain("Who decides: day to day, you");
@@ -682,25 +683,26 @@ describe("instructions", () => {
   });
 
   it("choose any step, today's or the next one, from best practices that each carry their reason (#164)", () => {
-    // One place says how a step is chosen; the next step points to it rather than repeating it.
-    expect(TODAYS_STEP).toContain("Choosing any step (today's, or the next one after a reflection)");
-    expect(TODAYS_STEP).toContain("simple enough to do and interesting enough to want to");
-    expect(TODAYS_STEP).toContain("learning before results");
-    expect(TODAYS_STEP).toContain("help with the part that's hard and another try");
-    expect(TODAYS_STEP).toContain("plan for it in a line");
+    // #312: one place says how a step is chosen, the step designer's section; the reply's sections point to it.
+    const { stepDesigner, nextStep } = splitVoicePage(loadVoiceDoc()).rules;
+    expect(stepDesigner).toContain("Simple enough to do and interesting enough to want to");
+    expect(stepDesigner).toContain("learning before results");
+    expect(stepDesigner).toContain("help with the hard part and another try");
+    expect(stepDesigner).toContain("an if-then in a line");
     // Guidance, not a checklist: the practices are used where they fit.
-    expect(TODAYS_STEP).toContain("never all at once or as labels");
-    const nextStep = splitVoicePage(loadVoiceDoc()).rules.nextStep;
-    expect(nextStep).toContain("chosen and fully defined as in TODAY'S STEP");
-    expect(nextStep).toContain("plan for what they said might get in the way");
+    expect(stepDesigner).toContain("never all at once");
+    expect(TODAYS_STEP).not.toContain("simple enough to do");
+    expect(TODAYS_STEP).toContain("A new step comes from the step designer (design_step)");
+    expect(nextStep).toContain("design_step (next_step, or week at the end of the week talk)");
+    expect(nextStep).toContain("present it as in TODAY'S STEP");
   });
 
   it("make the destination a near goal built on what they've shared, renewed each week (#165)", () => {
     expect(PLAN_AGREEMENT).toContain("about 3 to 7 steps");
     expect(PLAN_AGREEMENT).toContain("built only on what they've shared");
     expect(PLAN_AGREEMENT).toContain("the first step toward it");
-    // After lock, plan agreement isn't loaded: today's step and the Sunday look-back carry the goal on.
-    expect(TODAYS_STEP).toContain("Toward their destination");
+    // After lock, plan agreement isn't loaded: the step designer and the Sunday look-back carry the goal on (#312).
+    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("Toward their destination");
     expect(WEEK_LOOKBACK).toContain("kept, adjusted or moved up");
   });
 

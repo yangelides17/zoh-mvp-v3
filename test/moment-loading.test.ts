@@ -177,9 +177,9 @@ describe("no reply reads more than before (#200)", () => {
   it("with every part loaded, it's the whole page and every rule section, nothing dropped", () => {
     const page = splitVoicePage(loadVoiceDoc());
     const lines = (text: string) => text.split("\n").filter(Boolean).sort();
-    // planner is read by its agent, not the coach; callWaiting is the waiting stage's own prompt (#282). wakeup is a part
+    // planner and stepDesigner (#312) are read by their own agents, not the coach; callWaiting is the waiting stage's own prompt (#282). wakeup is a part
     // only a scheduled text loads (#305 leftover), so every part loaded includes it.
-    const whole = [FULL_VOICE_INTRO, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "planner" && k !== "callWaiting").map((k) => page.rules[k])].join("\n");
+    const whole = [FULL_VOICE_INTRO, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "planner" && k !== "callWaiting" && k !== "stepDesigner").map((k) => page.rules[k])].join("\n");
     expect(lines(before)).toEqual(lines(whole));
     expect(partsFor(state(), { media: true }).length).toBeLessThan(PARTS.length);
   });

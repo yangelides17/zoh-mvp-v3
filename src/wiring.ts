@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
 import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
 import { COACH_MAX_TOKENS, createCoach } from "./coach/coach.js";
+import { createStepDesigner, DESIGN_FINAL_MS, DESIGN_RESEARCH_MS, DESIGNER_MAX_TOKENS, type StepDesigner } from "./coach/designer.js";
 import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
 import { CONSOLE_JOB_MAX_TOKENS, createConsoleJobs, type ConsoleJobs } from "./console/jobs.js";
@@ -317,7 +318,24 @@ function makeSendblue(config: Config) {
  */
 export const APP_NOTES = true;
 
+/**
+ * #312: the step designer, on its own model and effort (`STEP_DESIGNER_MODEL`, `STEP_DESIGNER_EFFORT`). Each call
+ * stops at the research deadline or its final minute, so the client's own timeout only backs that up.
+ */
+export function makeDesigner(config: Config, db: Db, media?: MediaStore, watcher?: VideoWatcher): StepDesigner | undefined {
+  if (!config.claude.apiKey) return undefined;
+  const model = createClaudeModel({
+    apiKey: config.claude.apiKey,
+    model: config.claude.designerModel,
+    maxTokens: DESIGNER_MAX_TOKENS,
+    effort: config.claude.designerEffort,
+    timeoutMs: DESIGN_RESEARCH_MS + DESIGN_FINAL_MS,
+  });
+  return createStepDesigner({ db, model, modelName: config.claude.designerModel, effort: config.claude.designerEffort, media, watcher });
+}
+
 function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void, scheduleHook?: import("./memory/store.js").ScheduleHook) {
+  const designer = makeDesigner(config, db, media, watcher);
   return config.claude.apiKey
     ? createCoach({
         db,
@@ -325,6 +343,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         watcher,
         replan,
         scheduleHook,
+        ...(designer ? { designer } : {}),
         goalCap: config.goalCap,
         appNotes: APP_NOTES,
         model: createClaudeModel({

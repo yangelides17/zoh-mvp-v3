@@ -78,7 +78,7 @@ export interface PipelineDeps {
 export const HOLDING_AFTER_MS = 0;
 
 /** #162: what ZOH says the moment it starts something slow; fixed, so it goes at once with no Claude call. */
-export const STATUS_TEXTS: Record<WebActivity, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀" };
+export const STATUS_TEXTS: Record<WebActivity, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀", thinking: "Still thinking this one through, give me a sec" };
 
 /** #163: what ZOH says while it watches or reads a file they sent (the same as #162's status texts). */
 export const HOLDING_TEXTS = { video: STATUS_TEXTS.watching, document: STATUS_TEXTS.reading } as const;

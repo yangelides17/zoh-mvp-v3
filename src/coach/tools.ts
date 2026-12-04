@@ -54,6 +54,7 @@ import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan
 import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, type CoachState } from "./state.js";
+import { hasDesignFor, noteSaved } from "./designs.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
@@ -528,7 +529,7 @@ export type ToolResult = { ok: true; message: string; tester: Tester; optedOut?:
  * Validates and runs one tool call against the current state. Never throws for bad input:
  * the model gets the error back and can fix its call.
  */
-export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>; replan?: (tester: Tester, now: Date) => void }): Promise<ToolResult> {
+export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>; replan?: (tester: Tester, now: Date) => void; designer?: boolean }): Promise<ToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as ToolName].safeParse(rawInput ?? {});
   if (!parsed.success) {
@@ -1081,6 +1082,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           error: "Not saved: today's reflection is still open, and the next step comes once it has landed (save_reflection landed first). Write this text without it, as a natural reply to what they said.",
         };
       }
+      // #312: with the step designer, the next step day's first step is its design: the one decision this exists for.
+      // A failed or capped try counts (its fallback is the plan's usual step); a change to a set step stays ZOH's call.
+      if (ctx?.designer && day === "next" && !row?.step && !(await hasDesignFor(db, tester.id, date))) {
+        return { ok: false, error: `Not saved: the step for ${date} comes from design_step (next_step, or week after the week talk). Call it, then present what it returns.` };
+      }
       // #131: a yes is only to a step they've seen, so the next step day's step must come from an earlier reply
       // (this reply's text hasn't gone out yet); what they say about tomorrow before that isn't a yes.
       if (day === "next" && agreed && (!row?.step || row.updatedAt.getTime() >= at.getTime())) {
@@ -1106,6 +1112,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       const changed = !!row?.step && row.step !== step;
       const yes = agreed ? { agreedAt: at } : changed ? { agreedAt: null } : {};
       await saveDay(db, state, date, { step, stepKind: kind, stepMinutes, stepProof, ...(reason ? { nextReason: reason } : {}), ...yes }, at);
+      // #312: what ZOH made of the day's design, so later designs see what became of it.
+      await noteSaved(db, tester.id, date, step);
       const extra = [stepMinutes !== null && `${stepMinutes} min`, stepProof && `proof: ${stepProof}`].filter(Boolean).join("; ");
       const inFull = easier ? " Give the smaller version in full in your text: what, how much, when and proof, never just that it's set." : "";
       return saved(tester, `Step for ${date} saved${agreed ? ", agreed" : ""}: ${step}${extra ? ` (${extra})` : ""}.${inFull}`);

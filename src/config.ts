@@ -86,6 +86,9 @@ const envSchema = z.object({
   ANTHROPIC_API_KEY: optionalString,
   CLAUDE_MODEL: withDefault("claude-sonnet-5-5"),
   CLAUDE_MAX_TOKENS: intWithDefault(400),
+  // #312: the step designer's model and effort (Yanni picks between Sonnet at high and Opus at medium at review).
+  STEP_DESIGNER_MODEL: withDefault("claude-sonnet-5-5"),
+  STEP_DESIGNER_EFFORT: z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? undefined : v), z.enum(["low", "medium", "high"]).default("high")),
 
   /** Comma-separated E.164 numbers that get replies, or "*" for everyone (launched). */
   ALLOWED_NUMBERS: allowList,
@@ -151,6 +154,9 @@ export interface Config {
     apiKey?: string;
     model: string;
     maxTokens: number;
+    /** #312: the step designer's model and effort. */
+    designerModel: string;
+    designerEffort: "low" | "medium" | "high";
   };
   bucket: {
     endpoint?: string;
@@ -215,6 +221,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       apiKey: e.ANTHROPIC_API_KEY,
       model: e.CLAUDE_MODEL,
       maxTokens: e.CLAUDE_MAX_TOKENS,
+      designerModel: e.STEP_DESIGNER_MODEL,
+      designerEffort: e.STEP_DESIGNER_EFFORT,
     },
     bucket: {
       endpoint: e.BUCKET_ENDPOINT,

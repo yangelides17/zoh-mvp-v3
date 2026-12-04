@@ -36,15 +36,22 @@ import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { effortFor } from "./effort.js";
-import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
+import { dayStep, loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
+import { nextStepDay } from "../tracker/plan.js";
+import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, RETURN_DESIGN_TOOL, type DesignOutcome, type StepDesigner } from "./designer.js";
 
 /**
  * Claude calls per reply. The last one can't use tools, so it always ends in text. Five, so a
  * memory lookup never squeezes out a save.
  */
 export const MAX_ROUNDS = 5;
+
+/** #312: the holding line ("Still thinking this one through…") goes once a design has taken this long. */
+export const DESIGN_HOLD_MS = 15_000;
+/** #312: a design asked for again within this long (a redraft after they texted, a retry) is the same one, not a new run. */
+export const DESIGN_REUSE_MS = 10 * 60_000;
 
 /**
  * Messages the coach sees during onboarding and planning: the whole conversation since the
@@ -170,6 +177,10 @@ export interface CoachOptions {
   replan?: (tester: Tester, now: Date) => void;
   /** #334: hooks called when memory changes affect the schedule (replace, close). */
   scheduleHook?: import("../memory/store.js").ScheduleHook;
+  /** #312: designs the next step in its own call (design_step); without it, ZOH chooses steps itself as before. */
+  designer?: StepDesigner;
+  /** #312: when the holding line goes during a design (tests shorten it). */
+  designHoldMs?: number;
 }
 
 /**
@@ -200,6 +211,21 @@ export function createCoach(opts: CoachOptions): Replier {
     if (e?.status !== 400 || typeof e.message !== "string" || !/system/i.test(e.message)) return undefined;
     if (/not supported/i.test(e.message)) notesUnsupported = true;
     return e.message.slice(0, 200);
+  };
+  /**
+   * #312: designs running or just finished, by what was asked: a redraft (they texted mid-design) or a retry waits on
+   * the same design rather than starting another. A failed one is dropped, so a retry can try again.
+   */
+  const designs = new Map<string, { at: number; outcome: Promise<DesignOutcome> }>();
+  const designFor = (key: string, start: () => Promise<DesignOutcome>): Promise<DesignOutcome> => {
+    const at = Date.now();
+    for (const [k, v] of designs) if (at - v.at > DESIGN_REUSE_MS) designs.delete(k);
+    const known = designs.get(key);
+    if (known) return known.outcome;
+    const outcome = start();
+    designs.set(key, { at, outcome });
+    outcome.then((o) => !o.ok && designs.delete(key), () => designs.delete(key));
+    return outcome;
   };
   /** #309: the moment instructions for parts reached partway through a reply, for its next app note. */
   const partsNote = (phase: Tester["phase"], added: readonly Part[]): string | undefined => {
@@ -304,7 +330,7 @@ export function createCoach(opts: CoachOptions): Replier {
       let fallbackText = "";
       // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: the old
       // way re-caps the web tools at what's left each round; #309: with app notes a spent one is withdrawn by a note.
-      const ownTools = [...toolsFor(initial, state.goals), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
+      const ownTools = [...toolsFor(initial, state.goals, !!opts.designer), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
       const replyTools = initial.phase === "call" ? ownTools : [...ownTools, ...webTools(webBudget())];
       const withdrawn = new Set<string>();
@@ -333,11 +359,60 @@ export function createCoach(opts: CoachOptions): Replier {
       let nudgedPastLinks = false;
       const toolNames = ownTools.map((t) => t.name);
 
+      /**
+       * #312: design_step. The designer runs in its own call; a redraft or retry asking the same waits on the same
+       * design. The holding line goes once it has taken `DESIGN_HOLD_MS`. No design: the plan's usual step.
+       */
+      async function designStep(raw: unknown): Promise<{ text: string; error?: true }> {
+        const parsed = designStepInput.safeParse(raw ?? {});
+        if (!parsed.success) return { text: parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "), error: true };
+        const designer = opts.designer;
+        const plan = state.plan;
+        if (!designer || tester.phase !== "active" || !plan) return { text: "No locked plan yet.", error: true };
+        const { purpose, said } = parsed.data;
+        const day = purpose === "step_change" ? (parsed.data.day ?? "today") : "next";
+        if (day === "next" && state.reflection?.open) {
+          return { text: "Today's reflection is still open: the next step comes once it has landed (save_reflection landed first).", error: true };
+        }
+        const date = day === "next" ? nextStepDay(plan, state.today) : state.today;
+        if (!date) return { text: "No step day in the next week.", error: true };
+        const asked = { tester, purpose, targetDate: date, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
+        const outcome = designFor(`${tester.id}|${purpose}|${date}|${said ?? ""}`, () => designer.design(asked));
+        const hold = setTimeout(() => onActivity?.("thinking"), opts.designHoldMs ?? DESIGN_HOLD_MS);
+        let out: DesignOutcome;
+        try {
+          out = await outcome;
+        } finally {
+          clearTimeout(hold);
+        }
+        if (out.ok) {
+          for (const link of out.found) {
+            found.push(link);
+            allowed.seen.add(linkKey(link));
+          }
+          for (const url of out.watched) {
+            watched.push(url);
+            allowed.seen.add(linkKey(url));
+            allowed.watched.add(linkKey(url));
+          }
+          onLookup?.(`designed the step for ${date} (${out.status}, design ${out.id}): ${out.result.step.slice(0, ACTION_RESULT_CHARS)}`);
+          const action = `design_step (${out.result.step.slice(0, ACTION_RESULT_CHARS)})`;
+          done.push(action);
+          onAction?.(action);
+          return { text: designForCoach(out.result, day, date) };
+        }
+        onLookup?.(`no design for ${date} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
+        const usual = dayStep(plan);
+        const again = state.todayRow && isDoneRow(state.todayRow) ? (state.todayRow.step ?? undefined) : undefined;
+        const why = out.status === "capped" ? "the day's designs are used up" : "the designer couldn't finish";
+        return { text: fallbackForCoach(why, `${usual.step}${usual.minutes ? `, ${usual.minutes} min` : ""}`, again, day) };
+      }
+
       for (let round = 1; round <= MAX_ROUNDS; round++) {
         const last = round === MAX_ROUNDS;
         checkpoint(fallbackText);
         // #308: decided again each round: a tool call that lands the reflection opens the next step at high effort.
-        const effort = effortFor(state);
+        const effort = effortFor(state, !!opts.designer);
         const once = async (): Promise<ModelResponse> => {
           try {
             return await ask({
@@ -436,10 +511,15 @@ export function createCoach(opts: CoachOptions): Replier {
             results.push({ type: "tool_result", tool_use_id: call.id, ...(watchedNow.ok ? { content: watchedNow.message } : { content: watchedNow.error, is_error: true }) });
             continue;
           }
+          if (call.name === DESIGN_STEP_TOOL.name) {
+            const designed = await designStep(call.input);
+            results.push({ type: "tool_result", tool_use_id: call.id, content: designed.text, ...(designed.error ? { is_error: true } : {}) });
+            continue;
+          }
           const isMem = isMemoryTool(call.name);
           const result = isMem
             ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
-            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan });
+            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer });
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
           if (isMem) {
@@ -542,7 +622,7 @@ export function createCoach(opts: CoachOptions): Replier {
       let retried = false;
       for (;;) {
         const last = round >= rounds;
-        const effort = effortFor(state);
+        const effort = effortFor(state, !!opts.designer);
         const once = () => model.create({ ...build(), tools: nudgeTools, toolChoice: last ? "none" : "auto", effort });
         let response: ModelResponse;
         try {
@@ -697,7 +777,7 @@ const MOVE_THIS_TEXT_TOOL: Anthropic.Tool = {
 };
 
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL, DESIGN_STEP_TOOL, RETURN_DESIGN_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";
@@ -734,7 +814,7 @@ const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
  * The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. #311:
  * switch_goal lists the goals (titles and slugs), which the sheet no longer carries after lock.
  */
-function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]): Anthropic.Tool[] {
+function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[], designer = false): Anthropic.Tool[] {
   if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
   const base = (tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal")).map((t) =>
     t.name === "switch_goal" ? { ...t, description: `${t.description} ${goalListFor(goals)}` } : t,
@@ -742,7 +822,9 @@ function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   // #334: schedule tools only in active phase.
   const schedule = tester.phase === "active" ? [MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL] : [];
-  return [...base, ...memory, ...schedule];
+  // #312: the step designer, once the plan is locked.
+  const design = designer && tester.phase === "active" ? [DESIGN_STEP_TOOL] : [];
+  return [...base, ...memory, ...schedule, ...design];
 }
 
 function isMemoryTool(name: string): name is MemoryToolName {
@@ -791,3 +873,6 @@ function progress(state: CoachState): string {
   const open = state.openRequired.map((q) => q.key).join(", ");
   return open ? ` Still open: ${open}.` : "";
 }
+
+/** #312: today's step done (in full or smaller), so the same step again is a fair offer when no design came. */
+const isDoneRow = (row: { status: string | null }) => row.status === "done" || row.status === "done_reduced";

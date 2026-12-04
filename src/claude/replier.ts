@@ -57,7 +57,7 @@ export interface ReplyInput {
 }
 
 /** #162: what ZOH is doing that takes a while: searching, reading a page, watching a video. */
-export type WebActivity = "search" | "reading" | "watching";
+export type WebActivity = "search" | "reading" | "watching" | "thinking";
 
 /** What a draft did before it was dropped (#16): actions it saved and words it had written. */
 export interface DroppedDraft {
