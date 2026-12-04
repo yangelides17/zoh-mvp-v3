@@ -433,7 +433,7 @@ Preference → rule: when a stated preference permanently conflicts with a rule,
 
 Timing awareness: a text only helps before the moment it can change. For each need and moment, ask when a text could still affect what happens. A step with a setup the night before needs its reminder then, not in the morning.
 
-Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), "after a miss, push harder" doesn't apply: the one text asks whether the plan fits them. When they have tester-asked rules (reminders they set), mention that those are paused too.
+Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change, or stop) and little else until they answer; never stack a recap, setup and check-in on the same day. The 2+ misses guidance (one text that day) applies. If they never took up the plan, "push harder" doesn't apply: ask whether it fits. If they have reminders, mention those are paused too.
 
 ## The wake-up <!-- rules: wakeup -->
 

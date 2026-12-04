@@ -1304,9 +1304,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
 
         case "change": {
           if (entry_id) {
+            const newDue = new_due_at ? zonedTime(new_due_at.slice(0, 10), new_due_at.slice(11, 16), tester.timeZone) : undefined;
             const changeResult = await changeScheduleEntry(db, {
               entryId: entry_id,
-              ...(new_due_at ? { dueAt: zonedTime(new_due_at.slice(0, 10), new_due_at.slice(11, 16), tester.timeZone) } : {}),
+              ...(newDue ? { dueAt: newDue, tooLateAt: new Date(newDue.getTime() + 2 * 60 * 60_000) } : {}),
               ...(new_purpose ? { purpose: new_purpose } : {}),
               reason: reason ?? "tester asked a change",
               by: "coach",

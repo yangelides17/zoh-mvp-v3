@@ -6923,7 +6923,8 @@
    "file": "docs/coach-voice.md",
    "where": "When they reply about today's step (rules: nudgeReplies)",
    "kind": "rule",
-   "change": "new"
+   "change": "new",
+   "reason": "Promise a time only when the tool confirmed it"
   },
   {
    "text": "TODAY'S STEP (phase \"active\"): each step day has its own step, and you pick it from how the last ones went, so it fits where they are now; set_today_step saves it, and the state shows it.",
@@ -7603,6 +7604,7 @@
    "where": "Memory (rules: memory)",
    "kind": "rule",
    "change": "new",
+   "reason": "Promise a time only when the tool confirmed it",
    "rule": false
   },
   {
@@ -7736,11 +7738,12 @@
    "rule": false
   },
   {
-   "text": "Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), \"after a miss, push harder\" doesn't apply: the one text asks whether the plan fits them. When they have tester-asked rules (reminders they set), mention that those are paused too.",
+   "text": "Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change, or stop) and little else until they answer; never stack a recap, setup and check-in on the same day. The 2+ misses guidance (one text that day) applies. If they never took up the plan, \"push harder\" doesn't apply: ask whether it fits. If they have reminders, mention those are paused too.",
    "file": "docs/coach-voice.md",
    "where": "The planner (rules: planner)",
    "kind": "rule",
-   "change": "new"
+   "change": "new",
+   "reason": "If they have reminders, mention those are paused too"
   },
   {
    "text": "PRECEDENCE (every wake-up decision): **newest texts > the STATE > memory > the planner's account > the entry's own \"why\".**",

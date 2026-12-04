@@ -37,6 +37,7 @@ import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalLis
 import { effortFor } from "./effort.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
+import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
 
 /**
  * Claude calls per reply. The last one can't use tools, so it always ends in text. Five, so a
@@ -695,7 +696,7 @@ const MOVE_THIS_TEXT_TOOL: Anthropic.Tool = {
 };
 
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";
@@ -738,7 +739,9 @@ function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]
     t.name === "switch_goal" ? { ...t, description: `${t.description} ${goalListFor(goals)}` } : t,
   );
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
-  return [...base, ...memory];
+  // #334: schedule tools only in active phase.
+  const schedule = tester.phase === "active" ? [MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL] : [];
+  return [...base, ...memory, ...schedule];
 }
 
 function isMemoryTool(name: string): name is MemoryToolName {
