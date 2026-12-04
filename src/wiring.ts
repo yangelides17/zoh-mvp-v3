@@ -1,3 +1,4 @@
+import { nightlyNotes } from "./memory/person.js";
 import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
 import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
@@ -254,6 +255,10 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     checker: checkerModel,
     allowedNumbers: p.allowedNumbers,
     routing: routingOf(p),
+    // #311: the person notes, on the planner's model (the same Sonnet), checked line by line by the checker.
+    personNotes: plannerModel && checkerModel
+      ? (tester, now) => nightlyNotes({ db: p.db, model: plannerModel, checker: checkerModel, log }, tester, now)
+      : undefined,
     afterMemoryPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
           if (!isPastMemoryRunAt(now, tester.timeZone)) return;

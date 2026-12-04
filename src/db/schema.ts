@@ -1199,6 +1199,56 @@ export const plannerRuns = pgTable(
 );
 export type PlannerRun = typeof plannerRuns.$inferSelect;
 
+export const PERSON_NOTE_KINDS = ["card", "priorities"] as const;
+export type PersonNoteKind = (typeof PERSON_NOTE_KINDS)[number];
+
+/**
+ * #311: who the person is (the card, ~300 words) and what matters to them now (Current priorities), written by the
+ * 3 am memory pass and read at the top of every reply's person context. One row per tester and kind; each line cites
+ * its refs, so a forget can drop the lines that cite what was forgotten.
+ */
+export const personNotes = pgTable(
+  "person_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: PERSON_NOTE_KINDS }).notNull(),
+    text: text("text").notNull(),
+    /** Their local day the notes reflect (memory filed through the day before): "as of", when a night fails. */
+    asOf: date("as_of", { mode: "string" }).notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    /** The founders' edit of the card: kept and given to the writer every night, Sunday's rebuild included. */
+    pinned: text("pinned"),
+    editedBy: text("edited_by"),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    costUsd: text("cost_usd"),
+  },
+  (t) => [unique("person_notes_tester_kind").on(t.testerId, t.kind)],
+);
+export type PersonNote = typeof personNotes.$inferSelect;
+
+/** #311: each nightly writer attempt for a tester and local day: once a day, failures retried hourly. */
+export const personNoteRuns = pgTable(
+  "person_note_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    date: date("date", { mode: "string" }).notNull(),
+    status: text("status", { enum: PLANNER_RUN_STATUSES }).notNull().default("started"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** How long the writer took, for the 3 am pass's length (recorded only, no alert). */
+    durationMs: integer("duration_ms"),
+    costUsd: text("cost_usd"),
+    error: text("error"),
+  },
+  (t) => [index("person_note_runs_tester_date_idx").on(t.testerId, t.date)],
+);
+
 export const MEMORY_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
 export type MemoryChangeKind = (typeof MEMORY_CHANGE_KINDS)[number];
 

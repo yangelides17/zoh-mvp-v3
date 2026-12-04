@@ -75,6 +75,8 @@ export interface MemoryKeeperDeps {
   routing?: Routing;
   /** #261: runs after the memory pass for each tester (the planner). Runs even if the memory pass failed. */
   afterMemoryPass?: (tester: Tester, now: Date, memoryFailed: boolean) => Promise<void>;
+  /** #311: the person notes, after the day is filed and before the planner; only when the pass didn't fail. */
+  personNotes?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
 }
 
@@ -155,6 +157,14 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         deps.log.error({ ...ctx, err: safeError(err) }, "Filing the onboarding call failed; will retry in an hour");
         retryAfter.set(tester.id, now.getTime() + RETRY_AFTER_MS);
         failed = true;
+      }
+    }
+    // #311: the person card and Current priorities, from what was just filed; the planner then reads them.
+    if (!failed && deps.personNotes) {
+      try {
+        await deps.personNotes(tester, now);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Person notes step failed");
       }
     }
     // #267: the nightly planner runs once per local day after 3 am, once the memory pass

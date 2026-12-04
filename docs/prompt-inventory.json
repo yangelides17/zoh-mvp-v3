@@ -1718,7 +1718,7 @@
    "change": "new"
   },
   {
-   "text": "Texts planned for the next week (plans: the overnight planner can change them, and you can't)",
+   "text": "Texts planned for the next week (the overnight planner adjusts them to what they say or do; one they ask to change, manage_schedule)",
    "file": "src/coach/prompt.ts",
    "where": "PLANNED_HEADER",
    "kind": "status sheet",
@@ -7552,7 +7552,7 @@
    "reason": "tells the truth and remembers what they said"
   },
   {
-   "text": "MEMORY (phase \"active\", v2): the MEMORY block, updated overnight: the planner's account of their week, Coaching, root entries and the page map, the focus goal page, step history, daily summaries, and their files.",
+   "text": "MEMORY (phase \"active\", v2): the MEMORY block, updated overnight, each section labelled, the person card and Current priorities first.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
@@ -7560,7 +7560,7 @@
    "rule": false
   },
   {
-   "text": "- Newer and more direct wins: their newest texts > the STATE > memory > the planner's account (its notes on what to send are for planned texts) > a planned text's original reason.",
+   "text": "- Newer and more direct wins: their newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account (its notes on what to send are for planned texts) > a planned text's original reason.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
@@ -7592,7 +7592,7 @@
    "rule": false
   },
   {
-   "text": "- Honest timing: promise a time only when manage_schedule confirmed it. Quiet-hours rejection: offer another time or changing them — set_quiet_hours only after a yes. Planned texts in the STATE: plans, not promises.",
+   "text": "- Honest timing: promise a time only when manage_schedule confirmed it. Quiet-hours rejection: offer another time or changing them — set_quiet_hours only after a yes. Planned texts (STATE): say plainly, no caveats.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
@@ -7739,12 +7739,12 @@
    "reason": "If they have reminders, mention those are paused too"
   },
   {
-   "text": "PRECEDENCE (every wake-up decision): **newest texts > the STATE > memory > the planner's account > the entry's own \"why\".**",
+   "text": "PRECEDENCE (every wake-up decision): **newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account > the entry's own \"why\".**",
    "file": "docs/coach-voice.md",
    "where": "The wake-up (rules: wakeup)",
    "kind": "rule",
    "change": "new",
-   "reason": "newest texts > the STATE > memory"
+   "reason": "newest texts > the STATE"
   },
   {
    "text": "A scheduled text's Goal tells you its purpose and wrong_if. wrong_if being true means the planned text is wrong, not that no text should go — write the right one: acknowledge what's new and adjust. Reshape when something new matters (a sprained ankle means a rest text, not silence). Call move_this_text when the conflict is about timing (a 6 am flight means a later reading slot, not no reading). When the time itself is what's wrong — they asked not to be texted now — move the text; never send at a time they asked to be left alone. Decline only when a text would add nothing (the conversation already covered it).",

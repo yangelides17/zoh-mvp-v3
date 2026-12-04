@@ -128,7 +128,7 @@ otherwise or later evidence contradicts them.
 | Block | Contents | Rebuilt |
 | --- | --- | --- |
 | Fixed instructions | Voice page + feature rules | Cached |
-| Memory block | #311, in Yanni's order: (PR B: the person card, Current priorities;) the planner's brief; Coaching; root entries (no About) and the map (every tier-1 About + their tier-2 children's title, other names and About); focus goal's page with parent About, step path, destination and why this plan; step history before yesterday (up to 14 days, no ZOH's take or "can do"); last 7 daily summaries; the last 10 files they sent; the onboarding call's notes until filed | Overnight or after a live write |
+| Memory block | #311, in Yanni's order: the person card and Current priorities (written nightly, `src/memory/person.ts`); the planner's brief; Coaching; root entries (no About) and the map (every tier-1 About + their tier-2 children's title, other names and About); focus goal's page with parent About, step path, destination and why this plan; step history before yesterday (up to 14 days, no ZOH's take or "can do"); last 7 daily summaries; the last 10 files they sent; the onboarding call's notes until filed | Overnight or after a live write |
 | Live summary (state block) | As today, plus today's and this week's open to-dos, events, follow-ups | Every call |
 | Texts | Every text since the last filed day (cap, never fewer than 30) | Every call |
 

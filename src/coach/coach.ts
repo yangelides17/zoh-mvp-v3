@@ -31,6 +31,7 @@ import {
   type MemoryToolName,
 } from "../memory/coach-tools.js";
 import { memoryBlock, usesMemory } from "../memory/context.js";
+import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
@@ -232,7 +233,7 @@ export function createCoach(opts: CoachOptions): Replier {
         ...(watched.length ? { watched } : {}),
       });
       // Read once per reply: it only changes overnight (or on a preference or forget, which the tool result reports).
-      const memory = usesMemory(initial) ? await memoryBlock(db, initial, now) : undefined;
+      const memory = usesMemory(initial) ? await memoryBlock(db, initial, now) : await planningNotesBlock(db, initial);
       if (memory) {
         addSeen(allowed, memory);
         // #311: its size, kept with the message for later cost-per-tester work (no alert).
@@ -512,7 +513,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
-      const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : undefined;
+      const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
       const nudgeTools = [

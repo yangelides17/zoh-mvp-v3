@@ -444,6 +444,14 @@ ${memTree}`;
         }
       }
 
+      // #311: the person notes drop every line citing what was forgotten or touching the topic, before the replan reads them.
+      {
+        const { scrubNotes } = await import("./person.js");
+        const { messageRef } = await import("./helpers.js");
+        const refs = [...forgottenMsgIds.map(messageRef), ...forgottenPageIds.map(pageRef), ...forgottenEntryIds.map(entryRef)];
+        const topic = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
+        await scrubNotes(db, tester, { refs, topic, checker: ctx.checker });
+      }
       // #261: cancel schedule entries pointing at forgotten items and stop rules from forgotten texts.
       if (forgottenMsgIds.length || forgottenPageIds.length || forgottenEntryIds.length) {
         const { runForgetHook } = await import("../schedule/hooks.js");

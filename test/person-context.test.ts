@@ -145,6 +145,17 @@ describe("planned texts on the sheet (#311)", () => {
     expect(await sheet()).toContain("- Fri 11:30 AM: Morning kickoff");
   });
 
+  it("a reminder ZOH schedules mid-reply shows on the next sheet, under a header that says it can change them", async () => {
+    const model = new FakeClaudeModel().script(
+      { tools: [{ name: "manage_schedule", input: { action: "create_reminder", due_at: `${THU}T15:00`, purpose: "Stretch before the run", why: "they asked", reason: "they asked" } }] },
+      "Done, I'll text you at 3!",
+    );
+    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "remind me at 3 to stretch" }], now: NOW });
+    const after = JSON.stringify(model.requests.at(-1)!.messages);
+    expect(after).toContain(`${PLANNED_HEADER}:\\n- Thu 3:00 PM: Stretch before the run`);
+    expect(PLANNED_HEADER).toContain("manage_schedule");
+  });
+
   it("a text they asked for that couldn't go out is listed, so ZOH can be honest about it", async () => {
     await entry({ purpose: "Remind them to stretch", testerAsked: true, status: "missed", dueAt: at(WED, "19:00"), tooLateAt: at(WED, "20:00"), updatedAt: at(WED, "20:00") });
     expect(await sheet()).toContain("Texts they asked for that couldn't go out:\n- Wed 7:00 PM: Remind them to stretch (missed)");
@@ -235,7 +246,7 @@ describe("the person context (#311)", () => {
   });
 
   it("every reply's core has the one precedence line, newest texts first; a request uses at most 4 cache breakpoints", async () => {
-    expect(instructionsFor("active", []).core).toContain("Newer and more direct wins: their newest texts > the STATE > memory > the planner's account");
+    expect(instructionsFor("active", []).core).toContain("Newer and more direct wins: their newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account");
     const model = new FakeClaudeModel("Hey!");
     await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
     const req = model.requests[0]!;

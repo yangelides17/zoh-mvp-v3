@@ -7,6 +7,10 @@
     "goal": "reading",
     "phase": "active",
     "history_hours_ago": 0,
+    "person_notes": {
+      "card": "WHO THEY ARE\n- Sam, project coordinator at a design agency; reads to switch off after work (Nov 29, m:a1b2c3d4)\nWHY THIS GOAL\n- Wants reading back as their own time, not another task (Nov 29, m:a1b2c3d4)\nWHAT WORKS WITH THEM\n- Short, warm texts; a question about their day lands better than a push (Dec 1, m:b2c3d4e5)\nWHAT GETS IN THE WAY\n- Long days at work leave them flat by evening (Dec 1, m:b2c3d4e5)\nWHERE THEY ARE\n- Two nights done in a row, 20 pages each (Dec 2, m:c3d4e5f6)\nHANDLE WITH CARE\n- Not known yet.",
+      "priorities": "NOW\n- Work: big client launch this week; feels stretched, late finishes since Monday; reading is the one calm bit of the day (Dec 2, m:c3d4e5f6)\n- The reading step: 20 pages in bed at 9:30; two nights done; no tension yet beyond tiredness (Dec 2, m:c3d4e5f6)\nALSO GOING ON\n- None.\nPAST 14 DAYS\n- None."
+    },
     "answers": { "what": "Dune", "where": "in bed", "when": "9:30 pm", "how_long": "20 min" },
     "history": [
       { "from": "zoh", "text": "Hey Sam! 20 pages of Dune tonight at 9:30, in bed. You in?" }

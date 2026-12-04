@@ -12,6 +12,7 @@ import {
   messages,
   onboardingCalls,
   pauses,
+  personNotes,
   planInputs,
   plans,
   scheduleEntries,
@@ -128,6 +129,8 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   await db.delete(takeaways).where(eq(takeaways.testerId, tester.id));
   await db.delete(pauses).where(eq(pauses.testerId, tester.id));
   await db.delete(plans).where(eq(plans.testerId, tester.id));
+  // #311: the person notes start again after their first night back.
+  await db.delete(personNotes).where(eq(personNotes.testerId, tester.id));
   // #282: back to waiting for a call, so the onboarding call can be rehearsed from the start.
   await db.delete(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
   // #320: cancel all pending schedule entries.

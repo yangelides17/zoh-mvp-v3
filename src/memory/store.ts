@@ -10,6 +10,7 @@ import {
   memoryForgetTopics,
   memoryLinks,
   memoryPages,
+  personNotes,
   messages,
   type MemoryChangeKind,
   type MemoryDaily,
@@ -695,6 +696,8 @@ export async function findMessageForSource(db: Db, tester: Tester): Promise<stri
 
 /** Delete all memory for a tester (for rebuild). Never touches v1 tables. */
 export async function deleteMemory(db: Db, testerId: string): Promise<void> {
+  // #311: the person notes are rebuilt from memory, so they go with it.
+  await db.delete(personNotes).where(eq(personNotes.testerId, testerId));
   await db.delete(memoryLinks).where(
     sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
   );
@@ -706,6 +709,8 @@ export async function deleteMemory(db: Db, testerId: string): Promise<void> {
 
 /** Delete memory for rebuild, but keep forget topics and memory_forgotten (#268). */
 export async function deleteMemoryKeepForget(db: Db, testerId: string): Promise<void> {
+  // #311: the person notes are rebuilt from memory, so they go with it.
+  await db.delete(personNotes).where(eq(personNotes.testerId, testerId));
   await db.delete(memoryLinks).where(
     sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
   );

@@ -264,13 +264,30 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   yesterday's texts (at least 30), instead of the last 200; up to 7 lookups a reply (4 searches).
   Each reply's tokens are logged in the message's `timings`.
 - Person context and status sheet (#311): what changes overnight is in the cached memory block, in Yanni's
-  order (PR B adds the card and Current priorities on top: the planner's brief, Coaching, root facts and map,
-  the focus goal page with destination and why, the step history before yesterday, daily summaries, the last
-  10 files they sent, the onboarding call's notes until filed), built once per reply with its clock; replies, scheduled texts and the console chat read the same one. Live facts (the plan, today,
+  order (the person card, Current priorities, the planner's brief, Coaching, root facts and map, the focus goal
+  page with destination and why, the step history before yesterday, daily summaries, the last 10 files they
+  sent, the onboarding call's notes until filed), built once per reply with its clock; replies, scheduled texts
+  and the console chat read the same one. Live facts (the plan, today,
   yesterday, streak, takeaways, open items, the week's planned texts as day, time and a short label) are on the
   status sheet; the console's sheet keeps the reference lines a reply no longer carries. One precedence line:
-  newest texts > the sheet > memory > the planner's brief > a planned text's original reason. The block's
-  size is in each answered text's `timings.memory_chars` (recorded only, no alert).
+  newest texts > the sheet > Current priorities > the person card > the rest of memory > the planner's brief >
+  a planned text's original reason. The block's size is in each answered text's `timings.memory_chars`
+  (recorded only, no alert).
+- Person notes (#311 PR B, `src/memory/person.ts`, tables `person_notes` and `person_note_runs`): the 3 am
+  pass's order per tester is file the day → file the onboarding call → the notes → the planner. One writer call
+  on the planner's model (Sonnet) writes the person card (~300 words in six sections, updated nightly, rebuilt
+  from scratch on their Sundays) and Current priorities (rewritten nightly), both citing a date and ref per line.
+  It runs once per tester-day (failures retry hourly, at most 3; the planner runs anyway and the last notes
+  show their "as of" day), only past 3 am local, only once memory is filed through yesterday, and only for
+  testers the planner counts as active. It reads only what memory may read (from `memoryStart`: a reset or
+  "forget everything" starts it again) and never a forgotten text. Every line passes the Haiku sensitive and
+  forget check on its own; a rejected line goes back with its reason, and one still rejected on the third round
+  is dropped. "Forget X" drops the lines citing or touching it (the founders' pinned edit too) before the
+  replan; "forget everything", a reset and a memory rebuild delete both. Founders see both and edit the card on
+  the Progress tab; the edit is pinned and given to the writer every night. Replies re-planning after a goal
+  switch read the notes too, and the planner's portrait starts with them. Cost is one Sonnet call (plus one
+  per rejected round) and a Haiku check per line, recorded per run in `person_note_runs.cost_usd` with its
+  `duration_ms` (no alert).
 - Instructions by moment (#200): after onboarding, a reply reads a core (cached on its own, the same for
   every reply in a phase) plus only the parts its moment can use (`partsFor`), cached as a second block;
   a part is left out only when it can't apply in that reply, and a tool call can add one partway through
