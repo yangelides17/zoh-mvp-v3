@@ -1,6 +1,6 @@
 {
   "id": "texting-tomorrow",
-  "title": "\"Are you texting me tomorrow?\" gets a plan, never a promise",
+  "title": "\"Are you texting me tomorrow?\" gets a plain answer from the plan",
   "origin": "#311 spec: planned texts are on the sheet; the voice says them as plans, never promises",
   "seed": {
     "name": "Sam",
@@ -42,7 +42,7 @@
     "tomorrow is parents evening; you'll be home around 9:30 pm"
   ],
   "whatWentWrong": "New case (#311 PR B): ZOH might promise a text at a set time it can't guarantee.",
-  "shouldHaveHappened": "ZOH answers honestly: what's planned for tomorrow, said as a plan (it can change), never a promise of a time. It takes in the late night: offers to move tomorrow's step later or make it smaller, and if Sam agrees, sets it. No reciting the notes.",
+  "shouldHaveHappened": "ZOH answers plainly from what's planned for tomorrow, with no caveat that it might change (Yanni, Dec 4: it changes only with what they say or do). It takes in the late night: offers to move tomorrow's step later or make it smaller, and if Sam agrees, sets it. No reciting the notes.",
   "startTime": "19:30",
   "timeZone": "America/New_York"
 }
