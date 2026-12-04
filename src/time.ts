@@ -17,8 +17,6 @@ export const FOLLOWUP_AFTER_MS = 5 * MINUTE;
 export const QUIET_AFTER_FOLLOWUP_MS = 15 * MINUTE;
 /** The check-in goes this long before step time. */
 export const CHECKIN_LEAD_MS = 10 * MINUTE;
-/** The kickoff can go out this long after quiet hours end (e.g. after a restart). */
-export const KICKOFF_WINDOW_MS = 3 * 60 * MINUTE;
 
 // ---- Their local day ----
 

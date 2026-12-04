@@ -128,11 +128,11 @@ otherwise or later evidence contradicts them.
 | Block | Contents | Rebuilt |
 | --- | --- | --- |
 | Fixed instructions | Voice page + feature rules | Cached |
-| Memory block | Root rendered (its entries + every tier-1 About + their tier-2 children's title, other names and About); Coaching; focus goal's page with parent About and live coaching section; last 7 daily summaries | Overnight or after a live write |
+| Memory block | #311, stable first: Coaching; root entries (no About) and the map (every tier-1 About + their tier-2 children's title, other names and About); focus goal's page with parent About, step path, destination and why this plan; last 7 daily summaries; step history before yesterday (up to 14 days, no ZOH's take or "can do"); the last 10 files they sent; the planner's brief | Overnight or after a live write |
 | Live summary (state block) | As today, plus today's and this week's open to-dos, events, follow-ups | Every call |
 | Texts | Every text since the last filed day (cap, never fewer than 30) | Every call |
 
-Lookups stay as today (open pages, search; 5 a reply, 2 searches). Open pages is the guided walk down the
+Lookups: open pages, search (#311: 7 a reply, 4 of them searches). Open pages is the guided walk down the
 tree; search finds things the tree can't route to.
 
 ## Memory and the goal tracker
