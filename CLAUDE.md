@@ -110,7 +110,7 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
 - `test/`: Vitest with an in-memory Postgres (PGlite) and fakes for every outside service.
 - `eval/`: the side-by-side (`npm run side`, #310: `side.ts`, `play.ts`, `side-page.ts`, the short list in
   `short-list.md`, pages in `eval/side-by-side/`), the cases it plays (`eval/cases/`), and the paused graded eval: the judgment harness, its stored baselines (`eval/baselines/`), the grader check (`npm run grader-check`,
-  known answers in `eval/known/`) and real replays (`npm run real`, read-only). `docs/coach-voice.md`: how ZOH talks
+  known answers in `eval/known/`). `docs/coach-voice.md`: how ZOH talks
   (applies to every feature).
 - `docs/reference.md`: infrastructure, decisions to carry forward and outside limits (read once). Where things
   stand is the issue board (`/status`).
@@ -126,6 +126,8 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
   real code path, so removing the change makes the test fail.
 - Schema changes only through `src/db/schema.ts` + a generated migration. Never edit applied migrations.
 - Never log or commit secrets, API keys or full phone numbers (use `maskNumber`).
+- Production holds real users' data: never write to it outside the app's own code paths, never without both
+  founders' OK, and never copy real conversations into evals, issues or sessions.
 - Webhook handler stays fast: store, answer 2xx, then do slow work in the `TaskQueue`.
 - Replies only go to `ALLOWED_NUMBERS` (`*` on production since launch: everyone).
 - Each app (staging, production) only stores, answers or texts numbers it owns (`owns` in `src/testers/env.ts`);

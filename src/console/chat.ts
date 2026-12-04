@@ -48,6 +48,7 @@ import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, C
 import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, decideSuggestion, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
+import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
 
 /**
  * The console chat's coach (spec: GitHub issue "Founder console", 4): the same model, voice page,
@@ -273,6 +274,12 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `ZOH ${question ? "asks" : "brings this up with"} ${nameOf(t)} in its own words, ${where}: ${what}.${until}${answers}`,
         apply: async () => {
           const row = await addRequest(ctx.db, { testerId: t.id, author: ctx.founder, body: what, exact: false, sendNow: false, dueAt, delivery, expiresAt, at: ctx.now, question, alertOnAnswer: alert_on_answer });
+          // #261 PR 2: create a schedule entry for the dispatcher.
+          if (delivery === "own_text") {
+            await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}` });
+          } else {
+            await createMorningEntry(ctx.db, { tester: t, purpose: `Founder request: ${what.slice(0, 100)}`, why: `${ctx.founder}: ${what.slice(0, 80)}`, now: ctx.now });
+          }
           return `Queued [${requestRef(row.id)}] ${where}.`;
         },
       };
@@ -328,6 +335,8 @@ export const CAPABILITIES: Record<string, Capability> = {
             at: ctx.now,
             ...(media ? { media } : {}),
           });
+          // #261 PR 2: also create a schedule entry for the dispatcher.
+          await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours });
           return `Queued word for word [${requestRef(row.id)}], ${when}, unless ZOH already has 3 texts they haven't answered.`;
         },
       };
@@ -374,6 +383,13 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `File a next step for ${nameOf(ctx.tester)} (${kind.replace("_", " ")} on ${base.title}${next ? ` → ${next.title}` : ""}): "${proposal}". ZOH raises it as its own idea, ${how}, and asks first.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: ctx.tester.id, goalSlug: base.slug, kind, proposal, reasoning, newGoalSlug: next?.slug, delivery, by: ctx.founder, at: ctx.now });
+          // #261 PR 2: create a schedule entry for the dispatcher.
+          const ref = kind === "new_focus" ? `new_focus:${next?.slug ?? ""}` : undefined;
+          if (delivery === "own_text") {
+            await createNowEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
+          } else {
+            await createMorningEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
+          }
           return `Filed [${suggestionRef(s.id)}], approved by ${ctx.founder}: ZOH raises it ${how}.`;
         },
       };
@@ -440,6 +456,12 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
+          // #261 PR 2: create a schedule entry for the dispatcher.
+          if (delivery === "own_text") {
+            await createNowEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now });
+          } else {
+            await createMorningEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now });
+          }
           return `Proposed [${suggestionRef(s.id)}]: ZOH raises it ${how}.`;
         },
       };
@@ -555,6 +577,8 @@ export const CAPABILITIES: Record<string, Capability> = {
         apply: async () => {
           if (!(await withdrawSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: s.id, by: ctx.founder, at: ctx.now }))) throw new CapabilityError("They already answered it.");
           await addRequest(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, body: `Take back the idea you raised (${s.proposal}): ${tell}`, exact: false, sendNow: false, at: ctx.now });
+          // #261 PR 2: "in its next text" = morning entry.
+          await createMorningEntry(ctx.db, { tester: ctx.tester, purpose: `Take back: ${s.proposal.slice(0, 80)}`, why: `${ctx.founder}: take back`, now: ctx.now });
           return "Taken back; ZOH tells them in its next text.";
         },
       };

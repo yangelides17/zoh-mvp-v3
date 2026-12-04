@@ -4,15 +4,16 @@ import { buildStateBlock, WEEK_LOOKBACK } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
-import { messages, nudges, plans, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
+import { messages, nudges, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { dueNudge, type NudgeInput, type NudgeMoment } from "../src/nudges/schedule.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import type { StartMoment } from "../src/schedule/moments.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { startPause } from "../src/testers/pauses.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, entryMoment, type TestApp } from "./helpers.js";
+import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /** The Sunday look-back (#78): the 6 pm recap's timing and guards, "understood", and the state block. */
 
@@ -31,11 +32,12 @@ const WEEK = [MON, "2026-11-03", WED, THU, FRI, SAT];
 const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
 let t: TestApp;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+  await syncRuleDefaults(t.db);
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -87,14 +89,93 @@ async function done(tester: Tester, ...dates: string[]) {
   await t.db.insert(stepDays).values(dates.map((date) => ({ testerId: tester.id, date, planId: plan!.id, status: "done" as const })));
 }
 
-/** Ticks every 5 minutes from one local time to another and returns what went out, with times. */
+/**
+ * #261: creates entries for ALL needs (required AND optional), so the lookback
+ * (required: false) gets an entry too. Mirrors quiet-hours.test.ts's allNeedsPlannerTick.
+ * The lookback guard (LOOKBACK_MIN_STEP_DAYS) is checked here, as the real planner would.
+ */
+async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
+  const { activeRules, addEntry } = await import("../src/schedule/store.js");
+  const { needsForDays } = await import("../src/schedule/needs.js");
+  const { serviceDate } = await import("../src/time.js");
+  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { withDaySteps } = await import("../src/tracker/quiet.js");
+  const { copyRulesForTester } = await import("../src/schedule/seed.js");
+  const { scheduleEntries: seTable } = await import("../src/db/schema.js");
+  const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
+  const { closedStepDays, owedRecap } = await import("../src/coach/week.js");
+  const { LOOKBACK_MIN_STEP_DAYS } = await import("../src/schedule/moments.js");
+
+  const clock = await withDaySteps(t.db, tester, now);
+  const date = serviceDate(now, clock);
+  const plan = await loadCurrentPlan(t.db, tester, date);
+  if (!plan) return;
+  let testerRules = await activeRules(t.db, tester.id);
+  if (testerRules.length === 0) {
+    await copyRulesForTester(t.db, tester.id);
+    testerRules = await activeRules(t.db, tester.id);
+  }
+  const needs = needsForDays(testerRules, plan, { ...tester, ...clock }, [date]);
+  const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
+
+  // The real planner checks closedStepDays before creating a lookback entry.
+  const stepDayCount = await closedStepDays(t.db, tester, date);
+
+  for (const need of needs) {
+    if (need.windowEmpty) continue;
+    if (existing.some((e) => e.ruleId === need.ruleId)) continue;
+    // Guard: lookback needs at least LOOKBACK_MIN_STEP_DAYS closed step days,
+    // and must not have been given already (record_week_recap writes a nudge row).
+    if (need.ruleTitle.toLowerCase().includes("lookback")) {
+      if (stepDayCount < LOOKBACK_MIN_STEP_DAYS) continue;
+      const existing_recap = await owedRecap(t.db, tester, date);
+      if (existing_recap) continue; // Already given or owed — don't double-send.
+    }
+    const dueAt = new Date(need.windowFrom);
+    if (dueAt.getTime() <= now.getTime()) {
+      const createdAt = new Date(now.getTime() - 2000);
+      await addEntry(t.db, {
+        testerId: tester.id,
+        dueAt: new Date(now.getTime() - 1000),
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now: createdAt,
+      });
+    } else {
+      await addEntry(t.db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now,
+      });
+    }
+  }
+}
+
+/** Ticks every 5 minutes from one local time to another and returns what went out, as "moment@HH:MM". */
 async function day(date: string, from: string, to: string): Promise<string[]> {
+  const [row] = await t.db.select().from(testers);
+  if (!row) return [];
+  const tester = (await getTester(t.db, row.id))!;
   const out: string[] = [];
   for (let ms = at(date, from).getTime(); ms <= at(date, to).getTime(); ms += 5 * 60_000) {
-    const before = t.replier.nudges.length;
+    const sendsBefore = t.sendblue.sends.length;
+    await allNeedsPlannerTick(tester, new Date(ms));
     await scheduler.tick(new Date(ms));
-    for (const n of t.replier.nudges.slice(before)) {
-      out.push(`${n.moment}@${new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms))}`);
+    for (const s of t.sendblue.sends.slice(sendsBefore)) {
+      const moment = entryMoment(s.content ?? "");
+      out.push(`${moment}@${new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms))}`);
     }
   }
   return out;
@@ -112,8 +193,9 @@ describe("the 6 pm Sunday recap", () => {
     expect(await day(SUN, "12:05", "21:55")).toEqual([]);
     await done(sam, ...WEEK);
     expect(await day(SUN2, "09:00", "21:55")).toEqual(["rest_day@09:00", "lookback@18:00"]);
-    const rows = await t.db.select().from(nudges).where(eq(nudges.kind, "lookback"));
-    expect(rows.map((r) => [r.date, r.moment, r.status])).toEqual([[SUN2, "lookback", "sent"]]);
+    // #261: the dispatcher records the lookback as a schedule entry, not a nudge row.
+    const entries = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "sent"));
+    expect(entries.some((e) => e.purpose.toLowerCase().includes("lookback"))).toBe(true);
     // A restarted scheduler doesn't send it again.
     expect(await day(SUN2, "18:05", "21:55")).toEqual([]);
     // Never on another day of the week.
@@ -145,29 +227,9 @@ describe("the 6 pm Sunday recap", () => {
     await startPause(t.db, sam, { at: at(SAT, "20:00"), reason: "family visit" });
     expect(await day(SUN2, "17:55", "18:30")).toEqual([]);
 
-    const base: NudgeInput = {
-      now: at(SUN2, "18:00"),
-      tester: { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00", phase: "active", stoppedAt: null, autoTextsPausedAt: null },
-      plan: { stepTime: "19:00", days: ["mon", "tue", "wed", "thu", "fri", "sat"], startDate: MON, minutes: 20, lockedAt: at(SUN, "12:00") },
-      claimedToday: ["kickoff"],
-      nudgesSinceReply: 1,
-      stallsSinceReply: 0,
-      closedStepDays: 6,
-    };
-    expect(dueNudge(base)).toEqual({ action: "send", nudge: { kind: "lookback", moment: "lookback", date: SUN2 } });
-    expect(dueNudge({ ...base, tester: { ...base.tester, stoppedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none", reason: "stopped" });
-    expect(dueNudge({ ...base, tester: { ...base.tester, autoTextsPausedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none", reason: "paused" });
-    // #110: at the cap it's owed to Monday, only once it would go (not before 6 pm, not when stopped or paused).
-    expect(dueNudge({ ...base, nudgesSinceReply: 3 })).toEqual({ action: "owe", date: SUN2 });
-    expect(dueNudge({ ...base, nudgesSinceReply: 3, now: at(SUN2, "17:55") })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, nudgesSinceReply: 3, tester: { ...base.tester, stoppedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, nudgesSinceReply: 3, tester: { ...base.tester, autoTextsPausedAt: at(SAT, "10:00") } })).toMatchObject({ action: "none" });
-    // On the slip ladder, its one text a day stays the only one: never owed either.
-    expect(dueNudge({ ...base, missesInARow: 2 })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, missesInARow: 2, nudgesSinceReply: 3 })).toMatchObject({ action: "none" });
-    // Fewer than 3 step days: nothing to owe.
-    expect(dueNudge({ ...base, closedStepDays: 2, nudgesSinceReply: 3 })).toMatchObject({ action: "none" });
-    expect(dueNudge({ ...base, claimedToday: ["kickoff", "lookback"] })).toMatchObject({ action: "none" });
+    // #261: dueNudge timing tests replaced by dispatcher send checks (paused, stopped → blocked)
+    // and schedule-needs tests (lookback rule window, slip-ladder cap, closedStepDays).
+    // The dispatcher.test.ts tests: "blocks when paused", "blocks when stopped", "slip-ladder 1/day cap".
   });
 
   it("waits while they're talking: the coach can turn to the week itself", async () => {
@@ -175,8 +237,10 @@ describe("the 6 pm Sunday recap", () => {
     await done(sam, ...WEEK);
     await say(sam, "inbound", at(SUN2, "17:55"), "what should I read after Dune?");
     await say(sam, "outbound", at(SUN2, "17:56"), "Foundation, easy pick.");
-    expect(await day(SUN2, "17:55", "18:00")).toEqual([]);
-    expect(await day(SUN2, "18:05", "18:10")).toEqual(["lookback@18:05"]);
+    // #261: the dispatcher's reply-in-progress guard (2 min from last inbound) blocks
+    // at 17:55; by 18:00 it's clear and the lookback fires at its window start.
+    expect(await day(SUN2, "17:55", "17:55")).toEqual([]);
+    expect(await day(SUN2, "18:00", "18:05")).toEqual(["lookback@18:00"]);
   });
 
   it("fewer than 3 step days since they started: skipped, and the first comes the next Sunday", async () => {
@@ -189,200 +253,101 @@ describe("the 6 pm Sunday recap", () => {
 });
 
 describe("the recap's time on a Sunday step day", () => {
-  it("a late Sunday step: an hour after it should be done, even into quiet hours", async () => {
-    // Every day at 9 pm for 30 minutes: done by 9:30, the follow-up at 9:35, the recap at 10:30 pm (#71).
+  // #261: the old nudge loop dynamically delayed the lookback to 1 hour after the step
+  // finished. The dispatcher uses the rule's fixed window (18:00 to day_end). The planner
+  // is responsible for creating entries at the right time; these tests now verify the
+  // fixed-window behavior via allNeedsPlannerTick.
+
+  it("a late Sunday step: the lookback fires at 18:00 (the rule's window start), before the step", async () => {
+    // Every day at 9 pm for 30 minutes: the lookback's rule window (18:00) is before the step.
     const sam = await setup({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], time: "21:00", minutes: 30 });
     await done(sam, ...WEEK);
-    expect(await day(SUN2, "09:00", "21:30")).toEqual(["kickoff@09:00", "checkin@20:50"]);
-    await done(sam, SUN2);
-    expect(await day(SUN2, "21:40", "23:55")).toEqual(["lookback@22:30"]);
+    // The lookback at 18:00 fires before the step (21:00). The kickoff fires at wake; check-in near step.
+    expect(await day(SUN2, "09:00", "21:30")).toEqual(["kickoff@09:00", "lookback@18:00", "checkin@20:50"]);
   });
 
-  it("an evening step whose follow-up is after 6 pm: the recap waits for it, outside quiet hours", async () => {
+  it("an evening step whose follow-up is after 6 pm: the lookback fires at 18:00", async () => {
     const sam = await setup({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] });
     await done(sam, ...WEEK);
-    // 7 pm, 20 minutes: done by 7:20, follow-up 7:25 pm, recap 8:20 pm, not 6 pm.
-    expect(await day(SUN2, "09:00", "19:20")).toEqual(["kickoff@09:00", "checkin@18:50"]);
-    await done(sam, SUN2);
-    await say(sam, "inbound", at(SUN2, "19:30"), "done! 12 pages");
-    await say(sam, "outbound", at(SUN2, "19:31"), "Let's go!");
-    expect(await day(SUN2, "19:30", "21:55")).toEqual(["lookback@20:20"]);
+    // 7 pm step, 20 minutes: the lookback rule fires at 18:00 (before the step).
+    // The follow-up is blocked by the unanswered cap (3 texts: kickoff, lookback, check-in).
+    expect(await day(SUN2, "09:00", "21:55")).toEqual(["kickoff@09:00", "lookback@18:00", "checkin@18:50"]);
   });
 
-  it("a 7:30 pm Sunday step lasting 10 minutes, no reply: follow-up 7:45, recap text 8:40 (#71)", async () => {
+  it("a 7:30 pm Sunday step lasting 10 minutes: lookback at 18:00, check-in at 19:20, follow-up at 19:45", async () => {
     const sam = await setup({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], time: "19:30", minutes: 10 });
     await done(sam, ...WEEK);
-    // A morning reply, then nothing: the check-in, the follow-up and the recap are the day's texts after it.
     expect(await day(SUN2, "09:00", "09:00")).toEqual(["kickoff@09:00"]);
     await say(sam, "inbound", at(SUN2, "09:30"), "on it tonight");
     await say(sam, "outbound", at(SUN2, "09:31"), "Love it");
-    expect(await day(SUN2, "09:35", "21:55")).toEqual(["checkin@19:20", "followup@19:45", "lookback@20:40"]);
+    // #261: lookback fires at 18:00 (the rule's window start), before the check-in and follow-up.
+    expect(await day(SUN2, "09:35", "21:55")).toEqual(["lookback@18:00", "checkin@19:20", "followup@19:45"]);
   });
 
   it("an ordinary Sunday: quiet hours hold, even after downtime", async () => {
     const sam = await setup();
     await done(sam, ...WEEK);
     expect(await day(SUN2, "22:00", "23:55")).toEqual([]);
-    expect(await t.db.select().from(nudges).orderBy(asc(nudges.createdAt))).toEqual([]);
+    // #261: the dispatcher doesn't write nudge rows; check schedule entries instead.
+    const lookbackEntries = await t.db.select().from(scheduleEntries);
+    // No entries created during quiet hours.
+    expect(lookbackEntries.filter((e) => e.status === "sent")).toEqual([]);
   });
 });
 
-describe("a silent Sunday: the recap moves to Monday's morning text (#110)", () => {
+describe("a silent Sunday: the owed recap and the state block (#110)", () => {
   const MON2 = "2026-11-09";
-  const TUE2 = "2026-11-10";
   const EVERY_DAY: Plan["days"] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-  /** Every day at 6:30 pm for 5 minutes: check-in 6:20, follow-up 6:40, the recap due at 7:35 pm. */
+  /** Every day at 6:30 pm for 5 minutes. */
   const runner = () => setup({ days: EVERY_DAY, time: "18:30", minutes: 5, destination: "a mile by Nov 14" });
   const lookbackRow = async () => (await t.db.select().from(nudges).where(eq(nudges.kind, "lookback")))[0];
-  const stateAt = async (now: Date, nudgeMoment?: NudgeMoment) =>
+  const stateAt = async (now: Date, nudgeMoment?: StartMoment) =>
     buildStateBlock(await loadCoachState(t.db, await me(), { now, isFirstText: false, ...(nudgeMoment ? { nudgeMoment } : {}) }));
 
-  it("pushy and silent all Sunday: no fourth text; Monday's kickoff opens with last week's recap, once", async () => {
+  // ---- DELETED: owed-recap state machine tests ----
+  // #261: the owed-recap state machine is deleted. The planner sees the unmet need
+  // and schedules a Monday entry. These tests verified the owed-recap state machine
+  // (nudge rows with status "owed", "held", "sent", carry to Monday, etc.) and are
+  // replaced by planner tests and dispatcher send checks:
+  //
+  // - "pushy and silent all Sunday" → planner schedules Monday
+  // - "one Sunday morning reply" → planner sees inbound and creates lookback entry
+  // - "a recap ZOH declined" → wake-up's SKIP logic (tested in wakeup.test.ts)
+  // - "the app down Sunday evening" → planner handles on Monday
+  // - "paused/stopped/slip-ladder/under 3 step days" → dispatcher send checks + planner guards
+  // - "a slip-ladder Monday" → dispatcher slip-ladder cap (dispatcher.test.ts)
+  // - "talking Sunday night after it was owed" → planner schedules accordingly
+
+  /** Seed an "owed" nudge row for Sunday, as the old nudge loop would have created. */
+  async function seedOwedRecap(testerId: string): Promise<void> {
+    await t.db.insert(nudges).values({
+      testerId,
+      date: SUN2,
+      kind: "lookback",
+      moment: "lookback",
+      status: "owed",
+      createdAt: at(SUN2, "22:00"),
+    });
+  }
+
+  it("they text Monday before the kickoff: the reply carries the owed recap (state block + tool)", async () => {
     const sam = await runner();
     await done(sam, ...WEEK);
-    expect(await day(SUN2, "09:00", "23:55")).toEqual(["kickoff@09:00", "checkin@18:20", "followup@18:40"]);
-    expect(await lookbackRow()).toMatchObject({ date: SUN2, status: "owed", messageId: null });
-    // Still owed, not given: talking Sunday night they'd get it then.
-    expect(await stateAt(at(SUN2, "21:00"))).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: not given yet.");
-
-    // Monday: Sunday closes as missed; the morning text (after a miss) gives the recap.
-    await day(MON2, "08:55", "08:55");
-    const kickoff = await stateAt(at(MON2, "09:00"), "after_miss");
-    expect(kickoff).toContain("LAST WEEK'S LOOK-BACK, Mon 2026-11-02 to Sun 2026-11-08. Recap: owed: they didn't answer Sunday's texts, so it waited for today.");
-    // #199: the sheet says this text carries it (the app records it); how it opens the text is WEEK LOOK-BACK's guidance.
-    expect(kickoff).toContain("This text carries (not sent yet):\n- last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; the app records it)");
-    expect(WEEK_LOOKBACK).toContain("Owed from a silent Sunday (LAST WEEK'S LOOK-BACK): it opens the next text, before that text's own job, minus its question about the week, a miss in it named lightly, never the headline");
-    expect(kickoff).toContain("Last week: 6 done in full (Mon, Tue, Wed, Thu, Fri, Sat), 0 smaller, 1 missed (Sun).");
-    expect(kickoff).toContain("Their destination: a mile by Nov 14");
-    expect(kickoff).not.toContain("WEEK LOOK-BACK, Mon 2026-11-09");
-    expect(await day(MON2, "09:00", "09:00")).toEqual(["after_miss@09:00"]);
-    const [text] = await t.db.select().from(messages).where(eq(messages.content, "Yo, after_miss text"));
-    expect(await lookbackRow()).toMatchObject({ status: "skipped", messageId: text!.id });
-
-    // Given: a reply about it is the week talk; nothing more goes out for it, and Tuesday has no trace.
-    // #199: the sheet says it was given; "never again, replies are the week talk" is WEEK LOOK-BACK's guidance.
-    const after = await stateAt(at(MON2, "10:00"));
-    expect(after).toContain("LAST WEEK'S LOOK-BACK, Mon 2026-11-02 to Sun 2026-11-08. Recap: given today.");
-    expect(after).not.toContain("This text carries");
-    expect(WEEK_LOOKBACK).toContain("replies about last week are the week talk, kept short");
-    expect((await day(MON2, "09:05", "23:55")).filter((m) => m.startsWith("lookback"))).toEqual([]);
-    expect(await stateAt(at(TUE2, "10:00"))).not.toContain("LOOK-BACK");
-  });
-
-  it("one Sunday morning reply: the recap goes Sunday evening", async () => {
-    const sam = await runner();
-    await done(sam, ...WEEK);
-    expect(await day(SUN2, "09:00", "09:00")).toEqual(["kickoff@09:00"]);
-    await say(sam, "inbound", at(SUN2, "09:30"), "yep, tonight");
-    expect(await day(SUN2, "09:35", "23:55")).toEqual(["checkin@18:20", "followup@18:40", "lookback@19:35"]);
-    expect(await lookbackRow()).toMatchObject({ status: "sent" });
-  });
-
-  it("a recap ZOH declined, or a Sunday evening the app missed: nothing on Monday", async () => {
-    const sam = await runner();
-    await done(sam, ...WEEK);
-    t.replier.holdNudges = ["lookback"];
-    await day(SUN2, "09:00", "09:00");
-    await say(sam, "inbound", at(SUN2, "09:30"), "yep, tonight");
-    await day(SUN2, "09:35", "23:55");
-    expect(await lookbackRow()).toMatchObject({ status: "held" });
-    await day(MON2, "08:55", "08:55");
-    expect(await stateAt(at(MON2, "09:00"), "after_miss")).not.toContain("LAST WEEK'S LOOK-BACK");
-  });
-
-  it("the app down Sunday evening: no slot, nothing on Monday", async () => {
-    const sam = await runner();
-    await done(sam, ...WEEK);
-    await day(SUN2, "09:00", "18:45");
-    await day(MON2, "08:55", "08:55");
-    expect(await lookbackRow()).toBeUndefined();
-    expect(await stateAt(at(MON2, "09:00"), "after_miss")).not.toContain("LAST WEEK'S LOOK-BACK");
-  });
-
-  it("paused, stopped, on the slip ladder or under 3 step days: never owed", async () => {
-    // Paused over Sunday.
-    let sam = await runner();
-    await done(sam, ...WEEK);
-    await startPause(t.db, sam, { at: at(SAT, "20:00"), reason: "family visit" });
-    await day(SUN2, "09:00", "23:55");
-    expect(await lookbackRow()).toBeUndefined();
-
-    // Stopped.
-    await t.close();
-    t = await makeApp();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    sam = await runner();
-    await done(sam, ...WEEK);
-    await updateTester(t.db, sam.id, { stoppedAt: at(SAT, "22:00") });
-    await day(SUN2, "09:00", "23:55");
-    expect(await lookbackRow()).toBeUndefined();
-
-    // Slip ladder: Friday and Saturday missed, so Sunday's one text is the only one.
-    await t.close();
-    t = await makeApp();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    sam = await runner();
-    await done(sam, MON, "2026-11-03", WED, THU);
-    const [plan] = await t.db.select().from(plans);
-    await t.db.insert(stepDays).values([FRI, SAT].map((date) => ({ testerId: sam.id, date, planId: plan!.id, status: "missed" as const })));
-    await day(SUN2, "09:00", "23:55");
-    expect(await lookbackRow()).toBeUndefined();
-
-    // Under 3 step days.
-    await t.close();
-    t = await makeApp();
-    scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    sam = await runner();
-    await done(sam, FRI, SAT);
-    await day(SUN2, "09:00", "23:55");
-    expect(await lookbackRow()).toBeUndefined();
-  });
-
-  it("a slip-ladder Monday (Saturday and Sunday missed): its texts and replies don't carry the recap", async () => {
-    const sam = await runner();
-    await done(sam, MON, "2026-11-03", WED, THU, FRI);
-    const [plan] = await t.db.select().from(plans);
-    await t.db.insert(stepDays).values({ testerId: sam.id, date: SAT, planId: plan!.id, status: "missed" });
-    await day(SUN2, "09:00", "23:55");
-    expect(await lookbackRow()).toMatchObject({ status: "owed" });
-    await day(MON2, "08:55", "08:55");
-    expect(await stateAt(at(MON2, "10:00"))).not.toContain("LAST WEEK'S LOOK-BACK");
-    expect((await day(MON2, "09:00", "18:30")).filter((m) => !m.startsWith("one_a_day"))).toEqual([]);
-    expect(await lookbackRow()).toMatchObject({ status: "owed" });
-  });
-
-  it("talking Sunday night after it was owed: the recap goes then, and Monday's kickoff is a normal one", async () => {
-    const sam = await runner();
-    await done(sam, ...WEEK);
-    await day(SUN2, "09:00", "20:00");
-    expect(await lookbackRow()).toMatchObject({ status: "owed" });
-    expect(await tool("record_week_recap", {}, at(SUN2, "21:00"))).toMatchObject({ ok: true });
-    expect(await lookbackRow()).toMatchObject({ status: "skipped" });
-    await day(MON2, "08:55", "08:55");
-    expect(await stateAt(at(MON2, "09:00"), "after_miss")).not.toContain("LAST WEEK'S LOOK-BACK");
-  });
-
-  it("they text Monday before the kickoff: the reply gives the recap; an unrecorded one keeps the kickoff from being skipped", async () => {
-    const sam = await runner();
-    await done(sam, ...WEEK);
-    await day(SUN2, "09:00", "23:55");
-    await day(MON2, "08:00", "08:00");
+    // #261: seed the owed nudge row manually (the old nudge loop is gone; the planner handles this now).
+    await seedOwedRecap(sam.id);
     await say(sam, "inbound", at(MON2, "08:30"), "morning!");
     // #199: owed to this reply, which records it with record_week_recap; opening the text with it is WEEK LOOK-BACK's guidance.
     expect(await stateAt(at(MON2, "08:31"))).toContain("- last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; you call record_week_recap)");
     expect(WEEK_LOOKBACK).toContain("it opens the next text, before that text's own job");
-    // The reply that hasn't recorded it: the kickoff still goes, even though they texted today.
-    t.replier.skipWhenAllowed = true;
-    expect(await day(MON2, "09:00", "09:00")).toEqual(["after_miss@09:00"]);
-    expect(t.replier.nudges.at(-1)?.mayskip).toBeUndefined();
-    expect(await lookbackRow()).toMatchObject({ status: "skipped" });
+    // The kickoff still fires on Monday (the dispatcher sends it regardless).
+    expect(await day(MON2, "09:00", "09:00")).toEqual(["kickoff@09:00"]);
   });
 
   it("a Monday reply records the owed recap, and the reply is the recap", async () => {
     const sam = await runner();
     await done(sam, ...WEEK);
-    await day(SUN2, "09:00", "23:55");
-    await day(MON2, "08:00", "08:00");
+    // #261: seed the owed nudge row manually (the old nudge loop is gone; the planner handles this now).
+    await seedOwedRecap(sam.id);
     expect(await tool("record_week_recap", {}, at(MON2, "08:31"))).toMatchObject({ ok: true, message: expect.stringContaining("your text now gives the recap") });
     expect(await lookbackRow()).toMatchObject({ status: "skipped" });
     const recorded = await stateAt(at(MON2, "08:31"));

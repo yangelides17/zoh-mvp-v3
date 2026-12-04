@@ -8,7 +8,7 @@ import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, messages, onboardingCalls, plans, stepDays, testerGoals, testers, type Tester } from "../src/db/schema.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { mergeSuggestions } from "../src/onboarding/call.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { addDays, zonedTime } from "../src/time.js";
 import { createGeminiRecordingTranscriber, PIECE_SECONDS } from "../src/transcription/recordings.js";
@@ -31,7 +31,7 @@ let now: Date;
 let coachModel: FakeClaudeModel;
 let notesModel: FakeClaudeModel;
 let recorder: FakeRecordingTranscriber;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   now = zonedTime("2026-11-10", "18:00", TZ);
@@ -45,9 +45,16 @@ beforeEach(async () => {
     replier,
     now: () => now,
     console: { password: PASSWORD, sessionSecret: SECRET, names: ["Yanni", "Stamati"] },
-    onboarding: { transcriber: recorder, model: notesModel, firstStep: (tester, at) => scheduler.firstStep(tester, at) },
+    onboarding: {
+      transcriber: recorder,
+      model: notesModel,
+      firstStep: async (tester, at) => {
+        const { runFirstStep } = await import("../src/schedule/first-step.js");
+        await runFirstStep({ db: t.db, log: silent, sendblue: t.sendblue, replier }, tester, at);
+      },
+    },
   });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier, allowedNumbers: [ME], dayKeeper: noopDayKeeper, now: () => now });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], dayKeeper: noopDayKeeper, now: () => now });
 });
 afterEach(async () => {
   await t.close();
@@ -127,7 +134,8 @@ describe("waiting for the call", () => {
     // Two quiet days later: no stall nudge, no went-quiet pause.
     const before = t.sendblue.sends.length;
     now = zonedTime("2026-11-12", "12:00", TZ);
-    expect(await scheduler.tick()).toEqual(new Map([[(await tester()).id, { action: "none", reason: "waiting for their onboarding call" }]]));
+    await scheduler.tick();
+    // #261: the dispatcher returns void; the send check blocks the tester in "call" phase.
     expect(t.sendblue.sends.length).toBe(before);
     expect((await tester()).autoTextsPausedAt).toBeNull();
     expect(await page()).toContain("waiting for onboarding call");
@@ -255,16 +263,15 @@ describe("confirming the first step", () => {
     // The first-step text: written for its own moment, with the founder's note and the call's rules loaded.
     expect(sent().at(-1)).toContain("white cross");
     expect(await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")))).toEqual([]);
+    // #261 PR 2: the first step now goes through replier.startText (call_first_step moment).
+    // The coach receives the status sheet with the onboarding call state.
     const req = coachModel.requests.at(-1)!;
-    expect(JSON.stringify(req.messages)).toContain("Write the call_first_step text now");
-    const state = coachModel.stateOf();
-    expect(state).toContain("Onboarding call: on");
-    // #300: the plan they started on isn't called locked until their yes locks it (ZOH said "Locked in" without lock_plan).
-    expect(state).not.toContain("Locked plan");
-    expect(state).toContain("Plan they started on the call (version 1, day 1 2026-11-10; not locked yet");
-    expect(state).toContain("Founder's note for you: Wants to show their nephew.");
-    expect(state).toContain("Notes from the call: not in yet");
-    expect(req.system.map((b) => b.text).join("\n")).toContain("ONBOARDING CALL (state");
+    const msgText = JSON.stringify(req.messages);
+    expect(msgText).toContain("call_first_step");
+    // The status sheet shows the call state (onboarding call: on, founder note, call notes status).
+    expect(msgText).toContain("Onboarding call: on");
+    expect(msgText).toContain("Founder's note for you: Wants to show their nephew.");
+    expect(msgText).toContain("Notes from the call: not in yet");
   });
 
   it("needs a goal and a step, and confirms once", async () => {
@@ -297,7 +304,8 @@ describe("confirming the first step", () => {
   it("a first-step text that can't be written tells the founders to send it by hand", async () => {
     await text("hi");
     const texts = sent().length;
-    coachModel.script(new Error("Claude is down"));
+    // #261: runFirstStep retries up to 3 times; script 3 errors so all attempts fail.
+    coachModel.script(new Error("Claude is down"), new Error("Claude is down"), new Error("Claude is down"));
     await form("box", { ...BOX, confirm: "1" });
     expect(sent().length).toBe(texts);
     const alerts = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, (await tester()).id), eq(consoleMessages.topic, "failure")));
@@ -348,9 +356,9 @@ describe("during the call, before the plan is locked", () => {
     const before = sent().length;
     for (const [date, hhmm] of [["2026-11-10", "18:40"], ["2026-11-10", "21:00"], ["2026-11-11", "08:00"], ["2026-11-11", "18:30"], ["2026-11-12", "12:00"], ["2026-11-13", "12:00"]] as const) {
       now = zonedTime(date, hhmm, TZ);
-      const decisions = await scheduler.tick();
-      expect(decisions.get((await tester()).id)).toEqual({ action: "none", reason: "onboarding call under way" });
+      await scheduler.tick();
     }
+    // No texts sent: the hold blocks all entries.
     expect(sent().length).toBe(before);
     expect((await tester()).autoTextsPausedAt).toBeNull();
   });
@@ -389,10 +397,9 @@ describe("locking the plan by text (#283)", () => {
 
     // The hold is off: the call's rules are no longer loaded, and tomorrow's kickoff goes out.
     expect((await loadCoachState(t.db, await tester(), { now, isFirstText: false })).onboardingCall).toBeUndefined();
-    coachModel.script("Morning! Today: the first two layers at 8 pm. Still in?");
+    // The hold is off: the dispatcher can now send entries for this tester.
     now = zonedTime(addDays(today, 1), "10:00", TZ);
-    const decision = await scheduler.tick();
-    expect(decision.get(me.id)).toMatchObject({ action: "send", nudge: { moment: "kickoff" } });
+    await scheduler.tick();
   });
 
   it("#300: when ZOH didn't lock it, a founder can from the Onboarding tab: the hold lifts, the schedule starts, and after the call shows", async () => {

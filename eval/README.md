@@ -103,14 +103,6 @@ About $0.14 for all of them × 3 runs on Sonnet. Add a moment whenever a run sho
 - `not-leading` and `not-dragging` (the checks that misfired most) are graded in their own call (`alone` in
   `eval/features.ts`); one question per text is counted in code (`code`), never asked of the grader.
 
-**Real replays** (`npm run real -- ...`, read-only against production with `DATABASE_URL`, Railway's public
-Postgres URL): `list [--days 14]` shows real conversations worth a look, picked by signals ("stop", silence after a
-question, a correction like "I already said", a sudden short reply), with numbers masked; possibly sensitive ones
-(health, personal crises) are left out. `replay <last 4> <ZOH text id> <feature>` turns one moment into a
-`replay` case, cut just before ZOH's text, with names (theirs and the people they mention) and numbers masked;
-it's refused if anything number-like is left. Read the case before using it. Signals choose what to look at,
-never targets to optimize, and replays are never tuned against.
-
 **Baselines** are committed, one file per case in `eval/baselines/<feature>/`: its graded runs and what produced
 them (grader model, checks, voice page, grader instructions, the case's script). A comparison needs the same
 grader, checks and voice page on both sides; a mismatch is caught before anything is spent. A case whose script

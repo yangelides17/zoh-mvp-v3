@@ -1,4 +1,4 @@
-import { eq, sql, type AnyColumn } from "drizzle-orm";
+import { and, eq, sql, type AnyColumn } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
@@ -15,6 +15,8 @@ import {
   pauses,
   planInputs,
   plans,
+  scheduleEntries,
+  scheduleEvents,
   stepDays,
   takeaways,
   suggestions,
@@ -130,6 +132,15 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   await db.delete(plans).where(eq(plans.testerId, tester.id));
   // #282: back to waiting for a call, so the onboarding call can be rehearsed from the start.
   await db.delete(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  // #320: cancel all pending schedule entries.
+  const pending = await db
+    .update(scheduleEntries)
+    .set({ status: "cancelled", outcome: "tester reset", updatedAt: at })
+    .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending")))
+    .returning({ id: scheduleEntries.id });
+  for (const row of pending) {
+    await db.insert(scheduleEvents).values({ entryId: row.id, at, kind: "cancelled", by: "system", note: "tester reset" });
+  }
   return updateTester(db, tester.id, {
     name: null,
     phase: "call",

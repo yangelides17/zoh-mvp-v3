@@ -9,10 +9,10 @@ import * as schema from "../src/db/schema.js";
 import type { Replier } from "../src/claude/replier.js";
 import { maskNumber } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
-import type { NudgeScheduler } from "../src/nudges/scheduler.js";
+import type { Dispatcher } from "../src/schedule/dispatcher.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
-import { appDeps, memoryKeeperFor, nudgeSchedulerFor } from "../src/wiring.js";
+import { appDeps, memoryKeeperFor, dispatcherFor } from "../src/wiring.js";
 import type { MemoryKeeper } from "../src/memory/keeper.js";
 import { ensureRequiredPages, createPage, addEntry, writeDaily, addForgetTopic, updatePage } from "../src/memory/store.js";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
@@ -179,8 +179,8 @@ export interface EvalApp {
   clock: EvalClock;
   phone: string;
   /** The production nudge tick on the same app; the eval runs it when a case says "advance to". */
-  nudger: NudgeScheduler;
-  /** The overnight memory pass, for features that grade memory; ticked alongside the nudger. */
+  dispatcher: Dispatcher;
+  /** The overnight memory pass, for features that grade memory; ticked alongside the dispatcher. */
   keeper?: MemoryKeeper;
   /** Errors the nudge tick and memory pass logged (they never reach a message row), for the report. */
   backgroundErrors: string[];
@@ -242,7 +242,15 @@ export async function startEvalApp(opts: {
   );
   const built = await buildApp(deps);
   const backgroundErrors: string[] = [];
-  const nudger = nudgeSchedulerFor(deps, errorKeepingLog(backgroundErrors), LINE);
+  // #261 PR 2: seed rules and wire an echo wake-up so "advance to" lines can send entries.
+  const { syncRuleDefaults } = await import("../src/schedule/seed.js");
+  try { await syncRuleDefaults(db as unknown as Db); } catch { /* non-fatal in eval */ }
+  const { createWakeUpFn } = await import("../src/schedule/wakeup.js");
+  const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
+    opts.replier
+      ? async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" })
+      : async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
+  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: evalWakeUp });
   const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
   return {
     built,
@@ -251,11 +259,11 @@ export async function startEvalApp(opts: {
     sendblue,
     clock: opts.clock,
     phone: opts.phone,
-    nudger,
+    dispatcher,
     keeper,
     backgroundErrors,
     async close() {
-      await nudger.stop();
+      await dispatcher.stop();
       await keeper?.stop();
       await built.queue.idle();
       await built.app.close();
@@ -341,9 +349,17 @@ export async function advanceTo(app: EvalApp, hhmm: string, timeZone: string): P
   if (target <= now) target = zonedDate(localDate(now, timeZone, 1), hhmm, timeZone);
   const before = app.sendblue.sent.length;
   let next = Math.ceil(now.getTime() / 60_000) * 60_000;
+
+  // #261 PR 2: seed entries for the dispatcher (the fake planner creates entries from rules).
+  const tester = await getTesterByPhone(app.db, app.phone);
+  if (tester) {
+    const { fakePlannerTick } = await import("../test/helpers.js");
+    await fakePlannerTick(app.db, tester, new Date(next));
+  }
+
   for (; next <= target.getTime(); next += 60_000) {
     app.clock.set(new Date(next));
-    await app.nudger.tick(app.clock.now());
+    await app.dispatcher.tick(app.clock.now());
     await app.keeper?.tick(app.clock.now());
   }
   app.clock.set(target);
@@ -358,7 +374,24 @@ export async function confirmFirstStep(app: EvalApp): Promise<TranscriptLine[]> 
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) throw new Error("The first step needs a seeded tester on a call");
   const before = app.sendblue.sent.length;
-  await app.nudger.firstStep(tester, app.clock.now());
+  // #261 PR 2: firstStep is now runFirstStep (creates a claimed entry and runs the wake-up directly).
+  // In the eval, we create a simple exact_text entry and send it via the dispatcher since we don't
+  // have the full firstStep deps wired. The eval tests the coach's voice, not the dispatch path.
+  const { addEntry } = await import("../src/schedule/store.js");
+  const now = app.clock.now();
+  const result = await addEntry(app.db, {
+    testerId: tester.id,
+    dueAt: new Date(now.getTime() + 1000),
+    tooLateAt: new Date(now.getTime() + 2 * 60 * 60_000),
+    purpose: "First step from onboarding call",
+    why: "Founder confirmed the call",
+    createdBy: "founder",
+    reason: "eval first step",
+    now,
+  });
+  if ("entry" in result) {
+    await app.dispatcher.tickTester(tester, new Date(now.getTime() + 2000));
+  }
   app.clock.advance(30_000);
   return [
     { from: "founder", text: "Yanni confirms the first step in the console", at: app.clock.now().toISOString() },
@@ -392,7 +425,7 @@ export async function consoleSay(app: EvalApp, line: RegExpExecArray): Promise<T
     const out: TranscriptLine[] = [{ from: "founder", text: `${name} clicks Do it on: ${draft.body}`, at: at.toISOString() }];
     const sendsBefore = app.sendblue.sent.length;
     app.clock.advance(60_000);
-    await app.nudger.tick(app.clock.now());
+    await app.dispatcher.tick(app.clock.now());
     out.push(...app.sendblue.sent.slice(sendsBefore).map((s) => ({ from: "zoh" as const, text: s.content, at: s.at.toISOString(), started: true })));
     app.clock.advance(30_000);
     return out;

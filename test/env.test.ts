@@ -3,15 +3,19 @@ import { afterEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { addRequest } from "../src/console/requests.js";
 import { createDraft } from "../src/console/drafts.js";
+import { createSendTextEntry } from "../src/schedule/founder-entries.js";
 import { consoleMessages, messages, plans, testers, type Tester } from "../src/db/schema.js";
+import { getTester } from "../src/testers/testers.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
 import { zonedTime } from "../src/time.js";
-import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { envReply, owns, parseEnv, routeOf, versionLabel, type AppEnv, type Routing } from "../src/testers/env.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
-import { DEV, FakeClaudeModel, LINE, ME, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
+import { DEV, FakeClaudeModel, LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { syncRuleDefaults } from "../src/schedule/seed.js";
+import { scheduleEntries } from "../src/db/schema.js";
 
 /** Staging and production (#82): one Sendblue line, two apps, separate records. */
 
@@ -224,11 +228,11 @@ describe("texts ZOH starts follow the route", () => {
   const NOON = at("2026-11-03", "12:00");
 
   function scheduler(appEnv: AppEnv) {
-    return createNudgeScheduler({
+    return createDispatcher({
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+      wakeUp: echoWakeUp,
       allowedNumbers: [ME, DEV],
       lineNumber: LINE,
       routing: { appEnv, devNumbers: [DEV] },
@@ -239,31 +243,38 @@ describe("texts ZOH starts follow the route", () => {
   it("a founder's queued text to a number on staging goes out from staging, never production", async () => {
     t = await app("production");
     const dev = await devTester("staging");
-    await addRequest(t.db, { testerId: dev.id, author: "Yanni", body: "Exactly this", exact: true, sendNow: true, at: NOON });
+    const full = (await getTester(t.db, dev.id))!;
+    await createSendTextEntry(t.db, { tester: full, body: "Exactly this", reason: "test", now: NOON, sendNow: true });
 
     const production = scheduler("production");
     await production.tick(NOON);
     await production.tickTester(dev, NOON);
     expect(t.sendblue.sends).toHaveLength(0);
 
-    await scheduler("staging").tick(NOON);
+    await scheduler("staging").tick(new Date(NOON.getTime() + 2000));
     expect(t.sendblue.sends.map((s) => s.content)).toEqual(["Exactly this"]);
   });
 
   it("ZOH's own nudges skip a number the app doesn't own", async () => {
     t = await app("production");
-    await devTester("staging");
+    await syncRuleDefaults(t.db);
+    const dev = await devTester("staging");
+    const full = (await getTester(t.db, dev.id))!;
     await t.db.insert(messages).values([
       { direction: "inbound", contactNumber: DEV, content: "I'm in", createdAt: at("2026-11-01", "11:59") },
       { direction: "outbound", contactNumber: DEV, content: "LET'S GO", createdAt: at("2026-11-01", "12:00") },
     ]);
     const tuesday = async (s: ReturnType<typeof scheduler>) => {
-      for (let ms = at("2026-11-02", "09:00").getTime(); ms <= at("2026-11-02", "21:00").getTime(); ms += 5 * 60_000) await s.tick(new Date(ms));
+      for (let ms = at("2026-11-02", "09:00").getTime(); ms <= at("2026-11-02", "21:00").getTime(); ms += 5 * 60_000) {
+        await fakePlannerTick(t.db, full, new Date(ms));
+        await s.tick(new Date(ms));
+      }
     };
+    const beforeProd = t.sendblue.sends.length;
     await tuesday(scheduler("production"));
-    expect(t.replier.nudges).toHaveLength(0);
+    expect(t.sendblue.sends.length).toBe(beforeProd);
     await tuesday(scheduler("staging"));
-    expect(t.replier.nudges.length).toBeGreaterThan(0);
+    expect(t.sendblue.sends.length).toBeGreaterThan(beforeProd);
   });
 
   it("the overnight memory pass skips a number the app doesn't own", async () => {
@@ -322,11 +333,11 @@ describe("the console", () => {
     expect(confirm.statusCode).toBe(409);
     const [still] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, draft.id));
     expect(still!.draftStatus).toBe("draft");
-    await createNudgeScheduler({
+    await createDispatcher({
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+
       allowedNumbers: [DEV],
       routing: { appEnv: "staging", devNumbers: [DEV] },
       dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [DEV] }),

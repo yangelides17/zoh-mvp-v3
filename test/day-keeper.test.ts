@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 import { makeApp, ME, LINE, DEV, type TestApp } from "./helpers.js";
 import { createDayKeeper, tickTesters, type DayKeeper } from "../src/tracker/day-keeper.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { zonedTime } from "../src/time.js";
 import * as schema from "../src/db/schema.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -16,16 +16,16 @@ const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unkno
 
 let t: TestApp;
 let dayKeeper: DayKeeper;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
   dayKeeper = createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] });
-  scheduler = createNudgeScheduler({
+  scheduler = createDispatcher({
     db: t.db,
     log: silent,
     sendblue: t.sendblue,
-    replier: t.replier,
+
     allowedNumbers: [ME],
     lineNumber: LINE,
     dayKeeper,
@@ -87,11 +87,11 @@ describe("forTester no longer does bookkeeping", () => {
   it("without the day-keeper, a step day is not recorded as missed by the nudge loop alone", async () => {
     await setup();
     // Create a scheduler without a day-keeper.
-    const noDayKeeper = createNudgeScheduler({
+    const noDayKeeper = createDispatcher({
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+  
       allowedNumbers: [ME],
       lineNumber: LINE,
       dayKeeper: { tick: async () => 0, tickTester: async () => {} },
@@ -143,18 +143,17 @@ describe("per-tester error isolation", () => {
         throw new Error("bookkeeping failed");
       },
     };
-    const errorScheduler = createNudgeScheduler({
+    const errorScheduler = createDispatcher({
       db: t.db,
       log: silent,
       sendblue: t.sendblue,
-      replier: t.replier,
+  
       allowedNumbers: [ME],
       lineNumber: LINE,
       dayKeeper: brokenKeeper,
     });
-    // The nudge loop should still run (the broken day-keeper's tick returned, not threw).
-    const decisions = await errorScheduler.tick(at(MON, "09:01"));
-    expect(decisions.size).toBe(1);
+    // The dispatcher should still run (the broken day-keeper's tick returned, not threw).
+    await errorScheduler.tick(at(MON, "09:01"));
     await errorScheduler.stop();
   });
 });

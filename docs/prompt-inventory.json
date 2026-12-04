@@ -1958,37 +1958,44 @@
   {
    "text": "Your last ${moment} text was: \"${previous}\". Make this one different: another opener, detail and shape.",
    "file": "src/coach/coach.ts",
-   "where": "createCoach > nudge > fresh",
+   "where": "createCoach > startText > fresh",
    "kind": "coach note",
-   "change": "unchanged"
+   "change": "moved from src/coach/coach.ts (createCoach > nudge > fresh)"
   },
   {
-   "text": "It also does what the state's \"This text carries\" says.",
+   "text": "Goal: ${goal}.",
    "file": "src/coach/coach.ts",
-   "where": "createCoach > nudge > carries",
+   "where": "createCoach > startText > goalNote",
+   "kind": "coach note",
+   "change": "moved from src/coach/coach.ts (createCoach > nudge > goalNote)"
+  },
+  {
+   "text": "The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > decline",
+   "kind": "coach note",
+   "change": "moved from src/coach/coach.ts (createCoach > nudge > decline)"
+  },
+  {
+   "text": "[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > note",
    "kind": "coach note",
    "change": "new"
   },
   {
-   "text": "They've already texted today. If today's conversation already covered what this text would say (today's step and time agreed, they're on it or moved it, or they owned a miss and talked through today's plan), answer only ${SKIP} and nothing goes out. Otherwise write it without repeating what was already said.",
+   "text": "Only ${START_TEXT_TOOLS.join(\", \")}${wakeUp ? \", move_this_text\" : \"\"} while writing a text you start.",
    "file": "src/coach/coach.ts",
-   "where": "createCoach > nudge > skip",
-   "kind": "coach note",
-   "change": "unchanged"
-  },
-  {
-   "text": "[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${carries}${fresh}${skip}${DECLINE_NOTE}]",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > nudge > note",
-   "kind": "coach note",
-   "change": "unchanged"
-  },
-  {
-   "text": "Only ${NUDGE_TOOLS.join(\", \")} while writing a text you start.",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > nudge > nudgeLoop > result > error",
+   "where": "createCoach > startText > nudgeLoop > result > error",
    "kind": "tool error",
-   "change": "moved from src/coach/coach.ts (createCoach > nudge > result > error)"
+   "change": "new"
+  },
+  {
+   "text": ", move_this_text",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > nudgeLoop > result > error",
+   "kind": "tool error",
+   "change": "moved from src/coach/coach.ts (createCoach > nudge > nudgeLoop > result > error)"
   },
   {
    "text": "INSTRUCTIONS FOR A MOMENT THIS REPLY JUST REACHED (they apply from here on, like the ones above):",
@@ -2008,6 +2015,27 @@
    "text": "[Written by the app, not by them: the status sheet for this text. They never see it.]",
    "file": "src/coach/coach.ts",
    "where": "SHEET_LABEL",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "Reschedule this text to a new time (the conflict is about timing, not about the text itself). The store's quiet-hours check applies.",
+   "file": "src/coach/coach.ts",
+   "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "The new local time to send this text, e.g. '2026-12-02 14:00'.",
+   "file": "src/coach/coach.ts",
+   "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "One-line reason for the move.",
+   "file": "src/coach/coach.ts",
+   "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
    "kind": "coach note",
    "change": "new"
   },
@@ -7322,6 +7350,22 @@
    "where": "The planner (rules: planner)",
    "kind": "rule",
    "rule": false
+  },
+  {
+   "text": "PRECEDENCE (every wake-up decision): **newest texts > tracker > memory > situation brief > the entry's own \"why\".**",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "newest texts > tracker > memory > situation brief"
+  },
+  {
+   "text": "A scheduled text's Goal tells you its purpose and wrong_if. wrong_if being true means the planned text is wrong, not that no text should go — write the right one: acknowledge what's new and adjust. Reshape when something new matters (a sprained ankle means a rest text, not silence). Call move_this_text when the conflict is about timing (a 6 am flight means a later reading slot, not no reading). When the time itself is what's wrong — they asked not to be texted now — move the text; never send at a time they asked to be left alone. Decline only when a text would add nothing (the conversation already covered it).",
+   "file": "docs/coach-voice.md",
+   "where": "The wake-up (rules: wakeup)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "never send at a time they asked to be left alone"
   },
   {
    "text": "## What it never does",

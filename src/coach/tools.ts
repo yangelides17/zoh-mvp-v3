@@ -52,7 +52,7 @@ import { onTesterClock } from "../testers/clock.js";
 import { NAME_MAX, updateTester } from "../testers/testers.js";
 import { addDays, CHECKIN_LEAD_MS, quietOn, weekdayOf } from "../time.js";
 import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan.js";
-import { LOOKBACK_KIND } from "../nudges/schedule.js";
+import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, type CoachState } from "./state.js";
 

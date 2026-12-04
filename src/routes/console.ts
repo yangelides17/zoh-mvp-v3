@@ -82,6 +82,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   build?: BuildInfo;
   /** #261: run the planner for a tester on demand. */
   runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  /** #261 PR 2: fire a pending entry immediately (send checks apply). */
+  fireEntry?: (tester: Tester, entryId: string, now: Date) => Promise<import("../schedule/dispatcher.js").FireResult>;
   /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
@@ -109,7 +111,7 @@ const LIVE_MAX = 200;
 const LIVE_CARDS = 100;
 
 type Form = Record<string, string | undefined>;
-type Params = { id: string; sid: string; aid: string; mid: string; rid: string; pid: string; did: string; gid: string; fid: string; nid: string };
+type Params = { id: string; sid: string; aid: string; mid: string; rid: string; pid: string; did: string; gid: string; fid: string; nid: string; entryId: string };
 
 export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOptions): Promise<void> {
   const clock = opts.now ?? (() => new Date());
@@ -208,7 +210,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
 
   /** A tester's page (#63): the header, then one tab. Undefined for an unknown tester. `msg`: the text to open the texts at (#218). */
-  const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string, memView?: string) => {
+  const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string, memView?: string, queryParams?: Record<string, unknown>) => {
     const now = await nowFor(id);
     const header = await testerHeader(opts.db, id, now);
     if (!header) return undefined;
@@ -234,6 +236,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     else if (tab === "schedule") {
       const schedData = await loadScheduleTab(opts.db, header.tester, now);
       if (opts.ruleSeedError) schedData.seedError = opts.ruleSeedError;
+      const fireBlocked = typeof queryParams?.fire_blocked === "string" ? queryParams.fire_blocked as string : undefined;
+      if (fireBlocked) schedData.fireBlocked = fireBlocked;
       content = scheduleTabHtml(schedData, id);
     }
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
@@ -248,7 +252,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const q = query(request);
     const { tab, msg } = q;
     const memView = typeof q.view === "string" ? q.view : undefined;
-    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ? reply : html(reply, "Not found", 404);
+    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView, q as Record<string, unknown>)) ? reply : html(reply, "Not found", 404);
   }));
 
   // #158: the Coaching card's changes, each saved with the founder's name; back to the card, or the card saying why not.
@@ -784,6 +788,22 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const now = await nowFor(id);
     // Fire and forget: the tab shows "Running…" via the lock check
     void opts.runPlanner(tester, now).catch((err: unknown) => console.error("Console planner run failed:", err));
+    return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
+  }));
+
+  // #261 PR 2: fire a pending entry immediately from the console.
+  app.post("/console/testers/:id/schedule/fire/:entryId", action(async (request, reply, name) => {
+    const { id, entryId } = request.params;
+    if (!isUuid(id) || !isUuid(entryId)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!opts.fireEntry) return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
+    const now = await nowFor(id);
+    const result = await opts.fireEntry(tester, entryId, now);
+    if (!result.fired) {
+      // Redirect with the reason as a query param so the UI can show it.
+      return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule&fire_blocked=${encodeURIComponent(result.reason)}`, 303);
+    }
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
   }));
 

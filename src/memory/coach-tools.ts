@@ -167,7 +167,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});
@@ -279,12 +279,18 @@ export async function runMemoryTool(
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
         const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
+        // #261: cancel all pending schedule entries, stop the rules that came from their texts, rebuild the plan.
+        const { runForgetHook } = await import("../schedule/forget-hook.js");
+        await runForgetHook(db, tester.id, { everything: true, forgottenMessageIds: [], now: at });
+        ctx.replan?.(updated, at);
         return { ok: true, message: "Forgot everything: memory is empty and older texts won't be read again.", tester: updated, memoryChanged: true };
       }
       if (!facts?.length && !pages?.length && !trimmedNote) return { ok: false, error: "Give the facts' or pages' refs, a note, or everything: true." };
       const removed: string[] = [];
       const pageTitles: string[] = [];
       const forgottenMsgIds: string[] = [];
+      const forgottenPageIds: string[] = [];
+      const forgottenEntryIds: string[] = [];
 
       {
         const {
@@ -299,13 +305,16 @@ export async function runMemoryTool(
         for (const ref of facts ?? []) {
           const entry = await findEntry(db, tester.id, ref);
           if (!entry) continue;
+          forgottenEntryIds.push(entry.id);
           forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
           removed.push(entry.text);
         }
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
+          forgottenPageIds.push(page.id);
           const entries = await getEntries(db, page.id);
+          forgottenEntryIds.push(...entries.map((e) => e.id));
           // #307: scrub change summaries before page delete cascades entry_id/page_id to null
           const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
           if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
@@ -360,13 +369,16 @@ ${memTree}`;
             for (const ref of identified.entries ?? []) {
               const entry = await findEntry(db, tester.id, ref);
               if (!entry) continue;
+              forgottenEntryIds.push(entry.id);
               forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
             }
             // Delete identified pages
             for (const ref of identified.pages ?? []) {
               const page = await findPage(db, tester.id, ref);
               if (!page) continue;
+              forgottenPageIds.push(page.id);
               const entries = await getEntries(db, page.id);
+              forgottenEntryIds.push(...entries.map((e) => e.id));
               // #307: scrub change summaries before page delete cascades entry_id/page_id to null
               const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
               if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
@@ -431,6 +443,14 @@ ${memTree}`;
           }, at);
         }
       }
+
+      // #261: cancel schedule entries pointing at forgotten items and stop rules from forgotten texts.
+      if (forgottenMsgIds.length || forgottenPageIds.length || forgottenEntryIds.length) {
+        const { runForgetHook } = await import("../schedule/forget-hook.js");
+        await runForgetHook(db, tester.id, { forgottenMessageIds: forgottenMsgIds, forgottenPageIds, forgottenEntryIds, now: at });
+      }
+      // The brief and entries may still carry what they asked to forget: rebuild them.
+      ctx.replan?.(tester, at);
 
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
       return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };

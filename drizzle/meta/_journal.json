@@ -288,6 +288,20 @@
       "when": 1796335200000,
       "tag": "0040_scrub_stale_memory_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0041_send_now",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0042_cancel_pre_dispatcher",
+      "breakpoints": true
     }
   ]
 }

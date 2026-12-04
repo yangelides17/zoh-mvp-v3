@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Tester } from "../db/schema.js";
-import type { NudgeCarry, NudgeMoment } from "../nudges/schedule.js";
+import type { StartMoment } from "../schedule/moments.js";
 
 /** One turn of the text conversation, already flattened to what Claude should see. */
 export interface Turn {
@@ -95,19 +95,19 @@ export class NoReplyTextError extends Error {
 }
 
 /** A text ZOH starts itself (src/nudges): no new text from the tester. */
-export interface NudgeRequest {
+export interface StartTextRequest {
   tester: Tester;
   /** The conversation since the tester's context started, oldest first. */
   turns: Turn[];
   now: Date;
   /** Which nudge to write (kickoff, rest_day, checkin…); the coach's prompt defines each. */
-  moment: NudgeMoment;
+  moment: StartMoment;
+  /** #261 PR 2: the scheduled entry's purpose and context, shown to the coach as the moment's goal. */
+  goal?: string;
   /** The last text ZOH sent them for this same moment, so this one reads differently. */
   previous?: string;
-  /** A kickoff that also raises an approved next step or asks a maintenance check-in. */
-  carry?: NudgeCarry;
-  /** They've already texted today: the coach may skip a kickoff the conversation already covered (#42). */
-  mayskip?: boolean;
+  /** #261 PR 2: this text is started by the wake-up; the move_this_text tool is available. */
+  wakeUp?: boolean;
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
@@ -125,20 +125,27 @@ export interface CallRecord {
 }
 
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
-export interface HeldNudge {
+export interface HeldText {
   held: true;
   /** What it wrote instead, for the log only. */
   wrote: string;
+}
+
+/** #261 PR 2: the coach called move_this_text to reschedule the text. */
+export interface MovedText {
+  moved: true;
+  time: string;
+  reason: string;
 }
 
 /** What the pipeline asks for a reply. The coach (src/coach) is the real one; tests fake it. */
 export interface Replier {
   reply(input: ReplyInput): Promise<string>;
   /**
-   * Writes a nudge; repliers without it never start texts. Null: skipped because today's talk covered it
-   * (only when `mayskip`). `HeldNudge`: the coach declined to send it (#109); nothing goes out.
+   * Writes a text ZOH starts itself. Null: the coach declined (the conversation already covered it).
+   * `HeldText`: the coach declined (#109). `MovedText`: the coach called move_this_text to reschedule.
    */
-  nudge?(input: NudgeRequest): Promise<string | null | HeldNudge>;
+  startText?(input: StartTextRequest): Promise<string | null | HeldText | MovedText>;
   /** Cheap connectivity check for /health?deep=1. */
   check(): Promise<void>;
 }
@@ -179,8 +186,8 @@ export interface ModelRequest {
   system: Anthropic.TextBlockParam[];
   messages: Anthropic.MessageParam[];
   tools: ModelTool[];
-  /** "none" forces a text answer (the coach's last tool round). */
-  toolChoice?: "auto" | "none";
+  /** "none" forces a text answer; { type: "tool", name } forces a specific tool. */
+  toolChoice?: "auto" | "none" | { type: "tool"; name: string };
   /** #308: this call's effort, in place of the model's default. */
   effort?: Effort;
   /** Cuts the call off (#16: the draft was interrupted). */
@@ -275,7 +282,9 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
           messages: req.messages,
           ...(withTools ? { tools: req.tools } : {}),
           ...(effort ? { output_config: { effort } } : {}),
-          ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
+          ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } }
+            : withTools && typeof req.toolChoice === "object" ? { tool_choice: { type: "tool" as const, name: req.toolChoice.name } }
+            : {}),
           ...(req.cacheLast ? { cache_control: { type: "ephemeral" } } : {}),
         },
         {

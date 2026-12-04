@@ -166,7 +166,7 @@ describe("every shape a reply takes is valid and append-only", () => {
   it("a text ZOH starts: the moment note stays in place of a tester text, the sheet follows it, a saved step brings a fresh one", async () => {
     const tester = await active();
     model.script({ tools: [{ name: "set_today_step", input: { step: "12 pages of Dune", minutes: 20 } }] }, "Twelve pages tonight?");
-    await coach().nudge!({ tester, turns: [], now: at("09:00"), moment: "kickoff" });
+    await coach().startText!({ tester, turns: [], now: at("09:00"), moment: "kickoff" });
     expectAppendOnly(model.requests);
     const first = model.requests[0]!;
     expect(JSON.stringify(first.messages.findLast((m) => m.role === "user"))).toContain("Write the kickoff text now");

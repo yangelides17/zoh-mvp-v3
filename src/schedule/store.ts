@@ -50,6 +50,8 @@ export interface AddEntryInput {
   wrongIf?: string;
   exactText?: string;
   testerAsked?: boolean;
+  /** Founder's "send now": skips quiet hours only (word-for-word texts). */
+  sendNow?: boolean;
   createdBy: ScheduleCreatedBy;
   createdByRef?: string;
   ruleId?: string;
@@ -250,6 +252,7 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
       wrongIf: input.wrongIf ?? null,
       exactText: input.exactText ?? null,
       testerAsked: input.testerAsked ?? false,
+      sendNow: input.sendNow ?? false,
       createdBy,
       createdByRef: input.createdByRef ?? null,
       ruleId: input.ruleId ?? null,

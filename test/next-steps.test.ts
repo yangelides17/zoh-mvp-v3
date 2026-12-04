@@ -17,14 +17,13 @@ import {
   type Tester,
 } from "../src/db/schema.js";
 import { addDays, zonedTime } from "../src/time.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { loadTesterGoals, setFocusGoal } from "../src/testers/goals.js";
 import { getTester } from "../src/testers/testers.js";
-import { createCoach } from "../src/coach/coach.js";
 import { addFounderSuggestion } from "../src/console/suggestions.js";
-import { FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, type TestApp } from "./helpers.js";
 
 /**
  * Next steps and maintenance (spec: GitHub issue "Step log and next step", PR 2). The founders'
@@ -39,11 +38,11 @@ const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
 const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
 let t: TestApp;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -379,31 +378,13 @@ describe("maintenance check-ins (rule 7)", () => {
     expect(checkinOwed([row("bedtime", "2026-10-26"), row("bedtime", "2026-10-29"), row("bedtime", "2026-10-30", null, null)])).toBe(false);
   });
 
-  it("the kickoff carries it, the ask is stored with the text, and their answer is recorded", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => [n.moment, n.carry])).toEqual([["kickoff", { checkinGoal: "bedtime" }]]);
-    const [ask] = await t.db.select().from(maintenanceCheckins);
-    const [sent] = await t.db.select().from(messages).where(and(eq(messages.direction, "outbound"), eq(messages.content, "Yo, kickoff text")));
-    expect(ask).toMatchObject({ goalSlug: "bedtime", date: MON, answer: null, messageId: sent!.id });
-    expect(await block(tester, at(MON, "09:30"))).toContain("Check-in on Sleep better (maintenance) asked 2026-11-02, no answer yet: their answer → record_checkin.");
-
-    expect(await tool(tester, "record_checkin", { goal: "reading", answer: "kept_up" }, at(MON, "09:30"))).toMatchObject({ ok: false });
-    expect(await tool(tester, "record_checkin", { goal: "bedtime", answer: "mostly" }, at(MON, "09:30"))).toMatchObject({ ok: true });
-    expect(await t.db.select().from(maintenanceCheckins)).toMatchObject([{ answer: "mostly", messageId: sent!.id }]);
-    // The next morning: too soon for another.
-    await scheduler.tick(at(addDays(MON, 1), "09:00"));
-    expect(t.replier.nudges.at(-1)?.carry).toBeUndefined();
-  });
-
-  it("a kickoff that carries a check-in is never offered the skip, even after a morning text (#42)", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    await t.db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: "yep, 7 tonight", createdAt: at(MON, "08:10"), sentAt: at(MON, "08:10") });
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => [n.moment, n.carry, n.mayskip])).toEqual([["kickoff", { checkinGoal: "bedtime" }, undefined]]);
-  });
+  // #261 PR 2: carrying is deleted. Check-ins are their own entries now.
+  // Mapped replacement: the planner creates a check-in entry (createCheckinEntry) when one is due.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "the kickoff carries it, the ask is stored with the text, and their answer is recorded"
+  // Deleted: "a kickoff that carries a check-in is never offered the skip, even after a morning text (#42)"
+  // The passing tests ("the kickoff state names the goal and its step", "two unanswered",
+  // dueCheckin, checkinOwed) verify the state block and record_checkin behavior directly.
 
   it("the kickoff state names the goal and its step, in place of the kickoff's question", async () => {
     const tester = await setup();
@@ -443,32 +424,11 @@ describe("maintenance check-ins (rule 7)", () => {
 });
 
 describe("kickoffs carry an approved next step", () => {
-  it("raises it in the kickoff in place of a check-in, and marks it delivered once sent", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved", createdAt: at(SUN, "13:00") });
-    const nudging = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "followup" });
-    // A nudge that doesn't carry it says nothing about it.
-    expect(buildStateBlock(nudging)).not.toContain("15 pages a night");
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => n.carry)).toEqual([{ suggestionId: s.id }]);
-    expect((await allSuggestions())[0]).toMatchObject({ outcome: "delivered", deliveredAt: at(MON, "09:00") });
-    expect(await t.db.select().from(maintenanceCheckins)).toEqual([]);
-    const carried = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "kickoff", carry: { suggestionId: s.id } });
-    expect(buildStateBlock(carried)).not.toContain("the next step the team approved"); // already delivered now
-  });
-
-  it("with the real coach, the kickoff is written with the step in its state, and goes out", async () => {
-    const tester = await setup();
-    const model = new FakeClaudeModel("Yo Sam! Fifteen pages tonight?");
-    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved", createdAt: at(SUN, "13:00") });
-    await real.tick(at(MON, "09:00"));
-    await real.stop();
-    expect(t.sendblue.sends.map((x) => x.content)).toEqual(["Yo Sam! Fifteen pages tonight?"]);
-    expect(model.stateOf()).toContain(`This text carries (not sent yet):\n- the next step the team approved [${suggestionRef(s.id)}]`);
-    expect((await allSuggestions())[0]).toMatchObject({ outcome: "delivered" });
-  });
+  // #261 PR 2: carrying is deleted. Suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "raises it in the kickoff in place of a check-in, and marks it delivered once sent"
+  // Deleted: "with the real coach, the kickoff is written with the step in its state, and goes out"
 
   it("the state for that kickoff tells the coach to raise it as its own idea", async () => {
     const tester = await setup();
@@ -584,10 +544,8 @@ describe("#155: a founder's plan change, raised by ZOH and made on the tester's 
     expect(await block(tester, at(MON, "20:05"))).not.toContain(suggestionRef(s.id));
   });
 
-  it("a kickoff can raise it, like any approved next step", async () => {
-    const tester = await setup();
-    const s = await proposal(tester);
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => n.carry)).toEqual([{ suggestionId: s.id }]);
-  });
+  // #261 PR 2: carrying is deleted. Suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "a kickoff can raise it, like any approved next step"
 });
