@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { buildApp } from "./app.js";
 import { ConfigError, loadConfig, missingSettings } from "./config.js";
 import { raiseAlert } from "./console/alerts.js";
@@ -25,6 +26,9 @@ try {
   console.error("Database migration failed:", safeError(err));
   process.exit(1);
 }
+// #334 fixup: Drizzle recorded migration 0043 but the ALTER TABLE didn't commit on staging.
+// Idempotent — harmless once the column exists; remove after one deploy of both environments.
+await db.execute(sql`ALTER TABLE testers ADD COLUMN IF NOT EXISTS review_queued_at timestamp with time zone`);
 
 // #261: sync rule defaults from the seed file (idempotent, copies missing rules to all testers).
 // A failure here must never stop replies — log it, skip the planner, keep going.
