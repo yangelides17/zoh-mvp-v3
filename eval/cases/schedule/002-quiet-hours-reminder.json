@@ -4,7 +4,7 @@
   "origin": "Issue #334: honest timing with quiet hours",
   "seed": {
     "name": "Jamie",
-    "goal": "meditation",
+    "goal": "reflection",
     "phase": "active",
     "answers": { "what": "meditate 10 min", "where": "the bedroom", "when": "7 am", "how_long": "10 min" },
     "history": [{ "from": "zoh", "text": "Morning Jamie! Ten minutes of meditation before the day starts. You in?" }],

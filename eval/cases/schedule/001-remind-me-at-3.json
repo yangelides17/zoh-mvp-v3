@@ -4,9 +4,9 @@
   "origin": "Issue #334: tester-asked reminders",
   "seed": {
     "name": "Sam",
-    "goal": "running",
+    "goal": "exercise",
     "phase": "active",
-    "answers": { "what": "run 2 miles", "where": "the park", "when": "6 am", "how_long": "25 min" },
+    "answers": { "what": "run 2 miles", "where": "the park", "when": "6 am", "how_long": "25 min", "tracks_with": "Strava" },
     "history": [{ "from": "zoh", "text": "Kalimera Sam! Two miles at the park at 6 am. You in?" }],
     "history_hours_ago": 2,
     "plan": {
