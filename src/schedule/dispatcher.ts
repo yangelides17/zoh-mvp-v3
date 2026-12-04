@@ -87,7 +87,18 @@ export interface DispatcherDeps {
   wakeUp?: WakeUpFn;
   /** Run the planner for a tester (on-demand, through the guard). */
   runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<void>;
+  /**
+   * #312: whether a reply to this number is being written right now. A step design can take minutes, past the
+   * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
+   */
+  replying?: (phone: string) => boolean;
   now?: () => Date;
+}
+
+/** The entry's send checks, after the live one: a reply being written for them holds it (#312). */
+async function checksFor(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SendCheck> {
+  if (deps.replying?.(tester.phone)) return { blocked: true, reason: "reply in progress" };
+  return sendChecksForEntry(deps.db, tester, entry, now);
 }
 
 export interface Dispatcher {
@@ -310,7 +321,7 @@ async function dispatchGroup(deps: DispatcherDeps, tester: Tester, entries: Sche
 /** Per-entry send check; a blocked entry stays pending for the next tick. */
 async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<boolean> {
   const { db } = deps;
-  const check = await sendChecksForEntry(db, tester, entry, now);
+  const check = await checksFor(deps, tester, entry, now);
   if (!check.blocked) return true;
   // One "blocked" event per reason, not one a minute: the wake-up reads the events as what's new.
   const [last] = await db
@@ -827,7 +838,7 @@ export async function fireEntry(
     return { fired: false, reason: "this app doesn't text that number" };
   }
 
-  const check = await sendChecksForEntry(db, tester, entry, now);
+  const check = await checksFor(deps, tester, entry, now);
   if (check.blocked) return { fired: false, reason: check.reason };
 
   await dispatchGroup(deps, tester, [entry], now);

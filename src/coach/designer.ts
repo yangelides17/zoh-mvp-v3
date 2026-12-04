@@ -119,7 +119,7 @@ const WHY: Record<DesignPurpose, string> = {
   next_step: "Their step's reflection has landed: design the next step.",
   week: "The Sunday week talk is wrapping up: design the next step, the first of the new week.",
   step_change: "They asked for a different step: design the new one, answering what they said.",
-  overnight: "It's the night before a step day with no step set: design it. ZOH presents it in the morning kickoff; they aren't talking now.",
+  overnight: "Overnight, before today's kickoff: today is a step day with no step set, so design it. ZOH presents it in the morning kickoff; they aren't talking now.",
 };
 
 const TIME_UP = "Time's up: return_design now with the best step you have.";

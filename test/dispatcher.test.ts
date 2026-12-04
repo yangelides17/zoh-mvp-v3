@@ -193,6 +193,20 @@ describe("dispatcher", () => {
     expect(entry!.messageId).toBeTruthy();
   });
 
+  it("#312: holds a due text while a reply is being written for them (a step design can take minutes), then sends", async () => {
+    const sb = new FakeSendblue();
+    await addEntry(db, { ...entryInput(), exactText: "Good morning! Time for your step." });
+    let replying = true;
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, replying: (phone) => replying && phone === tester.phone }));
+    await d.tickTester(tester, baseNow);
+    expect(sb.sent).toHaveLength(0);
+    const [held] = await db.select().from(scheduleEvents).where(eq(scheduleEvents.kind, "blocked"));
+    expect(held!.note).toBe("reply in progress");
+    replying = false;
+    await d.tickTester(tester, baseNow);
+    expect(sb.sent).toHaveLength(1);
+  });
+
   it("atomic claim: two dispatchers, one send", async () => {
     const sb = new FakeSendblue();
     await addEntry(db, { ...entryInput(), exactText: "Hello" });

@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { createStepDesigner, DESIGNER_LIMITS, type StepDesigner } from "../src/coach/designer.js";
 import { DESIGNS_PER_DAY } from "../src/coach/designs.js";
-import { STATUS_TEXTS } from "../src/pipeline/inbound.js";
+import { designOvernight } from "../src/coach/overnight.js";
+import { STATUS_TEXTS, type Logger } from "../src/pipeline/inbound.js";
+import type { Db } from "../src/db/client.js";
+import { buildPortrait } from "../src/schedule/portrait.js";
+import { getTester, resetTester } from "../src/testers/testers.js";
+import { runForgetHook } from "../src/schedule/hooks.js";
 import { consoleMessages, messages, plans, stepDays, stepDesigns, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
 import { setFocusGoal } from "../src/testers/goals.js";
@@ -19,7 +24,7 @@ const WED = "2026-11-04";
 const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
 
 const NEXT = "20 min loop at 7 am, the first 5 at an easy jog on purpose";
-const DESIGN = { step: NEXT, kind: "same", why: "The first 5 minutes were the worst; an easy start takes the edge off.", toward: "Closer to the 5K Saturday." };
+const DESIGN = { step: NEXT, kind: "same" as const, why: "The first 5 minutes were the worst; an easy start takes the edge off.", toward: "Closer to the 5K Saturday." };
 
 let t: TestApp | undefined;
 afterEach(async () => {
@@ -337,5 +342,82 @@ describe("#312: the designer's time limit", () => {
     const late = await designer.design({ tester, purpose: "overnight", targetDate: WED, turns: [], sheet: "STATE", now: at(TUE, "03:05") });
     expect(late).toMatchObject({ ok: false, status: "failed", error: "no design returned in time" });
     expect(model.requests).toHaveLength(4);
+  });
+});
+
+describe("#312: overnight, today's kickoff step is designed", () => {
+  const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
+  /** Sam, who texted Monday night, and a designer on a scripted model. */
+  async function night(): Promise<{ db: Db; tester: Tester; model: FakeClaudeModel; designer: StepDesigner }> {
+    const { db } = await makeDb();
+    const tester = await setup(db);
+    await db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "done!", createdAt: at(MON, "19:30"), sentAt: at(MON, "19:30") });
+    const model = new FakeClaudeModel();
+    return { db, tester, model, designer: createStepDesigner({ db, model, modelName: "claude-sonnet-5-5", effort: "high" }) };
+  }
+  const dayRow = async (db: Db, date: string) => (await db.select().from(stepDays).where(eq(stepDays.date, date)))[0];
+
+  it("a step day with no step: designed after 3 am and saved for the kickoff (not agreed), once", async () => {
+    const { db, tester, model, designer } = await night();
+    model.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:30"));
+    expect(await dayRow(db, WED)).toMatchObject({ step: NEXT, agreedAt: null, nextReason: DESIGN.why });
+    expect(await db.select().from(stepDesigns)).toMatchObject([{ purpose: "overnight", targetDate: WED, status: "ok", savedAs: NEXT }]);
+    expect(JSON.stringify(model.requests[0]!.messages)).toContain("WHY YOU'RE ASKED: Overnight");
+    // The keeper ticks again within the hour: no second design.
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "04:30"));
+    expect(model.requests).toHaveLength(1);
+  });
+
+  it("not before 3 am, not on day 1, not on a rest day, and never over a step already set", async () => {
+    const { db, tester, model, designer } = await night();
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "02:30"));
+    await designOvernight({ db, designer, log: silent }, tester, at(MON, "03:30"));
+    await designOvernight({ db, designer, log: silent }, tester, at(TUE, "03:30"));
+    await db.insert(stepDays).values({ testerId: tester.id, date: WED, step: "20 min run at 7 pm", agreedAt: at(MON, "19:45") });
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:30"));
+    expect(model.requests).toHaveLength(0);
+    expect(await db.select().from(stepDesigns)).toHaveLength(0);
+  });
+
+  it("a failed design leaves the plan's usual step, and isn't tried again that night", async () => {
+    const { db, tester, model, designer } = await night();
+    model.script(new Error("overloaded"));
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:30"));
+    expect(await dayRow(db, WED)).toBeUndefined();
+    expect(await db.select().from(stepDesigns)).toMatchObject([{ status: "failed" }]);
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "04:30"));
+    expect(model.requests).toHaveLength(1);
+  });
+
+  it("the planner's portrait shows the coming step day's step, or that it isn't designed yet", async () => {
+    const { db, tester } = await night();
+    // The portrait reads what existed at `now`: the plan was locked Sunday.
+    await db.update(plans).set({ createdAt: at(SUN, "12:00") });
+    const goal = await buildPortrait(db, (await getTester(db, tester.id))!, at(TUE, "10:00"));
+    expect(goal).toContain(`${WED}'s step: not designed yet (the plan's usual step)`);
+    await db.insert(stepDays).values({ testerId: tester.id, date: WED, step: NEXT });
+    expect(await buildPortrait(db, tester, at(TUE, "10:00"))).toContain(`${WED}'s step: "${NEXT}"`);
+  });
+});
+
+describe("#312: the design log is theirs to clear", () => {
+  async function logged(): Promise<{ db: Db; tester: Tester }> {
+    const { db } = await makeDb();
+    const tester = await setup(db);
+    await db.insert(stepDesigns).values({ testerId: tester.id, at: at(MON, "19:40"), day: MON, targetDate: WED, purpose: "next_step", status: "ok", said: "my knee hurts", result: DESIGN });
+    return { db, tester };
+  }
+
+  it("a reset clears it", async () => {
+    const { db, tester } = await logged();
+    await resetTester(db, tester, at(TUE, "09:00"));
+    expect(await db.select().from(stepDesigns)).toHaveLength(0);
+  });
+
+  it("any forget clears it, since a design may hold what they asked to forget", async () => {
+    const { db, tester } = await logged();
+    await runForgetHook(db, tester.id, { forgottenMessageIds: [crypto.randomUUID()], now: at(TUE, "09:00") });
+    expect(await db.select().from(stepDesigns)).toHaveLength(0);
   });
 });
