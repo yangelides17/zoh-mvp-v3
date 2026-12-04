@@ -473,26 +473,6 @@ describe("the texting coach and the team", () => {
     expect(buildStateBlock(next)).not.toContain("Share the sleep article");
   });
 
-  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
-  // Mapped replacement: the console creates a schedule entry when the request is queued.
-  // The wake-up writes each entry; entries within 30 min wake together.
-  // Deleted: "a kickoff carries a due request in ZOH's words and marks it done with the text that carried it"
-
-  it.skip("the carried request is written by the real coach from its This text carries line — carry removed in #261 PR 2", async () => {
-    const tester = await seed();
-    const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share https://example.com/sleep", exact: false, sendNow: false, at: now });
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
-    const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
-    const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now: at(WED, "09:00"), moment: "kickoff" });
-    const state = coachModel.stateOf(0);
-    // #199: a fact about this text, recorded by the app; how a carried text does it is NUDGES'.
-    expect(state).toContain(`This text carries (not sent yet):\n- the team's request [${requestRef(request.id)}] (the app records it): Share https://example.com/sleep`);
-    expect(state).not.toContain("then mark_request_done");
-    expect(state).not.toContain("not done yet");
-    expect(NUDGES).toContain("What a text carries (state): in place of its usual question, as its only one, and as your own idea; 1 to 3 sentences, no proof ask.");
-  });
 });
 
 describe("send exactly this, through the dispatcher", () => {
@@ -680,25 +660,6 @@ describe("when a request goes: agreed in the console chat", () => {
     await t.db.update(testers).set({ phase: "active" }).where(eq(testers.id, planning.id));
     expect(await queue({ ...planning, phase: "active" }, { when: "own_text", at: "2026-11-03 17:00", too_late_after: "2026-11-03 16:00" })).toBeUndefined();
     expect(toolResult()).toContain("too_late_after has to be after");
-  });
-
-  // #261 PR 2: carrying is deleted. Requests and suggestions are their own entries now.
-  // Mapped replacement: the console creates a schedule entry when the request is queued.
-  // The wake-up writes each entry; entries within 30 min wake together.
-  // Deleted: "the tick sends its own text at the agreed time, written by ZOH, and marks it done"
-
-  it.skip("the texting coach writes it as the text's whole job — carry removed in #261 PR 2", async () => {
-    const tester = await seed();
-    const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Ask how the new shoes feel", exact: false, sendNow: false, delivery: "own_text", dueAt: now, at: now });
-    const coachModel = new FakeClaudeModel("Sam! How are the new shoes feeling?");
-    const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team" });
-    // #199: the sheet says this text carries it; that it's the text's whole job is THE TEAM's (NUDGE MOMENT team).
-    const state = coachModel.stateOf(0);
-    expect(state).toContain(`- the team's request [${requestRef(request.id)}] (the app records it): Ask how the new shoes feel`);
-    expect(state).toContain("NUDGE MOMENT: team.");
-    // #214: the same text can carry a founder's next step or plan change instead.
-    expect(TEAM).toContain("NUDGE MOMENT team: a text they asked you to send. Its one job is the request or next step it carries, as your own idea; no step or proof push.");
   });
 
   it("follows the nudge rules: never after a stop or past 3 unanswered; dropped with a note when it's too late", async () => {
@@ -1123,14 +1084,4 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
     expect(t.sendblue.sends).toEqual([]);
   });
 
-  it.skip("the texting coach is told the team text carries the team's next step — carry removed in #261 PR 2", async () => {
-    const tester = await seed();
-    const s = await addFounderSuggestion(t.db, { testerId: tester.id, goalSlug: "reading", kind: "adjust", proposal: "step at 8:00 pm", planChanges: { stepTime: "20:00" }, delivery: "own_text", by: "Yanni", at: now });
-    const coachModel = new FakeClaudeModel("Sam, would 8 work better than 7 for reading?");
-    const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team" });
-    const state = coachModel.stateOf(0);
-    expect(state).toContain("NUDGE MOMENT: team.");
-    expect(state).toContain(`the next step the team approved [${s.id.slice(0, 8)}] (plan change: step at 8:00 pm)`);
-  });
 });

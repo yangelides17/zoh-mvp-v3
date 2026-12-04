@@ -263,7 +263,7 @@ describe("confirming the first step", () => {
     // The first-step text: written for its own moment, with the founder's note and the call's rules loaded.
     expect(sent().at(-1)).toContain("white cross");
     expect(await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")))).toEqual([]);
-    // #261 PR 2: the first step now goes through replier.nudge (call_first_step moment).
+    // #261 PR 2: the first step now goes through replier.startText (call_first_step moment).
     // The coach receives the status sheet with the onboarding call state.
     const req = coachModel.requests.at(-1)!;
     const msgText = JSON.stringify(req.messages);

@@ -37,8 +37,8 @@ export const LOOKBACK_KIND = "lookback";
 /** Closed step days since they started before the first look-back. */
 export const LOOKBACK_MIN_STEP_DAYS = 3;
 
-/** #261 PR 2 (carry, to be removed by knip): what a text carries besides the step. */
-export type NudgeCarry = { suggestionId: string } | { checkinGoal: string } | { requestId: string };
+/** What a reply carries besides the step (1c: "riding in a reply"). */
+export type ReplyCarry = { suggestionId: string } | { checkinGoal: string } | { requestId: string };
 
 /**
  * Step days that have ended (quiet hours started) with nothing marked done: they become misses.

@@ -143,7 +143,7 @@ export async function runWakeUp(
 
     return { text: result as string, reasoning: `${entry.purpose}` };
   } catch (err) {
-    log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.nudge failed");
+    log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.startText failed");
     throw err;
   }
 }

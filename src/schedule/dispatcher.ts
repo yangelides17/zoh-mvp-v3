@@ -37,11 +37,10 @@ import { activeRules, pendingEntries } from "./store.js";
 import { summarizeDays } from "../tracker/streak.js";
 import { loadCurrentPlan, loadRecentDays } from "../coach/state.js";
 import type { SendblueClient } from "../sendblue/client.js";
+import { MAX_UNANSWERED } from "./moments.js";
+export { MAX_UNANSWERED };
 
 // ---- Constants ----
-
-/** How many texts ZOH can send without a reply before blocking. */
-export const MAX_UNANSWERED = 3;
 /** Their text is this fresh: a reply is being written, wait. */
 export const REPLY_IN_PROGRESS_MS = 2 * 60_000;
 /** Mid-conversation: founder entries only. */

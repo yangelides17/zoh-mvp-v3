@@ -188,8 +188,8 @@ describe("wake-up context", () => {
   });
 });
 
-describe("wake-up writes through the coach's replier.nudge", () => {
-  it("a scheduled kickoff is written with the voice and status sheet (replier.nudge receives the moment)", async () => {
+describe("wake-up writes through the coach's replier.startText", () => {
+  it("a scheduled kickoff is written with the voice and status sheet (replier.startText receives the moment)", async () => {
     const requests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Kalimera Alex! 10 pages today, same couch, same 2 pm. You in?", nudgeRequests: requests });
     const result = await addEntry(db, {
@@ -381,7 +381,7 @@ describe("one context for every text", () => {
     const replySheet = buildStateBlock(state);
     const replyMemory = usesMemory(tester) ? await buildMemory(db, tester) : undefined;
 
-    // Run the wake-up: the replier.nudge call uses the same loadCoachState + buildStateBlock.
+    // Run the wake-up: the replier.startText call uses the same loadCoachState + buildStateBlock.
     const nudgeRequests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Kickoff text", nudgeRequests: nudgeRequests });
     const result = await addEntry(db, {

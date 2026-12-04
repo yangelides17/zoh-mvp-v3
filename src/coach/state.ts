@@ -38,7 +38,7 @@ import { mediaKind, type MediaKind } from "../media/storage.js";
 const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
 import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
-import { type NudgeCarry, type StartMoment } from "../schedule/moments.js";
+import { type ReplyCarry, type StartMoment } from "../schedule/moments.js";
 // Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
@@ -124,7 +124,7 @@ export interface CoachState {
   /** Set when ZOH is starting a text itself rather than replying. */
   nudgeMoment?: StartMoment;
   /** What that text also carries: an approved next step or a maintenance check-in. */
-  carry?: NudgeCarry;
+  carry?: ReplyCarry;
   /** Focus plus maintenance goals a tester can have at once (`GOAL_CAP`). */
   goalCap: number;
   /** Every goal they have, with its role (focus, maintenance, dropped). */
@@ -178,7 +178,7 @@ export async function loadCoachState(
     lastTesterText?: string;
     lastZohText?: string;
     nudgeMoment?: StartMoment;
-    carry?: NudgeCarry;
+    carry?: ReplyCarry;
     goalCap?: number;
     /** #169: requests earlier (dropped) drafts of this reply claimed: this text must still carry them. */
     carrying?: readonly string[];
