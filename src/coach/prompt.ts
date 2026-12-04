@@ -768,8 +768,8 @@ export function buildStateBlock(s: CoachState, { full = false }: { full?: boolea
   ].join("\n");
 }
 
-/** #311: the header the planned texts sit under: plans, which the planner can change; since #335, ZOH changes one they ask about. */
-export const PLANNED_HEADER = "Texts planned for the next week (plans: the overnight planner can change them; one they ask to change, manage_schedule)";
+/** #311: the header the planned texts sit under, for ZOH only (said plainly, no caveats: Yanni, Dec 4); since #335, ZOH changes one they ask about. */
+export const PLANNED_HEADER = "Texts planned for the next week (the overnight planner adjusts them to what they say or do; one they ask to change, manage_schedule)";
 
 /** #311: what's planned to go out, as day, time and a short label, and texts they asked for that couldn't go out. */
 function plannedLines(s: CoachState): string[] {
