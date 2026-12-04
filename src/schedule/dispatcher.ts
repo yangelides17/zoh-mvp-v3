@@ -195,16 +195,16 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 
 // ---- #334: review queue ----
 
-/** If review_queued_at is set and older than REVIEW_DELAY_MS, clear it and trigger a planner review. */
+/** If review_queued_at is set and older than REVIEW_DELAY_MS, trigger a planner review and clear the flag only on success. */
 async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!tester.reviewQueuedAt || !deps.runPlanner) return;
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
-  // Clear the flag atomically.
-  await deps.db.update(testers).set({ reviewQueuedAt: null }).where(eq(testers.id, tester.id));
   try {
     await deps.runPlanner(tester, now, "review");
+    // Clear only after success — the planner guard's daily attempt limit prevents loops.
+    await deps.db.update(testers).set({ reviewQueuedAt: null }).where(eq(testers.id, tester.id));
   } catch (err) {
-    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed");
+    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry next sweep");
   }
 }
 

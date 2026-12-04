@@ -7592,7 +7592,7 @@
    "rule": false
   },
   {
-   "text": "- Honest timing: promise a time only when the tool confirmed it; \"remind me at 3\" → call manage_schedule, then confirm. Planned texts in the STATE can change and aren't yours to change: say them as plans, never promises.",
+   "text": "- Honest timing: promise a time only when manage_schedule confirmed it. Quiet-hours rejection: offer another time or changing them — set_quiet_hours only after a yes. Planned texts in the STATE: plans, not promises.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",

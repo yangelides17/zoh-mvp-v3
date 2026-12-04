@@ -312,6 +312,60 @@ describe("store hooks", () => {
     const [row] = await db.select().from(testers).where(eq(testers.id, t.id));
     expect(row!.reviewQueuedAt).toBeNull();
   });
+
+  it("planner failure leaves review queued; next sweep succeeds and clears it", async () => {
+    let attempts = 0;
+    const queuedAt = new Date(baseNow.getTime() - REVIEW_DELAY_MS - 1000);
+    const t = await insertTester({ phone: "+19085550198", reviewQueuedAt: queuedAt });
+
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({
+      sendblue: sb as unknown as SendblueClient,
+      runPlanner: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error("transient failure");
+      },
+    }));
+    // First tick: planner fails → flag stays.
+    await d.tickTester(t, baseNow);
+    expect(attempts).toBe(1);
+    const [after1] = await db.select().from(testers).where(eq(testers.id, t.id));
+    expect(after1!.reviewQueuedAt).not.toBeNull();
+
+    // Second tick: planner succeeds → flag cleared.
+    const freshTester = (await db.select().from(testers).where(eq(testers.id, t.id)))[0]!;
+    await d.tickTester(freshTester, baseNow);
+    expect(attempts).toBe(2);
+    const [after2] = await db.select().from(testers).where(eq(testers.id, t.id));
+    expect(after2!.reviewQueuedAt).toBeNull();
+  });
+});
+
+// ---- Went-quiet pauses tester rules ----
+
+describe("went-quiet pause", () => {
+  it("tester-asked entry does not send while paused; resumes after unpause", async () => {
+    // A due tester-asked entry.
+    await addEntry(db, {
+      ...entryInput({ exactText: "Stretch time!", testerAsked: true }),
+    });
+
+    // Pause (went quiet).
+    await db.update(testers).set({ autoTextsPausedAt: baseNow }).where(eq(testers.id, tester.id));
+    const paused = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient }));
+    await d.tickTester(paused, baseNow);
+    expect(sb.sent).toHaveLength(0);
+
+    // Unpause (they texted back).
+    await db.update(testers).set({ autoTextsPausedAt: null }).where(eq(testers.id, tester.id));
+    const unpaused = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    await d.tickTester(unpaused, baseNow);
+    expect(sb.sent).toHaveLength(1);
+    expect(sb.sent[0]!.content).toBe("Stretch time!");
+  });
 });
 
 // ---- Founder carry ----
