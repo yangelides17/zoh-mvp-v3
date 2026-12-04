@@ -1,5 +1,5 @@
 import type { Plan, PlanQuestion, StepDayStatus, Suggestion, Weekday } from "../db/schema.js";
-import { addDays, serviceDate, weekdayOf } from "../time.js";
+import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
@@ -407,6 +407,10 @@ function carriesLines(s: CoachState): string[] {
   else if (!s.nudgeMoment) {
     for (const r of s.teamRequestsDone) items.push(`the team's request [${requestRef(r.id)}] (you marked it done): ${r.body}`);
   }
+  // #334: pending founder entries (ZOH-written, no exactText) ride in the reply.
+  for (const e of s.pendingFounderEntries) {
+    items.push(`a founder's text about ${e.purpose} (${RECORDED_BY_APP})`);
+  }
   return items.length ? [`This text carries (not sent yet):\n${items.map((i) => `- ${i}`).join("\n")}`] : [];
 }
 
@@ -730,6 +734,11 @@ function statusLines(s: CoachState): string[] {
     lines.push(`STOPPED: they texted stop on ${localDate(s.stopped.since, t.timeZone)}. Nothing you'd start goes out. ${asked}`);
   }
   if (s.justFinished) lines.push("ONBOARDING JUST FINISHED with this text: every required answer is saved.");
+  // #334: missed tester-asked entries.
+  for (const e of s.missedTesterAsked) {
+    const time = localClock(e.dueAt, s.tester.timeZone);
+    lines.push(`Missed: ${e.purpose} was due at ${time} — own it honestly.`);
+  }
   return lines;
 }
 
