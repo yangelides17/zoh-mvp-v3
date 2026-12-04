@@ -16,6 +16,15 @@ const DESIGNS_SHOWN = 10;
 /** Their next text after a design, cut here in the history. */
 const NEXT_TEXT_CHARS = 160;
 
+/** #312: the designs asked for while answering these texts, by the text, oldest first (for the console). */
+export async function designsFor(db: Db, messageIds: string[]): Promise<Map<string, StepDesign[]>> {
+  const byText = new Map<string, StepDesign[]>();
+  if (!messageIds.length) return byText;
+  const rows = await db.select().from(stepDesigns).where(inArray(stepDesigns.messageId, messageIds)).orderBy(asc(stepDesigns.at));
+  for (const d of rows) byText.set(d.messageId!, [...(byText.get(d.messageId!) ?? []), d]);
+  return byText;
+}
+
 /** Designs they've had today (their local day), any status, for the daily cap. */
 export async function designsToday(db: Db, testerId: string, day: string): Promise<number> {
   const [row] = await db.select({ n: count() }).from(stepDesigns).where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.day, day)));

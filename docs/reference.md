@@ -288,6 +288,22 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   switch read the notes too, and the planner's portrait starts with them. Cost is one Sonnet call (plus one
   per rejected round) and a Haiku check per line, recorded per run in `person_note_runs.cost_usd` with its
   `duration_ms` (no alert).
+- Step designer (#312 PR A, `src/coach/designer.ts`, table `step_designs`): the next step is decided in its own
+  call, not by the reply. A reply calls `design_step` after a reflection lands (`next_step`), at the end of the
+  Sunday week talk (`week`) and when they ask for a different step (`step_change`; when or how much stays the
+  reply's call); the 3 am pass designs a step day's kickoff step when none is set (order: file the day → the
+  call → person notes → the overnight design → the planner; once per day, not day 1, not for testers the
+  planner counts as inactive). Model and effort: `STEP_DESIGNER_MODEL` (default `claude-sonnet-5-5`) and
+  `STEP_DESIGNER_EFFORT` (default `high`); the reply drops from high to medium effort on those moments. It reads
+  the voice page plus its own rule section (`stepDesigner`, never loaded in replies), the memory block with 28
+  days of steps, the sheet, recent texts and its last two weeks of designs with what became of each. Room: 8
+  memory searches and 12 lookups, 10 web searches, 10 pages, 4 videos, 12 calls; research stops at 4 minutes and
+  one last call (1 minute) must return a design, so never past 5. A 15-second wait sends "Still thinking this one
+  through, give me a sec" once; a redraft or retry within 10 minutes reuses the same design; scheduled texts wait
+  while a reply is being written. At most 6 designs per tester-day; failure, the cap or the time limit gives the
+  plan's usual step (or today's again) and a console alert. The next step day's first step can't be saved
+  without a design (or a failed try). Each run is logged with its cost, time, lookups and the step ZOH saved,
+  shown under the text it answered in the console; a reset and any forget delete a tester's designs.
 - Instructions by moment (#200): after onboarding, a reply reads a core (cached on its own, the same for
   every reply in a phase) plus only the parts its moment can use (`partsFor`), cached as a second block;
   a part is left out only when it can't apply in that reply, and a tool call can add one partway through

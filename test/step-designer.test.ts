@@ -2,7 +2,8 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { createStepDesigner, DESIGNER_LIMITS, type StepDesigner } from "../src/coach/designer.js";
-import { DESIGNS_PER_DAY } from "../src/coach/designs.js";
+import { DESIGNS_PER_DAY, designsFor } from "../src/coach/designs.js";
+import { textItemsHtml } from "../src/console/views/threads.js";
 import { designOvernight } from "../src/coach/overnight.js";
 import { STATUS_TEXTS, type Logger } from "../src/pipeline/inbound.js";
 import type { Db } from "../src/db/client.js";
@@ -419,5 +420,20 @@ describe("#312: the design log is theirs to clear", () => {
     const { db, tester } = await logged();
     await runForgetHook(db, tester.id, { forgottenMessageIds: [crypto.randomUUID()], now: at(TUE, "09:00") });
     expect(await db.select().from(stepDesigns)).toHaveLength(0);
+  });
+});
+
+describe("#312: the console shows each design under the text it answered", () => {
+  it("purpose, status, time, cost and the step; a failed one, its error", async () => {
+    const { db } = await makeDb();
+    const tester = await setup(db);
+    const [text] = await db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "what's next?", createdAt: at(MON, "19:40"), sentAt: at(MON, "19:40") }).returning();
+    await db.insert(stepDesigns).values([
+      { testerId: tester.id, at: at(MON, "19:40"), day: MON, targetDate: WED, purpose: "next_step", status: "failed", error: "overloaded", messageId: text!.id },
+      { testerId: tester.id, at: at(MON, "19:41"), day: MON, targetDate: WED, purpose: "next_step", status: "ok", result: DESIGN, durationMs: 42_000, costUsd: "0.034", messageId: text!.id },
+    ]);
+    const html = textItemsHtml([text!], at(MON, "20:00"), undefined, await designsFor(db, [text!.id]));
+    expect(html).toContain(`🧭 step design for ${WED} (next_step, failed): overloaded`);
+    expect(html).toContain(`🧭 step design for ${WED} (next_step, ok · 42s · ~3¢): ${NEXT}`);
   });
 });
