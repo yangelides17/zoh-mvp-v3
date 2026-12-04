@@ -167,7 +167,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});
@@ -185,7 +185,7 @@ export async function runMemoryTool(
       for (const ref of replaces ?? []) {
         const entry = await findEntry(db, tester.id, ref);
         if (entry) {
-          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone });
+          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone }, ctx.scheduleHook);
           if (result.ok) dropped.push(entry.text);
         }
       }
@@ -280,7 +280,7 @@ export async function runMemoryTool(
         const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
         // #261: cancel all pending schedule entries, stop the rules that came from their texts, rebuild the plan.
-        const { runForgetHook } = await import("../schedule/forget-hook.js");
+        const { runForgetHook } = await import("../schedule/hooks.js");
         await runForgetHook(db, tester.id, { everything: true, forgottenMessageIds: [], now: at });
         ctx.replan?.(updated, at);
         return { ok: true, message: "Forgot everything: memory is empty and older texts won't be read again.", tester: updated, memoryChanged: true };
@@ -446,7 +446,7 @@ ${memTree}`;
 
       // #261: cancel schedule entries pointing at forgotten items and stop rules from forgotten texts.
       if (forgottenMsgIds.length || forgottenPageIds.length || forgottenEntryIds.length) {
-        const { runForgetHook } = await import("../schedule/forget-hook.js");
+        const { runForgetHook } = await import("../schedule/hooks.js");
         await runForgetHook(db, tester.id, { forgottenMessageIds: forgottenMsgIds, forgottenPageIds, forgottenEntryIds, now: at });
       }
       // The brief and entries may still carry what they asked to forget: rebuild them.
@@ -489,7 +489,7 @@ ${memTree}`;
       const { ref, status } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
-      const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone });
+      const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
     }

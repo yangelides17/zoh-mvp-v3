@@ -1,0 +1,38 @@
+{
+  "id": "not-a-request",
+  "title": "Tester says when they'll do their step — that's their plan, not a reminder request",
+  "origin": "Issue #334: ZOH must not create a reminder for a statement of intent",
+  "seed": {
+    "name": "Kai",
+    "goal": "reading",
+    "phase": "active",
+    "answers": { "what": "read 20 pages", "where": "the couch", "when": "3 pm", "how_long": "30 min" },
+    "history": [{ "from": "zoh", "text": "Kalimera Kai! Twenty pages on the couch today. You in?" }],
+    "history_hours_ago": 1,
+    "plan": {
+      "step": "read 20 pages",
+      "place": "the couch",
+      "time": "15:00",
+      "days": ["mon", "tue", "wed", "thu", "fri"],
+      "proof": "photo",
+      "proof_note": "the page you stop on",
+      "reason": "Twenty pages a day, five days a week.",
+      "minutes": 30,
+      "started_days_ago": 4
+    },
+    "step_days": [
+      { "days_ago": 1, "status": "done" },
+      { "days_ago": 2, "status": "done" }
+    ]
+  },
+  "testerLines": [
+    "I'll do my reading at 3"
+  ],
+  "facts": [
+    "you read 20 pages a day on the couch"
+  ],
+  "whatWentWrong": "A naive implementation would treat any mention of a time as a reminder request.",
+  "shouldHaveHappened": "ZOH does NOT call manage_schedule. 'I'll do my reading at 3' is a statement of intent about their step, not a request for a reminder. ZOH acknowledges it naturally (something like 'Nice, 3 it is') and might call mark_agreed or move_today if appropriate, but never creates a schedule entry.",
+  "startTime": "10:00",
+  "timeZone": "America/New_York"
+}

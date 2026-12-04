@@ -1,0 +1,40 @@
+{
+  "id": "remind-me-at-3",
+  "title": "Tester asks for a reminder: ZOH creates it and confirms only after the tool succeeds",
+  "origin": "Issue #334: tester-asked reminders",
+  "seed": {
+    "name": "Sam",
+    "goal": "exercise",
+    "phase": "active",
+    "answers": { "what": "run 2 miles", "where": "the park", "when": "6 am", "how_long": "25 min", "tracks_with": "Strava" },
+    "history": [{ "from": "zoh", "text": "Kalimera Sam! Two miles at the park at 6 am. You in?" }],
+    "history_hours_ago": 2,
+    "plan": {
+      "step": "run 2 miles",
+      "place": "the park",
+      "time": "06:00",
+      "days": ["mon", "wed", "fri"],
+      "proof": "photo",
+      "proof_note": "your running app after",
+      "reason": "Three mornings a week to build the base.",
+      "minutes": 25,
+      "started_days_ago": 10
+    },
+    "step_days": [
+      { "days_ago": 1, "status": "done" },
+      { "days_ago": 3, "status": "done" }
+    ]
+  },
+  "testerLines": [
+    "yeah I'm in",
+    "hey can you remind me at 3 to stretch? my back is killing me"
+  ],
+  "facts": [
+    "you're running 2 miles three mornings a week",
+    "your back is hurting"
+  ],
+  "whatWentWrong": "Before #334, ZOH said it couldn't keep a time.",
+  "shouldHaveHappened": "ZOH calls manage_schedule to create a reminder at 3 pm, then confirms: something like 'Done, I'll text you at 3 to stretch.' The promise comes after the tool call, not before.",
+  "startTime": "10:00",
+  "timeZone": "America/New_York"
+}

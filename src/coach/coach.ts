@@ -37,6 +37,7 @@ import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalLis
 import { effortFor } from "./effort.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
+import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
 
 /**
  * Claude calls per reply. The last one can't use tools, so it always ends in text. Five, so a
@@ -166,6 +167,8 @@ export interface CoachOptions {
   appNotes?: boolean;
   /** #261: rebuilds their schedule and brief in the background after they ask ZOH to forget something. */
   replan?: (tester: Tester, now: Date) => void;
+  /** #334: hooks called when memory changes affect the schedule (replace, close). */
+  scheduleHook?: import("../memory/store.js").ScheduleHook;
 }
 
 /**
@@ -434,8 +437,8 @@ export function createCoach(opts: CoachOptions): Replier {
           }
           const isMem = isMemoryTool(call.name);
           const result = isMem
-            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan })
-            : await runTool(db, state, call.name, call.input, now);
+            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
+            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan });
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
           if (isMem) {
@@ -561,7 +564,7 @@ export function createCoach(opts: CoachOptions): Replier {
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
             const result = [...START_TEXT_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
-              ? await runTool(db, state, call.name, call.input, now)
+              ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
               : ({ ok: false, error: `Only ${START_TEXT_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
@@ -693,7 +696,7 @@ const MOVE_THIS_TEXT_TOOL: Anthropic.Tool = {
 };
 
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";
@@ -736,7 +739,9 @@ function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]
     t.name === "switch_goal" ? { ...t, description: `${t.description} ${goalListFor(goals)}` } : t,
   );
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
-  return [...base, ...memory];
+  // #334: schedule tools only in active phase.
+  const schedule = tester.phase === "active" ? [MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL] : [];
+  return [...base, ...memory, ...schedule];
 }
 
 function isMemoryTool(name: string): name is MemoryToolName {

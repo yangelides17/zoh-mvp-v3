@@ -14,6 +14,7 @@ import {
   scheduleEvents,
   scheduleNeeds,
   testerGoals,
+  testers,
   type ScheduleEntry,
   type Tester,
 } from "../db/schema.js";
@@ -56,6 +57,8 @@ export const MAX_WAKEUP_ATTEMPTS = 3;
 export const SLIP_LADDER_MISSES = 2;
 /** Consecutive days with no inbound text while texts were sent → went-quiet pause. */
 export const WENT_QUIET_DAYS = 3;
+/** #334: how long after review_queued_at the dispatcher waits before running the planner. */
+export const REVIEW_DELAY_MS = 2 * 60_000;
 
 export const WENT_QUIET_FLAG = "went_quiet";
 
@@ -83,7 +86,7 @@ export interface DispatcherDeps {
   /** The wake-up writes the text; undefined means the dispatcher only handles exact_text. */
   wakeUp?: WakeUpFn;
   /** Run the planner for a tester (on-demand, through the guard). */
-  runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<void>;
   now?: () => Date;
 }
 
@@ -165,6 +168,8 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
   const due = await dueEntries(db, stored.id, now);
   if (due.length === 0) {
     await checkRequiredNeeds(deps, stored, now);
+    // #334: review queue — run after entries are processed, even when none were due.
+    await processReviewQueue(deps, stored, now);
     return;
   }
 
@@ -183,6 +188,24 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
   }
 
   await checkRequiredNeeds(deps, stored, now);
+
+  // #334: review queue — run after entries are processed.
+  await processReviewQueue(deps, stored, now);
+}
+
+// ---- #334: review queue ----
+
+/** If review_queued_at is set and older than REVIEW_DELAY_MS, trigger a planner review and clear the flag only on success. */
+async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
+  if (!tester.reviewQueuedAt || !deps.runPlanner) return;
+  if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
+  try {
+    await deps.runPlanner(tester, now, "review");
+    // Clear only after success — the planner guard's daily attempt limit prevents loops.
+    await deps.db.update(testers).set({ reviewQueuedAt: null }).where(eq(testers.id, tester.id));
+  } catch (err) {
+    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry next sweep");
+  }
 }
 
 // ---- Send checks ----

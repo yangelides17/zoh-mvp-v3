@@ -108,3 +108,49 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
     }, ["rule_id", "reason"]),
   },
 ];
+
+/** #334: single tool for the coach to manage reminders, rules and the schedule. */
+export const MANAGE_SCHEDULE_TOOL: Anthropic.Tool = {
+  name: "manage_schedule",
+  description:
+    "Create, list, change, cancel reminders and rules on their schedule. Quiet-hours are checked before writing.",
+  input_schema: obj(
+    {
+      action: {
+        type: "string",
+        enum: ["create_reminder", "create_rule", "list", "change", "cancel", "stop_rule"],
+        description: "What to do",
+      },
+      // create_reminder
+      due_at: str("Tester's local time: YYYY-MM-DDTHH:MM"),
+      purpose: str("What the reminder is for"),
+      why: str("Why, in a line"),
+      // create_rule
+      title: str("Short name"),
+      guidance: str("What the text is for"),
+      days: { description: 'step_days, rest_days, every_day, or a weekday list like ["mon","wed","fri"]' },
+      window: obj({ from: str("HH:MM"), to: str("HH:MM") }, ["from", "to"]),
+      // change
+      entry_id: str("The entry id to change or cancel"),
+      rule_id: str("The rule id to change or stop"),
+      new_due_at: str("New time (change)"),
+      new_purpose: str("New purpose (change)"),
+      // shared
+      reason: str("One-line reason"),
+    },
+    ["action"],
+  ),
+};
+
+/** #334: trigger a full planner replan when something big changed. */
+export const REQUEST_REPLAN_TOOL: Anthropic.Tool = {
+  name: "request_replan",
+  description:
+    "Something big changed in their life (a trip, an injury, a schedule shift). Answers naturally first, then triggers a full planner run in the background to reshape their schedule.",
+  input_schema: obj(
+    {
+      reason: str("What changed and why the schedule needs replanning"),
+    },
+    ["reason"],
+  ),
+};

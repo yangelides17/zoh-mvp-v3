@@ -26,6 +26,7 @@ import { createGeminiRecordingTranscriber } from "./transcription/recordings.js"
 import { createJumper } from "./testers/jump.js";
 import { ReplyLines } from "./pipeline/conversation.js";
 import type { BuildInfo } from "./testers/env.js";
+import { onReplace, onClose, onPlanChange } from "./schedule/hooks.js";
 
 /**
  * Everything the app needs, built from config the way production runs it.
@@ -49,6 +50,8 @@ export function appDeps(
   // One video watcher: the pipeline watches new videos, the coach re-watches one with a question (#163).
   const watcher = pick("watcher", () => (config.gemini.apiKey ? createGeminiWatcher({ apiKey: config.gemini.apiKey, model: config.gemini.model }) : undefined));
   const sendblue = pick("sendblue", () => makeSendblue(config));
+  // #334: schedule hooks for memory changes (replace, close) → queue planner review.
+  const scheduleHook = { onReplace, onClose, onPlanChange };
   const deps: AppDeps = {
     pipeline: {
       ...overrides,
@@ -62,10 +65,11 @@ export function appDeps(
       lines: pick("lines", () => new ReplyLines({ holdMs: config.typingHoldSeconds * 1000, graceMs: Math.round(config.replyGraceSeconds * 1000) })),
       sendblue,
       // #261: after a forget, the planner rebuilds their brief and entries in the background (through its lock).
+      // #334: schedule hooks notify the planner when memory entries are replaced or closed.
       replier: pick("replier", () => makeCoach(config, db, media, watcher, (tester, now) => {
         const replan = async () => { if (deps.runPlanner && (await isTesterActiveForPlanner(db, tester, now))) await deps.runPlanner(tester, now, "replan"); };
         void replan().catch((err: unknown) => console.error("Replan after forget failed:", safeError(err)));
-      })),
+      }, scheduleHook)),
       media,
       watcher,
       transcriber: pick("transcriber", () => makeTranscriber(config)),
@@ -308,13 +312,14 @@ function makeSendblue(config: Config) {
  */
 export const APP_NOTES = true;
 
-function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void) {
+function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void, scheduleHook?: import("./memory/store.js").ScheduleHook) {
   return config.claude.apiKey
     ? createCoach({
         db,
         media,
         watcher,
         replan,
+        scheduleHook,
         goalCap: config.goalCap,
         appNotes: APP_NOTES,
         model: createClaudeModel({

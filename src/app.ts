@@ -20,7 +20,7 @@ export interface AppDeps {
   /** Test mode (#14): runs a dev account's "jump"; without it, "jump" is an ordinary text. */
   jumper?: (log: Logger) => Jumper;
   /** #261: run the planner for a tester on demand from the console. */
-  runPlanner?: (tester: import("./db/schema.js").Tester, now: Date, trigger?: "console" | "replan") => Promise<void>;
+  runPlanner?: (tester: import("./db/schema.js").Tester, now: Date, trigger?: import("./db/schema.js").PlannerTrigger) => Promise<void>;
   /** #261 PR 2: fire a pending entry immediately from the console. */
   fireEntry?: (tester: import("./db/schema.js").Tester, entryId: string, now: Date) => Promise<import("./schedule/dispatcher.js").FireResult>;
   /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */

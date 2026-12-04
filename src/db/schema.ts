@@ -119,6 +119,8 @@ export const testers = pgTable(
     scenario: text("scenario"),
     /** The last local day the nightly memory pass has written; null until its first run. */
     memoryThrough: date("memory_through", { mode: "string" }),
+    /** #334: set when a schedule hook queues a planner review; cleared when the dispatcher runs it after 2 min. */
+    reviewQueuedAt: timestamp("review_queued_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

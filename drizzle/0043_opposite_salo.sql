@@ -1,0 +1,1 @@
+ALTER TABLE "testers" ADD COLUMN "review_queued_at" timestamp with time zone;

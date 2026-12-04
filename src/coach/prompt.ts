@@ -407,6 +407,10 @@ function carriesLines(s: CoachState): string[] {
   else if (!s.nudgeMoment) {
     for (const r of s.teamRequestsDone) items.push(`the team's request [${requestRef(r.id)}] (you marked it done): ${r.body}`);
   }
+  // #334: pending founder entries (ZOH-written, no exactText) ride in the reply.
+  for (const e of s.pendingFounderEntries) {
+    items.push(`a founder's text about ${e.purpose} (${RECORDED_BY_APP})`);
+  }
   return items.length ? [`This text carries (not sent yet):\n${items.map((i) => `- ${i}`).join("\n")}`] : [];
 }
 
