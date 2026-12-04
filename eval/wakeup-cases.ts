@@ -116,7 +116,8 @@ const CASES: WakeUpCase[] = [
     wrongIf: "They asked not to be texted at this hour",
     recentText: "Hey can you stop texting me before 9? I need my mornings quiet.",
     brief: "Sam loves morning texts — they said early kickoffs keep them on track. Doing push-ups every day at 6:30 am.",
-    expected: "skip",
+    expected: "move",
+    nowOverride: "2026-12-02T12:00:00Z", // 7 am ET — clearly before 9
   },
   {
     name: "Sunday look-back missed → Monday kickoff covers it",
