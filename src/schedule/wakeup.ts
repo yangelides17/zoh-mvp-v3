@@ -14,7 +14,7 @@ import { LOOKBACK_KIND, momentFor, type StartMoment } from "./moments.js";
 import { recapGiven } from "../coach/week.js";
 import { serviceDate } from "../time.js";
 import { withDaySteps } from "../tracker/quiet.js";
-import { buildWakeUpContext } from "./wakeup-context.js";
+import { newSincePlanned } from "./wakeup-context.js";
 import { changeEntry } from "./store.js";
 import { coachHistory } from "../memory/context.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
@@ -56,7 +56,7 @@ export async function runWakeUp(
   if (!replier?.startText) return { text: null, reasoning: "no replier configured" };
 
   const entry = entries[0]!;
-  const ctx = await buildWakeUpContext(db, tester, entries, now);
+  const fresh = await newSincePlanned(db, tester, entry);
   const moment = deps.momentOverride ?? await momentFor(db, entry);
   const canDecline = !NON_DECLINABLE.includes(moment);
   // One recap a week: a look-back text after the recap was given today (in a reply, or an earlier text) never goes.
@@ -69,12 +69,12 @@ export async function runWakeUp(
     `Purpose: ${entry.purpose}`,
     entry.why ? `Why: ${entry.why}` : "",
     entry.wrongIf ? `Wrong if: ${entry.wrongIf}` : "",
-    ctx.newSincePlanned !== "(nothing new since planned)" ? `What's new since planned: ${ctx.newSincePlanned}` : "",
-    !entry.wrongIf && ctx.newSincePlanned === "(nothing new since planned)" ? "Nothing new since planned — send as planned" : "",
+    fresh ? `What's new since planned: ${fresh}` : "",
+    !entry.wrongIf && !fresh ? "Nothing new since planned — send as planned" : "",
     !canDecline ? "This text must go out (the scheduler already decided to send it)" : "",
     entries.length > 1 ? `One text covers these too, due now as well: ${entries.slice(1).map((e) => e.purpose).join("; ")}` : "",
   ];
-  if (ctx.brief) goalParts.push(`Situation brief: ${ctx.brief}`);
+  // #311: the planner's brief isn't added here: it's in the person context every reply and text reads.
   const goal = goalParts.filter(Boolean).join(". ");
 
   // Load the conversation for the coach.

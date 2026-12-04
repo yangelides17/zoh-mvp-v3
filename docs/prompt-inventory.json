@@ -738,6 +738,27 @@
    "change": "unchanged"
   },
   {
+   "text": "The goals, to show as a • list when they want to see them: ${listed.map((g) => `• ${g.title}`).join(\" \")}. Slugs: ${listed.map((g) => `${g.slug} = ${g.title}`).join(\"; \")}.",
+   "file": "src/coach/prompt.ts",
+   "where": "goalListFor",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "• ${g.title}",
+   "file": "src/coach/prompt.ts",
+   "where": "goalListFor",
+   "kind": "status sheet",
+   "change": "moved from src/coach/prompt.ts (themLines > listed)"
+  },
+  {
+   "text": "${g.slug} = ${g.title}",
+   "file": "src/coach/prompt.ts",
+   "where": "goalListFor",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "how long",
    "file": "src/coach/prompt.ts",
    "where": "QUESTION_LABELS > how_long",
@@ -962,11 +983,11 @@
    "change": "new"
   },
   {
-   "text": "Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}",
+   "text": "Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan, { reason: false })}",
    "file": "src/coach/prompt.ts",
    "where": "planLines",
    "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (buildStateBlock)"
+   "change": "new"
   },
   {
    "text": "This is a temporary lighter plan through ${s.plan.endsOn}; then their usual plan comes back.",
@@ -981,13 +1002,6 @@
    "where": "planLines",
    "kind": "status sheet",
    "change": "new"
-  },
-  {
-   "text": "Their words when they committed: \"${s.plan.commitment}\"",
-   "file": "src/coach/prompt.ts",
-   "where": "planLines",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (buildStateBlock)"
   },
   {
    "text": "Plan shown to them, not locked yet",
@@ -1305,11 +1319,11 @@
    "change": "moved from src/coach/prompt.ts (historyLines > recent)"
   },
   {
-   "text": "Recent step days, newest first:",
+   "text": "Recent step days, newest first",
    "file": "src/coach/prompt.ts",
    "where": "recentLines",
    "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (historyLines)"
+   "change": "new"
   },
   {
    "text": "Streak: ${streakLine(s, plan)}. Missed in a row: ${missesInARow}. Reduced in a row: ${reducedInARow}.",
@@ -1669,7 +1683,7 @@
    "change": "new"
   },
   {
-   "text": "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ, it's right)",
+   "text": "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ on what's recorded, it's right)",
    "file": "src/coach/prompt.ts",
    "where": "STATE_HEADER",
    "kind": "status sheet",
@@ -1693,6 +1707,48 @@
    "text": "Moments now: ${now.join(\"; \")}",
    "file": "src/coach/prompt.ts",
    "where": "buildStateBlock",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Texts planned for the next week (plans: the overnight planner can change them, and you can't)",
+   "file": "src/coach/prompt.ts",
+   "where": "PLANNED_HEADER",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "${s.planned.map((p) => `- ${at(p.dueAt)}: ${p.label}`).join(\"\\n\")}",
+   "file": "src/coach/prompt.ts",
+   "where": "plannedLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "- ${at(p.dueAt)}: ${p.label}",
+   "file": "src/coach/prompt.ts",
+   "where": "plannedLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Texts they asked for that couldn't go out:",
+   "file": "src/coach/prompt.ts",
+   "where": "plannedLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "${s.unkept.map((u) => `- ${at(u.dueAt)}: ${u.label} (${u.status})`).join(\"\\n\")}",
+   "file": "src/coach/prompt.ts",
+   "where": "plannedLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "- ${at(u.dueAt)}: ${u.label} (${u.status})",
+   "file": "src/coach/prompt.ts",
+   "where": "plannedLines",
    "kind": "status sheet",
    "change": "new"
   },
@@ -1973,6 +2029,13 @@
    "text": "One-line reason for the move.",
    "file": "src/coach/coach.ts",
    "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "${t.description} ${goalListFor(goals)}",
+   "file": "src/coach/coach.ts",
+   "where": "toolsFor > base > description",
    "kind": "coach note",
    "change": "new"
   },
@@ -3769,11 +3832,11 @@
    "change": "new"
   },
   {
-   "text": "Open a file they sent before (an m: ref from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.",
+   "text": "Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_file > description)"
+   "change": "new"
   },
   {
    "text": "For a video: what to look for (their question)",
@@ -4231,6 +4294,13 @@
    "change": "unchanged"
   },
   {
+   "text": "THE PLANNER'S ACCOUNT OF THEIR WEEK (its notes on what to send are for planned texts)",
+   "file": "src/memory/context.ts",
+   "where": "BRIEF_LABEL",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
    "text": "MEMORY (a tree of what you know about them; updated overnight)",
    "file": "src/memory/context.ts",
    "where": "memoryBlock > sections",
@@ -4238,18 +4308,25 @@
    "change": "moved from src/memory/context.ts (v2MemoryBlock > sections)"
   },
   {
+   "text": "${pageRef(coaching.id)} Coaching [coaching]",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > coachingLines",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "About: ${coaching.about}",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock > coachingLines",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (v2MemoryBlock > coachingLines)"
+  },
+  {
    "text": "${pageRef(root.id)} ${root.title ?? tester.name ?? \"Root\"} [root]",
    "file": "src/memory/context.ts",
    "where": "memoryBlock > rootLines",
    "kind": "memory block",
    "change": "new"
-  },
-  {
-   "text": "About: ${root.about}",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > rootLines",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock > rootLines)"
   },
   {
    "text": "Map:",
@@ -4301,20 +4378,6 @@
    "change": "moved from src/memory/context.ts (v2MemoryBlock)"
   },
   {
-   "text": "${pageRef(coaching.id)} Coaching [coaching]",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > coachingLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "About: ${coaching.about}",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > coachingLines",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock > coachingLines)"
-  },
-  {
    "text": "RECENT DAYS (newest first)",
    "file": "src/memory/context.ts",
    "where": "memoryBlock > dailyLines",
@@ -4332,6 +4395,132 @@
    "text": "FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)",
    "file": "src/memory/context.ts",
    "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "done (smaller)",
+   "file": "src/memory/context.ts",
+   "where": "STATUS > done_reduced",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "${weekdayOf(date).slice(0, 1).toUpperCase()}${weekdayOf(date).slice(1)} ${date}",
+   "file": "src/memory/context.ts",
+   "where": "dayLabel",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "they said: ${d.note}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
+  },
+  {
+   "text": "proof: ${d.proofSeen}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
+  },
+  {
+   "text": "reflection: ${d.reflection}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
+  },
+  {
+   "text": "went well: ${d.wentWell}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "in the way: ${d.inTheWay}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "differently: ${d.differently}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "gaps: ${d.gaps}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > how",
+   "kind": "memory block",
+   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
+  },
+  {
+   "text": ", moved to ${d.movedTime} that day",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines > moved",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "- ${dayLabel(d.date)}, ${STATUS[d.status!]}${moved}: ${d.step ? `\"${d.step}\"` : \"the plan's step\"}${how.length ? ` (${how.join(\"; \")})` : \"\"}",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "the plan's step",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory > lines",
+   "kind": "memory block",
+   "change": "moved from src/coach/prompt.ts (recentLines > recent)"
+  },
+  {
+   "text": "STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)",
+   "file": "src/memory/context.ts",
+   "where": "stepHistory",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "- ${messageRef(m.id)} ${dayLabel(serviceDate(m.at, tester))} ${fileKind(m.type)}${short ? `: ${short}` : \"\"}",
+   "file": "src/memory/context.ts",
+   "where": "fileIndex > lines",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": ": ${short}",
+   "file": "src/memory/context.ts",
+   "where": "fileIndex > lines",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "FILES THEY SENT (newest first; open_file with the m: ref to see one again)",
+   "file": "src/memory/context.ts",
+   "where": "fileIndex",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "voice note",
+   "file": "src/memory/context.ts",
+   "where": "fileKind",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "${BRIEF_LABEL}, as of ${brief.at.toISOString().slice(0, 10)}",
+   "file": "src/memory/context.ts",
+   "where": "briefSection",
    "kind": "memory block",
    "change": "new"
   },
@@ -4399,11 +4588,18 @@
    "change": "new"
   },
   {
-   "text": "Current plan: ${describePlan(latest)}",
+   "text": "Destination: ${latest.destination}",
    "file": "src/memory/context.ts",
    "where": "renderGoalSection",
    "kind": "memory block",
-   "change": "moved from src/memory/render.ts (goalLines)"
+   "change": "new"
+  },
+  {
+   "text": "Why this plan (v${latest.version}): ${latest.reason}",
+   "file": "src/memory/context.ts",
+   "where": "renderGoalSection",
+   "kind": "memory block",
+   "change": "new"
   },
   {
    "text": "${pair}: ${r.reason}",
@@ -6374,11 +6570,11 @@
    "reason": "They choose where they're headed and what they hold themselves accountable to"
   },
   {
-   "text": "- Switching goals needs a real reason (an injury, the goal turned out wrong): ask what's changed if they don't say. \"Bored\" or \"don't feel like it\": ask what's made it that way, then a warm push back to their commitment, maybe a tweak instead. A real reason: switch_goal, reuse their earlier answers that fit (save_plan_inputs), ask what's open, then a new plan, locked the same way. Showing the goals: the state's goal list, exactly those lines.",
+   "text": "- Switching goals needs a real reason (an injury, the goal turned out wrong): ask what's changed if they don't say. \"Bored\" or \"don't feel like it\": ask what's made it that way, then a warm push back to their commitment, maybe a tweak instead. A real reason: switch_goal, reuse their earlier answers that fit (save_plan_inputs), ask what's open, then a new plan, locked the same way. Showing the goals: switch_goal's list, exactly those titles.",
    "file": "docs/coach-voice.md",
    "where": "Changing the plan (rules: planChange)",
    "kind": "rule",
-   "change": "moved from docs/coach-voice.md (Plan agreement (rules: plan))",
+   "change": "new",
    "reason": "wanting out of something hard isn't a new direction"
   },
   {
@@ -7118,12 +7314,20 @@
    "reason": "tells the truth and remembers what they said"
   },
   {
-   "text": "MEMORY (phase \"active\", v2): the MEMORY block is a tree: root entries, a map of every page with its About, Coaching in full, the focus goal page with tracker data, and recent daily summaries.",
+   "text": "MEMORY (phase \"active\", v2): the MEMORY block, updated overnight: the planner's account of their week, Coaching, root entries and the page map, the focus goal page, step history, daily summaries, and their files.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
+   "change": "new",
    "rule": false
+  },
+  {
+   "text": "- Newer and more direct wins: their newest texts > the STATE > memory > the planner's account (its notes on what to send are for planned texts) > a planned text's original reason.",
+   "file": "docs/coach-voice.md",
+   "where": "Memory (rules: memory)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "Newer and more direct wins"
   },
   {
    "text": "- Remember like a friend: when they mention someone in the map, use a specific detail you know (\"Forest Park with Marco?\" not just \"you ran\"). No guesses said as facts. Otherwise bring a detail up only when it fits, never as a list.",
@@ -7150,11 +7354,11 @@
    "rule": false
   },
   {
-   "text": "- Honest timing: never promise a time ZOH can't keep; \"remind me at 3\" → \"I'll bring it up next time I text you\".",
+   "text": "- Honest timing: never promise a time ZOH can't keep; \"remind me at 3\" → \"I'll bring it up next time I text you\". Planned texts in the STATE can change and aren't yours to change: say them as plans, never promises.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
-   "change": "moved from docs/coach-voice.md (Memory (rules: memoryV2))",
+   "change": "new",
    "rule": false
   },
   {
@@ -7295,12 +7499,12 @@
    "rule": false
   },
   {
-   "text": "PRECEDENCE (every wake-up decision): **newest texts > tracker > memory > situation brief > the entry's own \"why\".**",
+   "text": "PRECEDENCE (every wake-up decision): **newest texts > the STATE > memory > the planner's account > the entry's own \"why\".**",
    "file": "docs/coach-voice.md",
    "where": "The wake-up (rules: wakeup)",
    "kind": "rule",
    "change": "new",
-   "reason": "newest texts > tracker > memory > situation brief"
+   "reason": "newest texts > the STATE > memory"
   },
   {
    "text": "A scheduled text's Goal tells you its purpose and wrong_if. wrong_if being true means the planned text is wrong, not that no text should go — write the right one: acknowledge what's new and adjust. Reshape when something new matters (a sprained ankle means a rest text, not silence). Call move_this_text when the conflict is about timing (a 6 am flight means a later reading slot, not no reading). When the time itself is what's wrong — they asked not to be texted now — move the text; never send at a time they asked to be left alone. Decline only when a text would add nothing (the conversation already covered it).",
@@ -7652,6 +7856,24 @@
   }
  ],
  "resorted": [
+  {
+   "old": "Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}",
+   "sort": "fact",
+   "now": "status sheet (src/coach/prompt.ts), planLines: the same line without the plan's reason; the reason is on the goal page in memory (src/memory/context.ts): \"Why this plan (v…): …\".",
+   "why": "#311: the sheet keeps the plan compact (it changes mid-reply); why it is what it is changes only with the plan and is read overnight."
+  },
+  {
+   "old": "Their words when they committed: \"${s.plan.commitment}\"",
+   "sort": "fact",
+   "now": "nowhere on the sheet: their words are in the conversation and memory; lock_plan checks them in code.",
+   "why": "#311: a reference line no reply acted on; the sheet carries only live facts."
+  },
+  {
+   "old": "Recent step days, newest first:",
+   "sort": "fact",
+   "now": "status sheet (src/coach/prompt.ts), recentLines: \"Yesterday:\" (one day); the days before it are memory's STEP HISTORY (src/memory/context.ts), each with how it went; the console's fuller sheet keeps the week.",
+   "why": "#311: days 2–7 change only overnight, so they moved to the cached person context."
+  },
   {
    "old": "last week",
    "sort": "in code",

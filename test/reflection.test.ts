@@ -186,7 +186,7 @@ describe("reflection", () => {
     );
     await tool("save_reflection", { summary: "Easier when slower", how_it_went: true, take: "Slowed down, felt good." }, at(MON, "19:40"));
     expect(await block(at(MON, "19:41"))).toContain('Today\'s reflection: "Easier when slower". They\'ve said how it went for them.');
-    expect(await block(at(WED, "09:00"))).toContain(`- Mon ${MON}, done: the plan's step (proof: Strava run, 1.2 mi; reflection: Easier when slower)`);
+    expect(await block(at(TUE, "09:00"))).toContain(`Yesterday:\n- Mon ${MON}, done: the plan's step (proof: Strava run, 1.2 mi; reflection: Easier when slower)`);
   });
 
   it("yesterday's reflection goes on yesterday's row; a reflection alone never closes a day", async () => {

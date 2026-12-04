@@ -755,7 +755,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
     addSeen(allowed, ...thread.map((m) => m.body));
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
+    const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : undefined;
     const tools = [
       ...Object.values(CAPABILITIES).map((c) => withReplaces(c.tool)),
       CONFIRM_TOOL,
@@ -971,7 +971,7 @@ async function recordBlock(db: Db, tester: Tester, now: Date, goalCap?: number):
       `- [${requestRef(r.id)}] ${r.createdAt.getTime() === now.getTime() ? "you just queued it in this answer" : `from ${r.author ?? "the team"}`}${r.exact ? ", word for word" : `, ${DELIVERY_LABELS[r.delivery]}`}${r.dueAt ? `${r.delivery === "own_text" ? ", at" : ", not before"} ${localTime(r.dueAt, tester.timeZone)}` : ""}${r.expiresAt ? `, dropped after ${localTime(r.expiresAt, tester.timeZone)}` : ""}: ${r.body}`,
   );
   return [
-    `THE TESTER (as the texting coach sees them; its instructions there are for texting, not for you)\n${buildStateBlock(state)}`,
+    `THE TESTER (as the texting coach sees them; its instructions there are for texting, not for you)\n${buildStateBlock(state, { full: true })}`,
     `RECENT TEXTS (oldest first, their local time)\n${texts.map((m) => textLine(m, tester)).join("\n") || "(none yet)"}`,
     ...(state.plan ? [`STEP LOG (their focus goal, one line per local day; count from this, never work dates out yourself)\n${await stepLog(db, tester, state.plan, state.today)}`] : []),
     `OPEN REQUESTS\n${requests.join("\n") || "(none)"}`,

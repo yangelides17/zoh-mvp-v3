@@ -61,7 +61,8 @@ export const PROMPT_BUDGET_CHARS = {
   // #169: +100 for the team question line (ask once, listen, never chase).
   // #158: +50 for guidance alongside notes: where it applies, never the topic of a text.
   team: 900,
-  memory: 1350,
+  // #311: +270 for the one precedence line (newest texts first, Yanni Dec 4) and planned texts said as plans.
+  memory: 1620,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
   planner: 2700,
@@ -412,6 +413,12 @@ function carriesLines(s: CoachState): string[] {
 const OFF_LIST_SLUG = "something_else";
 export const NOT_SURE_LINE = "Not sure? Let's figure it out together";
 
+/** #311: the goal list for switch_goal's description (after lock the sheet doesn't carry it): titles to show, then slugs. */
+export function goalListFor(goals: readonly { slug: string; title: string }[]): string {
+  const listed = goals.filter((g) => g.slug !== OFF_LIST_SLUG);
+  return `The goals, to show as a • list when they want to see them: ${listed.map((g) => `• ${g.title}`).join(" ")}. Slugs: ${listed.map((g) => `${g.slug} = ${g.title}`).join("; ")}.`;
+}
+
 const QUESTION_LABELS: Record<PlanQuestion["key"], string> = {
   what: "what",
   where: "where",
@@ -420,9 +427,14 @@ const QUESTION_LABELS: Record<PlanQuestion["key"], string> = {
   tracks_with: "tracks with",
 };
 
-/** Who they are: name, goal, onboarding's answers and data, time zone, quiet hours, style. */
-function themLines(s: CoachState): string[] {
+/**
+ * Who they are: name, goal, onboarding's answers and data, time zone, quiet hours. #311: once the plan is locked the
+ * sheet keeps only what's live: no saved plan answers or goal list (switch_goal lists the goals), no settled time
+ * zone, and quiet hours only when they're in play. `full` (the founders' console) keeps them all.
+ */
+function themLines(s: CoachState, full: boolean): string[] {
   const t = s.tester;
+  const locked = t.phase === "active" && !full;
   const lines = [`First text from this tester: ${s.isFirstText ? "yes" : "no"}`, `Their local time: ${localTime(s.now, t.timeZone)}`, `Name: ${t.name ?? "not given yet"}`];
   if (s.goal) {
     const described = s.goalDescription ? ` (${s.goalDescription})` : "";
@@ -432,7 +444,7 @@ function themLines(s: CoachState): string[] {
   }
   if (s.declinedGoals.length) lines.push(`Declined off-list goals: ${s.declinedGoals.join("; ")}`);
   // #282: an onboarding call covered these out loud (the call notes): no text-onboarding questions to go back to.
-  if (s.goal && !s.onboardingCall) {
+  if (s.goal && !s.onboardingCall && !locked) {
     const saved = s.goal.planQuestions
       .map((q) => [q.key, s.inputs?.[PLAN_FIELDS[q.key]]] as const)
       .filter((entry): entry is readonly [PlanQuestion["key"], string] => typeof entry[1] === "string" && entry[1].trim() !== "")
@@ -453,17 +465,20 @@ function themLines(s: CoachState): string[] {
     needs_city: `possibly outside Eastern (from their area code), best guess ${t.timeZone}; their city not known yet`,
     confirmed: `${t.timeZone} (confirmed)`,
   }[t.timeZoneStatus];
-  lines.push(`Time zone: ${tz}`);
+  if (t.timeZoneStatus !== "confirmed" || full) lines.push(`Time zone: ${tz}`);
   const q = s.quietToday;
   const usual = `${t.quietHoursStart} to ${t.quietHoursEnd}`;
   const moved = q.start !== t.quietHoursStart || q.end !== t.quietHoursEnd;
   const whose = t.quietHoursChosen ? " (they chose these)" : moved ? ` (today's, moved to fit the step; usually ${usual})` : isDefaultQuietHours(t) ? " (default)" : "";
-  lines.push(`Quiet hours: ${q.start} to ${q.end}${whose}`);
+  // #311: the default hours, unmoved, aren't in play: nothing to say about them.
+  if (whose !== " (default)" || full) lines.push(`Quiet hours: ${q.start} to ${q.end}${whose}`);
   // V2 testers have style notes in Coaching entries instead of here.
   // #75: "something_else" is the hidden off-list route; "Not sure?" isn't a goal, it opens the get-to-know-you chat.
-  const listed = s.goals.filter((g) => g.slug !== OFF_LIST_SLUG).map((g) => `• ${g.title}`);
-  lines.push(`Goal list:\n${[...listed, `• ${NOT_SURE_LINE}`].join("\n")}`);
-  lines.push(`Goal slugs for choose_goal: ${s.goals.map((g) => `${g.slug} = ${g.title} (${g.description})`).join("; ")}`);
+  if (!locked) {
+    const listed = s.goals.filter((g) => g.slug !== OFF_LIST_SLUG).map((g) => `• ${g.title}`);
+    lines.push(`Goal list:\n${[...listed, `• ${NOT_SURE_LINE}`].join("\n")}`);
+    lines.push(`Goal slugs for choose_goal: ${s.goals.map((g) => `${g.slug} = ${g.title} (${g.description})`).join("; ")}`);
+  }
   return lines;
 }
 
@@ -476,11 +491,11 @@ function planLines(s: CoachState): string[] {
     lines.push(
       s.onboardingCall
         ? `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}`
-        : `Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}`,
+        : // #311: compact: why the plan is what it is lives on the goal page in memory.
+          `Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan, { reason: false })}`,
     );
     if (s.plan.endsOn) lines.push(`This is a temporary lighter plan through ${s.plan.endsOn}; then their usual plan comes back.`);
     if (!s.plan.destination) lines.push("Destination: none yet.");
-    if (s.plan.commitment) lines.push(`Their words when they committed: "${s.plan.commitment}"`);
   } else if (t.phase === "planning") {
     const shown = s.draftShown ? "Plan shown to them, not locked yet" : "Plan saved, not shown to them yet";
     lines.push(s.draft ? `${shown}: ${describePlan(s.draft)}` : "Plan: not proposed yet");
@@ -586,10 +601,12 @@ function yesterdayUntold(s: CoachState): boolean {
 }
 
 /** How their recent step days went: each day, the streak, misses and reduced days in a row, and lessons. */
-function recentLines(s: CoachState, plan: Plan): string[] {
+function recentLines(s: CoachState, plan: Plan, full: boolean): string[] {
   const lines: string[] = [];
-  // Each day's step and how it went, so the next step builds on them (#76).
-  const recent = s.recentDays.slice(0, 7).map((d) => {
+  // Each day's step and how it went, so the next step builds on them (#76). #311: yesterday only (when it was a step
+  // day): the days before it are the step history in memory. `full` (the console) keeps the week.
+  const days = full ? s.recentDays.slice(0, 7) : s.recentDays.filter((d) => d.date === addDays(s.today, -1));
+  const recent = days.map((d) => {
     // #160: gaps, for a later step to take on; what they can now do stays off the sheet (the recap's "can do" is applied or recalled lessons only).
     const how = [d.note && `they said: ${d.note}`, d.proofSeen && `proof: ${d.proofSeen}`, d.reflection && `reflection: ${d.reflection}`, d.gaps && `gaps: ${d.gaps}`]
       .filter(Boolean)
@@ -600,7 +617,7 @@ function recentLines(s: CoachState, plan: Plan): string[] {
   });
   const { streak, missesInARow, reducedInARow } = s.days;
   if (recent.length || streak > 0) {
-    if (recent.length) lines.push(`Recent step days, newest first:\n${recent.join("\n")}`);
+    if (recent.length) lines.push(`${full ? "Recent step days, newest first" : "Yesterday"}:\n${recent.join("\n")}`);
     lines.push(`Streak: ${streakLine(s, plan)}. Missed in a row: ${missesInARow}. Reduced in a row: ${reducedInARow}.`);
   }
   if (s.takeaways.length) {
@@ -720,10 +737,13 @@ function statusLines(s: CoachState): string[] {
  * #309: the sheet's first line. Within a reply it's sent again only when a tool changed it, so the conversation can
  * hold an earlier copy: the newest one is right.
  */
-export const STATE_HEADER = "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ, it's right)";
+export const STATE_HEADER = "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ on what's recorded, it's right)";
 
-/** The status sheet: the moments, what this text carries, then the facts by group. */
-export function buildStateBlock(s: CoachState): string {
+/**
+ * The status sheet: the moments, what this text carries, then the facts by group. `full`: the founders' console chat
+ * (#311), which also keeps the reference lines a reply no longer carries.
+ */
+export function buildStateBlock(s: CoachState, { full = false }: { full?: boolean } = {}): string {
   const t = s.tester;
   const plan = t.phase === "active" ? s.plan : undefined;
   const now = moments(s);
@@ -734,13 +754,28 @@ export function buildStateBlock(s: CoachState): string {
     ...(now.length ? [`Moments now: ${now.join("; ")}`] : []),
     ...callLines(s),
     ...carriesLines(s),
-    ...themLines(s),
+    ...themLines(s, full),
     ...planLines(s),
-    ...(plan ? [...todayLines(s, plan), ...recentLines(s, plan), ...weekLines(s, plan)] : []),
+    ...(plan ? [...todayLines(s, plan), ...recentLines(s, plan, full), ...weekLines(s, plan)] : []),
     ...threadLines(s, plan),
+    ...plannedLines(s),
     ...statusLines(s),
     ...openItemLines(s),
   ].join("\n");
+}
+
+/** #311: the header the planned texts sit under: plans, which can change, and not ZOH's to change. */
+export const PLANNED_HEADER = "Texts planned for the next week (plans: the overnight planner can change them, and you can't)";
+
+/** #311: what's planned to go out, as day, time and a short label, and texts they asked for that couldn't go out. */
+function plannedLines(s: CoachState): string[] {
+  const at = (d: Date) => localTime(d, s.tester.timeZone);
+  const lines: string[] = [];
+  if (s.planned.length) lines.push(`${PLANNED_HEADER}:\n${s.planned.map((p) => `- ${at(p.dueAt)}: ${p.label}`).join("\n")}`);
+  if (s.unkept.length) {
+    lines.push(`Texts they asked for that couldn't go out:\n${s.unkept.map((u) => `- ${at(u.dueAt)}: ${u.label} (${u.status})`).join("\n")}`);
+  }
+  return lines;
 }
 
 /** #282: an onboarding call under way: what the founder left for the first text, and whether the call notes are in. */

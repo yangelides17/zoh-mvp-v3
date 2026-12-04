@@ -10,7 +10,8 @@ import {
 import { addEntry, changeEntry } from "../src/schedule/store.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { writeBrief } from "../src/schedule/brief.js";
-import { buildWakeUpContext } from "../src/schedule/wakeup-context.js";
+import { newSincePlanned } from "../src/schedule/wakeup-context.js";
+import { BRIEF_LABEL, memoryBlock } from "../src/memory/context.js";
 import { runWakeUp, type WakeUpDeps } from "../src/schedule/wakeup.js";
 import type { Replier, StartTextRequest, HeldText } from "../src/claude/replier.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -74,117 +75,33 @@ beforeEach(async () => {
   tester = await insertTester();
 });
 
-describe("wake-up context", () => {
-  it("builds context with entry, texts, and schedule", async () => {
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Morning kickoff",
-      why: "Monday step day",
-      wrongIf: "They already talked about today's step",
-      createdBy: "planner",
-      reason: "Nightly run",
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    expect("entry" in result).toBe(true);
-    if (!("entry" in result)) return;
-
-    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    expect(ctx.entry.purpose).toBe("Morning kickoff");
-    expect(ctx.recentTexts).toContain("reading");
-    expect(ctx.upcomingSchedule).toContain("nothing scheduled");
+describe("what a scheduled text reads beyond a reply (#311)", () => {
+  const due = () => addEntry(db, {
+    testerId: tester.id, dueAt: new Date(baseNow.getTime() - 60_000), purpose: "Morning kickoff", why: "step day",
+    createdBy: "planner", reason: "test", now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
   });
 
-  it("includes brief when fresh", async () => {
-    await writeBrief(db, {
-      testerId: tester.id,
-      brief: "Alex is on a 5-day streak. Reading 10 pages each morning.",
-      refs: {},
-      runId: "test-run",
-      at: new Date(baseNow.getTime() - 60 * 60_000), // 1 hour ago
-    });
-
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Morning kickoff",
-      why: "step day",
-      createdBy: "planner",
-      reason: "test",
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    if (!("entry" in result)) return;
-
-    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    expect(ctx.brief).toContain("5-day streak");
+  it("the planner's brief is in the person context, not added again to the text's goal", async () => {
+    await writeBrief(db, { testerId: tester.id, brief: "Alex is on a 5-day streak.", refs: {}, runId: "r", at: new Date(baseNow.getTime() - 60 * 60_000) });
+    const requests: StartTextRequest[] = [];
+    const added = await due();
+    if (!("entry" in added)) throw new Error("entry not added");
+    await runWakeUp({ db, log, replier: fakeReplier({ nudgeRequests: requests }) }, tester, [added.entry], baseNow);
+    expect(requests[0]!.goal).not.toContain("5-day streak");
+    expect(await memoryBlock(db, tester, baseNow)).toContain(`${BRIEF_LABEL}, as of 2026-12-01\nAlex is on a 5-day streak.`);
   });
 
-  it("omits brief when >36h old", async () => {
-    await writeBrief(db, {
-      testerId: tester.id,
-      brief: "Stale brief",
-      refs: {},
-      runId: "test-run",
-      at: new Date(baseNow.getTime() - 40 * 60 * 60_000), // 40 hours ago
-    });
+  it("what's new since the text was planned goes into its goal; nothing new says so", async () => {
+    const added = await due();
+    if (!("entry" in added)) throw new Error("entry not added");
+    expect(await newSincePlanned(db, tester, added.entry)).toBeUndefined();
+    const requests: StartTextRequest[] = [];
+    await runWakeUp({ db, log, replier: fakeReplier({ nudgeRequests: requests }) }, tester, [added.entry], baseNow);
+    expect(requests[0]!.goal).toContain("Nothing new since planned");
 
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Morning kickoff",
-      why: "step day",
-      createdBy: "planner",
-      reason: "test",
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    if (!("entry" in result)) return;
-
-    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    expect(ctx.brief).toBeUndefined();
-  });
-
-  it("excludes forgotten messages from 72h texts", async () => {
-    const [msg] = await db.insert(messages).values({
-      direction: "inbound", contactNumber: "+19085550100",
-      content: "My divorce is hard", createdAt: new Date("2026-11-30T20:00:00Z"),
-      sentAt: new Date("2026-11-30T20:00:00Z"),
-    }).returning();
-    await db.insert(memoryForgotten).values({
-      testerId: tester.id, messageId: msg!.id,
-    });
-
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Morning kickoff",
-      why: "step day",
-      createdBy: "planner",
-      reason: "test",
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    if (!("entry" in result)) return;
-
-    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    expect(ctx.recentTexts).not.toContain("divorce");
-  });
-
-  it("context data includes the entry's purpose, wrongIf, and recent texts", async () => {
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Morning kickoff",
-      why: "step day",
-      wrongIf: "they said they're sick",
-      createdBy: "planner",
-      reason: "test",
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    if (!("entry" in result)) return;
-
-    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    expect(ctx.entry.purpose).toBe("Morning kickoff");
-    expect(ctx.entry.wrongIf).toBe("they said they're sick");
-    expect(ctx.recentTexts).toContain("reading");
+    await changeEntry(db, { entryId: added.entry.id, by: "coach", reason: "they said they're traveling", now: new Date(baseNow.getTime() - 30 * 60_000), dueAt: baseNow });
+    const [moved] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, added.entry.id));
+    expect(await newSincePlanned(db, tester, moved!)).toContain("they said they're traveling");
   });
 });
 
@@ -326,31 +243,6 @@ describe("wake-up writes through the coach's replier.startText", () => {
 });
 
 describe("wake-up pointers and wrong_if", () => {
-  it("pointers are resolved fresh from the database at wake-up time", async () => {
-    const [msg] = await db.insert(messages).values({
-      direction: "inbound", contactNumber: "+19085550100",
-      content: "I want to try sprinting", createdAt: new Date("2026-12-01T12:00:00Z"),
-      sentAt: new Date("2026-12-01T12:00:00Z"),
-    }).returning();
-
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Follow up on their idea",
-      why: "They mentioned sprinting",
-      createdBy: "planner",
-      reason: "nightly run",
-      pointers: [{ kind: "message", ref: msg!.id }],
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    if (!("entry" in result)) return;
-
-    const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    expect(ctx.pointers.length).toBeGreaterThan(0);
-    expect(ctx.pointers[0]!.kind).toBe("message");
-    expect(ctx.pointers[0]!.ref).toBe(msg!.id);
-  });
-
   it("wrong_if reaches the coach through the goal field", async () => {
     const requests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Rest up today!", nudgeRequests: requests });

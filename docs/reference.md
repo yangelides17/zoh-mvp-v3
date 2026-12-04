@@ -261,8 +261,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   is Postgres full-text. Learned preferences need 3 observations on 3 different days, checked in
   code. `npm run memory -- <last 4 digits>` prints a tester's pages (needs `DATABASE_URL`).
   Once a plan is locked, replies and nudges read a cached memory block plus only today's and
-  yesterday's texts (at least 30), instead of the last 200; up to 5 lookups a reply (2 searches).
+  yesterday's texts (at least 30), instead of the last 200; up to 7 lookups a reply (4 searches).
   Each reply's tokens are logged in the message's `timings`.
+- Person context and status sheet (#311): what changes overnight is in the cached memory block, in Yanni's
+  order (PR B adds the card and Current priorities on top: the planner's brief, Coaching, root facts and map,
+  the focus goal page with destination and why, the step history before yesterday, daily summaries, the last
+  10 files they sent, the onboarding call's notes until filed), built once per reply with its clock; replies, scheduled texts and the console chat read the same one. Live facts (the plan, today,
+  yesterday, streak, takeaways, open items, the week's planned texts as day, time and a short label) are on the
+  status sheet; the console's sheet keeps the reference lines a reply no longer carries. One precedence line:
+  newest texts > the sheet > memory > the planner's brief > a planned text's original reason. The block's
+  size is in each answered text's `timings.memory_chars` (recorded only, no alert).
 - Instructions by moment (#200): after onboarding, a reply reads a core (cached on its own, the same for
   every reply in a phase) plus only the parts its moment can use (`partsFor`), cached as a second block;
   a part is left out only when it can't apply in that reply, and a tool call can add one partway through

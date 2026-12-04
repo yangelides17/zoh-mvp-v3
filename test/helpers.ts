@@ -445,7 +445,7 @@ export class FakeClaudeModel implements ClaudeModel {
   }
   /** The memory block of a request, when the tester's plan is locked (#200: found by its header, as the blocks before it vary). */
   memoryOf(i = -1): string | undefined {
-    return this.requests.at(i)?.system.find((b) => b.text.startsWith("MEMORY (what you know about them"))?.text;
+    return this.requests.at(i)?.system.find((b) => b.text.startsWith("MEMORY ("))?.text;
   }
 }
 
