@@ -82,6 +82,9 @@ export function evalConfig(env: NodeJS.ProcessEnv, phone: string): Config {
     ANTHROPIC_API_KEY: evalApiKey(env),
     CLAUDE_MODEL: env.CLAUDE_MODEL,
     CLAUDE_MAX_TOKENS: env.CLAUDE_MAX_TOKENS,
+    // #312: the step designer's model and effort, so a side-by-side column can try another.
+    STEP_DESIGNER_MODEL: env.STEP_DESIGNER_MODEL,
+    STEP_DESIGNER_EFFORT: env.STEP_DESIGNER_EFFORT,
     ALLOWED_NUMBERS: phone,
     TYPING_INDICATOR: "false",
     LOG_LEVEL: "silent",
@@ -1088,7 +1091,12 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
         const media = parseMediaLine(part);
         return { text: media?.caption ?? part, mediaUrl: media?.mediaUrl };
       });
-      transcript.push(...(await textZohBurst(app, texts, `eval-${plan.key}-${turn}`)));
+      // #312: real time to the reply, so a side-by-side can show what a step design costs in waiting.
+      const started = Date.now();
+      const replies = await textZohBurst(app, texts, `eval-${plan.key}-${turn}`);
+      const first = replies.find((l) => l.from === "zoh");
+      if (first) first.ms = Date.now() - started;
+      transcript.push(...replies);
       clock.advance(typingDelayMs(text));
     }
   } catch (err) {
@@ -1204,6 +1212,7 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
   const [call] = await app.db.select({ lockedAt: schema.onboardingCalls.planLockedAt }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
   const [callPlan] = call ? await app.db.select({ commitment: schema.plans.commitment }).from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))) : [];
   const callLock = call ? [call.lockedAt ? `Their plan from the call: locked (lock_plan) on their words "${callPlan?.commitment ?? ""}"` : "Their plan from the call: not locked (lock_plan never succeeded)"] : [];
+  const designs = await app.db.select().from(schema.stepDesigns).where(eq(schema.stepDesigns.testerId, tester.id)).orderBy(asc(schema.stepDesigns.at));
   // #158: a guidance line their own request overrode (save_preference named it).
   const overridden = (await listGuidance(app.db, tester.id)).filter((g) => g.overriddenBy);
   const lines = [
@@ -1219,6 +1228,8 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
     // A step moved for its day only (move_today) keeps its step text: show the new time too.
     ...days.flatMap((d) => (d.movedTime ? [`Moved for ${d.date} only: to ${d.movedTime}`] : [])),
     ...questions.map((q) => `Team question "${q.body}": ${q.answerStatus === "answered" ? `recorded their answer: ${q.answer}` : "recorded that they talked past it"}`),
+    // #312: each step design, how long it took and what it cost, and what it designed (or why it didn't).
+    ...designs.map((d) => `Step design for ${d.targetDate} (${d.purpose}, ${d.status}, ${d.model ?? "?"} ${d.effort ?? ""}, ${d.durationMs === null ? "?" : Math.round(d.durationMs / 1000)}s, $${d.costUsd ?? "?"}): ${d.result ? `${d.result.step} | why: ${d.result.why}${d.result.alternatives?.length ? ` | alternatives: ${d.result.alternatives.join("; ")}` : ""}${d.result.ask ? ` | ask: ${d.result.ask}` : ""}` : (d.error ?? "")}${d.lookups ? `\n  looked up: ${d.lookups.split("\n").join("; ")}` : ""}`),
     ...overridden.map((g) => `Team guidance "${g.text}": marked overridden by their request "${g.overriddenBy}"`),
   ];
   return [...(lines.length ? lines : ["Nothing flagged, paused or changed."]), style].join("\n");

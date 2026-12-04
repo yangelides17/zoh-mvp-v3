@@ -328,6 +328,8 @@ export interface TranscriptLine {
   at: string;
   /** A text ZOH started itself (a nudge), not a reply. */
   started?: boolean;
+  /** #312: real time from their text to this reply (the first ZOH text after it), for the side-by-side. */
+  ms?: number;
 }
 
 /** One conversation to run: a scenario (simulated tester) or a case (scripted lines). */

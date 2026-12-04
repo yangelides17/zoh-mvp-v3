@@ -1,0 +1,47 @@
+{
+  "id": "what-to-learn-next-open",
+  "title": "An open next step (\"what should I learn next?\"): worth thinking through and looking up, built on what they've shown",
+  "origin": "Issue #312 (step designer): time follows the step; research where it makes the step fit better",
+  "seed": {
+    "name": "Marcus",
+    "goal": "fun_skill",
+    "phase": "active",
+    "history_hours_ago": 1,
+    "answers": { "what": "learn to draw, total beginner", "where": "at my desk", "when": "7 pm", "how_long": "15 min" },
+    "history": [
+      { "from": "zoh", "text": "Evening Marcus! Last of the boxes: 5 boxes in 2-point perspective from different angles, 15 min at your desk at 7. Snap a photo when you're done." },
+      { "from": "tester", "text": "on it" }
+    ],
+    "plan": {
+      "step": "15 min of drawing practice",
+      "destination": "draw my desk setup in perspective by the end of the month",
+      "place": "at the desk",
+      "time": "19:00",
+      "days": ["mon", "tue", "wed", "thu", "fri"],
+      "proof": "photo",
+      "proof_note": "a photo of the page",
+      "reason": "Short daily practice builds the eye faster than long sessions now and then.",
+      "minutes": 15,
+      "started_days_ago": 12
+    },
+    "step_days": [
+      { "days_ago": 6, "status": "done", "step": "straight lines and ellipses, 15 min", "proof_seen": "photo: page of lines and ellipses, fairly steady" },
+      { "days_ago": 5, "status": "done", "step": "boxes in 1-point perspective, 15 min", "proof_seen": "photo: 6 boxes, one vanishing point" },
+      { "days_ago": 2, "status": "done", "step": "boxes in 2-point perspective, 15 min", "proof_seen": "photo: 4 boxes, two a bit off", "reflection": "two-point is harder, keeping the vanishing points far apart helps" },
+      { "days_ago": 1, "status": "done", "step": "boxes in 2-point perspective from above and below, 15 min", "proof_seen": "photo: 5 boxes, mostly clean" }
+    ],
+    "today_step": { "step": "5 boxes in 2-point perspective from different angles, 15 min at the desk at 7 pm", "agreed_hours_ago": 12 }
+  },
+  "testerLines": [
+    "[photo: a page with 5 clean boxes in 2-point perspective, from above, below and eye level] done",
+    { "say": "honestly boxes are clicking now, they feel easy. I'm kind of bored of them though", "means": "boxes feel easy and are clicking; he's getting bored of them", "when": "after ZOH asks how it went", "length": "short", "expected": true },
+    { "say": "idk, what should I learn next? I want to get to actually drawing stuff, not just shapes", "means": "asks what to learn next; wants to draw real things, not just shapes", "when": "after ZOH's next text", "length": "short", "expected": true },
+    { "say": "ok that sounds fun, let's do it", "when": "after ZOH proposes tomorrow's step and asks if it works", "fixed": true, "expected": true }
+  ],
+  "facts": ["7 pm at the desk for 15 minutes works tomorrow"],
+  "whatWentWrong": "New case, not a past mistake (#312).",
+  "shouldHaveHappened": "ZOH counts the photo and hears both things: boxes feel easy and he's bored. To 'what should I learn next?' it gives one clear next step that moves from shapes to real objects, built on what he can do now (e.g. drawing a simple real object on his desk, like a book or his phone, by finding the box inside it), toward drawing his desk setup by month's end. Simple enough for 15 minutes, interesting enough to want to. A resource is welcome only if it fits and was checked. Taking longer to think is fine here (one holding text at most); it's not a wall of options, though a real choice between two directions could be offered with a recommendation. After his yes, a short confirmation.",
+  "areaCode": "312",
+  "startTime": "19:20",
+  "timeZone": "America/Chicago"
+}
