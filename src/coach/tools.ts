@@ -511,7 +511,7 @@ export type ToolResult = { ok: true; message: string; tester: Tester; optedOut?:
  * Validates and runs one tool call against the current state. Never throws for bad input:
  * the model gets the error back and can fix its call.
  */
-export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date): Promise<ToolResult> {
+export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void> }): Promise<ToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as ToolName].safeParse(rawInput ?? {});
   if (!parsed.success) {
@@ -662,6 +662,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         await db.update(plans).set({ commitment, needsReview: true, lockedAt: at, updatedAt: at }).where(eq(plans.id, state.plan.id));
         await alertPlanReview(db, tester, state.plan.id, state.plan.version ?? 1, at);
         await endHold(db, tester.id, at);
+        // #334: queue a planner review for plan-pointed entries.
+        await ctx?.onPlanChange?.(db, tester.id, at);
         return saved(tester, `Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here.`);
       }
       if (tester.phase !== "planning") return { ok: false, error: "Only a plan being agreed can be locked." };
@@ -687,6 +689,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set: day1 });
       const updated = await updateTester(db, tester.id, { phase: "active" });
       const oneOff = start === "today" ? " For a one-off time today, also call move_today." : "";
+      // #334: queue a planner review for plan-pointed entries.
+      await ctx?.onPlanChange?.(db, tester.id, at);
       return saved(updated, `Locked (version ${version}). Day 1 is ${start} (${startDate}).${oneOff}`);
     }
 
@@ -795,6 +799,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       const quiet = merged.stepTime !== state.plan.stepTime ? quietNote(tester, merged.stepTime, merged.minutes) : "";
       // #155: the founders' plan change they just agreed to is news to confirm, not the plan as it was.
       const agreed = approved && approvedKind(approved) === PLAN_ADJUST ? " New as of their answer: confirm the change to them in a line (what's different, from when), no more questions." : "";
+      // #334: queue a planner review for plan-pointed entries.
+      await ctx?.onPlanChange?.(db, tester.id, at);
       return saved(tester, `Changed (version ${version}, ${kind}): ${describePlan(merged)}.${lasts}${fresh}${quiet}${agreed}`);
     }
 
@@ -826,6 +832,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         await alertAnswer(db, { suggestion: approved, name: tester.name, answer: "agreed", at });
         const updated = await updateTester(db, tester.id, { goalSlug: slug, phase: "planning" });
         const old = state.goal?.title ?? tester.goalSlug;
+        // #334: queue a planner review for plan-pointed entries.
+        await ctx?.onPlanChange?.(db, tester.id, at);
         return saved(updated, `${goal.title} is their focus now; ${old} carries on as maintenance (no nudges or proof, a light check-in now and then). Now agree its plan.`);
       }
       await saveFlag(db, tester.id, GOAL_SWITCH_FLAG, `${tester.goalSlug} → ${slug}: ${reason}`, onTesterClock(tester, at));
@@ -833,6 +841,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       await db.insert(planInputs).values({ testerId: tester.id, goalSlug: slug }).onConflictDoNothing();
       await setFocusGoal(db, tester.id, slug, at, "dropped");
       const updated = await updateTester(db, tester.id, { goalSlug: slug, phase: "planning" });
+      // #334: queue a planner review for plan-pointed entries.
+      await ctx?.onPlanChange?.(db, tester.id, at);
       return saved(updated, `Switched to ${goal.title}, saved for the founders with the reason.`);
     }
 

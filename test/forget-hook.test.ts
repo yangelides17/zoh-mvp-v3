@@ -18,7 +18,7 @@ import {
   forgetCancelAll,
   forgetStopRules,
   runForgetHook,
-} from "../src/schedule/forget-hook.js";
+} from "../src/schedule/hooks.js";
 
 let db: Db;
 let tester: Tester;

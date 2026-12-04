@@ -5,14 +5,20 @@
  * - If everything: true, cancel all pending entries.
  * - Stop rules whose source_message_id is in memoryForgotten.
  * - Queue a planner run to rebuild the brief.
+ *
+ * #334: schedule hooks for memory changes.
+ * - onReplace: a memory entry was replaced — move pointers, queue review.
+ * - onClose: a dated entry was closed — queue review.
+ * - onPlanChange: plan was changed/locked, goal switched — queue review.
  */
 
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   rules,
   scheduleEntries,
   schedulePointers,
+  testers,
   type Tester,
 } from "../db/schema.js";
 import { cancelEntry, stopRule } from "./store.js";
@@ -121,4 +127,47 @@ export async function runForgetHook(
   const rulesStopped = await forgetStopRules(db, testerId, opts.forgottenMessageIds, now, opts.everything);
 
   return { entriesCancelled, rulesStopped };
+}
+
+// ---- #334: schedule hooks for memory changes ----
+
+/** Queue a planner review: set review_queued_at if not already set (the 2-min window counts from the first change). */
+async function queueReview(db: Db, testerId: string, now: Date): Promise<void> {
+  await db
+    .update(testers)
+    .set({ reviewQueuedAt: now })
+    .where(and(eq(testers.id, testerId), isNull(testers.reviewQueuedAt)));
+}
+
+/**
+ * A memory entry was replaced (the world changed). Move schedule pointers from oldEntryId to
+ * newEntryId and queue a planner review so the brief catches up.
+ */
+export async function onReplace(db: Db, testerId: string, oldEntryId: string, newEntryId: string, now: Date): Promise<void> {
+  // Find pending entries whose pointers reference the old entry.
+  const pending = await db
+    .select({ id: scheduleEntries.id })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, testerId), eq(scheduleEntries.status, "pending")));
+
+  for (const entry of pending) {
+    const pointers = await db.select().from(schedulePointers).where(and(eq(schedulePointers.entryId, entry.id), eq(schedulePointers.kind, "memory_entry")));
+    for (const p of pointers) {
+      if (oldEntryId.startsWith(p.ref) || p.ref.startsWith(oldEntryId.slice(0, 8))) {
+        await db.update(schedulePointers).set({ ref: newEntryId }).where(eq(schedulePointers.id, p.id));
+      }
+    }
+  }
+
+  await queueReview(db, testerId, now);
+}
+
+/** A dated memory entry was closed (done or dropped). Queue a planner review. */
+export async function onClose(db: Db, testerId: string, _entryId: string, now: Date): Promise<void> {
+  await queueReview(db, testerId, now);
+}
+
+/** The plan was changed, locked, or the goal switched. Queue a planner review for plan-pointed entries. */
+export async function onPlanChange(db: Db, testerId: string, now: Date): Promise<void> {
+  await queueReview(db, testerId, now);
 }

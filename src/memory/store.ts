@@ -397,6 +397,13 @@ export async function correctEntry(
   return updated;
 }
 
+/** #334: optional callback when the schedule needs to know about a memory or plan change. */
+export interface ScheduleHook {
+  onReplace?: (db: Db, testerId: string, oldEntryId: string, newEntryId: string, now: Date) => Promise<void>;
+  onClose?: (db: Db, testerId: string, entryId: string, now: Date) => Promise<void>;
+  onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
+}
+
 /** Replace an entry (the world changed). New entry with replaces_id; old one expired. */
 export async function replaceEntry(
   db: Db,
@@ -404,13 +411,17 @@ export async function replaceEntry(
   newInput: Omit<CreateEntryInput, "replacesId">,
   at: Date,
   changelog?: ChangelogCtx,
+  scheduleHook?: ScheduleHook,
 ): Promise<MemoryEntry> {
   // Dated types (todo/event/followup) can only be open|done|dropped — close as "dropped".
   // Non-dated types (fact/note/unsure) → "expired".
   const closeStatus = ["todo", "event", "followup"].includes(oldEntry.type) ? "dropped" : "expired";
   await db.update(memoryEntries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryEntries.id, oldEntry.id));
   // Pass changelog so addEntry records a "replaced" row (not a separate "added").
-  return addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
+  const newEntry = await addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
+  // #334: notify the schedule about the replacement.
+  await scheduleHook?.onReplace?.(db, oldEntry.testerId, oldEntry.id, newEntry.id, at);
+  return newEntry;
 }
 
 /** Close a dated entry (todo/event/followup): done or dropped. */
@@ -420,6 +431,7 @@ export async function closeEntry(
   status: "done" | "dropped",
   at: Date,
   changelog?: ChangelogCtx,
+  scheduleHook?: ScheduleHook,
 ): Promise<StoreResult<MemoryEntry>> {
   if (!["todo", "event", "followup"].includes(entry.type)) {
     return { ok: false, error: `Only dated types (todo, event, followup) can be closed, not ${entry.type}.` };
@@ -438,6 +450,8 @@ export async function closeEntry(
   if (changelog) {
     await recordChange(db, entry.testerId, changelog.timeZone, "closed", `${entry.text.slice(0, 150)} → ${status}`, at, { entryId: entry.id, pageId: entry.pageId });
   }
+  // #334: notify the schedule about the close.
+  await scheduleHook?.onClose?.(db, entry.testerId, entry.id, at);
   return { ok: true, value: updated };
 }
 

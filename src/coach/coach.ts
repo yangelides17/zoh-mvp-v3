@@ -166,6 +166,8 @@ export interface CoachOptions {
   appNotes?: boolean;
   /** #261: rebuilds their schedule and brief in the background after they ask ZOH to forget something. */
   replan?: (tester: Tester, now: Date) => void;
+  /** #334: hooks called when memory changes affect the schedule (replace, close). */
+  scheduleHook?: import("../memory/store.js").ScheduleHook;
 }
 
 /**
@@ -434,8 +436,8 @@ export function createCoach(opts: CoachOptions): Replier {
           }
           const isMem = isMemoryTool(call.name);
           const result = isMem
-            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan })
-            : await runTool(db, state, call.name, call.input, now);
+            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
+            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange });
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
           if (isMem) {
@@ -561,7 +563,7 @@ export function createCoach(opts: CoachOptions): Replier {
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
             const result = [...START_TEXT_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
-              ? await runTool(db, state, call.name, call.input, now)
+              ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
               : ({ ok: false, error: `Only ${START_TEXT_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
