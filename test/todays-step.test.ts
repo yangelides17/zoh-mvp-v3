@@ -10,6 +10,7 @@ import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
+import { memoryBlock } from "../src/memory/context.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
 import { FakeClaudeModel, LINE, ME, makeApp, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
@@ -267,20 +268,27 @@ describe("set_today_step", () => {
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP }, at(WED, "20:00"))).toMatchObject({ ok: false });
   });
 
-  it("recent days show each day's step with how it went, so the next step builds on them", async () => {
+  it("yesterday is on the sheet and the days before it in memory's step history, each with how it went (#311)", async () => {
     const tester = await setup();
     const [plan] = await allPlans();
     await t.db.insert(stepDays).values([
       { testerId: tester.id, date: MON, planId: plan!.id, status: "done", step: "1 on 2 off, 3 rounds", note: "easy", proofSeen: "Strava 1.1 mi" },
+      { testerId: tester.id, date: TUE, planId: plan!.id, status: "done", step: "1 on 1 off, 4 rounds", note: "harder" },
     ]);
-    expect(await block(at(WED, "09:00"))).toContain(`Recent step days, newest first:\n- Mon ${MON}, done: "1 on 2 off, 3 rounds" (they said: easy; proof: Strava 1.1 mi)`);
+    const wed = at(WED, "09:00");
+    const sheet = await block(wed);
+    expect(sheet).toContain(`Yesterday:\n- Tue ${TUE}, done: "1 on 1 off, 4 rounds" (they said: harder)`);
+    expect(sheet).not.toContain(`Mon ${MON}`);
+    const memory = await memoryBlock(t.db, await me(), wed);
+    expect(memory).toContain(`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n- Mon ${MON}, done: "1 on 2 off, 3 rounds" (they said: easy; proof: Strava 1.1 mi)`);
+    expect(memory).not.toContain(`Tue ${TUE}`);
   });
 
   it("a time moved for an earlier day says it was for that day only, so today keeps the plan's time (#73)", async () => {
     const tester = await setup();
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: MON, planId: (await allPlans())[0]!.id, status: "done", movedTime: "20:00" });
+    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: (await allPlans())[0]!.id, status: "done", movedTime: "20:00" });
     const wed = await block(at(WED, "09:00"));
-    expect(wed).toContain(`- Mon ${MON}, done, moved to 20:00 for that day only: the plan's step`);
+    expect(wed).toContain(`- Tue ${TUE}, done, moved to 20:00 for that day only: the plan's step`);
     expect(wed).toContain(`Today: Wed ${WED}, a step day at 19:00.`);
   });
 });

@@ -47,6 +47,7 @@ import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { DEFAULT_GOAL_CAP, goalStreaks, loadCheckins, loadGoalDays, loadTesterGoals, type GoalStreak } from "../testers/goals.js";
 import { loadWeek, type WeekLookback } from "./week.js";
 import { startedTextsSince } from "../schedule/store.js";
+import { plannedTexts, unkeptTexts, type PlannedText, type UnkeptText } from "../schedule/planned.js";
 
 /** #93: past this many texts since their proof, wrap up even if they're still going (a safety net, not a target). */
 export const REFLECTION_SAFETY_NET = 8;
@@ -163,6 +164,10 @@ export interface CoachState {
   openItems: { type: string; text: string; when: string; pagePath: string; ref: string }[];
   /** #282: on while a founder's onboarding call is under way (confirmed, their plan not locked by text yet). */
   onboardingCall?: { notesReady: boolean; founderNote?: string };
+  /** #311: texts planned for the next week (plans that can change), soonest first. */
+  planned: PlannedText[];
+  /** #311: texts they asked for in the last week that couldn't go out. */
+  unkept: UnkeptText[];
   now: Date;
 }
 
@@ -307,6 +312,8 @@ export async function loadCoachState(
       const call = await getCall(db, tester.id);
       return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
     })(),
+    planned: await plannedTexts(db, tester, opts.now),
+    unkept: await unkeptTexts(db, tester, opts.now),
     now: opts.now,
   };
 }

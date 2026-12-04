@@ -1288,7 +1288,7 @@ function mergePlan(base: Plan | undefined, input: PlanFieldsInput): PlanValues |
 }
 
 /** One line for tool results and the state block. */
-export function describePlan(p: PlanValues): string {
+export function describePlan(p: PlanValues, opts: { reason?: boolean } = {}): string {
   return [
     p.destination && `headed for: ${p.destination}`,
     p.setupStep && `setup: ${p.setupStep}`,
@@ -1297,7 +1297,7 @@ export function describePlan(p: PlanValues): string {
     `at ${p.stepTime}, ${describeDays(p.days)}`,
     p.minutes != null && `takes ${p.minutes} min`,
     `proof: ${p.proof}${p.proofNote ? ` (${p.proofNote})` : ""}`,
-    `reason: ${p.reason}`,
+    opts.reason !== false && `reason: ${p.reason}`,
   ]
     .filter(Boolean)
     .join("; ");

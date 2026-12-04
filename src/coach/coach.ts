@@ -19,7 +19,7 @@ import {
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
 import { MAX_CONTINUATIONS, MAX_PAGES, MAX_WEB_SEARCHES, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools, type WebBudget } from "./web.js";
 import type { Db } from "../db/client.js";
-import type { Tester } from "../db/schema.js";
+import type { Goal, Tester } from "../db/schema.js";
 import type { MediaStore } from "../media/storage.js";
 import type { VideoWatcher } from "../video/gemini.js";
 import {
@@ -33,7 +33,7 @@ import {
 import { memoryBlock, usesMemory } from "../memory/context.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { updateTester } from "../testers/testers.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { effortFor } from "./effort.js";
 import { loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
@@ -300,7 +300,7 @@ export function createCoach(opts: CoachOptions): Replier {
       let fallbackText = "";
       // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: the old
       // way re-caps the web tools at what's left each round; #309: with app notes a spent one is withdrawn by a note.
-      const ownTools = [...toolsFor(initial), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
+      const ownTools = [...toolsFor(initial, state.goals), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
       const replyTools = initial.phase === "call" ? ownTools : [...ownTools, ...webTools(webBudget())];
       const withdrawn = new Set<string>();
@@ -513,7 +513,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
       const nudgeTools = [
-        ...toolsFor(tester).filter((t) => START_TEXT_TOOLS.includes(t.name)),
+        ...toolsFor(tester, state.goals).filter((t) => START_TEXT_TOOLS.includes(t.name)),
         ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
       ];
       // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline).
@@ -726,10 +726,15 @@ const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] =
 /** #282: waiting for the call, ZOH only saves their name, passes feedback on, or stops. */
 const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
 
-/** The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. */
-function toolsFor(tester: Tester): Anthropic.Tool[] {
+/**
+ * The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. #311:
+ * switch_goal lists the goals (titles and slugs), which the sheet no longer carries after lock.
+ */
+function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]): Anthropic.Tool[] {
   if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
-  const base = tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal");
+  const base = (tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal")).map((t) =>
+    t.name === "switch_goal" ? { ...t, description: `${t.description} ${goalListFor(goals)}` } : t,
+  );
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   return [...base, ...memory];
 }
