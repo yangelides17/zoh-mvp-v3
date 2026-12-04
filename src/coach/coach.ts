@@ -403,7 +403,8 @@ export function createCoach(opts: CoachOptions): Replier {
         }
         onLookup?.(`no design for ${date} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
         const usual = dayStep(plan);
-        const again = state.todayRow && isDoneRow(state.todayRow) ? (state.todayRow.step ?? undefined) : undefined;
+        const doneStep = state.todayRow && isDoneRow(state.todayRow) ? state.todayRow.step : null;
+        const again = doneStep && doneStep !== usual.step ? doneStep : undefined;
         const why = out.status === "capped" ? "the day's designs are used up" : "the designer couldn't finish";
         return { text: fallbackForCoach(why, `${usual.step}${usual.minutes ? `, ${usual.minutes} min` : ""}`, again, day) };
       }
