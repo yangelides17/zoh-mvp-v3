@@ -12,7 +12,7 @@ import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { writeBrief } from "../src/schedule/brief.js";
 import { buildWakeUpContext } from "../src/schedule/wakeup-context.js";
 import { runWakeUp, type WakeUpDeps } from "../src/schedule/wakeup.js";
-import type { Replier, NudgeRequest, HeldNudge } from "../src/claude/replier.js";
+import type { Replier, StartTextRequest, HeldText } from "../src/claude/replier.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 
 let db: Db;
@@ -24,14 +24,14 @@ const log: Logger = { info: noop, warn: noop, error: noop, debug: noop } as unkn
 
 
 /** A fake replier that returns a fixed text from nudge(), or skips/holds. */
-function fakeReplier(opts: { text?: string; skip?: boolean; hold?: string; nudgeRequests?: NudgeRequest[] } = {}): Replier {
+function fakeReplier(opts: { text?: string; skip?: boolean; hold?: string; nudgeRequests?: StartTextRequest[] } = {}): Replier {
   const requests = opts.nudgeRequests ?? [];
   return {
     reply: async () => "reply",
-    nudge: async (req) => {
+    startText: async (req) => {
       requests.push(req);
       if (opts.skip) return null;
-      if (opts.hold) return { held: true, wrote: opts.hold } as HeldNudge;
+      if (opts.hold) return { held: true, wrote: opts.hold } as HeldText;
       return opts.text ?? "Good morning Alex! Ready for your 10 pages today?";
     },
     check: async () => {},
@@ -190,7 +190,7 @@ describe("wake-up context", () => {
 
 describe("wake-up writes through the coach's replier.nudge", () => {
   it("a scheduled kickoff is written with the voice and status sheet (replier.nudge receives the moment)", async () => {
-    const requests: NudgeRequest[] = [];
+    const requests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Kalimera Alex! 10 pages today, same couch, same 2 pm. You in?", nudgeRequests: requests });
     const result = await addEntry(db, {
       testerId: tester.id,
@@ -246,7 +246,7 @@ describe("wake-up writes through the coach's replier.nudge", () => {
   it("throws on replier error (dispatcher retries)", async () => {
     const failReplier: Replier = {
       reply: async () => "reply",
-      nudge: async () => { throw new Error("API error"); },
+      startText: async () => { throw new Error("API error"); },
       check: async () => {},
     };
     const result = await addEntry(db, {
@@ -282,7 +282,7 @@ describe("wake-up writes through the coach's replier.nudge", () => {
     // A replier that returns a move result (simulating the coach calling move_this_text).
     const moveReplier: Replier = {
       reply: async () => "reply",
-      nudge: async () => ({ moved: true, time: moveTo.toISOString(), reason: "afternoon is better" }) as unknown as string,
+      startText: async () => ({ moved: true, time: moveTo.toISOString(), reason: "afternoon is better" }) as unknown as string,
       check: async () => {},
     };
     const result = await addEntry(db, {
@@ -303,7 +303,7 @@ describe("wake-up writes through the coach's replier.nudge", () => {
   });
 
   it("entry purpose and wrong_if appear in what the coach receives (the goal field)", async () => {
-    const requests: NudgeRequest[] = [];
+    const requests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Kalimera Alex!", nudgeRequests: requests });
     const result = await addEntry(db, {
       testerId: tester.id,
@@ -352,7 +352,7 @@ describe("wake-up pointers and wrong_if", () => {
   });
 
   it("wrong_if reaches the coach through the goal field", async () => {
-    const requests: NudgeRequest[] = [];
+    const requests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Rest up today!", nudgeRequests: requests });
     const result = await addEntry(db, {
       testerId: tester.id,
@@ -382,7 +382,7 @@ describe("one context for every text", () => {
     const replyMemory = usesMemory(tester) ? await buildMemory(db, tester) : undefined;
 
     // Run the wake-up: the replier.nudge call uses the same loadCoachState + buildStateBlock.
-    const nudgeRequests: NudgeRequest[] = [];
+    const nudgeRequests: StartTextRequest[] = [];
     const replier = fakeReplier({ text: "Kickoff text", nudgeRequests: nudgeRequests });
     const result = await addEntry(db, {
       testerId: tester.id,

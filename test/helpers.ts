@@ -12,7 +12,7 @@ import type {
   ModelBlock,
   ModelRequest,
   ModelResponse,
-  NudgeRequest,
+  StartTextRequest,
   Replier,
   ReplyInput,
   Turn,
@@ -278,14 +278,14 @@ export class FakeReplier implements Replier {
   /** #200: the parts of the instructions it reports loading, as the coach does. */
   sections = ["core", "proof"];
   /** Every nudge asked for, in order. */
-  nudges: NudgeRequest[] = [];
+  nudges: StartTextRequest[] = [];
   /** Thrown one per nudge call, in order, before any nudge succeeds. */
   nudgeFailures: Error[] = [];
   /** Skip every nudge it's allowed to skip (#42), as the coach does when the morning already covered it. */
   skipWhenAllowed = false;
   /** #109: moments the coach declines (held, nothing sent), as when it answers SKIP or writes about not sending. */
   holdNudges: string[] = [];
-  async nudge(input: NudgeRequest) {
+  async nudge(input: StartTextRequest) {
     this.nudges.push(input);
     const next = this.nudgeFailures.shift();
     if (next) throw next;

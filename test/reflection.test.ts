@@ -388,7 +388,7 @@ describe("the next step, agreed at the wrap-up", () => {
     // The kickoff that morning writes with that state.
     const model = new FakeClaudeModel("Morning Sam! 2 on, 1 off, 4 rounds tonight at 6:30. Same rule: slow enough to talk.");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
+    await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
     expect(model.stateOf()).toContain("They said yes to it ahead of time, on an earlier day (Mon 7:55 PM)");
   });
 
@@ -574,8 +574,8 @@ describe("#211: reflect before the next step", () => {
     const tester = await setup();
     const calls: string[] = [];
     const onCall = (c: { effort: string; stopReason: string | null }) => calls.push(`${c.effort}:${c.stopReason}`);
-    await coach.nudge!({ tester, turns: [], now: at(MON, "18:00"), moment: "lookback", onCall });
-    await coach.nudge!({ tester, turns: [], now: at(TUE, "08:00"), moment: "kickoff", onCall });
+    await coach.startText!({ tester, turns: [], now: at(MON, "18:00"), moment: "lookback", onCall });
+    await coach.startText!({ tester, turns: [], now: at(TUE, "08:00"), moment: "kickoff", onCall });
     expect(model.requests.map((r) => r.effort)).toEqual(["high", "medium"]);
     expect(calls).toEqual(["high:end_turn", "medium:end_turn"]);
   });

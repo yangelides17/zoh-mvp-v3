@@ -508,17 +508,17 @@ describe("skipping a kickoff (#42)", () => {
 
     // Without mayskip, SKIP is always a decline (held).
     model.script("SKIP");
-    expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: "SKIP" });
+    expect(await coach.startText!(ask)).toEqual({ held: true, wrote: "SKIP" });
     model.script("SKIP. Alex already said yes at 8:10.");
-    expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: "SKIP. Alex already said yes at 8:10." });
+    expect(await coach.startText!(ask)).toEqual({ held: true, wrote: "SKIP. Alex already said yes at 8:10." });
 
     model.script("Hey! Ten pages at 7 tonight.");
-    expect(await coach.nudge!(ask)).toBe("Hey! Ten pages at 7 tonight.");
+    expect(await coach.startText!(ask)).toBe("Hey! Ten pages at 7 tonight.");
     expect(lastNote()).not.toContain("already texted today");
     model.script("SKIP.");
-    expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: "SKIP." });
+    expect(await coach.startText!(ask)).toEqual({ held: true, wrote: "SKIP." });
     model.script("", "");
-    await expect(coach.nudge!(ask)).rejects.toThrow(/no nudge text/);
+    await expect(coach.startText!(ask)).rejects.toThrow(/no text for the start-text/);
   });
 });
 
@@ -575,7 +575,7 @@ describe("a tool's name written as text (#108)", () => {
     await text(ME, "Start");
     const coach = createCoach({ db: t.db, model, voice: "v" });
     model.script("mark_on_it\nHey! Ten pages at 7 tonight.");
-    expect(await coach.nudge!({ tester: await tester(), turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" })).toBe("Hey! Ten pages at 7 tonight.");
+    expect(await coach.startText!({ tester: await tester(), turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" })).toBe("Hey! Ten pages at 7 tonight.");
   });
 });
 
@@ -593,11 +593,11 @@ describe("a text ZOH starts that it declines (#109)", () => {
     const ask = { tester: await tester(), turns: [], now: new Date("2026-11-02T23:00:00Z"), moment: "followup" as const };
     for (const leaked of LEAKED) {
       model.script(leaked);
-      expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: leaked });
+      expect(await coach.startText!(ask)).toEqual({ held: true, wrote: leaked });
       expect(lastNote()).toContain(DECLINE_NOTE.trim());
     }
     model.script("SKIP");
-    expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: "SKIP" });
+    expect(await coach.startText!(ask)).toEqual({ held: true, wrote: "SKIP" });
   });
 
   it("only text about not sending counts: coaching that mentions holding or skipping goes out", () => {

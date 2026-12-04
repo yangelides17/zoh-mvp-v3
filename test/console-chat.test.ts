@@ -485,7 +485,7 @@ describe("the texting coach and the team", () => {
     await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
     const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
     const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.nudge!({ tester, turns: [{ role: "user", text: "hi" }], now: at(WED, "09:00"), moment: "kickoff", carry: { requestId: request.id } });
+    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now: at(WED, "09:00"), moment: "kickoff", carry: { requestId: request.id } });
     const state = coachModel.stateOf(0);
     // #199: a fact about this text, recorded by the app; how a carried text does it is NUDGES'.
     expect(state).toContain(`This text carries (not sent yet):\n- the team's request [${requestRef(request.id)}] (the app records it): Share https://example.com/sleep`);
@@ -692,7 +692,7 @@ describe("when a request goes: agreed in the console chat", () => {
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Ask how the new shoes feel", exact: false, sendNow: false, delivery: "own_text", dueAt: now, at: now });
     const coachModel = new FakeClaudeModel("Sam! How are the new shoes feeling?");
     const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.nudge!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team", carry: { requestId: request.id } });
+    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team", carry: { requestId: request.id } });
     // #199: the sheet says this text carries it; that it's the text's whole job is THE TEAM's (NUDGE MOMENT team).
     const state = coachModel.stateOf(0);
     expect(state).toContain(`- the team's request [${requestRef(request.id)}] (the app records it): Ask how the new shoes feel`);
@@ -1128,7 +1128,7 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
     const s = await addFounderSuggestion(t.db, { testerId: tester.id, goalSlug: "reading", kind: "adjust", proposal: "step at 8:00 pm", planChanges: { stepTime: "20:00" }, delivery: "own_text", by: "Yanni", at: now });
     const coachModel = new FakeClaudeModel("Sam, would 8 work better than 7 for reading?");
     const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.nudge!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team", carry: { suggestionId: s.id } });
+    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team", carry: { suggestionId: s.id } });
     const state = coachModel.stateOf(0);
     expect(state).toContain("NUDGE MOMENT: team.");
     expect(state).toContain(`the next step the team approved [${s.id.slice(0, 8)}] (plan change: step at 8:00 pm)`);

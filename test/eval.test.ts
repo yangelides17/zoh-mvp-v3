@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { NudgeRequest, Replier, ReplyInput } from "../src/claude/replier.js";
+import type { StartTextRequest, Replier, ReplyInput } from "../src/claude/replier.js";
 import { createSendblueClient } from "../src/sendblue/client.js";
 import { appDeps } from "../src/wiring.js";
 import type { Completer, CompletionRequest } from "../eval/claude.js";
@@ -114,7 +114,7 @@ describe("eval: scenarios and cases", () => {
 
 /** Echoes like EchoReplier, and writes nudges as "nudge: <moment>". */
 class NudgingEcho extends EchoReplier {
-  async nudge({ moment }: NudgeRequest) {
+  async nudge({ moment }: StartTextRequest) {
     return `nudge: ${moment}`;
   }
 }

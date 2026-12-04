@@ -19,7 +19,7 @@ export const LOOKBACK_KIND = "lookback";
 export const LOOKBACK_MIN_STEP_DAYS = 3;
 
 /** What the coach is asked to write; the NUDGES block in the prompt defines each one. */
-export const NUDGE_MOMENTS = [
+export const START_MOMENTS = [
   "kickoff",
   "kickoff_checkin",
   "rest_day",
@@ -36,8 +36,8 @@ export const NUDGE_MOMENTS = [
   /** #282: ZOH joins the onboarding call with the first step (the voice page's "During the call" defines it). */
   "call_first_step",
 ] as const;
-export type NudgeMoment = (typeof NUDGE_MOMENTS)[number];
-export const FIRST_STEP_MOMENT = "call_first_step" satisfies NudgeMoment;
+export type StartMoment = (typeof START_MOMENTS)[number];
+export const FIRST_STEP_MOMENT = "call_first_step" satisfies StartMoment;
 
 /** What a kickoff carries besides the step, in place of its question (spec #9, rules 2 and 7; spec #10, 4). */
 export type NudgeCarry = { suggestionId: string } | { checkinGoal: string } | { requestId: string };
@@ -46,7 +46,7 @@ export type NudgeCarry = { suggestionId: string } | { checkinGoal: string } | { 
 export const ONE_A_DAY_AFTER_MISSES = 2;
 
 /** #110: Monday's morning texts, which give a recap owed from a silent Sunday (not the slip ladder's, nor later ones). */
-export const OWED_RECAP_MOMENTS: readonly NudgeMoment[] = ["kickoff", "kickoff_checkin", "after_miss", "rest_day"];
+export const OWED_RECAP_MOMENTS: readonly StartMoment[] = ["kickoff", "kickoff_checkin", "after_miss", "rest_day"];
 
 /**
  * Step days that have ended (quiet hours started) with nothing marked done: they become misses.

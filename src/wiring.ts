@@ -179,7 +179,7 @@ export function buildInfo(): BuildInfo {
 export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?: string; wakeUpModel?: import("./claude/replier.js").ClaudeModel; wakeUpChecker?: import("./claude/replier.js").ClaudeModel; wakeUp?: import("./schedule/dispatcher.js").WakeUpFn }, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): Dispatcher {
   const p = deps.pipeline;
   const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
-  const wakeUp = config.wakeUp ?? (p.replier?.nudge
+  const wakeUp = config.wakeUp ?? (p.replier?.startText
     ? createWakeUpFn({ db: p.db, log, replier: p.replier })
     : undefined);
   return createDispatcher({

@@ -83,7 +83,7 @@ export async function runFirstStep(
     updatedAt: now,
   }).returning();
 
-  if (!deps.replier?.nudge || !deps.sendblue) {
+  if (!deps.replier?.startText || !deps.sendblue) {
     await markFailed(db, entry!.id, "no replier or sendblue configured", now);
     await alertFailure(db, tester.id, ALERT_TEXT, now);
     return;
@@ -98,7 +98,7 @@ export async function runFirstStep(
     try {
       const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
       const turns = toTurns(history, new Map());
-      const result = await deps.replier.nudge({
+      const result = await deps.replier.startText({
         tester,
         turns,
         now,

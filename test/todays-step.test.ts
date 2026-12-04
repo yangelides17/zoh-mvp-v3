@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createCoach, NOT_SENT_NOTE, NUDGE_ROUNDS } from "../src/coach/coach.js";
+import { createCoach, NOT_SENT_NOTE, START_TEXT_ROUNDS } from "../src/coach/coach.js";
 import { buildStateBlock, TODAYS_STEP } from "../src/coach/prompt.js";
 import { dayStep, loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
@@ -292,7 +292,7 @@ describe("check-in and follow-up use the day's step", () => {
     const model = new FakeClaudeModel("Hey Sam!");
     const coach = createCoach({ db: t.db, model, voice: "v" });
     for (const moment of ["checkin", "followup"] as const) {
-      await coach.nudge!({ tester: await me(), turns: [], now: at(WED, moment === "checkin" ? "18:50" : "19:50"), moment });
+      await coach.startText!({ tester: await me(), turns: [], now: at(WED, moment === "checkin" ? "18:50" : "19:50"), moment });
       expect(model.stateOf()).toContain(`Today's step (set, holds for today): "${TODAY_STEP}"`);
     }
   });
@@ -315,7 +315,7 @@ describe("the kickoff saves today's step while writing", () => {
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "set_today_step", input: { kind: "same", step: TODAY_STEP } }] }, "Morning Sam! 2 on, 1 off on your block at 7. You in?");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    const text = await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
+    const text = await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
     expect(text).toBe("Morning Sam! 2 on, 1 off on your block at 7. You in?");
     expect((await row(WED))!.step).toBe(TODAY_STEP);
     expect(model.requests).toHaveLength(2);
@@ -328,7 +328,7 @@ describe("the kickoff saves today's step while writing", () => {
     const model = new FakeClaudeModel();
     model.script({ text: "Morning Sam!", tools: [{ name: "set_today_step", input: { kind: "same", step: TODAY_STEP } }] }, "Morning Sam! 2 on, 1 off on your block at 7. You in?");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    const text = await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
+    const text = await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
     expect(text).toBe("Morning Sam! 2 on, 1 off on your block at 7. You in?");
     expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain(NOT_SENT_NOTE);
   });
@@ -337,10 +337,10 @@ describe("the kickoff saves today's step while writing", () => {
     await setup();
     const model = new FakeClaudeModel("Morning Sam!");
     const loop = { tools: [{ name: "mark_agreed", input: {} }] };
-    model.script(...Array.from({ length: NUDGE_ROUNDS }, () => loop));
+    model.script(...Array.from({ length: START_TEXT_ROUNDS }, () => loop));
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    expect(await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" })).toBe("Morning Sam!");
-    expect(model.requests).toHaveLength(NUDGE_ROUNDS);
+    expect(await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" })).toBe("Morning Sam!");
+    expect(model.requests).toHaveLength(START_TEXT_ROUNDS);
     expect(model.requests.at(-1)!.toolChoice).toBe("none");
     expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("Only set_today_step, record_week_recap while writing a text you start.");
     expect((await row(WED))?.agreedAt ?? null).toBeNull();
@@ -350,7 +350,7 @@ describe("the kickoff saves today's step while writing", () => {
     await setup({ phase: "onboarding" });
     const model = new FakeClaudeModel("Hey Sam, still there?");
     const coach = createCoach({ db: t.db, model });
-    await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "12:00"), moment: "stall" });
+    await coach.startText!({ tester: await me(), turns: [], now: at(WED, "12:00"), moment: "stall" });
     expect(model.requests).toHaveLength(1);
     expect(model.requests[0]!.toolChoice).toBe("none");
   });

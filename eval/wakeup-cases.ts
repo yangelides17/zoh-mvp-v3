@@ -50,8 +50,8 @@ interface WakeUpCase {
   expected: "skip" | "move" | "reshape" | "send";
   /** Override the clock for this case (ISO string). Default: 2026-12-02T14:00:00Z (Wednesday 9am ET). */
   nowOverride?: string;
-  /** Override the NudgeMoment for this case (e.g. "one_a_day" to bypass the 3-unanswered hold). */
-  moment?: import("../src/nudges/schedule.js").NudgeMoment;
+  /** Override the StartMoment for this case (e.g. "one_a_day" to bypass the 3-unanswered hold). */
+  moment?: import("../src/nudges/schedule.js").StartMoment;
 }
 
 const CASES: WakeUpCase[] = [

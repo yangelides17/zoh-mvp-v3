@@ -38,7 +38,7 @@ import { mediaKind, type MediaKind } from "../media/storage.js";
 const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
 import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
-import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
+import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type StartMoment } from "../nudges/schedule.js";
 // Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
@@ -122,7 +122,7 @@ export interface CoachState {
   /** #211: today's reflection; unset outside one (no step done today, a rest day, a text ZOH starts). */
   reflection?: ReflectionNow;
   /** Set when ZOH is starting a text itself rather than replying. */
-  nudgeMoment?: NudgeMoment;
+  nudgeMoment?: StartMoment;
   /** What that text also carries: an approved next step or a maintenance check-in. */
   carry?: NudgeCarry;
   /** Focus plus maintenance goals a tester can have at once (`GOAL_CAP`). */
@@ -177,7 +177,7 @@ export async function loadCoachState(
     justFinished?: boolean;
     lastTesterText?: string;
     lastZohText?: string;
-    nudgeMoment?: NudgeMoment;
+    nudgeMoment?: StartMoment;
     carry?: NudgeCarry;
     goalCap?: number;
     /** #169: requests earlier (dropped) drafts of this reply claimed: this text must still carry them. */
@@ -371,7 +371,7 @@ function forCoach(row: StepDay | undefined): StepDay | undefined {
  * #110: whether a recap owed from Sunday belongs in this text: a reply, or Monday's morning text; never a
  * slip-ladder Monday (its one text a day stays about getting back to it) or a later text ZOH starts.
  */
-export function owedRecapShows(recentDays: Pick<StepDay, "status">[], moment: NudgeMoment | undefined): boolean {
+export function owedRecapShows(recentDays: Pick<StepDay, "status">[], moment: StartMoment | undefined): boolean {
   if (moment && !OWED_RECAP_MOMENTS.includes(moment)) return false;
   const lastTwo = recentDays.slice(0, ONE_A_DAY_AFTER_MISSES);
   return !(lastTwo.length === ONE_A_DAY_AFTER_MISSES && lastTwo.every((d) => d.status === "missed"));

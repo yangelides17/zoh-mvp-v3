@@ -6,7 +6,7 @@ import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
 import { messages, nudges, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import type { NudgeMoment } from "../src/nudges/schedule.js";
+import type { StartMoment } from "../src/nudges/schedule.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -301,7 +301,7 @@ describe("a silent Sunday: the owed recap and the state block (#110)", () => {
   /** Every day at 6:30 pm for 5 minutes. */
   const runner = () => setup({ days: EVERY_DAY, time: "18:30", minutes: 5, destination: "a mile by Nov 14" });
   const lookbackRow = async () => (await t.db.select().from(nudges).where(eq(nudges.kind, "lookback")))[0];
-  const stateAt = async (now: Date, nudgeMoment?: NudgeMoment) =>
+  const stateAt = async (now: Date, nudgeMoment?: StartMoment) =>
     buildStateBlock(await loadCoachState(t.db, await me(), { now, isFirstText: false, ...(nudgeMoment ? { nudgeMoment } : {}) }));
 
   // ---- DELETED: owed-recap state machine tests ----

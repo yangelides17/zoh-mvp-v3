@@ -3,13 +3,13 @@ import {
   DraftDroppedError,
   settled,
   NoReplyTextError,
-  type HeldNudge,
+  type HeldText,
   toClaudeMessages,
   type DroppedDraft,
   type ClaudeModel,
   type ModelRequest,
   type ModelResponse,
-  type NudgeRequest,
+  type StartTextRequest,
   type Replier,
   type ReplyInput,
   type TokenUsage,
@@ -51,10 +51,10 @@ export const MAX_ROUNDS = 5;
  */
 export const COACH_HISTORY_CAP = 200;
 /** Claude calls for a text ZOH starts after lock: the day's step may be saved first, the last call writes (#76). */
-export const NUDGE_ROUNDS = 3;
+export const START_TEXT_ROUNDS = 3;
 /** The only tools a text ZOH starts may run: everything else waits for their reply. */
 /** #78: record_week_recap is a no-op in the 6 pm recap (its slot is the record), allowed so a stray call can't derail the text. */
-export const NUDGE_TOOLS: readonly string[] = ["set_today_step", "record_week_recap"];
+export const START_TEXT_TOOLS: readonly string[] = ["set_today_step", "record_week_recap"];
 /** #37: what the coach is told when its whole reply after a save was only a save confirmation. */
 export const SAVE_ONLY_NOTE =
   "[Your text can't be only a save confirmation: they never hear about saves. Write the whole text to them now, answering their last text and then its next move if it needs one (the next question, the plan or the proposal). Don't mention saving or this note.]";
@@ -489,11 +489,11 @@ export function createCoach(opts: CoachOptions): Replier {
       }
     },
     /**
-     * A text ZOH starts itself: the same prompt, only `NUDGE_TOOLS` offered (after lock, so the
+     * A text ZOH starts itself: the same prompt, only `START_TEXT_TOOLS` offered (after lock, so the
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async nudge({ tester, turns, now, moment, goal, previous, carry, wakeUp, onSections, onCall }: NudgeRequest) {
+    async startText({ tester, turns, now, moment, goal, previous, carry, wakeUp, onSections, onCall }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const carries = carry ? ` It also does what the state's "This text carries" says.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
@@ -505,10 +505,10 @@ export function createCoach(opts: CoachOptions): Replier {
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
-      const rounds = tester.phase === "active" ? NUDGE_ROUNDS : 1;
+      const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
       const nudgeTools = [
-        ...toolsFor(tester).filter((t) => NUDGE_TOOLS.includes(t.name)),
+        ...toolsFor(tester).filter((t) => START_TEXT_TOOLS.includes(t.name)),
         ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
       ];
       let parts = partsFor(state);
@@ -554,9 +554,9 @@ export function createCoach(opts: CoachOptions): Replier {
               const input = call.input as Record<string, unknown>;
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
-            const result = [...NUDGE_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
+            const result = [...START_TEXT_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
               ? await runTool(db, state, call.name, call.input, now)
-              : ({ ok: false, error: `Only ${NUDGE_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
+              : ({ ok: false, error: `Only ${START_TEXT_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
               parts = grown(parts, partsFor(state));
@@ -583,11 +583,11 @@ export function createCoach(opts: CoachOptions): Replier {
           .trim();
         const skipped = new RegExp(`^\\W*${SKIP}\\b`).test(text);
         // #109: SKIP or words about not sending → decline (held, never sent).
-        if (skipped || readsAsSendDecision(text)) return { held: true, wrote: text } satisfies HeldNudge;
+        if (skipped || readsAsSendDecision(text)) return { held: true, wrote: text } satisfies HeldText;
         // #108: a tool's name on its own line never reaches them.
         const clean = withoutToolNames(text, ALL_TOOL_NAMES);
         if (clean) return clean;
-        if (retried) throw new NoReplyTextError(`Claude returned no nudge text (stop_reason: ${response.stopReason})`);
+        if (retried) throw new NoReplyTextError(`Claude returned no text for the start-text call (stop_reason: ${response.stopReason})`);
         retried = true;
       }
       }

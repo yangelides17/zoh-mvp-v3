@@ -9,9 +9,9 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { rules, ruleDefaults, type ScheduleEntry, type Tester } from "../db/schema.js";
-import type { HeldNudge, MovedNudge, Replier } from "../claude/replier.js";
+import type { HeldText, MovedText, Replier } from "../claude/replier.js";
 import type { Logger } from "../pipeline/inbound.js";
-import type { NudgeMoment } from "../nudges/schedule.js";
+import type { StartMoment } from "../nudges/schedule.js";
 import { buildWakeUpContext } from "./wakeup-context.js";
 import { changeEntry } from "./store.js";
 import { coachHistory } from "../memory/context.js";
@@ -24,8 +24,8 @@ export interface WakeUpDeps {
   log: Logger;
   /** The coach replier — decides and writes through the full voice + status sheet path. */
   replier?: Replier;
-  /** Override the NudgeMoment (for eval or entries that know their moment). */
-  momentOverride?: NudgeMoment;
+  /** Override the StartMoment (for eval or entries that know their moment). */
+  momentOverride?: StartMoment;
 }
 
 export interface WakeUpResult {
@@ -37,8 +37,8 @@ export interface WakeUpResult {
   movedTo?: { time: string; reason: string };
 }
 
-/** Map a rule's key to the NudgeMoment the coach uses for that moment's rules and state. */
-const RULE_KEY_TO_MOMENT: Record<string, NudgeMoment> = {
+/** Map a rule's key to the StartMoment the coach uses for that moment's rules and state. */
+const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
   kickoff: "kickoff",
   checkin: "checkin",
   followup: "followup",
@@ -49,10 +49,10 @@ const RULE_KEY_TO_MOMENT: Record<string, NudgeMoment> = {
 };
 
 /** Moments the coach can't decline (the scheduler already decided to send). */
-const NON_DECLINABLE: readonly NudgeMoment[] = ["one_a_day", "after_miss", "day_three", "call_first_step"];
+const NON_DECLINABLE: readonly StartMoment[] = ["one_a_day", "after_miss", "day_three", "call_first_step"];
 
-/** Look up which NudgeMoment an entry maps to, via its ruleId → rule → default key. */
-async function momentFor(db: Db, entry: ScheduleEntry): Promise<NudgeMoment> {
+/** Look up which StartMoment an entry maps to, via its ruleId → rule → default key. */
+async function momentFor(db: Db, entry: ScheduleEntry): Promise<StartMoment> {
   if (!entry.ruleId) return "team";
   const [rule] = await db.select({ defaultId: rules.defaultId, title: rules.title })
     .from(rules).where(eq(rules.id, entry.ruleId)).limit(1);
@@ -80,7 +80,7 @@ export async function runWakeUp(
   now: Date,
 ): Promise<WakeUpResult> {
   const { db, log, replier } = deps;
-  if (!replier?.nudge) return { text: null, reasoning: "no replier configured" };
+  if (!replier?.startText) return { text: null, reasoning: "no replier configured" };
 
   const entry = entries[0]!;
   const ctx = await buildWakeUpContext(db, tester, entries, now);
@@ -104,7 +104,7 @@ export async function runWakeUp(
   const turns = toTurns(history, new Map());
 
   try {
-    const result = await replier.nudge({
+    const result = await replier.startText({
       tester,
       turns,
       now,
@@ -119,12 +119,12 @@ export async function runWakeUp(
       return { text: null, reasoning: "coach declined (conversation already covered it)" };
     }
     if (typeof result === "object" && "held" in result) {
-      return { text: null, reasoning: `coach declined: ${(result as HeldNudge).wrote.slice(0, 100)}` };
+      return { text: null, reasoning: `coach declined: ${(result as HeldText).wrote.slice(0, 100)}` };
     }
 
     // Coach called move_this_text → execute the move through the store.
     if (typeof result === "object" && "moved" in result) {
-      const moved = result as MovedNudge;
+      const moved = result as MovedText;
       const newDue = new Date(moved.time);
       const shift = newDue.getTime() - entry.dueAt.getTime();
       const newTooLate = new Date(entry.tooLateAt.getTime() + shift);

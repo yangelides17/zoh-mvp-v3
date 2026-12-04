@@ -79,7 +79,7 @@ async function insertTester(opts: { phase?: string; confirmed?: boolean; planLoc
 function fakeReplier(text = "Hey Alex! Welcome — let's get you started with reading 10 pages today."): Replier {
   return {
     reply: async () => "reply",
-    nudge: async () => text,
+    startText: async () => text,
     check: async () => {},
   };
 }
@@ -208,7 +208,7 @@ describe("firstStep", () => {
     const sb = new FakeSendblue();
     const failReplier: Replier = {
       reply: async () => "reply",
-      nudge: async () => { throw new Error("model down"); },
+      startText: async () => { throw new Error("model down"); },
       check: async () => {},
     };
 
@@ -234,10 +234,10 @@ describe("firstStep", () => {
 
   it("first-step writes through the replier with the call_first_step moment", async () => {
     const sb = new FakeSendblue();
-    const requests: import("../src/claude/replier.js").NudgeRequest[] = [];
+    const requests: import("../src/claude/replier.js").StartTextRequest[] = [];
     const replier: Replier = {
       reply: async () => "reply",
-      nudge: async (req) => { requests.push(req); return "Hey Alex! Let's read 10 pages."; },
+      startText: async (req) => { requests.push(req); return "Hey Alex! Let's read 10 pages."; },
       check: async () => {},
     };
     const tester = await insertTester({ confirmed: true });

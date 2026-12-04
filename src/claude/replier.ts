@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Tester } from "../db/schema.js";
-import type { NudgeCarry, NudgeMoment } from "../nudges/schedule.js";
+import type { NudgeCarry, StartMoment } from "../nudges/schedule.js";
 
 /** One turn of the text conversation, already flattened to what Claude should see. */
 export interface Turn {
@@ -95,13 +95,13 @@ export class NoReplyTextError extends Error {
 }
 
 /** A text ZOH starts itself (src/nudges): no new text from the tester. */
-export interface NudgeRequest {
+export interface StartTextRequest {
   tester: Tester;
   /** The conversation since the tester's context started, oldest first. */
   turns: Turn[];
   now: Date;
   /** Which nudge to write (kickoff, rest_day, checkin…); the coach's prompt defines each. */
-  moment: NudgeMoment;
+  moment: StartMoment;
   /** #261 PR 2: the scheduled entry's purpose and context, shown to the coach as the moment's goal. */
   goal?: string;
   /** The last text ZOH sent them for this same moment, so this one reads differently. */
@@ -127,14 +127,14 @@ export interface CallRecord {
 }
 
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
-export interface HeldNudge {
+export interface HeldText {
   held: true;
   /** What it wrote instead, for the log only. */
   wrote: string;
 }
 
 /** #261 PR 2: the coach called move_this_text to reschedule the text. */
-export interface MovedNudge {
+export interface MovedText {
   moved: true;
   time: string;
   reason: string;
@@ -144,11 +144,10 @@ export interface MovedNudge {
 export interface Replier {
   reply(input: ReplyInput): Promise<string>;
   /**
-   * Writes a nudge; repliers without it never start texts. Null: the coach declined (the conversation
-   * already covered it). `HeldNudge`: the coach declined to send it (#109). `MovedNudge`: the coach
-   * called move_this_text to reschedule.
+   * Writes a text ZOH starts itself. Null: the coach declined (the conversation already covered it).
+   * `HeldText`: the coach declined (#109). `MovedText`: the coach called move_this_text to reschedule.
    */
-  nudge?(input: NudgeRequest): Promise<string | null | HeldNudge | MovedNudge>;
+  startText?(input: StartTextRequest): Promise<string | null | HeldText | MovedText>;
   /** Cheap connectivity check for /health?deep=1. */
   check(): Promise<void>;
 }
