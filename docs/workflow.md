@@ -77,14 +77,16 @@ deploy and one round of phone checks. When the plan splits a group into separate
 3 of them at the same time. Claude decides when either is safe and worth it, and tells you when it would rather split
 an issue out (big, a database change, shared prompt files, an open question) or build one at a time.
 
-**Session names.** Typing `/spec`, `/plan`, `/build` or `/review` names the Claude Code session after the command,
-what it's working on and the issue numbers (`/build 316` → "build Prompt architecture cleanup (Phase 3) #316"; a
-group gets one short name from Haiku, "review Next-step planning with split reply roles #312 #313 #314"), so each
-terminal is easy to tell apart in the resume picker and the terminal title. Anything other than issue numbers (a
-`/spec` idea) is used as typed. The command can sit inside a sentence when issue numbers follow it ("post the spec
-and /plan 312 when ready"). A hook does it (`.claude/hooks/session-title.mjs`, set up in `.claude/settings.json`;
-titles come from `gh`, the group name uses the `ANTHROPIC_API_KEY` in `.env`, and either falls back to the plain
-numbers or the first title if it can't); other prompts leave the name alone.
+**Session names.** Running `/spec`, `/plan`, `/build` or `/review` names the Claude Code session
+"<command> <title> (<issue numbers>)" (`/build 316` → "build Prompt architecture cleanup (Phase 3) (#316)"; a group
+gets one short name from Haiku, "review Next-step planning with split reply roles (#312 #313 #314)"; a `/spec` idea
+gets a short name too, "spec Tester inactivity check-in"), so each terminal is easy to tell apart in the resume picker
+and the terminal title. The command can sit inside a sentence when issue numbers follow it ("post the spec and /plan
+312 when ready"). When Claude starts the command itself rather than you typing it, the name changes with your next
+message (Claude Code only lets a hook rename a session when a prompt is sent). A hook does it
+(`.claude/hooks/session-title.mjs`, set up in `.claude/settings.json`; titles come from `gh`, short names use the
+`ANTHROPIC_API_KEY` in `.env`, and it falls back to the plain numbers, the first title or the first few words if it
+can't); other prompts leave the name alone.
 
 Outside the commands, just talk normally: "file a bug: the recap was too long", "what did the build
 decide about time zones?", "mark #12 done".
