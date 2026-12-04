@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, lte, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { DraftDroppedError, NoReplyTextError, type DroppedDraft, type Turn, type Replier, type WebActivity } from "../claude/replier.js";
 import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from "./conversation.js";
@@ -6,7 +6,7 @@ import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
 import { insertOutbound, mergeTimings, updateMessage } from "../db/messages.js";
 import { coachHistory } from "../memory/context.js";
-import { consoleMessages, messages, type Message, type Tester } from "../db/schema.js";
+import { consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
 import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
 import type { MediaDescriber } from "../memory/describe.js";
 import { MAX_DOCUMENT_PAGES, readDocument, type ReadDocument } from "../media/documents.js";
@@ -305,7 +305,7 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     if (batch.length > 1) latest.timings.texts_answered = batch.length;
     const reply = await sendReply(deps, tester, sendblue, batch, media, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
-    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply);
+    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, tester);
     else await releaseClaims(db, claimed);
     claimed = [];
     batch = [];
@@ -329,11 +329,24 @@ function mergeDropped(had: DroppedDraft, more: DroppedDraft): DroppedDraft {
 }
 
 /** #169: closes the requests a sent reply carried, linked to it, with a Done line for the founders. */
-async function closeClaims(db: Db, ids: readonly string[], reply: SentReply): Promise<void> {
+async function closeClaims(db: Db, ids: readonly string[], reply: SentReply, tester?: Tester): Promise<void> {
   const { at, message } = reply;
   for (const id of ids) {
     const [request] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, id));
     if (request) await closeRequest(db, { request, status: "done", at, ...(message ? { messageId: message.id } : {}), line: doneLine(request.body, "in a reply", at) });
+  }
+  // #334: mark pending founder entries (no exactText, due or past due) as sent — they rode in the reply.
+  if (tester && message) {
+    await db
+      .update(scheduleEntries)
+      .set({ status: "sent", outcome: "carried in reply", messageId: message.id, updatedAt: at })
+      .where(and(
+        eq(scheduleEntries.testerId, tester.id),
+        eq(scheduleEntries.createdBy, "founder"),
+        sql`${scheduleEntries.exactText} is null`,
+        eq(scheduleEntries.status, "pending"),
+        lte(scheduleEntries.dueAt, at),
+      ));
   }
 }
 

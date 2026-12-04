@@ -717,6 +717,13 @@
    "change": "new"
   },
   {
+   "text": "a founder's text about ${e.purpose} (${RECORDED_BY_APP})",
+   "file": "src/coach/prompt.ts",
+   "where": "carriesLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "This text carries (not sent yet):",
    "file": "src/coach/prompt.ts",
    "where": "carriesLines",
@@ -1677,6 +1684,13 @@
   },
   {
    "text": "ONBOARDING JUST FINISHED with this text: every required answer is saved.",
+   "file": "src/coach/prompt.ts",
+   "where": "statusLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Missed: ${e.purpose} was due at ${time} — own it honestly.",
    "file": "src/coach/prompt.ts",
    "where": "statusLines",
    "kind": "status sheet",
@@ -3573,6 +3587,230 @@
    "change": "new"
   },
   {
+   "text": "due_at is required for create_reminder.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "purpose is required for create_reminder.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "That time (${fmtTime}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > result > why",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > result > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Reminder created${entry ? ` (${entry.id.slice(0, 8)})` : \"\"} for ${due_at}.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "title is required for create_rule.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "guidance is required for create_rule.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "days is required for create_rule.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "window is required for create_rule.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > ruleResult > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "rule: ${title}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > why",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "first entry for new rule",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Rule \"${title}\" created (${ruleResult.ruleId.slice(0, 8)}), first entry seeded for ${tomorrow}.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "No reminders or rules set.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "- ${e.id.slice(0, 8)} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "- rule ${r.id.slice(0, 8)} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"active\" : \"stopped\"}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Reminders and rules:",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "tester asked a change",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > changeResult > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Entry ${entry_id.slice(0, 8)} changed.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "tester asked a change",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > rChange > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Rule ${rule_id.slice(0, 8)} changed.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "change needs entry_id or rule_id.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "entry_id is required for cancel.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > cancelResult",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Entry ${entry_id.slice(0, 8)} cancelled.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "rule_id is required for stop_rule.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > stopResult",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "rule stopped",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Rule ${rule_id.slice(0, 8)} stopped and its pending entries cancelled.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Unknown manage_schedule action.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Planner will reshape the schedule in the background. Reason: ${reason}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": ", today included",
    "file": "src/coach/tools.ts",
    "where": "streakNow > today",
@@ -4663,6 +4901,13 @@
    "where": "closeClaims > line",
    "kind": "not read by ZOH",
    "change": "moved from src/coach/tools.ts (runTool > line)"
+  },
+  {
+   "text": "carried in reply",
+   "file": "src/pipeline/inbound.ts",
+   "where": "closeClaims > outcome",
+   "kind": "not read by ZOH",
+   "change": "new"
   },
   {
    "text": "claude: ANTHROPIC_API_KEY not configured",
@@ -6674,12 +6919,11 @@
    "reason": "a week of small steps is easy to undervalue until it's laid out"
   },
   {
-   "text": "When they text (phase \"active\"): a yes to today's step: call mark_agreed (settled). Done or proof: PROOF. Starting it now or within the hour: call mark_on_it (the app then skips the check-in it no longer needs); a yes, chatting or a question isn't that. A new time for today in their latest texts: call move_today (a time from an earlier day was for that day). Smaller version (half the time, fewer, what fits where they are): asked with no real reason, one warm push as its only question; with one, or still wanted: set it at once, no check-back. You suggest one: ask \"work for you?\" first. Spell it out: what, how much, when (now if asked), proof. Never promise a reminder or check-in the app doesn't send.",
+   "text": "When they text (phase \"active\"): a yes to today's step: call mark_agreed (settled). Done or proof: PROOF. Starting it now or within the hour: call mark_on_it (the app then skips the check-in it no longer needs); a yes, chatting or a question isn't that. A new time for today in their latest texts: call move_today (a time from an earlier day was for that day). Smaller version (half the time, fewer, what fits where they are): asked with no real reason, one warm push as its only question; with one, or still wanted: set it at once, no check-back. You suggest one: ask \"work for you?\" first. Spell it out: what, how much, when (now if asked), proof. Promise a time only when the tool confirmed it.",
    "file": "docs/coach-voice.md",
    "where": "When they reply about today's step (rules: nudgeReplies)",
    "kind": "rule",
-   "change": "moved from docs/coach-voice.md (Nudges (rules: nudges))",
-   "reason": "When they push back, one response on why it matters, then their call"
+   "change": "new"
   },
   {
    "text": "TODAY'S STEP (phase \"active\"): each step day has its own step, and you pick it from how the last ones went, so it fits where they are now; set_today_step saves it, and the state shows it.",
@@ -7354,7 +7598,7 @@
    "rule": false
   },
   {
-   "text": "- Honest timing: never promise a time ZOH can't keep; \"remind me at 3\" → \"I'll bring it up next time I text you\". Planned texts in the STATE can change and aren't yours to change: say them as plans, never promises.",
+   "text": "- Honest timing: promise a time only when the tool confirmed it; \"remind me at 3\" → call manage_schedule, then confirm. Planned texts in the STATE can change and aren't yours to change: say them as plans, never promises.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
@@ -7492,11 +7736,11 @@
    "rule": false
   },
   {
-   "text": "Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), \"after a miss, push harder\" doesn't apply: the one text asks whether the plan fits them.",
+   "text": "Silence: when they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), \"after a miss, push harder\" doesn't apply: the one text asks whether the plan fits them. When they have tester-asked rules (reminders they set), mention that those are paused too.",
    "file": "docs/coach-voice.md",
    "where": "The planner (rules: planner)",
    "kind": "rule",
-   "rule": false
+   "change": "new"
   },
   {
    "text": "PRECEDENCE (every wake-up decision): **newest texts > the STATE > memory > the planner's account > the entry's own \"why\".**",
