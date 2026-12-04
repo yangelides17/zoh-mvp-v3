@@ -94,6 +94,15 @@ export async function saveCardEdit(db: Db, tester: Tester, text: string, by: str
  * given the topic and a checker, that touches the topic. Runs before the planner's replan, so it reads them clean.
  */
 export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker?: ClaudeModel }): Promise<void> {
+  try {
+    await scrubLines(db, tester, opts);
+  } catch {
+    // The topic check failed: nothing they asked to forget may stay, so both notes go (the writer rebuilds them at 3 am).
+    await db.delete(personNotes).where(eq(personNotes.testerId, tester.id));
+  }
+}
+
+async function scrubLines(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker?: ClaudeModel }): Promise<void> {
   const rows = await db.select().from(personNotes).where(eq(personNotes.testerId, tester.id));
   for (const row of rows) {
     const keep = async (text: string | null) => {
@@ -321,9 +330,15 @@ export async function writeNotes(db: Db, model: ClaudeModel, checker: ClaudeMode
       });
       continue;
     }
+    const kept = { card: "", priorities: "" };
     for (const kind of ["card", "priorities"] as const) {
       const drop = new Set(rejected.filter((r) => r.kind === kind).map((r) => r.index));
-      await saveNote(db, tester.id, kind, lines[kind].filter((_, i) => !drop.has(i)).join("\n").trim(), asOf, now, kind === "card" ? cost : undefined);
+      kept[kind] = lines[kind].filter((_, i) => !drop.has(i)).join("\n").trim();
+    }
+    // An empty note never replaces the last one; both empty is a failed run (retried, the last notes stay).
+    if (!kept.card && !kept.priorities) throw new Error("The notes writer wrote two empty notes");
+    for (const kind of ["card", "priorities"] as const) {
+      if (kept[kind]) await saveNote(db, tester.id, kind, kept[kind], asOf, now, kind === "card" ? cost : undefined);
     }
     return cost;
   }
@@ -346,7 +361,9 @@ export async function nightlyNotes(deps: { db: Db; model: ClaudeModel; checker: 
     .from(personNoteRuns)
     .where(and(eq(personNoteRuns.testerId, tester.id), eq(personNoteRuns.date, date)))
     .orderBy(desc(personNoteRuns.startedAt));
-  if (runs.some((r) => r.status !== "failed") || runs.length >= MAX_ATTEMPTS) return;
+  // A run still "started" an hour on was cut off (a deploy, a crash): it counts as failed.
+  const live = (r: (typeof runs)[number]) => r.status === "succeeded" || (r.status === "started" && now.getTime() - r.startedAt.getTime() < RETRY_AFTER_MS);
+  if (runs.some(live) || runs.length >= MAX_ATTEMPTS) return;
   if (runs[0] && now.getTime() - runs[0].startedAt.getTime() < RETRY_AFTER_MS) return;
   const [run] = await db.insert(personNoteRuns).values({ testerId: tester.id, date, startedAt: now }).returning();
   const started = Date.now();

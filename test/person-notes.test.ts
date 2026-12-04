@@ -216,6 +216,30 @@ describe("the nightly person notes (#311 PR B)", () => {
     expect(priorities!.text).toBe(PRIORITIES);
   });
 
+  it("an empty note never replaces the last one; two empty notes fail the run, which retries", async () => {
+    await night(new FakeClaudeModel().script(saves()), new WordChecker(), at(WED, "03:05"));
+    await night(new FakeClaudeModel().script(saves("", `${PRIORITIES}\n- New this week`)), new WordChecker(), at(THU, "03:05"));
+    let notes = await currentNotes(db, tester.id);
+    expect(notes.card!.text).toBe(CARD);
+    expect(notes.card!.asOf).toBe("2026-12-01");
+    expect(notes.priorities!.text).toContain("New this week");
+
+    await night(new FakeClaudeModel().script({ tools: [{ name: "save_notes", input: { card: 42 } }] }), new WordChecker(), at("2026-12-04", "03:05"));
+    notes = await currentNotes(db, tester.id);
+    expect(notes.card!.text).toBe(CARD);
+    expect((await db.select().from(personNoteRuns).where(eq(personNoteRuns.date, "2026-12-04"))).map((r) => r.status)).toEqual(["failed"]);
+  });
+
+  it("a run cut off midway (left 'started' by a deploy) doesn't block the day: it's retried an hour on", async () => {
+    await db.insert(personNoteRuns).values({ testerId: tester.id, date: THU, startedAt: at(THU, "03:05") });
+    const writer = new FakeClaudeModel().script(saves());
+    await night(writer, new WordChecker(), at(THU, "03:30"));
+    expect(writer.requests).toHaveLength(0);
+    await night(writer, new WordChecker(), at(THU, "04:10"));
+    expect(writer.requests).toHaveLength(1);
+    expect((await currentNotes(db, tester.id)).card!.text).toBe(CARD);
+  });
+
   it("a founder's edit is read in the next reply and given to the writer on a weekday and on Sunday's rebuild", async () => {
     await night(new FakeClaudeModel().script(saves()), new WordChecker(), at(THU, "03:05"));
     const edit = "WHO THEY ARE\n- Sam reads best on the train home, never at night.";
@@ -288,6 +312,25 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
     expect(card!.text).toBe("WHO THEY ARE\n- Reads on the train");
     expect(card!.pinned).toBe("WHO THEY ARE\n- Reads on the train");
     expect(priorities!.text).toBe("NOW\n- The reading step");
+  });
+
+  it("if the topic check fails, both notes go, and the forget still finishes (hook and replan)", async () => {
+    await night(new FakeClaudeModel().script(saves()), new WordChecker(), at(THU, "03:05"));
+    // It answers forget's own lookup, then goes down for the notes' line check.
+    const down: ClaudeModel = {
+      create: async (req) => {
+        if (req.system[0]!.text.startsWith("Identify")) return { content: [{ type: "text", text: "{}" }], stopReason: "end_turn", usage: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 } };
+        throw new Error("checker down");
+      },
+      check: async () => {},
+    };
+    let replanned = false;
+    const result = await runMemoryTool(db, tester, "forget", { note: "the interview" }, {
+      at: at(THU, "12:00"), budget: { lookups: 0, searches: 0 }, checker: down, replan: () => void (replanned = true),
+    });
+    expect(result.ok).toBe(true);
+    expect(replanned).toBe(true);
+    expect(await db.select().from(personNotes)).toHaveLength(0);
   });
 
   it("'forget everything' and a reset delete both notes; after a reset the writer reads nothing from before it", async () => {
