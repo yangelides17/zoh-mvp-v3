@@ -176,7 +176,7 @@ async function main() {
     console.log(`  Expected: ${c.expected}`);
 
     const now = new Date(c.nowOverride ?? "2026-12-02T14:00:00Z");
-    await client.exec("TRUNCATE messages, testers, plans, schedule_entries, schedule_events, schedule_pointers, planner_briefs, planner_runs CASCADE");
+    await client.exec("TRUNCATE messages, testers, plans, step_days, schedule_entries, schedule_events, schedule_pointers, planner_briefs, planner_runs CASCADE");
 
     const [tester] = await db.insert(schema.testers).values({
       phone: "+19085550100",
@@ -189,12 +189,20 @@ async function main() {
       contextStartedAt: new Date("2026-11-01T12:00:00Z"),
     }).returning();
 
+    // startDate must be set (production sets it on lock); without it isStepDay returns false for every day.
     await db.insert(schema.plans).values({
       testerId: tester!.id, goalSlug: "reading", status: "locked", version: 1,
       step: "Read 10 pages", stepTime: "14:00", days: ["mon", "tue", "wed", "thu", "fri"],
       proof: "photo", reason: "agreed",
       lockedAt: new Date("2026-11-20T12:00:00Z"),
+      startDate: "2026-11-20",
     });
+
+    // Create today's step day (the day-keeper does this in production).
+    // Without it, isStepDay returns false and the coach thinks it's a rest day.
+    const { serviceDate } = await import("../src/time.js");
+    const todayDate = serviceDate(now, tester!);
+    await db.insert(schema.stepDays).values({ testerId: tester!.id, date: todayDate });
 
     // For the slip-ladder case: insert 2 prior ZOH texts with no reply.
     if (c.moment === "one_a_day") {
@@ -240,6 +248,14 @@ async function main() {
       console.log(`  ERROR: addEntry failed: ${"error" in result ? result.error : "unknown"}`);
       continue;
     }
+
+    // Diagnostic: check if the coach sees today as a step day.
+    const { loadCoachState } = await import("../src/coach/state.js");
+    const { buildStateBlock } = await import("../src/coach/prompt.js");
+    const state = await loadCoachState(db, tester!, { now, isFirstText: false });
+    const sheet = buildStateBlock(state);
+    const stepLine = sheet.split("\n").find((l: string) => l.includes("step") || l.includes("Step") || l.includes("rest"));
+    console.log(`  Status sheet: ${stepLine ?? "(no step/rest line)"}`);
 
     try {
       const caseDeps = c.moment ? { ...deps, momentOverride: c.moment } : deps;
