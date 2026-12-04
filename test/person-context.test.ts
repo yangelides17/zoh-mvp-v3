@@ -6,7 +6,9 @@ import { buildStateBlock, instructionsFor, PLANNED_HEADER } from "../src/coach/p
 import { loadCoachState } from "../src/coach/state.js";
 import type { Db } from "../src/db/client.js";
 import {
+  memoryDaily,
   memoryForgotten,
+  onboardingCalls,
   memoryPages,
   messages as messageRows,
   plannerBriefs,
@@ -150,7 +152,7 @@ describe("planned texts on the sheet (#311)", () => {
 });
 
 describe("the person context (#311)", () => {
-  it("goes stable-first, with the goal page's destination and why, and no plan, commitment words or root About", async () => {
+  it("goes in Yanni's order (brief, coaching, root, goal, step history, days, files, call notes), with the goal page's destination and why, and no plan, commitment words or root About", async () => {
     const { root } = await ensureRequiredPages(db, tester, NOW);
     await db.update(memoryPages).set({ about: "ROOT ABOUT" }).where(eq(memoryPages.id, root.id));
     const area = await createPage(db, tester.id, { kind: "area", title: "Reading", parentId: root.id }, NOW);
@@ -158,12 +160,15 @@ describe("the person context (#311)", () => {
     await createPage(db, tester.id, { kind: "goal", title: "Read more", parentId: area.value.id, goalSlug: "reading" }, NOW);
     await writeBrief(db, { testerId: tester.id, brief: "Reading on the train is working.", refs: {}, runId: "r", at: at(THU, "03:00") });
     await db.insert(stepDays).values({ testerId: tester.id, date: MON, status: "done" });
+    await db.insert(memoryDaily).values({ testerId: tester.id, date: WED, summary: "Read on the train." });
+    await db.insert(messageRows).values({ direction: "inbound", contactNumber: ME, mediaUrl: "https://cdn.example/p.jpg", mediaContentType: "image/jpeg", createdAt: at(WED, "19:00") });
+    await db.insert(onboardingCalls).values({ testerId: tester.id, notes: "Loves sci-fi." });
 
     const block = await memoryBlock(db, tester, NOW);
     expect(block).toContain("Destination: Finish Dune by New Year's");
     expect(block).toContain("Why this plan (v1): Ten pages a night builds the habit.");
     for (const gone of ["Current plan", "I'm all in on this", "ROOT ABOUT"]) expect(block, gone).not.toContain(gone);
-    const order = ["Coaching [coaching]", "[root]", "Read more [goal, focus]", "STEP HISTORY", BRIEF_LABEL].map((h) => block.indexOf(h));
+    const order = [BRIEF_LABEL, "Coaching [coaching]", "[root]", "Read more [goal, focus]", "STEP HISTORY", "RECENT DAYS", "FILES THEY SENT", "FROM THEIR ONBOARDING CALL"].map((h) => block.indexOf(h));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });

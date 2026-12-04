@@ -61,17 +61,21 @@ export async function coachHistory(db: Db, tester: Tester, now: Date, cap: numbe
 }
 
 /**
- * The person context (#311): what changes overnight, stable parts first so the cached prefix holds as long as it can.
- * Coaching in full, root facts and the map, the focus goal page, the daily summaries, the step history before
- * yesterday, their recent files and the planner's brief. Live facts (the plan, today, yesterday, the streak) are on
- * the status sheet. Built once per reply with the reply's clock, and cached between its calls.
+ * The person context (#311): what changes overnight, in the order Yanni set (Dec 4): the planner's brief (PR B puts the
+ * card and Current priorities above it), Coaching in full, root facts and the map, the focus goal page, the step
+ * history before yesterday, the daily summaries, their recent files, and the onboarding call's notes until filed. Live
+ * facts (the plan, today, yesterday, the streak) are on the status sheet. Built once per reply with the reply's clock,
+ * and cached between its calls (one block: any overnight change re-caches all of it, whatever the order).
  */
 export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()): Promise<string> {
   const { root, coaching } = await ensureRequiredPages(db, tester, now);
   const allPages = await getPages(db, tester.id);
   const sections: string[] = ["MEMORY (a tree of what you know about them; updated overnight)"];
 
-  // 1. Coaching page: rendered in full (About + current entries)
+  // 1. The planner's brief.
+  sections.push(...(await briefSection(db, tester)));
+
+  // 2. Coaching page: rendered in full (About + current entries)
   const coachingEntries = (await getEntries(db, coaching.id)).filter((e) => e.status === "current" || e.status === "open");
   const coachingLines = [
     `${pageRef(coaching.id)} Coaching [coaching]`,
@@ -80,7 +84,7 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
   ];
   sections.push(coachingLines.join("\n"));
 
-  // 2. Root page: current entries (no About: the card replaces it), then every tier-1 page as a map line
+  // 3. Root page: current entries (no About: the card replaces it), then every tier-1 page as a map line
   const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
   const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...rootEntries.map(renderEntry)];
   const tier1 = allPages.filter((p) => p.parentId === root.id);
@@ -98,7 +102,7 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
   }
   sections.push(rootLines.join("\n"));
 
-  // 3. Focus goal page (if the tester has one): its parent area's About, its own About + entries, and its step path
+  // 4. Focus goal page (if the tester has one): its parent area's About, its own About + entries, and its step path
   if (tester.goalSlug) {
     const goalPage = await getGoalPage(db, tester.id, tester.goalSlug);
     if (goalPage) {
@@ -106,12 +110,11 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
     }
   }
 
-  // 4. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
-  // into the pages above from its transcripts and the founders' approved card.
-  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
-  if (call?.notes && !call.filedAt) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
+  // 5. The step history before yesterday.
+  const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
+  sections.push(...(await stepHistory(db, tester, yesterday)));
 
-  // 5. Last 7 daily summaries
+  // 6. Last 7 daily summaries
   const dailies = await getDailies(db, tester.id, DAILY_DOCS_SHOWN);
   if (dailies.length) {
     const dailyLines = [`RECENT DAYS (newest first)`];
@@ -119,9 +122,13 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
     sections.push(dailyLines.join("\n"));
   }
 
-  // 6–8. #311: the step history, their recent files and the planner's brief.
-  const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
-  sections.push(...(await stepHistory(db, tester, yesterday)), ...(await fileIndex(db, tester)), ...(await briefSection(db, tester)));
+  // 7. Their recent files.
+  sections.push(...(await fileIndex(db, tester)));
+
+  // 8. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
+  // into the pages above from its transcripts and the founders' approved card.
+  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  if (call?.notes && !call.filedAt) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
 
   return sections.join("\n\n");
 }

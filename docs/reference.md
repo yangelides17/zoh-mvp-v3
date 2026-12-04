@@ -263,10 +263,10 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   Once a plan is locked, replies and nudges read a cached memory block plus only today's and
   yesterday's texts (at least 30), instead of the last 200; up to 7 lookups a reply (4 searches).
   Each reply's tokens are logged in the message's `timings`.
-- Person context and status sheet (#311): what changes overnight is in the cached memory block, stable parts
-  first (Coaching, root facts and map, the focus goal page with destination and why, daily summaries, the step
-  history before yesterday, the last 10 files they sent, the planner's brief), built once per reply with its
-  clock; replies, scheduled texts and the console chat read the same one. Live facts (the plan, today,
+- Person context and status sheet (#311): what changes overnight is in the cached memory block, in Yanni's
+  order (PR B adds the card and Current priorities on top: the planner's brief, Coaching, root facts and map,
+  the focus goal page with destination and why, the step history before yesterday, daily summaries, the last
+  10 files they sent, the onboarding call's notes until filed), built once per reply with its clock; replies, scheduled texts and the console chat read the same one. Live facts (the plan, today,
   yesterday, streak, takeaways, open items, the week's planned texts as day, time and a short label) are on the
   status sheet; the console's sheet keeps the reference lines a reply no longer carries. One precedence line:
   newest texts > the sheet > memory > the planner's brief > a planned text's original reason. The block's

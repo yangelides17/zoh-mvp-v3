@@ -4378,13 +4378,6 @@
    "change": "moved from src/memory/context.ts (v2MemoryBlock)"
   },
   {
-   "text": "FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
    "text": "RECENT DAYS (newest first)",
    "file": "src/memory/context.ts",
    "where": "memoryBlock > dailyLines",
@@ -4397,6 +4390,13 @@
    "where": "memoryBlock",
    "kind": "memory block",
    "change": "moved from src/memory/context.ts (v2MemoryBlock)"
+  },
+  {
+   "text": "FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
   },
   {
    "text": "done (smaller)",
@@ -7314,7 +7314,7 @@
    "reason": "tells the truth and remembers what they said"
   },
   {
-   "text": "MEMORY (phase \"active\", v2): the MEMORY block, updated overnight: Coaching, root entries and the page map, the focus goal page, daily summaries, step history, their files, and the planner's account of their week.",
+   "text": "MEMORY (phase \"active\", v2): the MEMORY block, updated overnight: the planner's account of their week, Coaching, root entries and the page map, the focus goal page, step history, daily summaries, and their files.",
    "file": "docs/coach-voice.md",
    "where": "Memory (rules: memory)",
    "kind": "rule",
