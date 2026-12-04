@@ -210,6 +210,11 @@ export const seedSchema = z.object({
    * When present, the tester is created with memoryVersion "v2".
    */
   memory_fixture: z.string().optional(),
+  /**
+   * #311 PR B: the person card and Current priorities as last night's writer left them. Code from before #311 PR B
+   * drops this field (the schema strips unknown keys), so old ZOH plays the same case without them.
+   */
+  person_notes: z.object({ card: z.string(), priorities: z.string() }).optional(),
 });
 export type Seed = z.infer<typeof seedSchema>;
 

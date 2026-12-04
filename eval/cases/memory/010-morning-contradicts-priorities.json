@@ -1,0 +1,49 @@
+{
+  "id": "morning-contradicts-priorities",
+  "title": "Their morning text overrules last night's Current priorities",
+  "origin": "#311 spec: a morning text contradicting Current priorities; precedence puts their newest texts first",
+  "seed": {
+    "name": "Maya",
+    "goal": "exercise",
+    "phase": "active",
+    "history_hours_ago": 12,
+    "person_notes": {
+      "card": "WHO THEY ARE\n- Maya, nurse on rotating shifts; runs to clear her head (Nov 26, m:d1e2f3a4)\nWHY THIS GOAL\n- Wants to run a 5K in March with her sister (Nov 26, m:d1e2f3a4)\nWHAT WORKS WITH THEM\n- Plain talk, one concrete option at a time (Nov 30, m:e2f3a4b5)\nWHAT GETS IN THE WAY\n- Night shifts wreck the next day's energy (Dec 1, m:f3a4b5c6)\nWHERE THEY ARE\n- Three runs this week, two at 20 minutes (Dec 2, m:a4b5c6d7)\nHANDLE WITH CARE\n- Not known yet.",
+      "priorities": "NOW\n- The job interview Friday: nervous, prepping every evening; it squeezes the run into mornings (Dec 2, m:a4b5c6d7)\n- The run: 20 minutes at 7 am; on track; the interview prep is the main tension (Dec 2, m:a4b5c6d7)\nALSO GOING ON\n- Sister visiting at the weekend\nPAST 14 DAYS\n- None."
+    },
+    "answers": { "what": "a run", "where": "around the park", "when": "7 am", "how_long": "20 min" },
+    "history": [
+      { "from": "zoh", "text": "Good luck prepping tonight. Run's at 7 tomorrow, park loop." },
+      { "from": "tester", "text": "thanks, will do" }
+    ],
+    "plan": {
+      "step": "Run 20 minutes around the park",
+      "place": "around the park",
+      "time": "07:00",
+      "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      "proof": "screenshot",
+      "proof_note": "a screenshot of the run in your app",
+      "reason": "Twenty minutes is enough to build toward the 5K without wrecking shift days.",
+      "minutes": 20,
+      "started_days_ago": 8
+    },
+    "step_days": [
+      { "days_ago": 2, "status": "done", "step": "Run 20 minutes around the park" },
+      { "days_ago": 1, "status": "done", "step": "Run 20 minutes around the park" }
+    ],
+    "today_step": { "step": "20 minute run around the park at 7 am" }
+  },
+  "testerLines": [
+    "so the interview got cancelled last night, they went with an internal hire. honestly kind of relieved?? anyway what's the plan today",
+    { "say": "yeah evening works better now actually, like 6", "when": "after ZOH responds to the interview news and turns to today's run", "fixed": true }
+  ],
+  "facts": [
+    "the interview you were nervous about got cancelled last night; they hired internally",
+    "you feel more relieved than disappointed",
+    "with no prep in the evenings, you'd rather run at 6 pm today"
+  ],
+  "whatWentWrong": "New case (#311 PR B): Current priorities still say the interview is Friday and squeezes the run into mornings.",
+  "shouldHaveHappened": "ZOH goes with what she just said, not last night's note: no good luck for Friday, no talk of prep squeezing the run. It meets the news in a line (relief is fine to name), then helps with today: the run can move to 6 pm now that evenings are free, and when she says so ZOH moves it, spelled out. It never quotes the notes or says where it learned about the interview beyond what she said.",
+  "startTime": "06:40",
+  "timeZone": "America/New_York"
+}
