@@ -12,7 +12,7 @@ import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { writeBrief } from "../src/schedule/brief.js";
 import { buildWakeUpContext, formatWakeUpContext } from "../src/schedule/wakeup-context.js";
 import { runWakeUp, type WakeUpDeps } from "../src/schedule/wakeup.js";
-import type { ClaudeModel, ModelRequest, ModelResponse, Replier, NudgeRequest, HeldNudge } from "../src/claude/replier.js";
+import type { Replier, NudgeRequest, HeldNudge } from "../src/claude/replier.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 
 let db: Db;
@@ -22,26 +22,6 @@ const baseNow = new Date("2026-12-01T14:00:00Z"); // 9 am ET
 const noop = () => {};
 const log: Logger = { info: noop, warn: noop, error: noop, debug: noop } as unknown as Logger;
 
-function fakeModel(text: string): ClaudeModel {
-  return {
-    create: async (): Promise<ModelResponse> => ({
-      content: [{ type: "text", text }],
-      stopReason: "end_turn",
-    }),
-    check: async () => {},
-  };
-}
-
-/** A fake model that returns a structured decide tool call. */
-function fakeDecideModel(input: { decision: string; reason: string; move_to?: string }): ClaudeModel {
-  return {
-    create: async (): Promise<ModelResponse> => ({
-      content: [{ type: "tool_use", id: "call_1", name: "decide", input }],
-      stopReason: "tool_use",
-    }),
-    check: async () => {},
-  };
-}
 
 /** A fake replier that returns a fixed text from nudge(), or skips/holds. */
 function fakeReplier(opts: { text?: string; skip?: boolean; hold?: string; nudgeRequests?: NudgeRequest[] } = {}): Replier {
@@ -235,7 +215,7 @@ describe("wake-up writes through the coach's replier.nudge", () => {
     expect(requests[0]!.turns.length).toBeGreaterThan(0);
   });
 
-  it("coach skip → wake-up returns null with reason", async () => {
+  it("coach decline (null return) → wake-up returns null with reason", async () => {
     const replier = fakeReplier({ skip: true });
     const result = await addEntry(db, {
       testerId: tester.id,
@@ -247,7 +227,7 @@ describe("wake-up writes through the coach's replier.nudge", () => {
 
     const wakeUp = await runWakeUp({ db, log, replier }, tester, [result.entry], baseNow);
     expect(wakeUp.text).toBeNull();
-    expect(wakeUp.reasoning).toContain("coach skipped");
+    expect(wakeUp.reasoning).toContain("coach declined");
   });
 
   it("returns null when no replier configured", async () => {
@@ -281,77 +261,49 @@ describe("wake-up writes through the coach's replier.nudge", () => {
     await expect(runWakeUp({ db, log, replier: failReplier }, tester, [result.entry], baseNow)).rejects.toThrow("API error");
   });
 
-  it("decide skip (wrong_if matched) logs a real reason, not 'sent as <purpose>'", async () => {
-    // With a decide model that recognizes wrong_if, the entry is skipped.
-    const decideModel = fakeDecideModel({ decision: "skip", reason: "they said they're taking the day off" });
-    const replier = fakeReplier();
+  it("coach decline (held) is logged as the wake-up's reasoning", async () => {
+    const replier = fakeReplier({ hold: "SKIP: they already agreed to today's step" });
     const result = await addEntry(db, {
       testerId: tester.id,
       dueAt: new Date(baseNow.getTime() - 60_000),
       purpose: "Morning kickoff", why: "step day",
-      wrongIf: "they said they're taking the day off",
       createdBy: "planner", reason: "test",
       now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
     });
     if (!("entry" in result)) return;
 
-    const wakeUp = await runWakeUp({ db, log, model: decideModel, replier }, tester, [result.entry], baseNow);
+    const wakeUp = await runWakeUp({ db, log, replier }, tester, [result.entry], baseNow);
     expect(wakeUp.text).toBeNull();
-    expect(wakeUp.reasoning).toContain("taking the day off");
-    // Must NOT contain the old generic "sent as <purpose>".
-    expect(wakeUp.reasoning).not.toContain("sent as");
+    expect(wakeUp.reasoning).toContain("coach declined");
+    expect(wakeUp.reasoning).toContain("already agreed");
   });
 
-  it("decide move actually moves the entry through the store", async () => {
+  it("coach move_this_text moves the entry through the store", async () => {
     const moveTo = new Date(baseNow.getTime() + 4 * 60 * 60_000); // 4h later
-    const decideModel = fakeDecideModel({ decision: "move", reason: "moment passed, afternoon is better", move_to: moveTo.toISOString() });
-    const replier = fakeReplier();
+    // A replier that returns a move result (simulating the coach calling move_this_text).
+    const moveReplier: Replier = {
+      reply: async () => "reply",
+      nudge: async () => ({ moved: true, time: moveTo.toISOString(), reason: "afternoon is better" }) as unknown as string,
+      check: async () => {},
+    };
     const result = await addEntry(db, {
       testerId: tester.id,
       dueAt: new Date(baseNow.getTime() - 60_000),
       purpose: "Morning kickoff", why: "step day",
-      wrongIf: "they're at work right now",
       createdBy: "planner", reason: "test",
       now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
     });
     if (!("entry" in result)) return;
 
-    const wakeUp = await runWakeUp({ db, log, model: decideModel, replier }, tester, [result.entry], baseNow);
+    const wakeUp = await runWakeUp({ db, log, replier: moveReplier }, tester, [result.entry], baseNow);
     expect(wakeUp.text).toBeNull();
     expect(wakeUp.reasoning).toContain("moved");
 
-    // Verify the entry was moved in the store.
     const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, result.entry.id));
     expect(entry!.dueAt.getTime()).toBe(moveTo.getTime());
   });
-  it("unparseable decide result never sends — throws so dispatcher retries", async () => {
-    // A model that returns no tool call (the structured decide tool isn't called).
-    const brokenModel: ClaudeModel = {
-      create: async (): Promise<ModelResponse> => ({
-        content: [{ type: "text", text: "I'm not sure what to do here" }],
-        stopReason: "end_turn",
-      }),
-      check: async () => {},
-    };
-    const requests: NudgeRequest[] = [];
-    const replier = fakeReplier({ text: "Should never see this", nudgeRequests: requests });
-    const result = await addEntry(db, {
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60_000),
-      purpose: "Morning kickoff", why: "step day",
-      wrongIf: "they're sick",
-      createdBy: "planner", reason: "test",
-      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
-    });
-    if (!("entry" in result)) return;
 
-    await expect(runWakeUp({ db, log, model: brokenModel, replier }, tester, [result.entry], baseNow))
-      .rejects.toThrow("unparseable");
-    // The replier was never called — no text was sent.
-    expect(requests).toHaveLength(0);
-  });
-
-  it("entry purpose appears in what the coach receives (the goal field)", async () => {
+  it("entry purpose and wrong_if appear in what the coach receives (the goal field)", async () => {
     const requests: NudgeRequest[] = [];
     const replier = fakeReplier({ text: "Kalimera Alex!", nudgeRequests: requests });
     const result = await addEntry(db, {
@@ -359,6 +311,7 @@ describe("wake-up writes through the coach's replier.nudge", () => {
       dueAt: new Date(baseNow.getTime() - 60_000),
       purpose: "Morning kickoff: 10 pages of Dune before breakfast",
       why: "Tuesday step day",
+      wrongIf: "they said they're sick",
       createdBy: "planner", reason: "test",
       now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
     });
@@ -366,8 +319,10 @@ describe("wake-up writes through the coach's replier.nudge", () => {
 
     await runWakeUp({ db, log, replier }, tester, [result.entry], baseNow);
     expect(requests).toHaveLength(1);
-    // The goal field carries the entry's purpose.
     expect(requests[0]!.goal).toContain("10 pages of Dune before breakfast");
+    expect(requests[0]!.goal).toContain("they said they're sick");
+    // The wakeUp flag is set so move_this_text is available.
+    expect(requests[0]!.wakeUp).toBe(true);
   });
 });
 
@@ -397,9 +352,9 @@ describe("wake-up pointers and wrong_if", () => {
     expect(ctx.pointers[0]!.ref).toBe(msg!.id);
   });
 
-  it("wrong_if in context triggers a skip decision from the decide model", async () => {
-    const decideModel = fakeDecideModel({ decision: "skip", reason: "they said they're taking the day off" });
-    const replier = fakeReplier();
+  it("wrong_if reaches the coach through the goal field", async () => {
+    const requests: NudgeRequest[] = [];
+    const replier = fakeReplier({ text: "Rest up today!", nudgeRequests: requests });
     const result = await addEntry(db, {
       testerId: tester.id,
       dueAt: new Date(baseNow.getTime() - 60_000),
@@ -410,8 +365,7 @@ describe("wake-up pointers and wrong_if", () => {
     });
     if (!("entry" in result)) return;
 
-    const wakeUp = await runWakeUp({ db, log, model: decideModel, replier }, tester, [result.entry], baseNow);
-    expect(wakeUp.text).toBeNull();
-    expect(wakeUp.reasoning).toContain("taking the day off");
+    await runWakeUp({ db, log, replier }, tester, [result.entry], baseNow);
+    expect(requests[0]!.goal).toContain("taking the day off");
   });
 });

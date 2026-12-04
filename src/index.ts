@@ -9,7 +9,6 @@ import type { MemoryKeeper } from "./memory/keeper.js";
 import type { Dispatcher } from "./schedule/dispatcher.js";
 import { appDeps, consoleJobsFor, memoryKeeperFor, dispatcherFor } from "./wiring.js";
 import { syncRuleDefaults } from "./schedule/seed.js";
-import { createClaudeModel } from "./claude/replier.js";
 
 let config;
 try {
@@ -88,9 +87,7 @@ try {
 }
 
 // #261 PR 2: the dispatcher replaces the nudge loop. One tick a minute.
-// The decide model (Sonnet 4.6, no thinking) supports forced tool_choice for structured decisions.
-const wakeUpModel = config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: "claude-sonnet-4-6", maxTokens: 256, timeoutMs: 30_000 }) : undefined;
-dispatcher = dispatcherFor(deps, app.log, { lineNumber: config.sendblue.number, wakeUpModel });
+dispatcher = dispatcherFor(deps, app.log, { lineNumber: config.sendblue.number });
 dispatcher.start();
 
 // Coach memory: each tester's day is filed overnight (3 am their time); checked once a minute.

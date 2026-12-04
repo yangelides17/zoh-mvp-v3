@@ -493,25 +493,21 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async nudge({ tester, turns, now, moment, goal, previous, carry, mayskip, onSections, onCall }: NudgeRequest) {
+    async nudge({ tester, turns, now, moment, goal, previous, carry, wakeUp, onSections, onCall }: NudgeRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const carries = carry ? ` It also does what the state's "This text carries" says.` : "";
-      // #42: a kickoff right after a morning chat that settled today's step only repeats it.
-      const skip = mayskip
-        ? ` They've already texted today. If today's conversation already covered what this text would say (today's step and time agreed, they're on it or moved it, or they owned a miss and talked through today's plan), answer only ${SKIP} and nothing goes out. Otherwise write it without repeating what was already said.`
-        : "";
-      // #261 PR 2: the scheduled entry's purpose, so the coach knows what this text is for.
       const goalNote = goal ? ` Goal: ${goal}.` : "";
-      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${skip}${DECLINE_NOTE}]`;
+      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${DECLINE_NOTE}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
-      // After lock, a text it starts can save the day's step first (#76); nothing else runs.
       const rounds = tester.phase === "active" ? NUDGE_ROUNDS : 1;
-      const nudgeTools = toolsFor(tester).filter((t) => NUDGE_TOOLS.includes(t.name));
-      // #200: exactly the parts its moment needs.
+      // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
+      const nudgeTools = [
+        ...toolsFor(tester).filter((t) => NUDGE_TOOLS.includes(t.name)),
+        ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
+      ];
       let parts = partsFor(state);
-      /** #309: as in replies: app notes appended, or #200's placement (the switch is off, or a note was turned down). */
       let inline = !notesOn();
       const fixedParts = parts;
       let shownParts = parts;
@@ -538,7 +534,6 @@ export function createCoach(opts: CoachOptions): Replier {
         try {
           response = await once();
         } catch (err) {
-          // #309: an app note turned down: this call again the old way.
           const refused = inline ? undefined : notesRefused(err);
           if (!refused) throw err;
           inline = true;
@@ -550,9 +545,14 @@ export function createCoach(opts: CoachOptions): Replier {
         if (calls.length) {
           const results: Anthropic.ToolResultBlockParam[] = [];
           for (const call of calls) {
-            const result = NUDGE_TOOLS.includes(call.name)
+            // #261 PR 2: move_this_text → return a move result to the wake-up.
+            if (call.name === "move_this_text" && wakeUp) {
+              const input = call.input as Record<string, unknown>;
+              return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
+            }
+            const result = [...NUDGE_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
               ? await runTool(db, state, call.name, call.input, now)
-              : ({ ok: false, error: `Only ${NUDGE_TOOLS.join(", ")} while writing a text you start.` } as const);
+              : ({ ok: false, error: `Only ${NUDGE_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
               parts = grown(parts, partsFor(state));
@@ -561,14 +561,12 @@ export function createCoach(opts: CoachOptions): Replier {
           }
           messages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
           messages.push({ role: "user", content: results });
-          // #309: as in replies, what changed in one app note after the results.
           const words: string[] = [];
           const rules = partsNote(tester.phase, parts.filter((p) => !shownParts.includes(p)));
           shownParts = parts;
           if (rules) words.push(rules);
           const sheet = buildStateBlock(state);
           if (sheet !== lastSheet) words.push((lastSheet = sheet));
-          // #131: as in replies, text written with tool calls isn't sent.
           if (response.content.some((b) => b.type === "text" && b.text.trim())) words.push(NOT_SENT_NOTE);
           if (words.length) messages.push(appNote(words));
           round++;
@@ -579,15 +577,12 @@ export function createCoach(opts: CoachOptions): Replier {
           .map((b) => b.text)
           .join("\n")
           .trim();
-        // Starts with SKIP: a reason tacked on after it ("SKIP. Alex already agreed") must never reach them.
         const skipped = new RegExp(`^\\W*${SKIP}\\b`).test(text);
-        if (skipped && mayskip) return null;
-        // #109: any other SKIP, or words about not sending, is a decline: held, never sent.
+        // #109: SKIP or words about not sending → decline (held, never sent).
         if (skipped || readsAsSendDecision(text)) return { held: true, wrote: text } satisfies HeldNudge;
-        // #108: a tool's name on its own line never reaches them, offered or not.
+        // #108: a tool's name on its own line never reaches them.
         const clean = withoutToolNames(text, ALL_TOOL_NAMES);
         if (clean) return clean;
-        // Rarely the answer comes back with no text (as in a reply's rounds): one more try before failing.
         if (retried) throw new NoReplyTextError(`Claude returned no nudge text (stop_reason: ${response.stopReason})`);
         retried = true;
       }
@@ -673,8 +668,22 @@ export function withSheet(messages: Anthropic.MessageParam[], state: CoachState)
   return [...messages.slice(0, -1), withIt];
 }
 
+/** #261 PR 2: the wake-up's move tool — reschedule this text to a new time. */
+const MOVE_THIS_TEXT_TOOL: Anthropic.Tool = {
+  name: "move_this_text",
+  description: "Reschedule this text to a new time (the conflict is about timing, not about the text itself). The store's quiet-hours check applies.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      new_time: { type: "string", description: "The new local time to send this text, e.g. '2026-12-02 14:00'." },
+      reason: { type: "string", description: "One-line reason for the move." },
+    },
+    required: ["new_time", "reason"],
+  },
+};
+
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";

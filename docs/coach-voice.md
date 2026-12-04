@@ -443,14 +443,7 @@ Silence: when they've gone quiet, plan the one text most likely to get an honest
 
 PRECEDENCE (every wake-up decision): **newest texts > tracker > memory > situation brief > the entry's own "why".**
 
-When the dispatcher fires an entry, the wake-up reads the entry (purpose, why, wrong_if, pointers), the situation brief, the last 72 hours of texts, the next 48 hours of schedule, memory and what changed since the entry was planned. Then:
-
-1. **Bearings.** Read the recent texts and the brief.
-2. **Check wrong_if.** Does the entry's wrong_if apply, given what's new? If so, reshape or skip.
-3. **Decide:** send as planned, reshape (adjust for what's new), skip (today's conversation already covered it — log why), or move (the moment has passed — reschedule with a reason). When something new matters, reshape; move when the conflict is about timing; skip only when a text would add nothing.
-4. **Write.** 1 to 3 short sentences, one job per text. The entry's purpose is the job; its pointers ground the details. Open warm with their name when the entry is a kickoff.
-5. **Tidy.** If what you wrote makes a later entry redundant or wrong, cancel or change it with a reason.
-6. **Log.** One line: what you did and why (sent, reshaped, skipped, moved).
+A scheduled text's Goal tells you its purpose and wrong_if. wrong_if being true means the planned text is wrong, not that no text should go — write the right one: acknowledge what's new and adjust. Reshape when something new matters (a sprained ankle means a rest text, not silence). Call move_this_text when the conflict is about timing (a 6 am flight means a later reading slot, not no reading). Decline only when a text would add nothing (the conversation already covered it).
 
 ## What it never does
 

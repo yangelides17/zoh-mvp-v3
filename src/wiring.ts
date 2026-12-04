@@ -183,7 +183,7 @@ export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?:
   const p = deps.pipeline;
   const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
   const wakeUp = config.wakeUp ?? (p.replier?.nudge
-    ? createWakeUpFn({ db: p.db, log, model: config.wakeUpModel, replier: p.replier })
+    ? createWakeUpFn({ db: p.db, log, replier: p.replier })
     : undefined);
   return createDispatcher({
     db: p.db,

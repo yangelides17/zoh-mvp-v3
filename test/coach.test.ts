@@ -506,11 +506,11 @@ describe("skipping a kickoff (#42)", () => {
     const coach = createCoach({ db: t.db, model, voice: "v" });
     const ask = { tester: me, turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" as const };
 
+    // Without mayskip, SKIP is always a decline (held).
     model.script("SKIP");
-    expect(await coach.nudge!({ ...ask, mayskip: true })).toBeNull();
+    expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: "SKIP" });
     model.script("SKIP. Alex already said yes at 8:10.");
-    expect(await coach.nudge!({ ...ask, mayskip: true })).toBeNull();
-    expect(lastNote()).toContain("answer only SKIP");
+    expect(await coach.nudge!(ask)).toEqual({ held: true, wrote: "SKIP. Alex already said yes at 8:10." });
 
     model.script("Hey! Ten pages at 7 tonight.");
     expect(await coach.nudge!(ask)).toBe("Hey! Ten pages at 7 tonight.");

@@ -289,7 +289,7 @@ export class FakeReplier implements Replier {
     this.nudges.push(input);
     const next = this.nudgeFailures.shift();
     if (next) throw next;
-    if (input.mayskip && this.skipWhenAllowed) return null;
+    if (this.skipWhenAllowed) return null;
     if (this.holdNudges.includes(input.moment)) return { held: true as const, wrote: "[No text sent.]" };
     return `Yo, ${input.moment} text`;
   }

@@ -33,8 +33,6 @@ const apiKey = evalApiKey(process.env);
 if (!apiKey) { console.error("No ANTHROPIC_API_KEY or EVAL_ANTHROPIC_API_KEY found in .env"); process.exit(1); }
 
 const COACH_MODEL = "claude-sonnet-5-5";
-// Sonnet 4.6 supports forced tool_choice; Sonnet 5.5 does not.
-const DECIDE_MODEL = "claude-sonnet-4-6";
 
 // ---- Case definitions ----
 
@@ -154,10 +152,7 @@ async function main() {
   const noop = () => {};
   const log: Logger = { info: noop, warn: noop, error: noop, debug: noop } as unknown as Logger;
 
-  // Create a real coach replier for the write phase.
   const model = createClaudeModel({ apiKey: apiKey!, model: COACH_MODEL, maxTokens: COACH_MAX_TOKENS, effort: "medium", timeoutMs: 60_000 });
-  // Sonnet 4.6, no effort/thinking, so forced tool_choice works.
-  const decideModel = createClaudeModel({ apiKey: apiKey!, model: DECIDE_MODEL, maxTokens: 1024, timeoutMs: 30_000 });
 
   const replier = createCoach({
     db,
@@ -166,7 +161,7 @@ async function main() {
     appNotes: true,
   });
 
-  const deps: WakeUpDeps = { db, log, model: decideModel, replier };
+  const deps: WakeUpDeps = { db, log, replier };
 
   console.log(`\n${"=".repeat(80)}`);
   console.log(`Wake-up stale-context cases: ${CASES.length} cases, real models`);

@@ -108,8 +108,8 @@ export interface NudgeRequest {
   previous?: string;
   /** A kickoff that also raises an approved next step or asks a maintenance check-in. */
   carry?: NudgeCarry;
-  /** They've already texted today: the coach may skip a kickoff the conversation already covered (#42). */
-  mayskip?: boolean;
+  /** #261 PR 2: this text is started by the wake-up; the move_this_text tool is available. */
+  wakeUp?: boolean;
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
@@ -133,14 +133,22 @@ export interface HeldNudge {
   wrote: string;
 }
 
+/** #261 PR 2: the coach called move_this_text to reschedule the text. */
+export interface MovedNudge {
+  moved: true;
+  time: string;
+  reason: string;
+}
+
 /** What the pipeline asks for a reply. The coach (src/coach) is the real one; tests fake it. */
 export interface Replier {
   reply(input: ReplyInput): Promise<string>;
   /**
-   * Writes a nudge; repliers without it never start texts. Null: skipped because today's talk covered it
-   * (only when `mayskip`). `HeldNudge`: the coach declined to send it (#109); nothing goes out.
+   * Writes a nudge; repliers without it never start texts. Null: the coach declined (the conversation
+   * already covered it). `HeldNudge`: the coach declined to send it (#109). `MovedNudge`: the coach
+   * called move_this_text to reschedule.
    */
-  nudge?(input: NudgeRequest): Promise<string | null | HeldNudge>;
+  nudge?(input: NudgeRequest): Promise<string | null | HeldNudge | MovedNudge>;
   /** Cheap connectivity check for /health?deep=1. */
   check(): Promise<void>;
 }
