@@ -461,6 +461,25 @@ async function logEvent(db: Db, input: LogEventInput): Promise<void> {
 
 // ---- Queries ----
 
+/**
+ * Texts ZOH started (sent schedule entries) that went out after `since`. A group's entries share one text,
+ * so texts are counted, not entries.
+ */
+export async function startedTextsSince(db: Db, testerId: string, since: Date): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(distinct ${messages.id})`.mapWith(Number) })
+    .from(scheduleEntries)
+    .innerJoin(messages, eq(messages.id, scheduleEntries.messageId))
+    .where(
+      and(
+        eq(scheduleEntries.testerId, testerId),
+        eq(scheduleEntries.status, "sent"),
+        sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`,
+      ),
+    );
+  return row?.n ?? 0;
+}
+
 /** Pending entries for a tester, ordered by due_at. */
 export async function pendingEntries(db: Db, testerId: string, now?: Date): Promise<ScheduleEntry[]> {
   return db

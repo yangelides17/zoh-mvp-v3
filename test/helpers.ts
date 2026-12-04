@@ -33,6 +33,15 @@ import { guessTimeZone } from "../src/testers/area-codes.js";
 /** A day-keeper that does nothing, for tests that don't need bookkeeping. */
 export const noopDayKeeper: DayKeeper = { tick: async () => 0, tickTester: async () => {} };
 
+/** A text ZOH started, as the dispatcher records one: the outbound message and its sent schedule entry. */
+export async function startedText(db: Db, tester: Pick<schema.Tester, "id" | "phone">, at: Date, content = "Quick one!"): Promise<void> {
+  const [message] = await db.insert(schema.messages).values({ direction: "outbound", contactNumber: tester.phone, content, createdAt: at, sentAt: at }).returning();
+  await db.insert(schema.scheduleEntries).values({
+    testerId: tester.id, dueAt: at, tooLateAt: at, purpose: "Check-in", why: "test", createdBy: "planner",
+    status: "sent", messageId: message!.id, createdAt: at, updatedAt: at,
+  });
+}
+
 /** #261: echo wake-up for tests: returns the entry's purpose as the text. */
 export const echoWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async (_db, _t, entries) => ({
   text: `Yo, ${entries[0]!.purpose}`,

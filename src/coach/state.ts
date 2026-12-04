@@ -6,7 +6,6 @@ import {
   flags,
   goals,
   messages,
-  nudges,
   planInputs,
   plans,
   stepDays,
@@ -46,7 +45,8 @@ import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { DEFAULT_GOAL_CAP, goalStreaks, loadCheckins, loadGoalDays, loadTesterGoals, type GoalStreak } from "../testers/goals.js";
-import { loadLastWeek, loadWeek, type WeekLookback } from "./week.js";
+import { loadWeek, type WeekLookback } from "./week.js";
+import { startedTextsSince } from "../schedule/store.js";
 
 /** #93: past this many texts since their proof, wrap up even if they're still going (a safety net, not a target). */
 export const REFLECTION_SAFETY_NET = 8;
@@ -113,8 +113,6 @@ export interface CoachState {
   takeaways: Takeaway[];
   /** Sundays with 3+ closed step days (#78): the week the look-back reads. */
   week?: WeekLookback;
-  /** #110: Mondays after a silent Sunday: last week's recap, owed (or given today, for the week talk). */
-  lastWeek?: WeekLookback;
   /** Streak and in-a-row counts for the focus goal, today included once it's closed. */
   days: DaySummary;
   /** Photos, screenshots and voice notes they sent: today, and in their texts since ZOH's last one. */
@@ -261,7 +259,6 @@ export async function loadCoachState(
     recentDays: recentDays.map((d) => forCoach(d)!),
     takeaways: recentTakeaways,
     week: plan && tester.phase === "active" ? await loadWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
-    lastWeek: plan && tester.phase === "active" ? await loadLastWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
     days: goal ? await loadDaySummary(db, tester.id, goal.slug, today) : summarizeDays([], []),
     proof,
     reflection: plan && todayRow && !opts.nudgeMoment ? await loadReflection(db, tester, plan, todayRow, proof, opts.now) : undefined,
@@ -448,15 +445,9 @@ async function loadReflection(db: Db, tester: Tester, plan: Plan, row: StepDay, 
   return closedBy ? { open: false, closedBy, answered } : { open: true, answered };
 }
 
-/** #211: a text ZOH started (a nudge: a check-in, the Sunday recap) went out after `since`. */
+/** #211: a text ZOH started (a check-in, the Sunday recap) went out after `since`. */
 async function startedSince(db: Db, testerId: string, since: Date): Promise<boolean> {
-  const [hit] = await db
-    .select({ id: nudges.id })
-    .from(nudges)
-    .innerJoin(messages, eq(messages.id, nudges.messageId))
-    .where(and(eq(nudges.testerId, testerId), eq(nudges.status, "sent"), sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`))
-    .limit(1);
-  return !!hit;
+  return (await startedTextsSince(db, testerId, since)) > 0;
 }
 
 /**

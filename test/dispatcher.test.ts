@@ -6,8 +6,10 @@ import {
   consoleMessages, messages, plans, scheduleEntries, scheduleEvents,
   testerGoals, testers, type ScheduleEntry, type Tester,
 } from "../src/db/schema.js";
-import { addEntry, type AddEntryInput } from "../src/schedule/store.js";
-import { syncRuleDefaults } from "../src/schedule/seed.js";
+import { addEntry, allRules, type AddEntryInput } from "../src/schedule/store.js";
+import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
+import { createCoach } from "../src/coach/coach.js";
+import { recapGiven, recordRecapInConversation } from "../src/coach/week.js";
 import {
   createDispatcher,
   sendChecks,
@@ -27,7 +29,7 @@ import type { Replier } from "../src/claude/replier.js";
 import { appDeps } from "../src/wiring.js";
 import { loadConfig } from "../src/config.js";
 import type { Routing } from "../src/testers/env.js";
-import { noopDayKeeper } from "./helpers.js";
+import { FakeClaudeModel, noopDayKeeper } from "./helpers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
 
@@ -887,5 +889,63 @@ describe("required need triggers planner", () => {
       expect(alerts.some((a) => a.body?.includes("Required need"))).toBe(true);
     }
     // If not called, the needs were met or the window hasn't opened — both are correct.
+  });
+});
+
+// ---- #311 PR 0: #305 leftovers ----
+
+describe("#305 leftovers", () => {
+  const system = (req: { system: { text: string }[] }) => req.system.map((b) => b.text).join("\n");
+  const WAKEUP_RULES = "PRECEDENCE (every wake-up decision)";
+  const SUNDAY = new Date("2026-12-06T23:00:00Z"); // 6 pm ET
+  const lookbackRule = async () => {
+    await copyRulesForTester(db, tester.id);
+    return (await allRules(db, tester.id)).find((r) => r.title === "week_lookback")!;
+  };
+  const writes = (text: string): Replier => ({ reply: async () => "reply", check: async () => {}, startText: async () => text });
+
+  it("a scheduled text is written under the wake-up rules, end to end; a reply isn't", async () => {
+    const model = new FakeClaudeModel("Morning Alex! 10 pages at 2?");
+    const coach = createCoach({ db, model });
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: createWakeUpFn({ db, log, replier: coach }) }));
+    await addEntry(db, entryInput());
+
+    await d.tickTester(tester, baseNow);
+    expect(sb.sent.map((s) => s.content)).toEqual(["Morning Alex! 10 pages at 2?"]);
+    expect(system(model.requests[0]!)).toContain(WAKEUP_RULES);
+
+    await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: baseNow });
+    expect(system(model.requests.at(-1)!)).not.toContain(WAKEUP_RULES);
+  });
+
+  it("a look-back text never goes after the recap was given in conversation that day", async () => {
+    const rule = await lookbackRule();
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, now: () => SUNDAY, wakeUp: createWakeUpFn({ db, log, replier: writes("Here's your week, Alex!") }) }));
+    const later = (mins: number) => new Date(SUNDAY.getTime() + mins * 60_000);
+    const planned = await addEntry(db, entryInput({ ruleId: rule.id, purpose: "Week look-back", needDate: "2026-12-06",dueAt: later(60), tooLateAt: later(180), now: later(-1) }));
+    if (!("entry" in planned)) throw new Error("entry not added");
+
+    // A reply gives the recap at 5 pm: the planned 7 pm text is cancelled.
+    await recordRecapInConversation(db, tester, "2026-12-06", later(-60));
+    const [cancelled] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, planned.entry.id));
+    expect(cancelled!.status).toBe("cancelled");
+
+    // A look-back planned again anyway is declined by the wake-up, never sent.
+    await addEntry(db, entryInput({ ruleId: rule.id, purpose: "Week look-back", needDate: "2026-12-06",dueAt: later(-1), tooLateAt: later(60), now: later(-2) }));
+    await d.tickTester(tester, SUNDAY);
+    expect(sb.sent).toEqual([]);
+  });
+
+  it("without a recap that day the look-back text goes, and then counts as the week's recap", async () => {
+    const rule = await lookbackRule();
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, now: () => SUNDAY, wakeUp: createWakeUpFn({ db, log, replier: writes("Here's your week, Alex!") }) }));
+    expect(await recapGiven(db, tester, "2026-12-06")).toBeUndefined();
+    await addEntry(db, entryInput({ ruleId: rule.id, purpose: "Week look-back", needDate: "2026-12-06",dueAt: new Date(SUNDAY.getTime() - 60_000), tooLateAt: new Date(SUNDAY.getTime() + 3_600_000), now: new Date(SUNDAY.getTime() - 120_000) }));
+    await d.tickTester(tester, SUNDAY);
+    expect(sb.sent.map((s) => s.content)).toEqual(["Here's your week, Alex!"]);
+    expect(await recapGiven(db, tester, "2026-12-06")).toBeDefined();
   });
 });

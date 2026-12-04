@@ -1,8 +1,9 @@
-import { and, asc, count, eq, gte, isNotNull, lte } from "drizzle-orm";
+import { and, asc, count, eq, gte, inArray, isNotNull, lt, lte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { nudges, stepDays, type StepDay, type Takeaway, type TakeawayEvidence, type Tester } from "../db/schema.js";
+import { scheduleEntries, stepDays, type StepDay, type Takeaway, type TakeawayEvidence, type Tester } from "../db/schema.js";
 import { addDays, weekdayOf, zonedTime } from "../time.js";
-import { LOOKBACK_KIND, LOOKBACK_MIN_STEP_DAYS } from "../schedule/moments.js";
+import { LOOKBACK_KIND, LOOKBACK_MIN_STEP_DAYS, momentFor, ruleMoment } from "../schedule/moments.js";
+import { activeRules, cancelEntry, meetNeed, pendingEntries } from "../schedule/store.js";
 
 /**
  * The Sunday look-back (#78): what counts as progress this week, shared by the coach's state, the
@@ -88,7 +89,7 @@ export async function closedStepDays(db: Db, tester: Pick<Tester, "id">, date: s
  */
 export async function loadWeek(
   db: Db,
-  tester: Pick<Tester, "id">,
+  tester: Pick<Tester, "id" | "timeZone">,
   today: string,
   takeaways: Pick<Takeaway, "text" | "day" | "evidence">[],
   now: Date,
@@ -101,59 +102,64 @@ export async function loadWeek(
     .from(stepDays)
     .where(and(eq(stepDays.testerId, tester.id), isNotNull(stepDays.status), gte(stepDays.date, from), lte(stepDays.date, today)))
     .orderBy(asc(stepDays.date));
-  const [recap] = await db
-    .select({ status: nudges.status, createdAt: nudges.createdAt })
-    .from(nudges)
-    .where(and(eq(nudges.testerId, tester.id), eq(nudges.date, today), eq(nudges.kind, LOOKBACK_KIND)));
+  const given = await recapGiven(db, tester, today);
   // A reply's tool calls all run at its `now`: a recap recorded at exactly this instant is this reply's.
-  const recappedNow = recap?.status === "skipped" && recap.createdAt.getTime() === now.getTime();
-  // #110: owed to Monday isn't given yet: talking Sunday night, they still get it today.
-  return { from, to: today, days, learnings: learnings(takeaways, from), recapped: Boolean(recap) && recap!.status !== "owed", recappedNow };
+  return { from, to: today, days, learnings: learnings(takeaways, from), recapped: Boolean(given), recappedNow: given?.getTime() === now.getTime() };
+}
+
+/** The outcome on the record a reply leaves when it gives the week's recap: the 6 pm text's slot, taken. */
+export const RECAP_IN_CONVERSATION = "the week's recap was given in conversation";
+
+/**
+ * When the week's recap was given on their local `date`, if it was: a look-back text that went out (a sent entry
+ * for the week look-back rule), or a reply that recorded it with record_week_recap.
+ */
+export async function recapGiven(db: Db, tester: Pick<Tester, "id" | "timeZone">, date: string): Promise<Date | undefined> {
+  const rows = await db
+    .select()
+    .from(scheduleEntries)
+    .where(
+      and(
+        eq(scheduleEntries.testerId, tester.id),
+        inArray(scheduleEntries.status, ["sent", "skipped"]),
+        gte(scheduleEntries.updatedAt, zonedTime(date, "00:00", tester.timeZone)),
+        lt(scheduleEntries.updatedAt, zonedTime(addDays(date, 1), "00:00", tester.timeZone)),
+      ),
+    );
+  for (const row of rows) {
+    if (row.status === "skipped" && row.createdBy === "coach" && row.outcome === RECAP_IN_CONVERSATION) return row.dueAt;
+    if (row.status === "sent" && (await momentFor(db, row)) === LOOKBACK_KIND) return row.updatedAt;
+  }
+  return undefined;
 }
 
 /**
- * #110: on a Monday, the week before it when Sunday's recap was owed (a silent Sunday at the unanswered cap):
- * still owed (`recapped` false), or given today (by the morning text or a reply), for the week talk.
- * Undefined on any other day, or when Sunday's recap went (or was dropped) on Sunday.
+ * A reply gave the week's recap: today's look-back text is cancelled, and a skipped entry records it (meeting the
+ * rule's need for today), so the next state and the planner both see the slot taken.
  */
-export async function loadLastWeek(
-  db: Db,
-  tester: Pick<Tester, "id" | "timeZone">,
-  today: string,
-  takeaways: Pick<Takeaway, "text" | "day" | "evidence">[],
-  now: Date,
-): Promise<WeekLookback | undefined> {
-  if (weekdayOf(today) !== "mon") return undefined;
-  const sunday = addDays(today, -1);
-  const recap = await owedRecap(db, tester, sunday);
-  if (!recap) return undefined;
-  const givenToday = recap.status === "skipped" && recap.createdAt >= zonedTime(today, "00:00", tester.timeZone);
-  if (recap.status !== "owed" && !givenToday) return undefined;
-  const from = weekStart(sunday);
-  const days = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), isNotNull(stepDays.status), gte(stepDays.date, from), lte(stepDays.date, sunday)))
-    .orderBy(asc(stepDays.date));
-  const recappedNow = givenToday && recap.createdAt.getTime() === now.getTime();
-  return { from, to: sunday, days, learnings: learnings(takeaways, from), recapped: givenToday, recappedNow };
-}
-
-/** #110: Sunday's look-back slot, when there is one. */
-export async function owedRecap(db: Db, tester: Pick<Tester, "id">, sunday: string): Promise<{ id: string; status: string; createdAt: Date } | undefined> {
-  const [row] = await db
-    .select({ id: nudges.id, status: nudges.status, createdAt: nudges.createdAt })
-    .from(nudges)
-    .where(and(eq(nudges.testerId, tester.id), eq(nudges.date, sunday), eq(nudges.kind, LOOKBACK_KIND)));
-  return row;
-}
-
-/** #110: Monday's text gave the recap owed from Sunday: the slot is used, stamped when it was given. */
-export async function giveOwedRecap(db: Db, tester: Pick<Tester, "id">, sunday: string, at: Date, messageId?: string): Promise<boolean> {
-  const rows = await db
-    .update(nudges)
-    .set({ status: "skipped", createdAt: at, ...(messageId ? { messageId } : {}) })
-    .where(and(eq(nudges.testerId, tester.id), eq(nudges.date, sunday), eq(nudges.kind, LOOKBACK_KIND), eq(nudges.status, "owed")))
-    .returning({ id: nudges.id });
-  return rows.length > 0;
+export async function recordRecapInConversation(db: Db, tester: Pick<Tester, "id">, date: string, at: Date): Promise<void> {
+  let ruleId: string | null = null;
+  for (const rule of await activeRules(db, tester.id)) {
+    if ((await ruleMoment(db, rule)) === LOOKBACK_KIND) ruleId = rule.id;
+  }
+  for (const entry of await pendingEntries(db, tester.id)) {
+    if ((await momentFor(db, entry)) === LOOKBACK_KIND) await cancelEntry(db, entry.id, RECAP_IN_CONVERSATION, "coach", at);
+  }
+  const [record] = await db
+    .insert(scheduleEntries)
+    .values({
+      testerId: tester.id,
+      dueAt: at,
+      tooLateAt: at,
+      purpose: "Week look-back: given in conversation",
+      why: "A reply gave the week's recap (record_week_recap), so no look-back text goes out today.",
+      createdBy: "coach",
+      ruleId,
+      status: "skipped",
+      outcome: RECAP_IN_CONVERSATION,
+      createdAt: at,
+      updatedAt: at,
+    })
+    .returning({ id: scheduleEntries.id });
+  if (ruleId) await meetNeed(db, ruleId, tester.id, date, record!.id);
 }

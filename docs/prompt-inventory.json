@@ -682,27 +682,6 @@
    "change": "new"
   },
   {
-   "text": "last week's recap (LAST WEEK'S LOOK-BACK below; recorded)",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; ${s.nudgeMoment ? RECORDED_BY_APP : \"you call record_week_recap\"})",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "you call record_week_recap",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
    "text": "the next step the team approved ${ref(x.id)} (${suggestionWhat(s, x)}) (${RECORDED_BY_APP})",
    "file": "src/coach/prompt.ts",
    "where": "carriesLines",
@@ -1429,48 +1408,6 @@
    "where": "weekLines",
    "kind": "status sheet",
    "change": "moved from src/coach/prompt.ts (weekLines > lines)"
-  },
-  {
-   "text": "in this text",
-   "file": "src/coach/prompt.ts",
-   "where": "weekLines > recap",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "given today",
-   "file": "src/coach/prompt.ts",
-   "where": "weekLines > recap",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "owed: they didn't answer Sunday's texts, so it waited for today",
-   "file": "src/coach/prompt.ts",
-   "where": "weekLines > recap",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "LAST WEEK'S LOOK-BACK, ${dayName(l.from)} to ${dayName(l.to)}. Recap: ${recap}.",
-   "file": "src/coach/prompt.ts",
-   "where": "weekLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Last week: ${tally(l, plan).counts}${tally(l, plan).rest}.",
-   "file": "src/coach/prompt.ts",
-   "where": "weekLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "last week",
-   "file": "src/coach/prompt.ts",
-   "where": "weekLines",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (lastWeekLines > lines)"
   },
   {
    "text": "Understood ${which} (applied or recalled):",
@@ -3468,20 +3405,6 @@
    "change": "unchanged"
   },
   {
-   "text": "Nothing to record: the app records this text as the recap.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
-   "text": "Recorded: last week's recap is given. Nothing has been sent yet: your text now gives the recap.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
    "text": "The week's recap is on Sundays.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
@@ -3514,6 +3437,13 @@
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Nothing to record: this text is the recap, and the app records it when it goes out.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
    "change": "new"
   },
   {
@@ -3774,6 +3704,27 @@
    "where": "evidenceText",
    "kind": "status sheet",
    "change": "unchanged"
+  },
+  {
+   "text": "the week's recap was given in conversation",
+   "file": "src/coach/week.ts",
+   "where": "RECAP_IN_CONVERSATION",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "Week look-back: given in conversation",
+   "file": "src/coach/week.ts",
+   "where": "recordRecapInConversation > [record] > purpose",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "A reply gave the week's recap (record_week_recap), so no look-back text goes out today.",
+   "file": "src/coach/week.ts",
+   "where": "recordRecapInConversation > [record] > why",
+   "kind": "status sheet",
+   "change": "new"
   },
   {
    "text": "Save something they say about how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\"; proof can change form, never be dropped) the moment they say it. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).",
@@ -7047,14 +6998,6 @@
    "reason": "a week of small steps is easy to undervalue until it's laid out"
   },
   {
-   "text": "- Owed from a silent Sunday (LAST WEEK'S LOOK-BACK): it opens the next text, before that text's own job, minus its question about the week, a miss in it named lightly, never the headline; replies about last week are the week talk, kept short.",
-   "file": "docs/coach-voice.md",
-   "where": "How it runs (rules: weekLookback)",
-   "kind": "rule",
-   "change": "new",
-   "reason": "a week of small steps is easy to undervalue until it's laid out"
-  },
-  {
    "text": "## Next steps and maintenance",
    "file": "docs/coach-voice.md",
    "where": "Next steps and maintenance",
@@ -7709,6 +7652,12 @@
   }
  ],
  "resorted": [
+  {
+   "old": "last week",
+   "sort": "in code",
+   "now": "nowhere: the LAST WEEK'S LOOK-BACK block (#110, the recap owed to Monday) is gone with the old nudges table.",
+   "why": "#311 PR 0: since #305 nothing creates an owed recap, so the block could never show; the planner decides a missed Sunday's recap now."
+  },
   {
    "old": "Today: ${day(s.today)}. Day 1 is ${day(plan.startDate)}: nothing to do yet.",
    "sort": "fact",

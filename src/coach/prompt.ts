@@ -185,7 +185,7 @@ export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your v
  * it can apply somewhere in that reply. The core (the voice's other sections, saving and style, the team, and once
  * the plan is locked, memory) is in every reply and cached on its own, so it's shared by all of them.
  */
-export const PARTS = ["onboardingCall", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam"] as const;
+export const PARTS = ["onboardingCall", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "wakeup"] as const;
 export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
@@ -202,6 +202,8 @@ const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   weekLookback: { heading: "Sunday look-back", rule: "weekLookback" },
   nextSteps: { heading: "Next steps and maintenance", rule: "nextSteps" },
   nextStepsTeam: { rule: "nextStepsTeam" },
+  // #305 leftover: a text the scheduler wakes ZOH for (never a reply, so partsFor never adds it; startText does).
+  wakeup: { rule: "wakeup" },
 };
 const PART_HEADINGS = new Set(PARTS.flatMap((p) => PART_SOURCES[p].heading ?? []));
 
@@ -320,7 +322,7 @@ export function moments(s: CoachState): Moment[] {
     if (started && isStepDay(plan, s.today, s.todayRow)) m.push("Today's step");
     if (isDone(s.todayRow) || s.proof.today > 0 || s.todayRow?.proofPendingAt || yesterdayUntold(s)) m.push("Proof");
     if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2 || SLIP_NUDGES.includes(s.nudgeMoment ?? "")) m.push("When they start to slip");
-    if (s.week || s.lastWeek) m.push("Sunday look-back");
+    if (s.week) m.push("Sunday look-back");
     const carriesNext = !!s.carry && ("checkinGoal" in s.carry || "suggestionId" in s.carry);
     if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x)) || s.testerGoals.some((g) => g.role === "maintenance")) {
       m.push("Next steps and maintenance");
@@ -370,9 +372,6 @@ const raisable = (s: CoachState) =>
       (x.delivery !== "morning" || (!!s.carry && "suggestionId" in s.carry && s.carry.suggestionId === x.id)),
   );
 
-/** #110: last week's recap still owed from a silent Sunday. */
-const owesLastWeek = (s: CoachState) => !!s.lastWeek && !s.lastWeek.recapped;
-
 /** Maintenance goals whose check-in is owed on its own in this reply (their last 2 went unanswered). */
 function owedCheckins(s: CoachState): string[] {
   if (s.nudgeMoment || s.tester.phase !== "active") return [];
@@ -385,13 +384,8 @@ function carriesLines(s: CoachState): string[] {
   const items: string[] = [];
   // #37: "shown" only once a text with it went out; a draft saved in a turn that sent nothing, or revised since, wasn't seen.
   if (s.tester.phase === "planning" && s.draft && !s.draftShown) items.push("the plan, saved but not shown to them yet");
-  if (s.week && s.nudgeMoment === "lookback") items.push(`the week's recap (WEEK LOOK-BACK below; ${RECORDED_BY_APP})`);
+  if (s.week && s.nudgeMoment === "lookback" && !s.week.recapped) items.push(`the week's recap (WEEK LOOK-BACK below; ${RECORDED_BY_APP})`);
   else if (s.week?.recappedNow) items.push("the week's recap (WEEK LOOK-BACK below; recorded)");
-  const w = s.lastWeek;
-  if (w?.recappedNow) items.push("last week's recap (LAST WEEK'S LOOK-BACK below; recorded)");
-  else if (owesLastWeek(s)) {
-    items.push(`last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; ${s.nudgeMoment ? RECORDED_BY_APP : "you call record_week_recap"})`);
-  }
   const plan = s.tester.phase === "active" ? s.plan : undefined;
   if (plan && s.carry && "suggestionId" in s.carry) {
     const id = s.carry.suggestionId;
@@ -629,29 +623,18 @@ function streakLine(s: CoachState, plan: Plan): string {
   return days(streak);
 }
 
-/** #78: on Sundays, the week the look-back reads; #110: on a Monday after a silent Sunday, last week's. */
+/** #78: on Sundays, the week the look-back reads. */
 function weekLines(s: CoachState, plan: Plan): string[] {
   const lines: string[] = [];
   const w = s.week;
   if (w) {
-    const recap = w.recappedNow || s.nudgeMoment === "lookback" ? "in this text" : w.recapped ? "given today (in conversation or its own text)" : "not given yet";
+    const recap = w.recappedNow || (s.nudgeMoment === "lookback" && !w.recapped) ? "in this text" : w.recapped ? "given today (in conversation or its own text)" : "not given yet";
     lines.push(
       [
         `WEEK LOOK-BACK, ${dayName(w.from)} to today. Recap: ${recap}.`,
         // #103: a recap said "5 done in full, each with a voice recap" in a week with a miss; these numbers are the only count.
         `This week: ${tally(w, plan).counts}, today included${tally(w, plan).rest}.`,
         ...weekProgress(w, plan, "this week"),
-      ].join("\n"),
-    );
-  }
-  const l = s.lastWeek;
-  if (l) {
-    const recap = l.recappedNow ? "in this text" : l.recapped ? "given today" : "owed: they didn't answer Sunday's texts, so it waited for today";
-    lines.push(
-      [
-        `LAST WEEK'S LOOK-BACK, ${dayName(l.from)} to ${dayName(l.to)}. Recap: ${recap}.`,
-        `Last week: ${tally(l, plan).counts}${tally(l, plan).rest}.`,
-        ...weekProgress(l, plan, "last week"),
       ].join("\n"),
     );
   }
