@@ -203,7 +203,7 @@ export function createCoach(opts: CoachOptions): Replier {
     return `${NEW_PARTS_HEADER}\n${instructionsFor(phase, added, opts.voice).moments}`;
   };
   return {
-    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onCall, onActivity, onLookup, interrupted, signal, dropped, media, carrying }: ReplyInput) {
+    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onCall, onActivity, onLookup, onMemory, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
       // #16: the reply that replaces dropped drafts hears what they did and wrote (#309: in the opening app note).
@@ -229,8 +229,12 @@ export function createCoach(opts: CoachOptions): Replier {
         ...(watched.length ? { watched } : {}),
       });
       // Read once per reply: it only changes overnight (or on a preference or forget, which the tool result reports).
-      const memory = usesMemory(initial) ? await memoryBlock(db, initial) : undefined;
-      if (memory) addSeen(allowed, memory);
+      const memory = usesMemory(initial) ? await memoryBlock(db, initial, now) : undefined;
+      if (memory) {
+        addSeen(allowed, memory);
+        // #311: its size, kept with the message for later cost-per-tester work (no alert).
+        onMemory?.(memory.length);
+      }
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       const web = webBudget();
       const usage: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
@@ -505,7 +509,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
-      const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
+      const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : undefined;
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
       const nudgeTools = [

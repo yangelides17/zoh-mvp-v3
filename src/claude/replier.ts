@@ -44,6 +44,8 @@ export interface ReplyInput {
   media?: boolean;
   /** #200: told once, at the end, which parts of the instructions the reply loaded, for the log. */
   onSections?: (sections: string[]) => void;
+  /** #311: told the person context's size in characters, for the message's timings (no alert). */
+  onMemory?: (chars: number) => void;
   /** #308: told each Claude call's effort and why it stopped, for the message's timings. */
   onCall?: (call: CallRecord) => void;
   /** #162: told the moment a web search, page read or video watch starts, for a status text. */

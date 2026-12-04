@@ -1,11 +1,11 @@
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, lt, notExists } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
-import { messages, onboardingCalls, type Message, type Tester } from "../db/schema.js";
-import { addDays, zonedTime } from "../time.js";
-import { sentTime, stepPath, switchReasons } from "./helpers.js";
-// describePlan imported lazily to avoid a circular import through coach/tools.ts → coach/state.ts
-const loadDescribePlan = () => import("../coach/tools.js").then((m) => m.describePlan);
+import { memoryForgotten, messages, onboardingCalls, stepDays, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { currentBrief } from "../schedule/brief.js";
+import { withDaySteps } from "../tracker/quiet.js";
+import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
+import { messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
 import {
   ensureRequiredPages,
   getChildren,
@@ -25,6 +25,12 @@ import type { MemoryEntry, MemoryPage } from "../db/schema.js";
 
 /** Daily docs shown on every reply, newest first. */
 export const DAILY_DOCS_SHOWN = 7;
+/** #311: step days shown in the step history (the days before yesterday; yesterday is on the sheet). */
+export const STEP_HISTORY_DAYS = 14;
+/** #311: files they sent, listed by ref so an earlier one can be opened. */
+export const FILES_SHOWN = 10;
+/** #311: the brief's label: what it is, and that its notes on what to send are for planned texts, not replies. */
+export const BRIEF_LABEL = "THE PLANNER'S ACCOUNT OF THEIR WEEK (its notes on what to send are for planned texts)";
 /** Never fewer recent texts than this, word for word, however quiet the last two days were. */
 export const MIN_HISTORY_TEXTS = 30;
 
@@ -55,22 +61,28 @@ export async function coachHistory(db: Db, tester: Tester, now: Date, cap: numbe
 }
 
 /**
- * The memory block: a tree map, Coaching in full, the focus goal page with tracker data,
- * and recent daily summaries. It only changes overnight or on a stated preference or a
- * forget, so it's cached between calls.
+ * The person context (#311): what changes overnight, stable parts first so the cached prefix holds as long as it can.
+ * Coaching in full, root facts and the map, the focus goal page, the daily summaries, the step history before
+ * yesterday, their recent files and the planner's brief. Live facts (the plan, today, yesterday, the streak) are on
+ * the status sheet. Built once per reply with the reply's clock, and cached between its calls.
  */
-export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
-  const { root, coaching } = await ensureRequiredPages(db, tester, new Date());
+export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()): Promise<string> {
+  const { root, coaching } = await ensureRequiredPages(db, tester, now);
   const allPages = await getPages(db, tester.id);
   const sections: string[] = ["MEMORY (a tree of what you know about them; updated overnight)"];
 
-  // 1. Root page: About + current entries, then every tier-1 page as a map line
-  const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
-  const rootLines = [
-    `${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`,
-    ...(root.about ? [`About: ${root.about}`] : []),
-    ...rootEntries.map(renderEntry),
+  // 1. Coaching page: rendered in full (About + current entries)
+  const coachingEntries = (await getEntries(db, coaching.id)).filter((e) => e.status === "current" || e.status === "open");
+  const coachingLines = [
+    `${pageRef(coaching.id)} Coaching [coaching]`,
+    ...(coaching.about ? [`About: ${coaching.about}`] : []),
+    ...coachingEntries.map(renderEntry),
   ];
+  sections.push(coachingLines.join("\n"));
+
+  // 2. Root page: current entries (no About: the card replaces it), then every tier-1 page as a map line
+  const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
+  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...rootEntries.map(renderEntry)];
   const tier1 = allPages.filter((p) => p.parentId === root.id);
   if (tier1.length) {
     rootLines.push("Map:");
@@ -86,16 +98,7 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
   }
   sections.push(rootLines.join("\n"));
 
-  // 2. Coaching page: rendered in full (About + current entries)
-  const coachingEntries = (await getEntries(db, coaching.id)).filter((e) => e.status === "current" || e.status === "open");
-  const coachingLines = [
-    `${pageRef(coaching.id)} Coaching [coaching]`,
-    ...(coaching.about ? [`About: ${coaching.about}`] : []),
-    ...coachingEntries.map(renderEntry),
-  ];
-  sections.push(coachingLines.join("\n"));
-
-  // 3. Focus goal page (if the tester has one): its parent area's About, its own About + entries, and tracker data
+  // 3. Focus goal page (if the tester has one): its parent area's About, its own About + entries, and its step path
   if (tester.goalSlug) {
     const goalPage = await getGoalPage(db, tester.id, tester.goalSlug);
     if (goalPage) {
@@ -103,7 +106,12 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
     }
   }
 
-  // 4. Last 7 daily summaries
+  // 4. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
+  // into the pages above from its transcripts and the founders' approved card.
+  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  if (call?.notes && !call.filedAt) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
+
+  // 5. Last 7 daily summaries
   const dailies = await getDailies(db, tester.id, DAILY_DOCS_SHOWN);
   if (dailies.length) {
     const dailyLines = [`RECENT DAYS (newest first)`];
@@ -111,12 +119,81 @@ export async function memoryBlock(db: Db, tester: Tester): Promise<string> {
     sections.push(dailyLines.join("\n"));
   }
 
-  // 5. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
-  // into the pages above from its transcripts and the founders' approved card.
-  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
-  if (call?.notes && !call.filedAt) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
+  // 6–8. #311: the step history, their recent files and the planner's brief.
+  const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
+  sections.push(...(await stepHistory(db, tester, yesterday)), ...(await fileIndex(db, tester)), ...(await briefSection(db, tester)));
 
   return sections.join("\n\n");
+}
+
+const STATUS: Record<NonNullable<StepDay["status"]>, string> = { done: "done", done_reduced: "done (smaller)", missed: "missed" };
+const dayLabel = (date: string) => `${weekdayOf(date).slice(0, 1).toUpperCase()}${weekdayOf(date).slice(1)} ${date}`;
+/** Texts from before "forget everything" are never read again; nor are step days or files from then. */
+const memoryStart = (tester: Tester) => (tester.memorySince && tester.memorySince > tester.contextStartedAt ? tester.memorySince : tester.contextStartedAt);
+
+/**
+ * #311: closed step days before yesterday (up to 14), with how each went in their words. Never ZOH's private take or
+ * what they can now do (those stay with the founders), nor days from before "forget everything".
+ */
+async function stepHistory(db: Db, tester: Tester, yesterday: string): Promise<string[]> {
+  const since = tester.memorySince ? serviceDate(tester.memorySince, tester) : undefined;
+  const rows = await db
+    .select()
+    .from(stepDays)
+    .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, yesterday), isNotNull(stepDays.status), ...(since ? [gte(stepDays.date, since)] : [])))
+    .orderBy(desc(stepDays.date))
+    .limit(STEP_HISTORY_DAYS);
+  if (!rows.length) return [];
+  const lines = rows.map((d) => {
+    const how = [
+      d.note && `they said: ${d.note}`,
+      d.proofSeen && `proof: ${d.proofSeen}`,
+      d.reflection && `reflection: ${d.reflection}`,
+      d.wentWell && `went well: ${d.wentWell}`,
+      d.inTheWay && `in the way: ${d.inTheWay}`,
+      d.differently && `differently: ${d.differently}`,
+      d.gaps && `gaps: ${d.gaps}`,
+    ].filter(Boolean);
+    const moved = d.movedTime ? `, moved to ${d.movedTime} that day` : "";
+    return `- ${dayLabel(d.date)}, ${STATUS[d.status!]}${moved}: ${d.step ? `"${d.step}"` : "the plan's step"}${how.length ? ` (${how.join("; ")})` : ""}`;
+  });
+  return [`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n${lines.join("\n")}`];
+}
+
+/** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file). */
+async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
+  const rows = await db
+    .select({ id: messages.id, at: messages.createdAt, type: messages.mediaContentType, description: messages.description, transcript: messages.transcript })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.contactNumber, tester.phone),
+        eq(messages.direction, "inbound"),
+        isNotNull(messages.mediaUrl),
+        isNull(messages.mediaDeletedAt),
+        gte(messages.createdAt, memoryStart(tester)),
+        notExists(db.select({ id: memoryForgotten.id }).from(memoryForgotten).where(and(eq(memoryForgotten.testerId, tester.id), eq(memoryForgotten.messageId, messages.id)))),
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(FILES_SHOWN);
+  if (!rows.length) return [];
+  const lines = rows.map((m) => {
+    const what = (m.description ?? m.transcript ?? "").replace(/\s+/g, " ").trim();
+    const short = what.length > 100 ? `${what.slice(0, 100)}…` : what;
+    return `- ${messageRef(m.id)} ${dayLabel(serviceDate(m.at, tester))} ${fileKind(m.type)}${short ? `: ${short}` : ""}`;
+  });
+  return [`FILES THEY SENT (newest first; open_file with the m: ref to see one again)\n${lines.join("\n")}`];
+}
+
+const fileKind = (type: string | null) =>
+  !type ? "file" : type.startsWith("image/") ? "photo" : type.startsWith("audio/") ? "voice note" : type.startsWith("video/") ? "video" : "document";
+
+/** #311: the planner's newest brief, from this context only (a reset or "forget everything" makes it stale). */
+async function briefSection(db: Db, tester: Tester): Promise<string[]> {
+  const brief = await currentBrief(db, tester.id);
+  if (!brief || brief.at < memoryStart(tester)) return [];
+  return [`${BRIEF_LABEL}, as of ${brief.at.toISOString().slice(0, 10)}\n${brief.brief}`];
 }
 
 /** Render one entry as a compact line. */
@@ -146,8 +223,9 @@ async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, a
         (v) => `v${v.version}: ${v.step}${v.destination ? ` → ${v.destination}` : ""}${v.endsOn ? ` (lighter, through ${v.endsOn})` : ""}${v.id === latest.id ? " (current)" : ""}`,
       );
       lines.push(`Step path: ${steps.join(" → ")}`);
-      const describePlan = await loadDescribePlan();
-      lines.push(`Current plan: ${describePlan(latest)}`);
+      // #311: the plan itself is on the sheet (it changes mid-reply); where it's headed and why it is what it is are here.
+      if (latest.destination) lines.push(`Destination: ${latest.destination}`);
+      lines.push(`Why this plan (v${latest.version}): ${latest.reason}`);
     }
     const reasons = await switchReasons(db, tester);
     if (reasons.size > 0) {

@@ -437,6 +437,7 @@ async function draftReply(
         // #200: media loads the proof rules; the parts it loaded are kept with the message, so a wrong pick can be traced.
         media: batch.some((p) => p.inbound.mediaUrl),
         onSections: (s) => (timings.coach_sections = s.join(",")),
+        onMemory: (chars) => (timings.memory_chars = chars),
         // #308: each call's effort and why it stopped, in order ("max_tokens" is a cut-off).
         onCall: (c) => {
           timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
