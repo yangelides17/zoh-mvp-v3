@@ -1963,13 +1963,6 @@
    "change": "moved from src/coach/coach.ts (createCoach > nudge > fresh)"
   },
   {
-   "text": "It also does what the state's \"This text carries\" says.",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > startText > carries",
-   "kind": "coach note",
-   "change": "moved from src/coach/coach.ts (createCoach > nudge > carries)"
-  },
-  {
    "text": "Goal: ${goal}.",
    "file": "src/coach/coach.ts",
    "where": "createCoach > startText > goalNote",
@@ -1984,11 +1977,11 @@
    "change": "moved from src/coach/coach.ts (createCoach > nudge > decline)"
   },
   {
-   "text": "[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${decline}]",
+   "text": "[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]",
    "file": "src/coach/coach.ts",
    "where": "createCoach > startText > note",
    "kind": "coach note",
-   "change": "moved from src/coach/coach.ts (createCoach > nudge > note)"
+   "change": "new"
   },
   {
    "text": "Only ${START_TEXT_TOOLS.join(\", \")}${wakeUp ? \", move_this_text\" : \"\"} while writing a text you start.",

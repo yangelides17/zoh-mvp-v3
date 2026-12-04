@@ -51,7 +51,7 @@ interface WakeUpCase {
   /** Override the clock for this case (ISO string). Default: 2026-12-02T14:00:00Z (Wednesday 9am ET). */
   nowOverride?: string;
   /** Override the StartMoment for this case (e.g. "one_a_day" to bypass the 3-unanswered hold). */
-  moment?: import("../src/nudges/schedule.js").StartMoment;
+  moment?: import("../src/schedule/moments.js").StartMoment;
 }
 
 const CASES: WakeUpCase[] = [

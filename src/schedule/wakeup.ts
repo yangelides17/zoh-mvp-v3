@@ -11,7 +11,7 @@ import type { Db } from "../db/client.js";
 import { rules, ruleDefaults, type ScheduleEntry, type Tester } from "../db/schema.js";
 import type { HeldText, MovedText, Replier } from "../claude/replier.js";
 import type { Logger } from "../pipeline/inbound.js";
-import type { StartMoment } from "../nudges/schedule.js";
+import type { StartMoment } from "./moments.js";
 import { buildWakeUpContext } from "./wakeup-context.js";
 import { changeEntry } from "./store.js";
 import { coachHistory } from "../memory/context.js";
@@ -110,7 +110,6 @@ export async function runWakeUp(
       now,
       moment,
       goal,
-      carry: undefined,
       wakeUp: true,
     });
 

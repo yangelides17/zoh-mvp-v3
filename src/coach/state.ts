@@ -38,7 +38,7 @@ import { mediaKind, type MediaKind } from "../media/storage.js";
 const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
 import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
-import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type StartMoment } from "../nudges/schedule.js";
+import { type NudgeCarry, type StartMoment } from "../schedule/moments.js";
 // Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
@@ -261,7 +261,7 @@ export async function loadCoachState(
     recentDays: recentDays.map((d) => forCoach(d)!),
     takeaways: recentTakeaways,
     week: plan && tester.phase === "active" ? await loadWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
-    lastWeek: plan && tester.phase === "active" && owedRecapShows(recentDays, opts.nudgeMoment) ? await loadLastWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
+    lastWeek: plan && tester.phase === "active" ? await loadLastWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
     days: goal ? await loadDaySummary(db, tester.id, goal.slug, today) : summarizeDays([], []),
     proof,
     reflection: plan && todayRow && !opts.nudgeMoment ? await loadReflection(db, tester, plan, todayRow, proof, opts.now) : undefined,
@@ -367,15 +367,6 @@ function forCoach(row: StepDay | undefined): StepDay | undefined {
   return row && { ...row, coachTake: null };
 }
 
-/**
- * #110: whether a recap owed from Sunday belongs in this text: a reply, or Monday's morning text; never a
- * slip-ladder Monday (its one text a day stays about getting back to it) or a later text ZOH starts.
- */
-export function owedRecapShows(recentDays: Pick<StepDay, "status">[], moment: StartMoment | undefined): boolean {
-  if (moment && !OWED_RECAP_MOMENTS.includes(moment)) return false;
-  const lastTwo = recentDays.slice(0, ONE_A_DAY_AFTER_MISSES);
-  return !(lastTwo.length === ONE_A_DAY_AFTER_MISSES && lastTwo.every((d) => d.status === "missed"));
-}
 
 /** Their closed step days before `date`, newest first: the last two weeks. */
 export async function loadRecentDays(db: Db, tester: Tester, date: string): Promise<StepDay[]> {

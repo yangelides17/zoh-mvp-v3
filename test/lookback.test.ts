@@ -6,7 +6,7 @@ import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
 import { messages, nudges, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import type { StartMoment } from "../src/nudges/schedule.js";
+import type { StartMoment } from "../src/schedule/moments.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -104,7 +104,7 @@ async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
   const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
   const { closedStepDays, owedRecap } = await import("../src/coach/week.js");
-  const { LOOKBACK_MIN_STEP_DAYS } = await import("../src/nudges/schedule.js");
+  const { LOOKBACK_MIN_STEP_DAYS } = await import("../src/schedule/moments.js");
 
   const clock = await withDaySteps(t.db, tester, now);
   const date = serviceDate(now, clock);

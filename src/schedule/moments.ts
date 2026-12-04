@@ -1,22 +1,11 @@
 /**
- * #261 PR 2: slimmed to types, constants and daysToClose still used by the coach
- * and day-keeper. The nudge loop (dueNudge, NudgeInput, etc.) is replaced by the
- * dispatcher in src/schedule/dispatcher.ts.
+ * #261 PR 2: the moments a text ZOH starts can serve, and the constants the coach, dispatcher
+ * and day-keeper share. Moved from src/nudges/schedule.ts.
  */
 
 import type { Plan, StepDay } from "../db/schema.js";
 import { addDays, dayBounds, serviceDate, type QuietClock } from "../time.js";
 import { isStepDay } from "../tracker/plan.js";
-
-const MINUTE = 60_000;
-
-/** The founders' exact texts never go past this many unanswered texts from ZOH (spec #10, rule 1). */
-export const MAX_UNANSWERED = 3;
-
-/** The look-back's nudge slot (and moment): one row per Sunday, the 6 pm text or one recorded in conversation. */
-export const LOOKBACK_KIND = "lookback";
-/** Closed step days since they started before the first look-back. */
-export const LOOKBACK_MIN_STEP_DAYS = 3;
 
 /** What the coach is asked to write; the NUDGES block in the prompt defines each one. */
 export const START_MOMENTS = [
@@ -39,14 +28,19 @@ export const START_MOMENTS = [
 export type StartMoment = (typeof START_MOMENTS)[number];
 export const FIRST_STEP_MOMENT = "call_first_step" satisfies StartMoment;
 
-/** What a kickoff carries besides the step, in place of its question (spec #9, rules 2 and 7; spec #10, 4). */
-export type NudgeCarry = { suggestionId: string } | { checkinGoal: string } | { requestId: string };
+/** The founders' exact texts never go past this many unanswered texts from ZOH (spec #10, rule 1). */
+export const MAX_UNANSWERED = 3;
 
 /** After this many misses in a row, one text a day at their usual time (voice page, "When they start to slip"). */
 export const ONE_A_DAY_AFTER_MISSES = 2;
 
-/** #110: Monday's morning texts, which give a recap owed from a silent Sunday (not the slip ladder's, nor later ones). */
-export const OWED_RECAP_MOMENTS: readonly StartMoment[] = ["kickoff", "kickoff_checkin", "after_miss", "rest_day"];
+/** The look-back's nudge slot (and moment): one row per Sunday, the 6 pm text or one recorded in conversation. */
+export const LOOKBACK_KIND = "lookback";
+/** Closed step days since they started before the first look-back. */
+export const LOOKBACK_MIN_STEP_DAYS = 3;
+
+/** #261 PR 2 (carry, to be removed by knip): what a text carries besides the step. */
+export type NudgeCarry = { suggestionId: string } | { checkinGoal: string } | { requestId: string };
 
 /**
  * Step days that have ended (quiet hours started) with nothing marked done: they become misses.

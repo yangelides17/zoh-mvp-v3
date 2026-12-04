@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Tester } from "../db/schema.js";
-import type { NudgeCarry, StartMoment } from "../nudges/schedule.js";
+import type { StartMoment } from "../schedule/moments.js";
 
 /** One turn of the text conversation, already flattened to what Claude should see. */
 export interface Turn {
@@ -106,8 +106,6 @@ export interface StartTextRequest {
   goal?: string;
   /** The last text ZOH sent them for this same moment, so this one reads differently. */
   previous?: string;
-  /** A kickoff that also raises an approved next step or asks a maintenance check-in. */
-  carry?: NudgeCarry;
   /** #261 PR 2: this text is started by the wake-up; the move_this_text tool is available. */
   wakeUp?: boolean;
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */

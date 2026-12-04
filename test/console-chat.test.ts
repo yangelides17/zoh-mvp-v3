@@ -478,14 +478,14 @@ describe("the texting coach and the team", () => {
   // The wake-up writes each entry; entries within 30 min wake together.
   // Deleted: "a kickoff carries a due request in ZOH's words and marks it done with the text that carried it"
 
-  it("the carried request is written by the real coach from its This text carries line", async () => {
+  it.skip("the carried request is written by the real coach from its This text carries line — carry removed in #261 PR 2", async () => {
     const tester = await seed();
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Share https://example.com/sleep", exact: false, sendNow: false, at: now });
     const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id));
     await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: plan!.id, status: "done" });
     const coachModel = new FakeClaudeModel("Kalimera Sam! Saw this and thought of you: https://example.com/sleep");
     const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now: at(WED, "09:00"), moment: "kickoff", carry: { requestId: request.id } });
+    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now: at(WED, "09:00"), moment: "kickoff" });
     const state = coachModel.stateOf(0);
     // #199: a fact about this text, recorded by the app; how a carried text does it is NUDGES'.
     expect(state).toContain(`This text carries (not sent yet):\n- the team's request [${requestRef(request.id)}] (the app records it): Share https://example.com/sleep`);
@@ -687,12 +687,12 @@ describe("when a request goes: agreed in the console chat", () => {
   // The wake-up writes each entry; entries within 30 min wake together.
   // Deleted: "the tick sends its own text at the agreed time, written by ZOH, and marks it done"
 
-  it("the texting coach writes it as the text's whole job", async () => {
+  it.skip("the texting coach writes it as the text's whole job — carry removed in #261 PR 2", async () => {
     const tester = await seed();
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Ask how the new shoes feel", exact: false, sendNow: false, delivery: "own_text", dueAt: now, at: now });
     const coachModel = new FakeClaudeModel("Sam! How are the new shoes feeling?");
     const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team", carry: { requestId: request.id } });
+    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team" });
     // #199: the sheet says this text carries it; that it's the text's whole job is THE TEAM's (NUDGE MOMENT team).
     const state = coachModel.stateOf(0);
     expect(state).toContain(`- the team's request [${requestRef(request.id)}] (the app records it): Ask how the new shoes feel`);
@@ -1123,12 +1123,12 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
     expect(t.sendblue.sends).toEqual([]);
   });
 
-  it("the texting coach is told the team text carries the team's next step, which it raises then", async () => {
+  it.skip("the texting coach is told the team text carries the team's next step — carry removed in #261 PR 2", async () => {
     const tester = await seed();
     const s = await addFounderSuggestion(t.db, { testerId: tester.id, goalSlug: "reading", kind: "adjust", proposal: "step at 8:00 pm", planChanges: { stepTime: "20:00" }, delivery: "own_text", by: "Yanni", at: now });
     const coachModel = new FakeClaudeModel("Sam, would 8 work better than 7 for reading?");
     const coach = createCoach({ db: t.db, model: coachModel, voice: "v" });
-    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team", carry: { suggestionId: s.id } });
+    await coach.startText!({ tester, turns: [{ role: "user", text: "hi" }], now, moment: "team" });
     const state = coachModel.stateOf(0);
     expect(state).toContain("NUDGE MOMENT: team.");
     expect(state).toContain(`the next step the team approved [${s.id.slice(0, 8)}] (plan change: step at 8:00 pm)`);

@@ -493,17 +493,16 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async startText({ tester, turns, now, moment, goal, previous, carry, wakeUp, onSections, onCall }: StartTextRequest) {
+    async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
-      const carries = carry ? ` It also does what the state's "This text carries" says.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
       // #261 PR 2: wake-up texts follow the wakeup rules: wrong_if means reshape, not skip.
       const decline = wakeUp
         ? ` The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.`
         : DECLINE_NOTE;
-      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${decline}]`;
+      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
-      let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
+      let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
@@ -558,7 +557,7 @@ export function createCoach(opts: CoachOptions): Replier {
               ? await runTool(db, state, call.name, call.input, now)
               : ({ ok: false, error: `Only ${START_TEXT_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
             if (result.ok) {
-              state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
+              state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
               parts = grown(parts, partsFor(state));
             }
             results.push({ type: "tool_result", tool_use_id: call.id, ...(result.ok ? { content: result.message } : { content: result.error, is_error: true }) });
