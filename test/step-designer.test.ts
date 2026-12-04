@@ -56,7 +56,6 @@ async function setup(db: TestApp["db"]): Promise<Tester> {
 async function landedMonday(db: TestApp["db"], tester: Tester): Promise<void> {
   await db.insert(stepDays).values({
     testerId: tester.id,
-    goalSlug: "exercise",
     date: MON,
     status: "done",
     proofSeen: "Strava run",
@@ -154,7 +153,7 @@ describe("#312: the next step comes from the step designer", () => {
     await t!.db.insert(stepDesigns).values({
       testerId: tester.id, at: at(MON, "19:40"), day: MON, targetDate: WED, purpose: "next_step", status: "ok", result: { step: "Hill repeats at 7 pm", kind: "harder", why: "Ready" }, savedAs: "Hill repeats at 7 pm",
     });
-    await t!.db.insert(stepDays).values({ testerId: tester.id, goalSlug: "exercise", date: WED, step: "Flat 20 min loop" });
+    await t!.db.insert(stepDays).values({ testerId: tester.id, date: WED, step: "Flat 20 min loop" });
     await t!.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "I really don't like hills, never again please", createdAt: at(MON, "19:45"), sentAt: at(MON, "19:45") });
     designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
     coach.script({ tools: [{ name: "design_step", input: { purpose: "step_change", day: "next", said: "can we do something else" } }] }, "Sure.");
@@ -169,7 +168,7 @@ describe("#312: the next step comes from the step designer", () => {
   it("a different step asked for the next day goes back to the designer with their words, and their yes saves it", async () => {
     let now = at(TUE, "09:00");
     const { coach, designerModel, tester } = await build(() => now);
-    await t!.db.insert(stepDays).values({ testerId: tester.id, goalSlug: "exercise", date: WED, step: "20 min run at 7 pm", agreedAt: at(MON, "19:45") });
+    await t!.db.insert(stepDays).values({ testerId: tester.id, date: WED, step: "20 min run at 7 pm", agreedAt: at(MON, "19:45") });
     const walk = "20 min brisk walk, same loop, same time";
     designerModel.script({ tools: [{ name: "return_design", input: { step: walk, kind: "easier", why: "Protects the knee and keeps the habit." } }] });
     const asked = "my knee's sore, can we do something other than running tomorrow";
@@ -191,7 +190,7 @@ describe("#312: the next step comes from the step designer", () => {
   it("a change to when or how much is made at once, with no design, on any day", async () => {
     const now = at(WED, "08:00");
     const { coach, designerModel, tester } = await build(() => now);
-    await t!.db.insert(stepDays).values({ testerId: tester.id, goalSlug: "exercise", date: WED, step: "20 min run at 7 pm", agreedAt: at(MON, "19:45") });
+    await t!.db.insert(stepDays).values({ testerId: tester.id, date: WED, step: "20 min run at 7 pm", agreedAt: at(MON, "19:45") });
     coach.script({ tools: [{ name: "move_today", input: { time: "19:30" } }] }, "7:30 it is.");
     await text("can we do 7:30 instead");
     coach.script(
