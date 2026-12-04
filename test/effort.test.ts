@@ -33,7 +33,6 @@ const CASES: { name: string; state: CoachState; effort: "medium" | "high" }[] = 
   { name: "Sunday week talk once the next step is agreed", state: state({ ...SUNDAY, week: week({ recapped: true }), ...NEXT_AGREED }), effort: "medium" },
   { name: "the 6 pm Sunday recap text", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), effort: "high" },
   { name: "a morning kickoff", state: state({ nudgeMoment: "kickoff" }), effort: "medium" },
-  { name: "Monday's catch-up on a missed recap", state: state({ today: "2026-11-16", now: at("2026-11-16T15:00:00Z"), lastWeek: week({ recapped: true }) }), effort: "medium" },
 ];
 
 describe("effort by moment (#308)", () => {

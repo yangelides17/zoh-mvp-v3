@@ -10,7 +10,7 @@ import { buildStateBlock, FIXED_INSTRUCTIONS, fullVoiceInstructions, NUDGES, PLA
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
-import { consoleMessages, messages, nudges, plans, scheduleEntries, stepDays, suggestions, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
+import { consoleMessages, messages, plans, scheduleEntries, stepDays, suggestions, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
 import { testerHeader, testerRows } from "../src/console/data.js";
 import { addFounderSuggestion, suggestionsForCoach } from "../src/console/suggestions.js";
 import { optOut } from "../src/testers/commands.js";
@@ -18,7 +18,7 @@ import { zonedTime } from "../src/time.js";
 import { createDispatcher, MAX_UNANSWERED, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { DEV, echoWakeUp, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { DEV, echoWakeUp, FakeClaudeModel, startedText, LINE, ME, makeApp, type TestApp } from "./helpers.js";
 
 const TZ = "America/New_York";
 const PASSWORD = "open sesame";
@@ -409,10 +409,13 @@ describe("console coach capabilities", () => {
 
   it("says when ZOH can next reach them", async () => {
     const tester = await seed();
-    expect(await nextChance(t.db, tester, at(TUE, "12:00"))).toContain("Wed 9:00 AM their time");
-    expect(await nextChance(t.db, tester, at(TUE, "07:00"))).toContain("Tue 9:00 AM their time");
-    expect(await nextChance(t.db, tester, at(TUE, "09:30"))).toContain("this morning's text");
-    expect(await nextChance(t.db, { ...tester, phase: "planning" }, now)).toContain("in your reply to their next text");
+    // #305 leftover: the next chance is ZOH's next planned text (the schedule's next pending entry), not a guessed morning text.
+    expect(await nextChance(t.db, tester, at(TUE, "12:00"))).toBe("in your reply to their next text (no text from ZOH is planned yet).");
+    const due = (date: string, hhmm: string, status: "pending" | "sent") =>
+      t.db.insert(scheduleEntries).values({ testerId: tester.id, dueAt: at(date, hhmm), tooLateAt: at(date, hhmm), purpose: "Kickoff", why: "x", createdBy: "planner", status });
+    await due(TUE, "10:00", "sent");
+    await due(WED, "09:00", "pending");
+    expect(await nextChance(t.db, tester, at(TUE, "12:00"))).toContain("ZOH's next planned text, Wed 9:00 AM their time");
     expect(await nextChance(t.db, { ...tester, stoppedAt: now }, now)).toContain("never");
   });
 });
@@ -675,10 +678,8 @@ describe("when a request goes: agreed in the console chat", () => {
 
   it("past 3 unanswered texts it waits, and is dropped (not sent tomorrow) when their day ends", async () => {
     const tester = await seed();
-    for (const [i, kind] of ["kickoff", "checkin", "followup"].entries()) {
-      const when = at(TUE, `09:0${i}`);
-      await t.db.insert(nudges).values({ testerId: tester.id, date: TUE, kind, moment: kind, status: "sent", createdAt: when });
-    }
+    // #305 leftover: texts ZOH started are sent schedule entries now, not nudges rows.
+    for (const i of [0, 1, 2]) await startedText(t.db, tester, at(TUE, `09:0${i}`));
     const request = await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Ask about the shoes", exact: false, sendNow: false, delivery: "own_text", dueAt: now, expiresAt: at(TUE, "22:00"), at: now });
     await scheduler.tick(at(TUE, "12:01"));
     expect(t.sendblue.sends).toEqual([]);

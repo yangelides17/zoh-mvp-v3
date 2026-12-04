@@ -6,12 +6,14 @@
  * - The dispatcher handles sending, retries, and status updates.
  */
 
-import { eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { rules, ruleDefaults, type ScheduleEntry, type Tester } from "../db/schema.js";
+import type { ScheduleEntry, Tester } from "../db/schema.js";
 import type { HeldText, MovedText, Replier } from "../claude/replier.js";
 import type { Logger } from "../pipeline/inbound.js";
-import type { StartMoment } from "./moments.js";
+import { LOOKBACK_KIND, momentFor, type StartMoment } from "./moments.js";
+import { recapGiven } from "../coach/week.js";
+import { serviceDate } from "../time.js";
+import { withDaySteps } from "../tracker/quiet.js";
 import { buildWakeUpContext } from "./wakeup-context.js";
 import { changeEntry } from "./store.js";
 import { coachHistory } from "../memory/context.js";
@@ -37,37 +39,8 @@ export interface WakeUpResult {
   movedTo?: { time: string; reason: string };
 }
 
-/** Map a rule's key to the StartMoment the coach uses for that moment's rules and state. */
-const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
-  kickoff: "kickoff",
-  checkin: "checkin",
-  followup: "followup",
-  rest_day: "rest_day",
-  week_lookback: "lookback",
-  onboarding_followup: "stall",
-  setup_reminder: "kickoff",
-};
-
 /** Moments the coach can't decline (the scheduler already decided to send). */
 const NON_DECLINABLE: readonly StartMoment[] = ["one_a_day", "after_miss", "day_three", "call_first_step"];
-
-/** Look up which StartMoment an entry maps to, via its ruleId → rule → default key. */
-async function momentFor(db: Db, entry: ScheduleEntry): Promise<StartMoment> {
-  if (!entry.ruleId) return "team";
-  const [rule] = await db.select({ defaultId: rules.defaultId, title: rules.title })
-    .from(rules).where(eq(rules.id, entry.ruleId)).limit(1);
-  if (!rule) return "team";
-  if (rule.defaultId) {
-    const [def] = await db.select({ title: ruleDefaults.title })
-      .from(ruleDefaults).where(eq(ruleDefaults.id, rule.defaultId)).limit(1);
-    if (def) {
-      const key = def.title.toLowerCase().replace(/[^a-z_]/g, "");
-      if (key in RULE_KEY_TO_MOMENT) return RULE_KEY_TO_MOMENT[key]!;
-    }
-  }
-  const title = rule.title.toLowerCase().replace(/[^a-z_]/g, "");
-  return RULE_KEY_TO_MOMENT[title] ?? "team";
-}
 
 /**
  * Run the wake-up for a group of entries. The coach decides and writes in one call.
@@ -86,6 +59,10 @@ export async function runWakeUp(
   const ctx = await buildWakeUpContext(db, tester, entries, now);
   const moment = deps.momentOverride ?? await momentFor(db, entry);
   const canDecline = !NON_DECLINABLE.includes(moment);
+  // One recap a week: a look-back text after the recap was given today (in a reply, or an earlier text) never goes.
+  if (moment === LOOKBACK_KIND && entries.length === 1 && (await recapGiven(db, tester, serviceDate(now, await withDaySteps(db, tester, now))))) {
+    return { text: null, reasoning: "the week's recap was already given today" };
+  }
 
   // Build the goal: everything the coach needs to decide and write.
   const goalParts = [

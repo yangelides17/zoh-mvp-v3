@@ -370,7 +370,6 @@ WEEK LOOK-BACK (phase "active"; Sundays the state has a WEEK LOOK-BACK block):
 - Once given, it isn't given again that week; their replies to it are the week talk.
 - The week talk: how it went and what to focus on next; before the next step, the destination, kept, adjusted or moved up from how the week went (none yet: suggest one only from what they've shared); lightly, their call (change_plan once they agree), never turned into a schedule. Wrap up with only the next step day's step, fully defined (as in THE NEXT STEP), never a plan for the week. A new focus or a pivot: NEXT STEPS.
 - NUDGE MOMENT lookback: the recap as its own text, opening with their name; no proof ask. A reply leads into the week talk.
-- Owed from a silent Sunday (LAST WEEK'S LOOK-BACK): it opens the next text, before that text's own job, minus its question about the week, a miss in it named lightly, never the headline; replies about last week are the week talk, kept short.
 
 ## Next steps and maintenance
 

@@ -13,7 +13,6 @@ import { GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "../coachin
 import {
   consoleMessages,
   MIN_DAYS_PER_WEEK,
-  nudges,
   PLAN_ADJUST,
   plans,
   PROOF_METHODS,
@@ -39,7 +38,7 @@ import type { SendblueClient } from "../sendblue/client.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { coachHistory, memoryBlock, usesMemory } from "../memory/context.js";
 import { messageTime } from "../memory/helpers.js";
-import { addDays, dayBounds, KICKOFF_WINDOW_MS, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
+import { addDays, dayBounds, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay } from "../tracker/plan.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
@@ -49,6 +48,7 @@ import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, decideSuggestion, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
 import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
+import { pendingEntries } from "../schedule/store.js";
 
 /**
  * The console chat's coach (spec: GitHub issue "Founder console", 4): the same model, voice page,
@@ -1038,8 +1038,8 @@ function textLine(m: Message, tester: Tester): string {
 }
 
 /**
- * When a request can next reach the tester, for the console coach's "what and when": the morning
- * text (once the plan is locked), or the reply to their next text, whichever comes first.
+ * When a request can next reach the tester, for the console coach's "what and when": ZOH's next planned
+ * text (the schedule's next pending entry, since #305), or the reply to their next text, whichever comes first.
  */
 export async function nextChance(db: Db, tester: Tester, now: Date): Promise<string> {
   if (tester.stoppedAt) return "never: they texted stop, so nothing is sent.";
@@ -1048,18 +1048,9 @@ export async function nextChance(db: Db, tester: Tester, now: Date): Promise<str
     const until = pause.until ? `until the morning of ${pause.until}` : "until they say they're back";
     return `in your reply to their next text: they asked for a break, so ZOH starts no texts ${until}.`;
   }
-  const reply = "or sooner, in your reply, if they text first";
-  if (tester.phase !== "active") return `in your reply to their next text (they're in ${tester.phase}: no morning texts yet).`;
-  const clock = await withDaySteps(db, tester, now);
-  const today = serviceDate(now, clock);
-  const [claimed] = await db
-    .select({ id: nudges.id })
-    .from(nudges)
-    .where(and(eq(nudges.testerId, tester.id), eq(nudges.date, today), eq(nudges.kind, "kickoff")));
-  const start = dayBounds(today, clock).start;
-  const quiet = quietNow(now, clock);
-  if (!claimed && !quiet && now.getTime() >= start && now.getTime() < start + KICKOFF_WINDOW_MS) return `this morning's text, in the next few minutes, ${reply}.`;
-  return `the morning text, ${localTime(new Date(nextMorning(now, clock)), tester.timeZone)} their time, ${reply}.`;
+  const [next] = await pendingEntries(db, tester.id, now);
+  if (!next) return "in your reply to their next text (no text from ZOH is planned yet).";
+  return `ZOH's next planned text, ${localTime(next.dueAt, tester.timeZone)} their time, or sooner, in your reply, if they text first.`;
 }
 
 /** When their next day starts (its quiet hours end): today's if that's still ahead, otherwise tomorrow's. */

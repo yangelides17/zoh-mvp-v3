@@ -4,14 +4,14 @@ import { createCoach, NOT_SENT_NOTE } from "../src/coach/coach.js";
 import { buildStateBlock, NUDGES, partsFor, PROOF, TODAYS_STEP } from "../src/coach/prompt.js";
 import { loadCoachState, loadDaySummary } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
-import { messages, nudges, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
+import { messages, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, resetTester, updateTester } from "../src/testers/testers.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, startedText, postWebhook, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
@@ -684,8 +684,8 @@ describe("#211: reflect before the next step", () => {
 
   it("a text ZOH starts after the step was done closes it; the next day there's none", async () => {
     await answered();
-    const [sent] = await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Quick one, Sam!", createdAt: at(MON, "19:40"), sentAt: at(MON, "19:40") }).returning();
-    await t.db.insert(nudges).values({ testerId: (await me()).id, date: MON, kind: "checkin", moment: "checkin", messageId: sent!.id, status: "sent", createdAt: at(MON, "19:40") });
+    // #305 leftover: a started text is a sent schedule entry now, not a nudges row.
+    await startedText(t.db, await me(), at(MON, "19:40"), "Quick one, Sam!");
     expect((await state(at(MON, "19:42"))).reflection).toMatchObject({ open: false, closedBy: "started" });
     expect((await state(at(TUE, "09:00"))).reflection).toBeUndefined();
   });

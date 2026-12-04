@@ -94,16 +94,6 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
     expect(given).not.toContain("This text carries");
   });
 
-  it("#110: Monday's owed recap, carried by a reply (ZOH records it) or the morning text (the app does)", () => {
-    const monday = { today: "2026-11-16", now: at("2026-11-16T15:00:00Z"), lastWeek: week() };
-    const reply = sheet(monday);
-    expect(carries(reply)).toContain("- last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; you call record_week_recap)");
-    expect(reply).toContain("LAST WEEK'S LOOK-BACK, Mon 2026-11-09 to Sun 2026-11-15. Recap: owed: they didn't answer Sunday's texts, so it waited for today.");
-    expect(carries(sheet({ ...monday, nudgeMoment: "kickoff" }))).toContain("- last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; the app records it)");
-    expect(sheet({ ...monday, lastWeek: week({ recapped: true }) })).toContain("Recap: given today.");
-    expect(sheet({ ...monday, lastWeek: week({ recapped: true }) })).not.toContain("This text carries");
-  });
-
   it("the team: notes, a request not done, a request carried by a text it starts, and one marked done in this reply", () => {
     const n = note("n1", "Traveling next week");
     const r = note("r1", "Share https://example.com/sleep");
@@ -179,11 +169,12 @@ describe("moments and their guidance (#199)", () => {
 
 describe("labels in sync (#199)", () => {
   // Every sheet label the page, the coach's notes or a tool description points to.
-  const LABELS = ["This text carries", "WEEK LOOK-BACK", "LAST WEEK'S LOOK-BACK", "NUDGE MOMENT", "FROM THE TEAM", "STOPPED", "PAUSED"];
+  const LABELS = ["This text carries", "WEEK LOOK-BACK", "NUDGE MOMENT", "FROM THE TEAM", "STOPPED", "PAUSED"];
   const quoting = [fullVoiceInstructions(), FIXED_INSTRUCTIONS, readFileSync("src/coach/coach.ts", "utf8"), JSON.stringify(TOOL_DEFINITIONS)].join("\n");
   const sheets = [
     sheet({ teamNotes: [note("n1", "x")], teamRequestsDone: [note("r1", "y")], nudgeMoment: "kickoff", today: "2026-11-15", week: week() }),
-    sheet({ today: "2026-11-16", lastWeek: week(), pause: { startedAt: at("2026-11-08T15:00:00Z"), reason: null, until: null } as unknown as CoachState["pause"] }),
+    sheet({ nudgeMoment: "lookback", today: "2026-11-15", week: week() }),
+    sheet({ today: "2026-11-16", pause: { startedAt: at("2026-11-08T15:00:00Z"), reason: null, until: null } as unknown as CoachState["pause"] }),
     sheet({ stopped: { since: at("2026-11-08T15:00:00Z"), asked: false } }),
   ].join("\n");
 

@@ -512,7 +512,8 @@ export function createCoach(opts: CoachOptions): Replier {
         ...toolsFor(tester).filter((t) => START_TEXT_TOOLS.includes(t.name)),
         ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
       ];
-      let parts = partsFor(state);
+      // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline).
+      let parts = wakeUp ? grown(partsFor(state), ["wakeup"]) : partsFor(state);
       let inline = !notesOn();
       const fixedParts = parts;
       let shownParts = parts;

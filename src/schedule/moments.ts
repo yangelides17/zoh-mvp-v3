@@ -3,9 +3,42 @@
  * and day-keeper share. Moved from src/nudges/schedule.ts.
  */
 
-import type { Plan, StepDay } from "../db/schema.js";
+import { eq } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import { rules, ruleDefaults, type Plan, type Rule, type ScheduleEntry, type StepDay } from "../db/schema.js";
 import { addDays, dayBounds, serviceDate, type QuietClock } from "../time.js";
 import { isStepDay } from "../tracker/plan.js";
+
+/** Map a rule's key to the StartMoment the coach uses for that moment's rules and state. */
+const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
+  kickoff: "kickoff",
+  checkin: "checkin",
+  followup: "followup",
+  rest_day: "rest_day",
+  week_lookback: "lookback",
+  onboarding_followup: "stall",
+  setup_reminder: "kickoff",
+};
+
+/** The StartMoment a rule serves: its default's key (stored as the default's title), else its own title. */
+export async function ruleMoment(db: Db, rule: Pick<Rule, "defaultId" | "title">): Promise<StartMoment> {
+  if (rule.defaultId) {
+    const [def] = await db.select({ title: ruleDefaults.title }).from(ruleDefaults).where(eq(ruleDefaults.id, rule.defaultId)).limit(1);
+    if (def) {
+      const key = def.title.toLowerCase().replace(/[^a-z_]/g, "");
+      if (key in RULE_KEY_TO_MOMENT) return RULE_KEY_TO_MOMENT[key]!;
+    }
+  }
+  const title = rule.title.toLowerCase().replace(/[^a-z_]/g, "");
+  return RULE_KEY_TO_MOMENT[title] ?? "team";
+}
+
+/** Look up which StartMoment an entry maps to, via its ruleId → rule → default key ("team" without a rule). */
+export async function momentFor(db: Db, entry: Pick<ScheduleEntry, "ruleId">): Promise<StartMoment> {
+  if (!entry.ruleId) return "team";
+  const [rule] = await db.select({ defaultId: rules.defaultId, title: rules.title }).from(rules).where(eq(rules.id, entry.ruleId)).limit(1);
+  return rule ? ruleMoment(db, rule) : "team";
+}
 
 /** What the coach is asked to write; the NUDGES block in the prompt defines each one. */
 export const START_MOMENTS = [
