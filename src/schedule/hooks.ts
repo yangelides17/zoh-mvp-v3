@@ -18,6 +18,7 @@ import {
   rules,
   scheduleEntries,
   schedulePointers,
+  stepDesigns,
   testers,
   type Tester,
 } from "../db/schema.js";
@@ -125,6 +126,8 @@ export async function runForgetHook(
       );
 
   const rulesStopped = await forgetStopRules(db, testerId, opts.forgottenMessageIds, now, opts.everything);
+  // #312: the step designer's log quotes their texts; any forget clears it (short-lived context, so all of it is simplest).
+  await db.delete(stepDesigns).where(eq(stepDesigns.testerId, testerId));
 
   return { entriesCancelled, rulesStopped };
 }
