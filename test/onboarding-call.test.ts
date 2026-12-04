@@ -50,7 +50,7 @@ beforeEach(async () => {
       model: notesModel,
       firstStep: async (tester, at) => {
         const { runFirstStep } = await import("../src/schedule/first-step.js");
-        await runFirstStep({ db: t.db, log: silent, sendblue: t.sendblue, model: coachModel, callRules: "call_first_step test rules" }, tester, at);
+        await runFirstStep({ db: t.db, log: silent, sendblue: t.sendblue, replier }, tester, at);
       },
     },
   });
@@ -263,17 +263,15 @@ describe("confirming the first step", () => {
     // The first-step text: written for its own moment, with the founder's note and the call's rules loaded.
     expect(sent().at(-1)).toContain("white cross");
     expect(await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")))).toEqual([]);
+    // #261 PR 2: the first step now goes through replier.nudge (call_first_step moment).
+    // The coach receives the status sheet with the onboarding call state.
     const req = coachModel.requests.at(-1)!;
-    // #261: runFirstStep uses its own prompt message.
-    expect(JSON.stringify(req.messages)).toContain("Write the first-step text for this onboarding call");
-    // #261: runFirstStep uses buildFirstStepPrompt (formatWakeUpContext + onboarding call state),
-    // not buildStateBlock. The system prompt is a single block with all context.
-    const system = req.system.map((b) => b.text).join("\n");
-    expect(system).toContain("Onboarding call: on");
-    expect(system).not.toContain("Locked plan");
-    expect(system).toContain("Founder's note for you: Wants to show their nephew.");
-    expect(system).toContain("Notes from the call: not in yet");
-    expect(system).toContain("call_first_step test rules");
+    const msgText = JSON.stringify(req.messages);
+    expect(msgText).toContain("call_first_step");
+    // The status sheet shows the call state (onboarding call: on, founder note, call notes status).
+    expect(msgText).toContain("Onboarding call: on");
+    expect(msgText).toContain("Founder's note for you: Wants to show their nephew.");
+    expect(msgText).toContain("Notes from the call: not in yet");
   });
 
   it("needs a goal and a step, and confirms once", async () => {

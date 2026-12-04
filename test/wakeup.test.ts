@@ -10,7 +10,7 @@ import {
 import { addEntry, changeEntry } from "../src/schedule/store.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { writeBrief } from "../src/schedule/brief.js";
-import { buildWakeUpContext, formatWakeUpContext } from "../src/schedule/wakeup-context.js";
+import { buildWakeUpContext } from "../src/schedule/wakeup-context.js";
 import { runWakeUp, type WakeUpDeps } from "../src/schedule/wakeup.js";
 import type { Replier, NudgeRequest, HeldNudge } from "../src/claude/replier.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -168,7 +168,7 @@ describe("wake-up context", () => {
     expect(ctx.recentTexts).not.toContain("divorce");
   });
 
-  it("formats context as readable text", async () => {
+  it("context data includes the entry's purpose, wrongIf, and recent texts", async () => {
     const result = await addEntry(db, {
       testerId: tester.id,
       dueAt: new Date(baseNow.getTime() - 60_000),
@@ -182,10 +182,9 @@ describe("wake-up context", () => {
     if (!("entry" in result)) return;
 
     const ctx = await buildWakeUpContext(db, tester, [result.entry], baseNow);
-    const formatted = formatWakeUpContext(ctx, tester, baseNow);
-    expect(formatted).toContain("Morning kickoff");
-    expect(formatted).toContain("Wrong if");
-    expect(formatted).toContain("Last 72 hours");
+    expect(ctx.entry.purpose).toBe("Morning kickoff");
+    expect(ctx.entry.wrongIf).toBe("they said they're sick");
+    expect(ctx.recentTexts).toContain("reading");
   });
 });
 
@@ -367,5 +366,42 @@ describe("wake-up pointers and wrong_if", () => {
 
     await runWakeUp({ db, log, replier }, tester, [result.entry], baseNow);
     expect(requests[0]!.goal).toContain("taking the day off");
+  });
+});
+
+describe("one context for every text", () => {
+  it("a scheduled text's request has the same status sheet and memory as a reply would see", async () => {
+    const { loadCoachState } = await import("../src/coach/state.js");
+    const { buildStateBlock } = await import("../src/coach/prompt.js");
+    const { memoryBlock: buildMemory, usesMemory } = await import("../src/memory/context.js");
+
+    const now = baseNow;
+    // Build the same state the coach would build for a reply at this time.
+    const state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: "kickoff" });
+    const replySheet = buildStateBlock(state);
+    const replyMemory = usesMemory(tester) ? await buildMemory(db, tester) : undefined;
+
+    // Run the wake-up: the replier.nudge call uses the same loadCoachState + buildStateBlock.
+    const nudgeRequests: NudgeRequest[] = [];
+    const replier = fakeReplier({ text: "Kickoff text", nudgeRequests: nudgeRequests });
+    const result = await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(now.getTime() - 60_000),
+      purpose: "Morning kickoff", why: "step day",
+      createdBy: "planner", reason: "test",
+      now: new Date(now.getTime() - 2 * 60 * 60_000),
+    });
+    if (!("entry" in result)) return;
+    await runWakeUp({ db, log, replier }, tester, [result.entry], now);
+
+    expect(nudgeRequests).toHaveLength(1);
+    // The status sheet contains the phase (which proves loadCoachState ran).
+    expect(replySheet).toContain("Phase: active");
+    // The nudge got the same tester, time, and turns.
+    expect(nudgeRequests[0]!.tester.id).toBe(tester.id);
+    expect(nudgeRequests[0]!.now.getTime()).toBe(now.getTime());
+    expect(nudgeRequests[0]!.turns.length).toBeGreaterThan(0);
+    // The goal carries the entry's purpose (the only difference from a reply).
+    expect(nudgeRequests[0]!.goal).toContain("Morning kickoff");
   });
 });

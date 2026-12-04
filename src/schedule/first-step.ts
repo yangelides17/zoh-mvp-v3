@@ -1,8 +1,8 @@
 /**
  * #261 PR 2, follow-up #13: the first-step text from an onboarding call.
- * Confirm creates the entry already claimed, checks owns(), and immediately runs the
- * wake-up with the onboardingCall rules — skipping the hold, quiet hours, the unanswered
- * cap and reply-in-progress. Alerts "text them the first step yourself" on any failure.
+ * Confirm creates the entry already claimed, checks owns(), and immediately writes through
+ * the coach's replier (call_first_step moment, onboardingCall rules) — skipping the hold,
+ * quiet hours, the unanswered cap and reply-in-progress. Alerts on any failure.
  */
 
 import { eq } from "drizzle-orm";
@@ -15,12 +15,10 @@ import { alertFailure } from "../console/alerts.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
 import type { SendblueClient } from "../sendblue/client.js";
-import type { ClaudeModel, Replier, HeldNudge } from "../claude/replier.js";
+import type { Replier } from "../claude/replier.js";
 import { coachHistory } from "../memory/context.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import { toTurns } from "../pipeline/inbound.js";
-import { buildWakeUpContext, formatWakeUpContext } from "./wakeup-context.js";
-import { getCall } from "../onboarding/call.js";
 
 const MAX_ATTEMPTS = 3;
 const FIRST_STEP_TOO_LATE_MS = 2 * 60 * 60_000;
@@ -30,20 +28,16 @@ export interface FirstStepDeps {
   db: Db;
   log: Logger;
   sendblue?: SendblueClient;
-  /** The model that writes the first-step text (used if replier is unavailable). */
-  model?: ClaudeModel;
   /** The coach replier — writes through the full voice + status sheet path. */
   replier?: Replier;
   routing?: Routing;
   lineNumber?: string;
-  /** The <!-- rules: onboardingCall --> section from the voice page. */
-  callRules: string;
 }
 
 /**
  * Run the first-step text immediately after a founder confirms the onboarding call.
- * Creates a claimed entry (the tick never touches it), checks owns(), runs the wake-up
- * with the onboardingCall rules, and sends. Alerts on any failure.
+ * Creates a claimed entry (the tick never touches it), checks owns(), writes through
+ * the coach's replier, and sends. Alerts on any failure.
  */
 export async function runFirstStep(
   deps: FirstStepDeps,
@@ -89,47 +83,32 @@ export async function runFirstStep(
     updatedAt: now,
   }).returning();
 
-  if ((!deps.replier?.nudge && !deps.model) || !deps.sendblue) {
-    await markFailed(db, entry!.id, "no replier/model or sendblue configured", now);
+  if (!deps.replier?.nudge || !deps.sendblue) {
+    await markFailed(db, entry!.id, "no replier or sendblue configured", now);
     await alertFailure(db, tester.id, ALERT_TEXT, now);
     return;
   }
 
-  // 3. Write the first-step text through the coach's replier.nudge path.
-  //    The call_first_step moment loads the onboardingCall rules.
+  // 3. Write through the coach's replier (call_first_step moment).
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     await db.insert(scheduleEvents).values({
       entryId: entry!.id, at: now, kind: "woke", by: "firstStep", note: `attempt ${attempt}`,
     });
 
     try {
-      let text: string | undefined;
+      const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
+      const turns = toTurns(history, new Map());
+      const result = await deps.replier.nudge({
+        tester,
+        turns,
+        now,
+        moment: "call_first_step",
+        wakeUp: true,
+      });
 
-      if (deps.replier?.nudge) {
-        // Write through the coach's full voice + status sheet path.
-        const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
-        const turns = toTurns(history, new Map());
-        const result = await deps.replier.nudge({
-          tester,
-          turns,
-          now,
-          moment: "call_first_step",
-        });
-        if (result === null || (typeof result === "object" && "held" in result)) {
-          text = undefined; // coach declined
-        } else {
-          text = result as string;
-        }
-      } else if (deps.model) {
-        // Fallback: bare model call (kept for tests without a full replier).
-        const systemPrompt = await buildFirstStepPrompt(deps, tester, entry!, now);
-        const response = await deps.model.create({
-          system: [{ type: "text", text: systemPrompt }],
-          messages: [{ role: "user", content: "Write the first-step text for this onboarding call. 2 to 4 short sentences: their name, welcome, their first step as confirmed, tied to something from the call. Respond with ONLY the text to send." }],
-          tools: [],
-        });
-        text = response.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n").trim() || undefined;
-      }
+      const text = result === null || (typeof result === "object" && "held" in result)
+        ? undefined
+        : typeof result === "string" ? result : undefined;
 
       if (!text) {
         log.warn({ contact: maskNumber(tester.phone), attempt }, "firstStep: empty answer");
@@ -182,26 +161,4 @@ async function markFailed(db: Db, entryId: string, reason: string, now: Date): P
   await db.insert(scheduleEvents).values({
     entryId, at: now, kind: "failed", by: "firstStep", note: reason,
   });
-}
-
-/** Build the system prompt: standard wake-up context + onboarding call rules + call state. */
-async function buildFirstStepPrompt(
-  deps: FirstStepDeps,
-  tester: Tester,
-  entry: typeof scheduleEntries.$inferSelect,
-  now: Date,
-): Promise<string> {
-  const ctx = await buildWakeUpContext(deps.db, tester, [entry], now);
-  const basePrompt = formatWakeUpContext(ctx, tester, now);
-
-  // Load onboarding call state (notes, founder note).
-  const call = await getCall(deps.db, tester.id);
-  const callState = [
-    "## Onboarding call state",
-    "Onboarding call: on (a founder is on a video call with them right now; their plan is confirmed but not locked by text yet)",
-    ...(call?.box.notes ? [`Founder's note for you: ${call.box.notes}`] : []),
-    `Notes from the call: ${call?.notes ? "in memory, FROM THEIR ONBOARDING CALL" : "not in yet"}`,
-  ].join("\n");
-
-  return `${basePrompt}\n\n${callState}\n\n## Voice rules: onboarding call\n${deps.callRules}`;
 }

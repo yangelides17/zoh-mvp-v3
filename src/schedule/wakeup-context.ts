@@ -19,7 +19,6 @@ import { pendingEntries, entryPointers } from "./store.js";
 import { localClock, serviceDate, weekdayOf } from "../time.js";
 import { localDate } from "../coach/state.js";
 import { memoryBlock, usesMemory } from "../memory/context.js";
-import { WAKEUP_RULES } from "../coach/prompt.js";
 
 const HOURS_72 = 72 * 60 * 60_000;
 const HOURS_48 = 48 * 60 * 60_000;
@@ -119,34 +118,4 @@ export async function buildWakeUpContext(
     newSincePlanned,
     groupEntries: entries,
   };
-}
-
-/** Format the wake-up's system context as a string for the model. */
-export function formatWakeUpContext(ctx: WakeUpContext, tester: Tester, now: Date): string {
-  const tz = tester.timeZone;
-  const sections: string[] = [];
-
-  sections.push(`# Wake-up context — ${localStamp(now, tz)}`);
-  sections.push(`\n## Instructions\n${WAKEUP_RULES}`);
-  sections.push(`\n## This entry\nPurpose: ${ctx.entry.purpose}\nWhy: ${ctx.entry.why}${ctx.entry.wrongIf ? `\nWrong if: ${ctx.entry.wrongIf}` : ""}\nDue: ${localStamp(ctx.entry.dueAt, tz)}\nPointers: ${ctx.pointers.length > 0 ? ctx.pointers.map((p) => `${p.kind}:${p.ref}`).join(", ") : "none"}`);
-
-  if (ctx.groupEntries.length > 1) {
-    sections.push(`\n## Other entries waking together\n${ctx.groupEntries.slice(1).map((e) => `- ${localStamp(e.dueAt, tz)}: ${e.purpose}`).join("\n")}`);
-  }
-
-  if (ctx.brief) {
-    sections.push(`\n## Situation brief (${ctx.briefAge})\n${ctx.brief}`);
-  } else {
-    sections.push(`\n## Situation brief\n(${ctx.briefAge}; too old, omitted)`);
-  }
-
-  sections.push(`\n## New since this was planned\n${ctx.newSincePlanned}`);
-  sections.push(`\n## Last 72 hours of texts\n${ctx.recentTexts}`);
-  sections.push(`\n## Next 48 hours\n${ctx.upcomingSchedule}`);
-
-  if (ctx.memoryContext) {
-    sections.push(`\n## Memory\n${ctx.memoryContext}`);
-  }
-
-  return sections.join("\n");
 }

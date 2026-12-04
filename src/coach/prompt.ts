@@ -74,10 +74,6 @@ const PAGE = splitVoicePage(loadVoiceDoc());
 
 /** The rules in every phase that the voice doesn't cover: saving and style requests. */
 export const TOOL_RULES = PAGE.rules.tools;
-/** #261 PR 2: the onboarding call rules, loaded by the first-step wake-up. */
-export const ONBOARDING_CALL_RULES = PAGE.rules.onboardingCall;
-/** #261 PR 2: the wake-up procedure and precedence, loaded by the wake-up agent. */
-export const WAKEUP_RULES = PAGE.rules.wakeup;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
 /** Feature 6, nudges (spec: GitHub issue "Nudge scheduler"). In both prompts: stalled onboarding gets nudged too. */

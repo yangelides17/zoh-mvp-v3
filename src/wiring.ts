@@ -121,16 +121,13 @@ export function appDeps(
       : {}),
     firstStep: async (tester, now) => {
       const { runFirstStep } = await import("./schedule/first-step.js");
-      const { ONBOARDING_CALL_RULES } = await import("./coach/prompt.js");
       await runFirstStep({
         db: deps.pipeline.db,
         log: { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger,
         sendblue: deps.pipeline.sendblue as SendblueClient | undefined,
-        model: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: COACH_MAX_TOKENS, effort: "medium", timeoutMs: 60_000 }) : undefined,
         replier: deps.pipeline.replier,
         routing: routingOf(deps.pipeline),
         lineNumber: config.sendblue.number,
-        callRules: ONBOARDING_CALL_RULES,
       }, tester, now);
     },
   };

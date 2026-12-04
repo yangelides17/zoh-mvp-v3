@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
-import { makeDb, noopDayKeeper, FakeClaudeModel } from "./helpers.js";
+import { makeDb, noopDayKeeper } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   consoleMessages, messages, onboardingCalls, plans, scheduleEntries, scheduleEvents,
@@ -22,6 +22,7 @@ import { runFirstStep, type FirstStepDeps } from "../src/schedule/first-step.js"
 import { founderLock } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
+import type { Replier } from "../src/claude/replier.js";
 import type { Routing } from "../src/testers/env.js";
 
 let db: Db;
@@ -74,13 +75,21 @@ async function insertTester(opts: { phase?: string; confirmed?: boolean; planLoc
   return t!;
 }
 
+/** A fake replier whose nudge returns a fixed text. */
+function fakeReplier(text = "Hey Alex! Welcome — let's get you started with reading 10 pages today."): Replier {
+  return {
+    reply: async () => "reply",
+    nudge: async () => text,
+    check: async () => {},
+  };
+}
+
 function firstStepDeps(overrides: Partial<FirstStepDeps> = {}): FirstStepDeps {
   return {
     db,
     log,
     sendblue: new FakeSendblue() as unknown as SendblueClient,
-    model: new FakeClaudeModel("Hey Alex! Welcome — let's get you started with reading 10 pages today."),
-    callRules: "ONBOARDING CALL RULES: call_first_step — their name, welcome, first step.",
+    replier: fakeReplier(),
     ...overrides,
   };
 }
@@ -197,11 +206,14 @@ describe("firstStep", () => {
 
   it("wake-up fails → alert after 3 attempts", async () => {
     const sb = new FakeSendblue();
-    const model = new FakeClaudeModel();
-    model.script(new Error("model down"), new Error("model down"), new Error("model down"));
+    const failReplier: Replier = {
+      reply: async () => "reply",
+      nudge: async () => { throw new Error("model down"); },
+      check: async () => {},
+    };
 
     const tester = await insertTester({ confirmed: true });
-    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, model }), tester, baseNow);
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, replier: failReplier }), tester, baseNow);
 
     // Nothing sent
     expect(sb.sent).toHaveLength(0);
@@ -220,27 +232,21 @@ describe("firstStep", () => {
     expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
   });
 
-  it("wake-up context includes onboardingCall rules and call notes", async () => {
+  it("first-step writes through the replier with the call_first_step moment", async () => {
     const sb = new FakeSendblue();
-    const model = new FakeClaudeModel("Hey Alex! Let's read 10 pages.");
+    const requests: import("../src/claude/replier.js").NudgeRequest[] = [];
+    const replier: Replier = {
+      reply: async () => "reply",
+      nudge: async (req) => { requests.push(req); return "Hey Alex! Let's read 10 pages."; },
+      check: async () => {},
+    };
     const tester = await insertTester({ confirmed: true });
-
-    // Add call notes
-    await db.update(onboardingCalls)
-      .set({ notes: "Alex is excited about reading. Wants to read The Hobbit." })
-      .where(eq(onboardingCalls.testerId, tester.id));
-
-    const callRules = "TEST_CALL_RULES: call_first_step instructions here";
-    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, model, callRules }), tester, baseNow);
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, replier }), tester, baseNow);
 
     expect(sb.sent).toHaveLength(1);
-
-    // Verify the model received the call rules and call state in its system prompt
-    const req = model.requests[0]!;
-    const system = req.system!.map((b) => ("text" in b ? b.text : "")).join("");
-    expect(system).toContain("TEST_CALL_RULES");
-    expect(system).toContain("Onboarding call: on");
-    expect(system).toContain("in memory, FROM THEIR ONBOARDING CALL");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.moment).toBe("call_first_step");
+    expect(requests[0]!.wakeUp).toBe(true);
   });
 
   it("hold blocks dispatcher even with pending entries", async () => {
