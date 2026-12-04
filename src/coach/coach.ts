@@ -437,7 +437,7 @@ export function createCoach(opts: CoachOptions): Replier {
           const isMem = isMemoryTool(call.name);
           const result = isMem
             ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
-            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange });
+            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan });
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
           if (isMem) {

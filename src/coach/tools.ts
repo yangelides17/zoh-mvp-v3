@@ -49,11 +49,12 @@ import {
 } from "./next-steps.js";
 import { onTesterClock } from "../testers/clock.js";
 import { NAME_MAX, updateTester } from "../testers/testers.js";
-import { addDays, CHECKIN_LEAD_MS, quietOn, weekdayOf } from "../time.js";
+import { addDays, CHECKIN_LEAD_MS, quietNow, quietOn, weekdayOf, type QuietClock, localClock, zonedTime } from "../time.js";
 import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan.js";
 import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, type CoachState } from "./state.js";
+import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
 export const GOAL_SWITCH_FLAG = "goal_switch";
@@ -178,6 +179,22 @@ const schemas = {
   record_week_recap: z.object({}).strict(),
   mark_request_done: z.object({ request: text(40) }).strict(),
   record_team_answer: z.object({ question: text(40), outcome: z.enum(ANSWER_STATUSES), answer: optionalText(500) }).strict(),
+  manage_schedule: z.object({
+    action: z.enum(["create_reminder", "create_rule", "list", "change", "cancel", "stop_rule"]),
+    due_at: z.string().optional(),
+    purpose: text(300).optional(),
+    why: text(300).optional(),
+    title: text(200).optional(),
+    guidance: text(500).optional(),
+    days: z.any().optional(), // string or string[]
+    window: z.object({ from: z.string(), to: z.string() }).optional(),
+    entry_id: text(40).optional(),
+    rule_id: text(40).optional(),
+    new_due_at: z.string().optional(),
+    new_purpose: text(300).optional(),
+    reason: text(300).optional(),
+  }),
+  request_replan: z.object({ reason: text(500) }),
 };
 
 export type ToolName = keyof typeof schemas;
@@ -511,7 +528,7 @@ export type ToolResult = { ok: true; message: string; tester: Tester; optedOut?:
  * Validates and runs one tool call against the current state. Never throws for bad input:
  * the model gets the error back and can fix its call.
  */
-export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void> }): Promise<ToolResult> {
+export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>; replan?: (tester: Tester, now: Date) => void }): Promise<ToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as ToolName].safeParse(rawInput ?? {});
   if (!parsed.success) {
@@ -1199,6 +1216,149 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         return { ok: false, error: `Team question ${ref} is already answered: nothing more to record.` };
       }
       return saved(tester, outcome === "answered" ? "Recorded for the team. Your text answers them as usual." : "Recorded; don't ask it again.");
+    }
+
+    case "manage_schedule": {
+      const { action, due_at, purpose, why, title, guidance, days, window, entry_id, rule_id, new_due_at, new_purpose, reason } =
+        input as z.infer<typeof schemas.manage_schedule>;
+
+      switch (action) {
+        case "create_reminder": {
+          if (!due_at) return { ok: false, error: "due_at is required for create_reminder." };
+          if (!purpose) return { ok: false, error: "purpose is required for create_reminder." };
+          // Parse due_at as local time.
+          const dueDate = zonedTime(due_at.slice(0, 10), due_at.slice(11, 16), tester.timeZone);
+          // Check quiet hours before writing.
+          const clock: QuietClock = { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd, quietHoursChosen: tester.quietHoursChosen };
+          if (quietNow(dueDate, clock)) {
+            const fmtTime = localClock(dueDate, tester.timeZone);
+            return { ok: false, error: `That time (${fmtTime}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.` };
+          }
+          const result = await addScheduleEntry(db, {
+            testerId: tester.id,
+            dueAt: dueDate,
+            purpose,
+            why: why ?? "tester asked",
+            testerAsked: true,
+            createdBy: "coach",
+            reason: reason ?? "tester asked",
+            timeZone: tester.timeZone,
+            quietClock: clock,
+            now: at,
+          });
+          if ("ok" in result && !result.ok) return { ok: false, error: result.error };
+          const entry = "entry" in result ? result.entry : undefined;
+          return saved(tester, `Reminder created${entry ? ` (${entry.id.slice(0, 8)})` : ""} for ${due_at}.`);
+        }
+
+        case "create_rule": {
+          if (!title) return { ok: false, error: "title is required for create_rule." };
+          if (!guidance) return { ok: false, error: "guidance is required for create_rule." };
+          if (days === undefined) return { ok: false, error: "days is required for create_rule." };
+          if (!window) return { ok: false, error: "window is required for create_rule." };
+          const ruleResult = await addScheduleRule(db, {
+            testerId: tester.id,
+            title,
+            guidance,
+            days,
+            window,
+            sourceMessageId: undefined,
+            reason: reason ?? "tester asked",
+            by: "coach",
+            now: at,
+          });
+          if (!ruleResult.ok) return { ok: false, error: ruleResult.error };
+          // Seed the first entry for the rule.
+          const dueStr = window.from;
+          const tomorrow = addDays(state.today, 1);
+          const seedDue = zonedTime(tomorrow, dueStr, tester.timeZone);
+          await addScheduleEntry(db, {
+            testerId: tester.id,
+            dueAt: seedDue,
+            purpose: guidance,
+            why: `rule: ${title}`,
+            testerAsked: true,
+            createdBy: "coach",
+            ruleId: ruleResult.ruleId,
+            needDate: tomorrow,
+            reason: "first entry for new rule",
+            timeZone: tester.timeZone,
+            now: at,
+          });
+          return saved(tester, `Rule "${title}" created (${ruleResult.ruleId.slice(0, 8)}), first entry seeded for ${tomorrow}.`);
+        }
+
+        case "list": {
+          const entries = (await schedulePendingEntries(db, tester.id)).filter((e) => e.testerAsked);
+          const ruleRows = (await scheduleActiveRules(db, tester.id)).filter((r) => r.sourceMessageId || r.customized);
+          const lines: string[] = [];
+          if (entries.length === 0 && ruleRows.length === 0) return saved(tester, "No reminders or rules set.");
+          for (const e of entries) {
+            lines.push(`- ${e.id.slice(0, 8)} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}`);
+          }
+          for (const r of ruleRows) {
+            lines.push(`- rule ${r.id.slice(0, 8)} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? "active" : "stopped"}`);
+          }
+          return saved(tester, `Reminders and rules:\n${lines.join("\n")}`);
+        }
+
+        case "change": {
+          if (entry_id) {
+            const changeResult = await changeScheduleEntry(db, {
+              entryId: entry_id,
+              ...(new_due_at ? { dueAt: zonedTime(new_due_at.slice(0, 10), new_due_at.slice(11, 16), tester.timeZone) } : {}),
+              ...(new_purpose ? { purpose: new_purpose } : {}),
+              reason: reason ?? "tester asked a change",
+              by: "coach",
+              now: at,
+            });
+            if (!changeResult.ok) return { ok: false, error: changeResult.error };
+            return saved(tester, `Entry ${entry_id.slice(0, 8)} changed.`);
+          }
+          if (rule_id) {
+            const rChange = await changeScheduleRule(db, {
+              ruleId: rule_id,
+              ...(title ? { title } : {}),
+              ...(guidance ? { guidance } : {}),
+              ...(days !== undefined ? { days } : {}),
+              ...(window ? { window } : {}),
+              reason: reason ?? "tester asked a change",
+              by: "coach",
+              now: at,
+            });
+            if (!rChange.ok) return { ok: false, error: rChange.error };
+            return saved(tester, `Rule ${rule_id.slice(0, 8)} changed.`);
+          }
+          return { ok: false, error: "change needs entry_id or rule_id." };
+        }
+
+        case "cancel": {
+          if (!entry_id) return { ok: false, error: "entry_id is required for cancel." };
+          const cancelResult = await cancelScheduleEntry(db, entry_id, reason ?? "tester asked", "coach", at);
+          if (!cancelResult.ok) return { ok: false, error: cancelResult.error };
+          return saved(tester, `Entry ${entry_id.slice(0, 8)} cancelled.`);
+        }
+
+        case "stop_rule": {
+          if (!rule_id) return { ok: false, error: "rule_id is required for stop_rule." };
+          const stopResult = await stopScheduleRule(db, rule_id, reason ?? "tester asked", "coach", at);
+          if (!stopResult.ok) return { ok: false, error: stopResult.error };
+          // Cancel all pending entries with that ruleId.
+          const pending = await schedulePendingEntries(db, tester.id);
+          for (const e of pending.filter((e) => e.ruleId === rule_id)) {
+            await cancelScheduleEntry(db, e.id, "rule stopped", "coach", at);
+          }
+          return saved(tester, `Rule ${rule_id.slice(0, 8)} stopped and its pending entries cancelled.`);
+        }
+      }
+      return { ok: false, error: `Unknown manage_schedule action.` };
+    }
+
+    case "request_replan": {
+      const { reason } = input as z.infer<typeof schemas.request_replan>;
+      // Fire the full planner replan in the background (the same one forget uses).
+      ctx?.replan?.(tester, at);
+      return saved(tester, `Planner will reshape the schedule in the background. Reason: ${reason}`);
     }
   }
 }
