@@ -51,6 +51,8 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
      the page. A "worse" he won't ship is **fix first**: back to the build with his reason; it reruns only those cases.
      A broken run left on the page (errored, empty column) is **fix first** too. The old graded eval is paused: don't
      ask for it.
+   - **When the change replaces a system,** no file, field, name or comment of the old one remains, except what's
+     listed with a reason and a removal date.
 3. Fix small problems yourself (push to the PR branch). For bigger ones, list them and don't merge.
 4. **Tell Yanni**, in plain words, and post the same as a PR comment:
    - **Verdict:** merge or fix first, and why in a line.

@@ -26,13 +26,11 @@ export const START_MOMENTS = [
   "call_first_step",
 ] as const;
 export type StartMoment = (typeof START_MOMENTS)[number];
-export const FIRST_STEP_MOMENT = "call_first_step" satisfies StartMoment;
 
 /** The founders' exact texts never go past this many unanswered texts from ZOH (spec #10, rule 1). */
 export const MAX_UNANSWERED = 3;
 
 /** After this many misses in a row, one text a day at their usual time (voice page, "When they start to slip"). */
-export const ONE_A_DAY_AFTER_MISSES = 2;
 
 /** The look-back's nudge slot (and moment): one row per Sunday, the 6 pm text or one recorded in conversation. */
 export const LOOKBACK_KIND = "lookback";
