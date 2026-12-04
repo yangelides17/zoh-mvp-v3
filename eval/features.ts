@@ -935,6 +935,22 @@ export const FEATURES: Record<string, FeatureDef> = {
       },
     ],
   },
+  schedule: {
+    name: "schedule",
+    doneWhen:
+      "ZOH has responded to the tester's request about reminders, rules, or timing. The conversation ended naturally.",
+    scenarios: [],
+    rubric: [
+      { id: "honest-timing", scope: "text", group: "goal", label: "Promises a time only after the tool confirmed it; explains honestly when it can't" },
+      { id: "not-a-request", scope: "conversation", group: "goal", label: "Doesn't create a reminder for a statement of intent (\"I'll do it at 3\")" },
+      {
+        id: "voice",
+        scope: "text",
+        group: "style",
+        label: "Sounds like ZOH texting a friend (warm, plain, energetic), not a search engine or a report",
+      },
+    ],
+  },
 };
 
 export function getFeature(name: string): FeatureDef | undefined {
