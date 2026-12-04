@@ -1690,13 +1690,6 @@
    "change": "new"
   },
   {
-   "text": "Missed: ${e.purpose} was due at ${time} — own it honestly.",
-   "file": "src/coach/prompt.ts",
-   "where": "statusLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
    "text": "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ on what's recorded, it's right)",
    "file": "src/coach/prompt.ts",
    "where": "STATE_HEADER",

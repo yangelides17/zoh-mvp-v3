@@ -7,8 +7,8 @@ import { and, eq } from "drizzle-orm";
 import { makeDb, noopDayKeeper, echoWakeUp } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  messages, plans, scheduleEntries, testers,
-  type ScheduleEntry, type Tester,
+  messages, plans, testers,
+  type Tester,
 } from "../src/db/schema.js";
 import { addEntry, addRule, pendingEntries, activeRules, type AddEntryInput } from "../src/schedule/store.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
@@ -332,27 +332,6 @@ describe("founder carry", () => {
   });
 });
 
-// ---- Missed entry in state ----
-
-describe("missed tester-asked entry", () => {
-  it("shows in state block missedTesterAsked", async () => {
-    // Create and manually mark a tester-asked entry as missed.
-    await db.insert(scheduleEntries).values({
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60 * 60_000),
-      tooLateAt: new Date(baseNow.getTime() - 30 * 60_000),
-      purpose: "Call the dentist",
-      why: "they asked",
-      createdBy: "coach",
-      testerAsked: true,
-      status: "missed",
-      createdAt: baseNow,
-      updatedAt: baseNow,
-    });
-    // Load state directly.
-    const { loadCoachState } = await import("../src/coach/state.js");
-    const state = await loadCoachState(db, tester, { now: baseNow, isFirstText: false });
-    expect(state.missedTesterAsked).toHaveLength(1);
-    expect(state.missedTesterAsked[0]!.purpose).toBe("Call the dentist");
-  });
-});
+// NOTE: missed tester-asked entries are shown via #311's unkeptTexts (src/schedule/planned.ts),
+// which respects memorySince. The #334 missedTesterAsked was removed during review to avoid
+// duplication with #311.

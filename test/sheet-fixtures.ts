@@ -97,7 +97,6 @@ export function state(o: Partial<CoachState> = {}): CoachState {
     openItems: [],
     planned: [],
     unkept: [],
-    missedTesterAsked: [],
     pendingFounderEntries: [],
     now: at("2026-11-10T15:00:00Z"),
     ...o,
