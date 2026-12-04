@@ -61,7 +61,8 @@ export const PROMPT_BUDGET_CHARS = {
   // #169: +100 for the team question line (ask once, listen, never chase).
   // #158: +50 for guidance alongside notes: where it applies, never the topic of a text.
   team: 900,
-  memory: 1350,
+  // #311: +270 for the one precedence line (newest texts first, Yanni Dec 4) and planned texts said as plans.
+  memory: 1620,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
   planner: 2700,
@@ -736,7 +737,7 @@ function statusLines(s: CoachState): string[] {
  * #309: the sheet's first line. Within a reply it's sent again only when a tool changed it, so the conversation can
  * hold an earlier copy: the newest one is right.
  */
-export const STATE_HEADER = "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ, it's right)";
+export const STATE_HEADER = "STATE (as of this point in the reply; the newest STATE is the one that's right, and where it and the conversation differ on what's recorded, it's right)";
 
 /**
  * The status sheet: the moments, what this text carries, then the facts by group. `full`: the founders' console chat

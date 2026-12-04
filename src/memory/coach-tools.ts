@@ -39,9 +39,9 @@ const loadSensitiveCheck = () => import("./writer.js").then((m) => m.sensitiveCh
  */
 
 /** Opens and searches per reply, together. */
-export const MAX_LOOKUPS = 5;
+export const MAX_LOOKUPS = 7;
 /** Of those, searches. */
-export const MAX_SEARCHES = 2;
+export const MAX_SEARCHES = 4;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -100,7 +100,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "open_file",
-    description: `Open a file they sent before (an m: ref from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.`,
+    description: `Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.`,
     input_schema: {
       type: "object",
       properties: { ref: { type: "string" }, question: { type: "string", description: "For a video: what to look for (their question)" } },
