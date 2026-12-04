@@ -3,6 +3,7 @@ import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
 import { memoryForgotten, messages, onboardingCalls, stepDays, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { currentBrief } from "../schedule/brief.js";
+import { notesSections } from "./person.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { memoryStart, messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
@@ -61,8 +62,8 @@ export async function coachHistory(db: Db, tester: Tester, now: Date, cap: numbe
 }
 
 /**
- * The person context (#311): what changes overnight, in the order Yanni set (Dec 4): the planner's brief (PR B puts the
- * card and Current priorities above it), Coaching in full, root facts and the map, the focus goal page, the step
+ * The person context (#311): what changes overnight, in the order Yanni set (Dec 4): the person card and Current
+ * priorities (written nightly), the planner's brief, Coaching in full, root facts and the map, the focus goal page, the step
  * history before yesterday, the daily summaries, their recent files, and the onboarding call's notes until filed. Live
  * facts (the plan, today, yesterday, the streak) are on the status sheet. Built once per reply with the reply's clock,
  * and cached between its calls (one block: any overnight change re-caches all of it, whatever the order).
@@ -72,7 +73,8 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
   const allPages = await getPages(db, tester.id);
   const sections: string[] = ["MEMORY (a tree of what you know about them; updated overnight)"];
 
-  // 1. The planner's brief.
+  // 1. The person card and Current priorities (#311 PR B; none before their first night), then the planner's brief.
+  sections.push(...(await notesSections(db, tester)));
   sections.push(...(await briefSection(db, tester)));
 
   // 2. Coaching page: rendered in full (About + current entries)

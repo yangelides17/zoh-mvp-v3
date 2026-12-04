@@ -28,6 +28,8 @@ import { listPage } from "../console/views/home.js";
 import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
 import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
+import { personNotesHtml } from "../console/views/person.js";
+import { currentNotes, saveCardEdit } from "../memory/person.js";
 import { artifactsData } from "../console/artifacts-view.js";
 import { artifactsTabHtml } from "../console/views/artifacts.js";
 import { metricsView } from "../console/views/metrics.js";
@@ -240,7 +242,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (fireBlocked) schedData.fireBlocked = fireBlocked;
       content = scheduleTabHtml(schedData, id);
     }
-    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
+    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     html(reply, testerView(header, tab, content, name, notice), code);
     // Sent. Not the reply itself: awaiting a Fastify reply gives undefined, which callers read as "no such tester".
     return true;
@@ -306,6 +308,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!note) throw new CoachingError("That note is gone.");
     await addGuidance(opts.db, tester, formText(request), name, now);
     await opts.db.update(consoleMessages).set({ doneAt: now }).where(eq(consoleMessages.id, note.id));
+  }));
+
+  // #311: a founder's edit of the person card (pinned for the nightly writer).
+  app.post("/console/testers/:id/person/card", coaching(async (tester, request, name, now) => {
+    await saveCardEdit(opts.db, tester, formText(request), name, now);
   }));
 
   // One memory page (#302): clicking a page in the tree opens it in the inspector.

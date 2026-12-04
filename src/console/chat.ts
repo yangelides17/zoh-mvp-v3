@@ -37,6 +37,7 @@ import { mediaKind, type MediaStore } from "../media/storage.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { coachHistory, memoryBlock, usesMemory } from "../memory/context.js";
+import { planningNotesBlock } from "../memory/person.js";
 import { messageTime } from "../memory/helpers.js";
 import { addDays, dayBounds, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay } from "../tracker/plan.js";
@@ -755,7 +756,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
     addSeen(allowed, ...thread.map((m) => m.body));
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : undefined;
+    const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
     const tools = [
       ...Object.values(CAPABILITIES).map((c) => withReplaces(c.tool)),
       CONFIRM_TOOL,

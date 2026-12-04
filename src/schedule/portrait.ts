@@ -30,6 +30,7 @@ import { loadRecentDays, localDate } from "../coach/state.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { messageRef, messageTime } from "../memory/helpers.js";
 import { needsForDays, type Need } from "./needs.js";
+import { notesSections } from "../memory/person.js";
 
 /** Format a Date as "Mon 2026-12-01 09:15" in the tester's time zone. */
 function localStamp(at: Date, tz: string): string {
@@ -51,6 +52,9 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   const forgotten = await forgottenMessageIds(db, tester.id);
   const tz = tester.timeZone;
   const sections: string[] = [];
+
+  // #311: the person card and Current priorities, written just before the planner runs each night.
+  sections.push(...(await notesSections(db, tester)));
 
   // Memory map: every page's About with p: refs
   const memPages = await db
