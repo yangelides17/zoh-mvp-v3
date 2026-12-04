@@ -1,0 +1,317 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import { settled, type ClaudeModel, type Effort, type ModelRequest, type ModelResponse, type TokenUsage, type Turn } from "../claude/replier.js";
+import { raiseAlert } from "../console/alerts.js";
+import type { Db } from "../db/client.js";
+import { stepDesigns, type DesignPurpose, type DesignResult, type DesignStatus, type Tester } from "../db/schema.js";
+import type { MediaStore } from "../media/storage.js";
+import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
+import { memoryBlock } from "../memory/context.js";
+import type { VideoWatcher } from "../video/gemini.js";
+import { designHistory, designsToday, DESIGNS_PER_DAY } from "./designs.js";
+import { addSeen, allowance } from "./links.js";
+import { STEP_DESIGNER_INSTRUCTIONS } from "./prompt.js";
+import { localDate } from "./state.js";
+import { runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "./web.js";
+
+/**
+ * #312: the step designer. The step is the biggest decision ZOH makes, so it gets its own call: ZOH's voice and the
+ * designer's own section of the voice page, the person context with 28 days of steps, its own room to look things up,
+ * and its own time to think. It returns a design in plain words; ZOH presents and saves it (src/coach/coach.ts), or
+ * overnight, the keeper saves it for the morning kickoff. Every run is logged in `step_designs`.
+ */
+
+/** Room per design (ceilings, not targets): far more than a reply's, because finding the right step is the job. */
+export const DESIGNER_LIMITS = { lookups: 12, searches: 8, webSearches: 10, pages: 10, watches: 4 } as const;
+/** Calls per design, the last forced to return what it has. */
+export const DESIGNER_MAX_ROUNDS = 12;
+/** Output per call: thinking counts against it, and an open step can need a lot (a ceiling, never a target). */
+export const DESIGNER_MAX_TOKENS = 32_000;
+/** Research stops here; one last call then returns the best step it has, within `DESIGN_FINAL_MS`: 5 minutes at most. */
+export const DESIGN_RESEARCH_MS = 4 * 60_000;
+export const DESIGN_FINAL_MS = 60_000;
+/** Steps and reflections it reads (a reply reads 14). */
+export const DESIGNER_STEP_HISTORY_DAYS = 28;
+
+/** $ per million tokens (input, output) for the two candidate models (Yanni picks at review, #312); checked Oct 2026. */
+const PRICES: Record<string, { input: number; output: number }> = {
+  "claude-opus-5-5": { input: 4, output: 20 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
+};
+
+export interface DesignRequest {
+  tester: Tester;
+  purpose: DesignPurpose;
+  /** The day the step is for. */
+  targetDate: string;
+  /** Their words, for a change they asked for. */
+  said?: string;
+  /** Their recent texts, word for word (a reply's own turns; overnight, the last ones). */
+  turns: Turn[];
+  /** The status sheet: the live facts. */
+  sheet: string;
+  now: Date;
+  /** The text being answered (none overnight). */
+  messageId?: string;
+}
+
+export type DesignOutcome =
+  | { ok: true; id: string; status: Extract<DesignStatus, "ok" | "cut_off">; result: DesignResult; found: string[]; watched: string[] }
+  | { ok: false; id: string; status: Extract<DesignStatus, "failed" | "capped">; error: string };
+
+export interface StepDesigner {
+  design(req: DesignRequest): Promise<DesignOutcome>;
+}
+
+export interface StepDesignerOptions {
+  db: Db;
+  model: ClaudeModel;
+  /** For the log and its cost. */
+  modelName: string;
+  effort: Effort;
+  media?: MediaStore;
+  watcher?: VideoWatcher;
+  /** Tests shorten these. */
+  researchMs?: number;
+  finalMs?: number;
+  /** The wall clock for its time limits (tests: a fake). */
+  clock?: () => number;
+}
+
+/** What it returns: the step and, only where they help, the rest. */
+export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
+  name: "return_design",
+  description:
+    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text). step: what, where when it matters, when, how long. kind vs. the step before: same, easier or harder. why: why it fits them, in a line. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (something only they can answer that the step depends on).",
+  input_schema: {
+    type: "object",
+    properties: {
+      step: { type: "string" },
+      kind: { type: "string", enum: ["same", "easier", "harder"] },
+      why: { type: "string" },
+      toward: { type: "string" },
+      if_then: { type: "string" },
+      fallback: { type: "string" },
+      resource: { type: "string" },
+      alternatives: { type: "array", items: { type: "string" } },
+      ask: { type: "string" },
+    },
+    required: ["step", "kind", "why"],
+  },
+};
+
+const designInput = z.object({
+  step: z.string().trim().min(1).max(1000),
+  kind: z.enum(["same", "easier", "harder"]),
+  why: z.string().trim().min(1).max(600),
+  toward: z.string().trim().max(400).optional(),
+  if_then: z.string().trim().max(400).optional(),
+  fallback: z.string().trim().max(400).optional(),
+  resource: z.string().trim().max(600).optional(),
+  alternatives: z.array(z.string().trim().min(1).max(400)).max(3).optional(),
+  ask: z.string().trim().max(300).optional(),
+});
+
+/** The memory tools it can use: looking up, never saving or forgetting (that's the reply's, on their word). */
+const LOOKUP_TOOLS = ["open_pages", "search_memory", "open_file"];
+
+const WHY: Record<DesignPurpose, string> = {
+  next_step: "Their step's reflection has landed: design the next step.",
+  week: "The Sunday week talk is wrapping up: design the next step, the first of the new week.",
+  step_change: "They asked for a different step: design the new one, answering what they said.",
+  overnight: "It's the night before a step day with no step set: design it. ZOH presents it in the morning kickoff; they aren't talking now.",
+};
+
+const TIME_UP = "Time's up: return_design now with the best step you have.";
+
+export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
+  const { db, model } = opts;
+  const clock = opts.clock ?? (() => Date.now());
+  const researchMs = opts.researchMs ?? DESIGN_RESEARCH_MS;
+  const finalMs = opts.finalMs ?? DESIGN_FINAL_MS;
+  return {
+    async design(req) {
+      const { tester, now } = req;
+      const started = clock();
+      const day = localDate(now, tester.timeZone);
+      const log = async (status: DesignStatus, extra: Partial<typeof stepDesigns.$inferInsert>): Promise<string> => {
+        const [row] = await db
+          .insert(stepDesigns)
+          .values({
+            testerId: tester.id,
+            at: now,
+            day,
+            targetDate: req.targetDate,
+            purpose: req.purpose,
+            said: req.said ?? null,
+            status,
+            model: opts.modelName,
+            effort: opts.effort,
+            messageId: req.messageId ?? null,
+            durationMs: clock() - started,
+            ...extra,
+          })
+          .returning({ id: stepDesigns.id });
+        return row!.id;
+      };
+      const alert = (what: string) =>
+        raiseAlert(db, { testerId: tester.id, topic: "step_design", key: `step_design:${tester.id}:${day}:${what}`, body: `Step designer: ${what} (${req.purpose}, for ${req.targetDate})`, at: now });
+
+      if ((await designsToday(db, tester.id, day)) >= DESIGNS_PER_DAY) {
+        const id = await log("capped", { error: `over ${DESIGNS_PER_DAY} designs today` });
+        await alert(`capped at ${DESIGNS_PER_DAY} today`);
+        return { ok: false, id, status: "capped", error: `${DESIGNS_PER_DAY} designs already today` };
+      }
+
+      const usage: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+      const lookups: string[] = [];
+      const found: string[] = [];
+      const watched: string[] = [];
+      try {
+        const memory = await memoryBlock(db, tester, now, { stepHistoryDays: DESIGNER_STEP_HISTORY_DAYS });
+        const history = await designHistory(db, tester, now);
+        const allowed = allowance();
+        addSeen(allowed, memory, req.sheet, ...req.turns.map((t) => t.text));
+        const budget: LookupBudget = { lookups: 0, searches: 0, maxLookups: DESIGNER_LIMITS.lookups, maxSearches: DESIGNER_LIMITS.searches };
+        const web = webBudget({ searches: DESIGNER_LIMITS.webSearches, pages: DESIGNER_LIMITS.pages, watches: DESIGNER_LIMITS.watches });
+        const own = [...MEMORY_TOOL_DEFINITIONS.filter((t) => LOOKUP_TOOLS.includes(t.name)), ...(opts.watcher ? [WATCH_VIDEO_TOOL] : []), RETURN_DESIGN_TOOL];
+        const system: Anthropic.TextBlockParam[] = [
+          { type: "text", text: STEP_DESIGNER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+          { type: "text", text: memory, cache_control: { type: "ephemeral" } },
+        ];
+        const messages: Anthropic.MessageParam[] = [{ role: "user", content: [{ type: "text", text: requestText(req, history) }] }];
+        let cutOff = false;
+        let askedToReturn = false;
+
+        for (let round = 1; round <= DESIGNER_MAX_ROUNDS; round++) {
+          const elapsed = clock() - started;
+          if (elapsed >= researchMs) cutOff = true;
+          const final = cutOff || round === DESIGNER_MAX_ROUNDS;
+          if (final) addText(messages, TIME_UP);
+          // Each call stops at the research deadline (the last one at its own), so a design never runs past 5 minutes.
+          const limit = final ? finalMs : researchMs - elapsed;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), limit);
+          let response: ModelResponse;
+          try {
+            const request: ModelRequest = { system, messages, tools: final ? [RETURN_DESIGN_TOOL] : [...own, ...webTools(web)], effort: opts.effort, signal: controller.signal, noRetry: true };
+            response = await model.create(request);
+          } catch (err) {
+            if (!controller.signal.aborted || final) throw err;
+            // Out of research time mid-call: nothing from that call ran; the last call returns what it has.
+            cutOff = true;
+            continue;
+          } finally {
+            clearTimeout(timer);
+          }
+          add(usage, response.usage);
+          web.searches += response.usage?.searches ?? 0;
+          web.fetches += response.usage?.fetches ?? 0;
+          lookups.push(...(response.lookups ?? []));
+          for (const link of response.found ?? []) {
+            found.push(link);
+            addSeen(allowed, link);
+          }
+          const calls = response.content.filter((b) => b.type === "tool_use");
+          const returned = calls.find((c) => c.name === RETURN_DESIGN_TOOL.name);
+          if (returned) {
+            const parsed = designInput.safeParse(returned.input ?? {});
+            if (parsed.success) {
+              const result = toResult(parsed.data);
+              const status = cutOff ? "cut_off" : "ok";
+              const id = await log(status, { result, lookups: lookups.join("\n").slice(0, 4000) || null, costUsd: cost(opts.modelName, usage) });
+              return { ok: true, id, status, result, found, watched };
+            }
+          }
+          // The last call had its chance: never a second one past the time limit.
+          if (final) throw new Error(cutOff ? "no design returned in time" : `no design after ${DESIGNER_MAX_ROUNDS} calls`);
+          messages.push({ role: "assistant", content: settled(response.raw ?? (response.content as Anthropic.ContentBlockParam[])) });
+          const results: Anthropic.ToolResultBlockParam[] = [];
+          for (const call of calls) {
+            if (call.name === RETURN_DESIGN_TOOL.name) {
+              const parsed = designInput.safeParse(call.input ?? {});
+              results.push({ type: "tool_result", tool_use_id: call.id, is_error: true, content: parsed.success ? "Not taken." : parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
+            } else if (call.name === WATCH_VIDEO_TOOL.name && opts.watcher) {
+              const w = await runWatchVideo(opts.watcher, call.input, { budget: web, allowed });
+              const url = String((call.input as { url?: unknown } | undefined)?.url ?? "");
+              lookups.push(w.ok ? `watched ${url}` : `couldn't watch ${url}`);
+              if (w.ok) watched.push(url);
+              results.push({ type: "tool_result", tool_use_id: call.id, ...(w.ok ? { content: w.message } : { content: w.error, is_error: true }) });
+            } else {
+              const r = await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, media: opts.media, watcher: opts.watcher });
+              lookups.push(`${call.name}(${JSON.stringify(call.input).slice(0, 160)})`);
+              if (r.ok) addSeen(allowed, r.message);
+              const files = r.ok && "blocks" in r ? (r.blocks ?? []) : [];
+              results.push({
+                type: "tool_result",
+                tool_use_id: call.id,
+                ...(r.ok ? { content: files.length ? [{ type: "text" as const, text: r.message }, ...files] : r.message } : { content: r.error, is_error: true }),
+              });
+            }
+          }
+          if (results.length) messages.push({ role: "user", content: results });
+          else if (!askedToReturn) {
+            // Wrote its answer as text: once, ask for it the way ZOH can use it.
+            askedToReturn = true;
+            messages.push({ role: "user", content: [{ type: "text", text: "Return it with return_design." }] });
+          } else throw new Error("no design returned");
+        }
+        throw new Error("unreachable: the last call returns or throws");
+      } catch (err) {
+        const error = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+        const id = await log("failed", { error, lookups: lookups.join("\n").slice(0, 4000) || null, costUsd: cost(opts.modelName, usage) });
+        await alert("failed");
+        return { ok: false, id, status: "failed", error };
+      }
+    },
+  };
+}
+
+/** The request: why it's asked, their words, the live facts, their recent texts and what it designed before. */
+function requestText(req: DesignRequest, history: string[]): string {
+  const texts = req.turns.map((t) => `${t.role === "user" ? "Them" : "ZOH"}: ${t.text}`).join("\n");
+  return [
+    `WHY YOU'RE ASKED: ${WHY[req.purpose]} The step is for ${req.targetDate}.`,
+    ...(req.said ? [`THEIR WORDS: "${req.said}"`] : []),
+    `THE STATUS SHEET (live facts; they win over anything older)\n${req.sheet}`,
+    ...(texts ? [`THEIR RECENT TEXTS (oldest first)\n${texts}`] : []),
+    history.length ? `STEPS YOU DESIGNED BEFORE (newest first) AND WHAT BECAME OF THEM\n${history.join("\n")}` : "STEPS YOU DESIGNED BEFORE: none yet.",
+    `YOUR ROOM: up to ${DESIGNER_LIMITS.searches} memory searches and ${DESIGNER_LIMITS.lookups} lookups in all, ${DESIGNER_LIMITS.webSearches} web searches, ${DESIGNER_LIMITS.pages} pages and ${DESIGNER_LIMITS.watches} videos, and about ${Math.round(DESIGN_RESEARCH_MS / 60_000)} minutes: ceilings, not targets.`,
+  ].join("\n\n");
+}
+
+function toResult(d: z.infer<typeof designInput>): DesignResult {
+  return {
+    step: d.step,
+    kind: d.kind,
+    why: d.why,
+    ...(d.toward ? { toward: d.toward } : {}),
+    ...(d.if_then ? { ifThen: d.if_then } : {}),
+    ...(d.fallback ? { fallback: d.fallback } : {}),
+    ...(d.resource ? { resource: d.resource } : {}),
+    ...(d.alternatives?.length ? { alternatives: d.alternatives } : {}),
+    ...(d.ask ? { ask: d.ask } : {}),
+  };
+}
+
+/** Adds the app's words to the last user turn (their request or tool results), or a new one after the model's turn. */
+function addText(messages: Anthropic.MessageParam[], text: string): void {
+  const last = messages.at(-1);
+  if (last?.role === "user" && Array.isArray(last.content)) last.content.push({ type: "text", text });
+  else messages.push({ role: "user", content: [{ type: "text", text }] });
+}
+
+function add(total: TokenUsage, u: TokenUsage | undefined): void {
+  if (!u) return;
+  total.input += u.input;
+  total.cacheRead += u.cacheRead;
+  total.cacheWrite += u.cacheWrite;
+  total.output += u.output;
+}
+
+/** Cache reads at a tenth of input, writes at 1.25x; an unknown model at Sonnet's prices. */
+function cost(model: string, u: TokenUsage): string {
+  const p = PRICES[model] ?? PRICES["claude-sonnet-5-5"]!;
+  const usd = (u.input * p.input + u.cacheRead * p.input * 0.1 + u.cacheWrite * p.input * 1.25 + u.output * p.output) / 1_000_000;
+  return usd.toFixed(4);
+}

@@ -49,9 +49,12 @@ export const PROMPT_BUDGET_CHARS = {
   // #211: the next step's lines left proof for their own section (loaded once a reflection lands); +560 between
   // them for what to go deeper on, when it has landed and a rushed tester leaving with the next step; +10 each for
   // the pointers that now name it.
-  todaysStep: 2880,
+  // #312: how a step is chosen moved to the step designer's section; this keeps presenting, holding and teaching it,
+  // plus the line on which changes go back to the designer (-540).
+  todaysStep: 2340,
   proof: 3600,
-  nextStep: 640,
+  // #312: chosen by the designer now (-140).
+  nextStep: 510,
   weekLookback: 2530,
   // #196: +30 for two phrases merged in from the voice page's copy, which went.
   nextSteps: 1250,
@@ -68,6 +71,9 @@ export const PROMPT_BUDGET_CHARS = {
   planner: 2700,
   // #261 PR 2: the wake-up's rules, read by the wake-up agent (not the reply coach).
   wakeup: 1200,
+  // #312: the step designer's own section, read only by the designer (not the reply coach): its purpose, timing,
+  // research, the step practices moved from todaysStep and nextStep, respecting dislikes, and its self-check.
+  stepDesigner: 3900,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
@@ -77,6 +83,11 @@ const PAGE = splitVoicePage(loadVoiceDoc());
 export const TOOL_RULES = PAGE.rules.tools;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
+/**
+ * #312: the step designer's instructions: ZOH's voice word for word (without the rule sections, which are for
+ * replies), so it designs steps ZOH would give, then its own section. Built from the page, never a copy.
+ */
+export const STEP_DESIGNER_INSTRUCTIONS = `You are ZOH's step designer. ZOH is a texting coach (iMessage); its voice page follows word for word, so you know how it coaches, then your own instructions. Sections marked "Not active yet" describe features that aren't built yet.\n\nVOICE PAGE\n${PAGE.voice}\n\n${PAGE.rules.stepDesigner}`;
 /** Feature 6, nudges (spec: GitHub issue "Nudge scheduler"). In both prompts: stalled onboarding gets nudged too. */
 export const NUDGES = [PAGE.rules.nudges, PAGE.rules.nudgeReplies].join("\n");
 /** Each step day's own step (#76): the coach picks it. After onboarding only. */
