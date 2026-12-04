@@ -497,7 +497,11 @@ export function createCoach(opts: CoachOptions): Replier {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const carries = carry ? ` It also does what the state's "This text carries" says.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
-      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${DECLINE_NOTE}]`;
+      // #261 PR 2: wake-up texts follow the wakeup rules: wrong_if means reshape, not skip.
+      const decline = wakeUp
+        ? ` The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.`
+        : DECLINE_NOTE;
+      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${carries}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, carry, goalCap });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
