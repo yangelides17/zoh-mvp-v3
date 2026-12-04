@@ -148,6 +148,10 @@ describe("planned texts on the sheet (#311)", () => {
   it("a text they asked for that couldn't go out is listed, so ZOH can be honest about it", async () => {
     await entry({ purpose: "Remind them to stretch", testerAsked: true, status: "missed", dueAt: at(WED, "19:00"), tooLateAt: at(WED, "20:00"), updatedAt: at(WED, "20:00") });
     expect(await sheet()).toContain("Texts they asked for that couldn't go out:\n- Wed 7:00 PM: Remind them to stretch (missed)");
+    // After "forget everything", it's forgotten too.
+    await db.update(testers).set({ memorySince: at(WED, "21:00") }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(await sheet()).not.toContain("Remind them to stretch");
   });
 });
 
@@ -189,7 +193,9 @@ describe("the person context (#311)", () => {
     await db.update(testers).set({ memorySince: at("2026-11-25", "12:00") }).where(eq(testers.id, tester.id));
     tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     const after = await memoryBlock(db, tester, at(TUE, "10:00"));
-    expect(after).toContain("felt ok 2026-11-25");
+    // The day of "forget everything" is left out whole: that morning's words were forgotten too.
+    expect(after).toContain("felt ok 2026-11-26");
+    expect(after).not.toContain("felt ok 2026-11-25");
     expect(after).not.toContain("felt ok 2026-11-24");
   });
 

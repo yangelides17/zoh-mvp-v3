@@ -48,9 +48,11 @@ export async function plannedTexts(db: Db, tester: Pick<Tester, "id">, now: Date
   return rows.map(({ entry, ruleTitle }) => ({ dueAt: entry.dueAt, label: plannedLabel(entry, ruleTitle) }));
 }
 
-/** Texts they asked for in the last week that didn't go out (missed, skipped or failed), oldest first. */
-export async function unkeptTexts(db: Db, tester: Pick<Tester, "id" | "contextStartedAt">, now: Date): Promise<UnkeptText[]> {
-  const since = new Date(Math.max(now.getTime() - PLANNED_DAYS * DAY_MS, tester.contextStartedAt.getTime()));
+/** Texts they asked for in the last week that didn't go out (missed, skipped or failed), oldest first; nothing from before "forget everything". */
+export async function unkeptTexts(db: Db, tester: Pick<Tester, "id" | "contextStartedAt" | "memorySince">, now: Date): Promise<UnkeptText[]> {
+  // memoryStart's rule, inline (importing memory/helpers here would be circular).
+  const start = tester.memorySince && tester.memorySince > tester.contextStartedAt ? tester.memorySince : tester.contextStartedAt;
+  const since = new Date(Math.max(now.getTime() - PLANNED_DAYS * DAY_MS, start.getTime()));
   const rows = await db
     .select({ entry: scheduleEntries, ruleTitle: rules.title })
     .from(scheduleEntries)

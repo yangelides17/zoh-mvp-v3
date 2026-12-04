@@ -1,11 +1,11 @@
-import { and, desc, eq, gte, isNotNull, isNull, lt, notExists } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNotNull, isNull, lt, notExists } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
 import { memoryForgotten, messages, onboardingCalls, stepDays, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { currentBrief } from "../schedule/brief.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
-import { messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
+import { memoryStart, messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
 import {
   ensureRequiredPages,
   getChildren,
@@ -136,18 +136,18 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
 const STATUS: Record<NonNullable<StepDay["status"]>, string> = { done: "done", done_reduced: "done (smaller)", missed: "missed" };
 const dayLabel = (date: string) => `${weekdayOf(date).slice(0, 1).toUpperCase()}${weekdayOf(date).slice(1)} ${date}`;
 /** Texts from before "forget everything" are never read again; nor are step days or files from then. */
-const memoryStart = (tester: Tester) => (tester.memorySince && tester.memorySince > tester.contextStartedAt ? tester.memorySince : tester.contextStartedAt);
 
 /**
  * #311: closed step days before yesterday (up to 14), with how each went in their words. Never ZOH's private take or
  * what they can now do (those stay with the founders), nor days from before "forget everything".
  */
 async function stepHistory(db: Db, tester: Tester, yesterday: string): Promise<string[]> {
+  // The day of "forget everything" is left out whole: what they said that morning was forgotten too.
   const since = tester.memorySince ? serviceDate(tester.memorySince, tester) : undefined;
   const rows = await db
     .select()
     .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, yesterday), isNotNull(stepDays.status), ...(since ? [gte(stepDays.date, since)] : [])))
+    .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, yesterday), isNotNull(stepDays.status), ...(since ? [gt(stepDays.date, since)] : [])))
     .orderBy(desc(stepDays.date))
     .limit(STEP_HISTORY_DAYS);
   if (!rows.length) return [];
