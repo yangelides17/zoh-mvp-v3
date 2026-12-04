@@ -141,6 +141,8 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
   functions, branches), but don't reshape or "tidy" code the issue didn't ask about.
 - **Say so when it's wrong.** If the spec, the plan or a request looks mistaken, say so plainly, with the reason, even
   after it was approved. Don't build something you think won't work without flagging it first.
+- A test for a path that sends a text runs it end to end through wiring (tick → wake-up → send) and asserts
+  the number of texts sent, not the number of calls.
 
 ## Changing what ZOH says
 - Two files are live prompts, so edit them with care: **`docs/coach-voice.md`** is read word for word by

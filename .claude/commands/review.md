@@ -36,6 +36,9 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
      hides a failure. Each finding: the line, and what a tester would experience. Fold the real ones into your review.
      On a risky PR, before you say **fix first** over a problem you found (not failing tests or `needs-signoff`), have
      a second agent check that finding on its own, told to refute it when unsure; drop what it refutes.
+   - **Text-sending and tester-data paths:** for changes that send texts or change a tester's data, reproduce the
+     risky paths with throwaway tests through the real wiring (counting texts sent), and run an independent
+     silent-failures pass. Review against the spec and plan, not a list of things to confirm.
    - **The design held up:** it still works the way the plan's "How it works" says, and each risk in "Where it could
      break" got its guard. If the plan or spec now looks wrong, say so plainly.
    - **Simplicity:** nothing is more complicated than the spec needs (the rules in `CLAUDE.md`); unrelated code wasn't
