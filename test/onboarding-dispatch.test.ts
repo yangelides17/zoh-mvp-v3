@@ -204,6 +204,37 @@ describe("firstStep", () => {
     expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
   });
 
+  it("they said stop → nothing sent, failed + alert", async () => {
+    const sb = new FakeSendblue();
+    const tester = await insertTester({ confirmed: true });
+    await db.update(testers).set({ stoppedAt: new Date(baseNow.getTime() - 60_000) }).where(eq(testers.id, tester.id));
+    const [stopped] = await db.select().from(testers).where(eq(testers.id, tester.id));
+
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient }), stopped!, baseNow);
+
+    expect(sb.sent).toHaveLength(0);
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("failed");
+    expect(entry!.outcome).toBe("stopped");
+    const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.testerId, tester.id));
+    expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
+  });
+
+  it("recording fails after Sendblue took the text → sent once, no second attempt, no false alert", async () => {
+    const sb = new FakeSendblue();
+    const tester = await insertTester({ confirmed: true });
+    // Sendblue hands back a handle we already hold, so recording the outbound message fails after the send.
+    await db.insert(messages).values({ direction: "outbound", contactNumber: tester.phone, content: "earlier", sendblueHandle: "handle-1", createdAt: new Date("2026-11-30T21:00:00Z") });
+
+    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient }), tester, baseNow);
+
+    expect(sb.sent).toHaveLength(1);
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entry!.status).toBe("sent");
+    const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.testerId, tester.id));
+    expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(false);
+  });
+
   it("wake-up fails → alert after 3 attempts", async () => {
     const sb = new FakeSendblue();
     const failReplier: Replier = {

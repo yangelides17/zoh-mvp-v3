@@ -18,9 +18,14 @@ import {
   MID_CONVERSATION_MS,
   WENT_QUIET_FLAG,
   checkWentQuiet,
+  fireEntry,
   type DispatcherDeps,
   type WakeUpFn,
 } from "../src/schedule/dispatcher.js";
+import { createWakeUpFn } from "../src/schedule/wakeup.js";
+import type { Replier } from "../src/claude/replier.js";
+import { appDeps } from "../src/wiring.js";
+import { loadConfig } from "../src/config.js";
 import type { Routing } from "../src/testers/env.js";
 import { noopDayKeeper } from "./helpers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -288,10 +293,56 @@ describe("dispatcher", () => {
     const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: fakeWakeUp }));
     await d.tickTester(tester, baseNow);
 
-    // Both entries were passed to the wake-up together.
-    expect(wakeUpCalls.length).toBeGreaterThanOrEqual(1);
-    // The first call should have both entries in its group.
-    expect(wakeUpCalls[0]!.length).toBe(2);
+    // One wake-up for both, one text, and both entries sent with it.
+    expect(wakeUpCalls).toHaveLength(1);
+    expect(wakeUpCalls[0]!.map((e) => e.purpose)).toEqual(["Morning kickoff", "Check-in"]);
+    expect(sb.sent).toHaveLength(1);
+    const rows = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(rows.map((r) => r.status)).toEqual(["sent", "sent"]);
+    expect(rows[0]!.messageId).toBeTruthy();
+    expect(rows[1]!.messageId).toBe(rows[0]!.messageId);
+  });
+
+  it("a group's one text counts once toward the unanswered cap", async () => {
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: async () => ({ text: "One text" }) }));
+    // Two texts so far (a group of two entries, then a single one), then a third due: under the cap of 3.
+    await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() - 25 * 60_000) });
+    await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() - 5 * 60_000), purpose: "Check-in" });
+    await d.tickTester(tester, baseNow);
+    await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() + 60 * 60_000), tooLateAt: new Date(baseNow.getTime() + 5 * 60 * 60_000), purpose: "Follow-up" });
+    await d.tickTester(tester, new Date(baseNow.getTime() + 61 * 60_000));
+    await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() + 120 * 60_000), tooLateAt: new Date(baseNow.getTime() + 5 * 60 * 60_000), purpose: "Evening" });
+    await d.tickTester(tester, new Date(baseNow.getTime() + 121 * 60_000));
+    expect(sb.sent).toHaveLength(3);
+    // The third text went: the group's two entries counted as one text, not two.
+    const [evening] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.purpose, "Evening"));
+    expect(evening!.status).toBe("sent");
+  });
+
+  it("a text the coach moves goes out at its new time (through the real wake-up)", async () => {
+    const moveTo = new Date(baseNow.getTime() + 2 * 60 * 60_000);
+    let calls = 0;
+    const replier: Replier = {
+      reply: async () => "reply",
+      check: async () => {},
+      startText: async () => (++calls === 1
+        ? ({ moved: true, time: moveTo.toISOString(), reason: "after their flight" } as unknown as string)
+        : "Reading on the plane today?"),
+    };
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: createWakeUpFn({ db, log, replier }) }));
+    const added = await addEntry(db, { ...entryInput(), tooLateAt: new Date(baseNow.getTime() + 4 * 60 * 60_000) });
+    if (!("entry" in added)) throw new Error("entry not added");
+
+    await d.tickTester(tester, baseNow);
+    expect(sb.sent).toHaveLength(0);
+    const [moved] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, added.entry.id));
+    expect(moved!.status).toBe("pending");
+    expect(moved!.dueAt.getTime()).toBe(moveTo.getTime());
+
+    await d.tickTester(tester, new Date(moveTo.getTime() + 60_000));
+    expect(sb.sent.map((s) => s.content)).toEqual(["Reading on the plane today?"]);
   });
 
   it("exact_text skips the model", async () => {
@@ -531,21 +582,78 @@ describe("unanswered cap details", () => {
 });
 
 describe("mid-conversation hold", () => {
-  it("founder entry blocked when inbound < 10 min ago", async () => {
-    // Inbound text 5 min ago → reply in progress (2 min). But we need 10 min check.
-    // The mid-conversation check is for founder entries only (10 min).
-    // Actually, the dispatcher's sendChecks only has 2-min reply-in-progress.
-    // The 10-min mid-conversation block is in the console-chat flow, not the dispatcher.
-    // The dispatcher blocks all entries during reply-in-progress (2 min).
-    // Let me verify: an inbound 5 min ago = past the 2-min window → not blocked.
+  it("blocks a founder entry in ZOH's words when they texted < 10 min ago; planner entries aren't held", async () => {
     await db.insert(messages).values({
       direction: "inbound", contactNumber: tester.phone,
       content: "just texted", createdAt: new Date(baseNow.getTime() - 5 * 60_000),
       sentAt: new Date(baseNow.getTime() - 5 * 60_000),
     });
-    const check = await sendChecks(db, tester, baseNow);
-    // 5 min is past the 2-min reply-in-progress window → not blocked
-    expect(check.blocked).toBe(false);
+    const founder = await addEntry(db, { ...entryInput(), createdBy: "founder" });
+    const planner = await addEntry(db, entryInput());
+    if (!("entry" in founder) || !("entry" in planner)) throw new Error("entries not added");
+
+    expect(await sendChecksForEntry(db, tester, founder.entry, baseNow)).toEqual({ blocked: true, reason: "mid-conversation" });
+    expect((await sendChecksForEntry(db, tester, planner.entry, baseNow)).blocked).toBe(false);
+    expect((await sendChecksForEntry(db, tester, founder.entry, new Date(baseNow.getTime() + MID_CONVERSATION_MS))).blocked).toBe(false);
+  });
+});
+
+describe("blocked events", () => {
+  it("an entry held all night logs one 'blocked' event, not one a minute", async () => {
+    // 11 pm ET: quiet hours.
+    const night = new Date("2026-12-02T04:00:00Z");
+    await addEntry(db, { ...entryInput(), createdBy: "founder", dueAt: new Date(night.getTime() - 60_000), tooLateAt: new Date(night.getTime() + 12 * 60 * 60_000), now: new Date(night.getTime() - 60 * 60_000) });
+    const d = createDispatcher(deps());
+    for (let i = 0; i < 5; i++) await d.tickTester(tester, new Date(night.getTime() + i * 60_000));
+    const events = await db.select().from(scheduleEvents).where(eq(scheduleEvents.kind, "blocked"));
+    expect(events).toHaveLength(1);
+    expect(events[0]!.note).toBe("quiet hours");
+  });
+});
+
+describe("a text that went out is never sent again", () => {
+  it("recording fails after Sendblue took the text: the entry is sent and the next tick sends nothing", async () => {
+    // Sendblue hands back a handle we already hold, so recording the outbound message fails after the send.
+    await db.insert(messages).values({ direction: "outbound", contactNumber: tester.phone, content: "earlier", sendblueHandle: "handle-1", createdAt: new Date("2026-11-30T21:00:00Z") });
+    const sb = new FakeSendblue();
+    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: async () => ({ text: "Kickoff" }) }));
+    const added = await addEntry(db, entryInput());
+    if (!("entry" in added)) throw new Error("entry not added");
+
+    await d.tickTester(tester, baseNow);
+    await d.tickTester(tester, new Date(baseNow.getTime() + 60_000));
+
+    expect(sb.sent).toHaveLength(1);
+    const [row] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, added.entry.id));
+    expect(row!.status).toBe("sent");
+  });
+});
+
+describe("fire now", () => {
+  it("through the app's wiring, a planner entry is written by the wake-up and sent", async () => {
+    const sb = new FakeSendblue();
+    const replier: Replier = { reply: async () => "reply", check: async () => {}, startText: async () => "Fired kickoff" };
+    const config = loadConfig({ DATABASE_URL: "postgres://x", ALLOWED_NUMBERS: "*" });
+    const app = appDeps(config, db, { sendblue: sb as unknown as SendblueClient, replier, allowedNumbers: ["*"], now: () => baseNow });
+    const added = await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() + 60 * 60_000), tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000) });
+    if (!("entry" in added)) throw new Error("entry not added");
+
+    const result = await app.fireEntry!(tester, added.entry.id, baseNow);
+
+    expect(result).toEqual({ fired: true });
+    expect(sb.sent.map((s) => s.content)).toEqual(["Fired kickoff"]);
+  });
+
+  it("says it didn't go when the send fails, instead of reporting success", async () => {
+    const sb = new FakeSendblue();
+    sb.fail = true;
+    const added = await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() + 60 * 60_000), tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000) });
+    if (!("entry" in added)) throw new Error("entry not added");
+
+    const result = await fireEntry(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: async () => ({ text: "Kickoff" }) }), tester, added.entry.id, baseNow);
+
+    expect(result.fired).toBe(false);
+    if (!result.fired) expect(result.reason).toContain("send failed");
   });
 });
 

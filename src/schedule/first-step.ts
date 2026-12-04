@@ -46,8 +46,10 @@ export async function runFirstStep(
 ): Promise<void> {
   const { db, log } = deps;
 
-  // 1. Check owns() — wrong-app number can't send.
-  if (deps.routing && !owns(deps.routing, tester.phone, tester.route)) {
+  // 1. Check owns() — wrong-app number can't send — and that they haven't said stop.
+  const blocked = deps.routing && !owns(deps.routing, tester.phone, tester.route) ? "wrong app"
+    : tester.stoppedAt ? "stopped" : undefined;
+  if (blocked) {
     const [entry] = await db.insert(scheduleEntries).values({
       testerId: tester.id,
       dueAt: new Date(now.getTime() + 1000),
@@ -56,16 +58,16 @@ export async function runFirstStep(
       why: "Founder confirmed the call",
       createdBy: "founder",
       status: "failed",
-      outcome: "wrong app",
+      outcome: blocked,
       createdAt: now,
       updatedAt: now,
     }).returning();
     await db.insert(scheduleEvents).values({
       entryId: entry!.id, at: now, kind: "failed", by: "firstStep",
-      note: "wrong app: this app doesn't own the number",
+      note: blocked === "wrong app" ? "wrong app: this app doesn't own the number" : "stopped: they asked ZOH to stop",
     });
     await alertFailure(db, tester.id, ALERT_TEXT, now);
-    log.warn({ contact: maskNumber(tester.phone) }, "firstStep: wrong app");
+    log.warn({ contact: maskNumber(tester.phone), reason: blocked }, "firstStep: not sent");
     return;
   }
 
@@ -120,25 +122,31 @@ export async function runFirstStep(
         continue;
       }
 
-      // 4. Send via sendblue.
+      // 4. Send via sendblue. Once it has taken the text, it's sent: a recording error after that is
+      //    logged, never another attempt (that would text them the first step twice).
       const sent = await deps.sendblue.sendMessage({ number: tester.phone, content: text });
-      const message = await insertOutbound(db, {
-        contactNumber: tester.phone,
-        lineNumber: deps.lineNumber ?? null,
-        content: text,
-        sendblueHandle: sent.messageHandle ?? null,
-        status: sent.status ?? null,
-        inReplyTo: null,
-        sentAt: now,
-        createdAt: onTesterClock(tester, now),
-        raw: sent.raw as object,
-      });
-      await db.update(scheduleEntries)
-        .set({ status: "sent", messageId: message.id, outcome: "sent as first step", updatedAt: now })
-        .where(eq(scheduleEntries.id, entry!.id));
-      await db.insert(scheduleEvents).values({
-        entryId: entry!.id, at: now, kind: "sent", by: "firstStep", note: "first step sent",
-      });
+      try {
+        await db.update(scheduleEntries)
+          .set({ status: "sent", outcome: "sent as first step", updatedAt: now })
+          .where(eq(scheduleEntries.id, entry!.id));
+        const message = await insertOutbound(db, {
+          contactNumber: tester.phone,
+          lineNumber: deps.lineNumber ?? null,
+          content: text,
+          sendblueHandle: sent.messageHandle ?? null,
+          status: sent.status ?? null,
+          inReplyTo: null,
+          sentAt: now,
+          createdAt: onTesterClock(tester, now),
+          raw: sent.raw as object,
+        });
+        await db.update(scheduleEntries).set({ messageId: message.id }).where(eq(scheduleEntries.id, entry!.id));
+        await db.insert(scheduleEvents).values({
+          entryId: entry!.id, at: now, kind: "sent", by: "firstStep", note: "first step sent",
+        });
+      } catch (err) {
+        log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "firstStep: sent, but recording it failed");
+      }
       log.info({ contact: maskNumber(tester.phone) }, "firstStep: sent");
       return;
     } catch (err) {

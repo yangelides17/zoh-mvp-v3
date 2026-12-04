@@ -95,6 +95,7 @@ export async function runWakeUp(
     ctx.newSincePlanned !== "(nothing new since planned)" ? `What's new since planned: ${ctx.newSincePlanned}` : "",
     !entry.wrongIf && ctx.newSincePlanned === "(nothing new since planned)" ? "Nothing new since planned — send as planned" : "",
     !canDecline ? "This text must go out (the scheduler already decided to send it)" : "",
+    entries.length > 1 ? `One text covers these too, due now as well: ${entries.slice(1).map((e) => e.purpose).join("; ")}` : "",
   ];
   if (ctx.brief) goalParts.push(`Situation brief: ${ctx.brief}`);
   const goal = goalParts.filter(Boolean).join(". ");
@@ -127,16 +128,23 @@ export async function runWakeUp(
       const newDue = new Date(moved.time);
       const shift = newDue.getTime() - entry.dueAt.getTime();
       const newTooLate = new Date(entry.tooLateAt.getTime() + shift);
+      if (Number.isNaN(newDue.getTime())) {
+        log.warn({ entryId: entry.id, time: moved.time }, "Wake-up move had no valid time; skipped instead");
+        return { text: null, reasoning: `move failed (no valid time): ${moved.reason}` };
+      }
+      // Back to pending at the new time, so the dispatcher sends it then.
       const storeResult = await changeEntry(db, {
         entryId: entry.id,
         dueAt: newDue,
         tooLateAt: newTooLate,
+        status: "pending",
         reason: moved.reason,
         by: "wakeup",
         now,
       });
       if (!storeResult.ok) {
-        log.warn({ entryId: entry.id, error: storeResult.error }, "Wake-up move failed");
+        log.warn({ entryId: entry.id, error: storeResult.error }, "Wake-up move failed; skipped instead");
+        return { text: null, reasoning: `move failed: ${storeResult.error}` };
       }
       return { text: null, reasoning: `moved: ${moved.reason}`, movedTo: { time: moved.time, reason: moved.reason } };
     }
@@ -154,6 +162,7 @@ export async function runWakeUp(
 export function createWakeUpFn(deps: WakeUpDeps): import("./dispatcher.js").WakeUpFn {
   return async (db, tester, entries, now) => {
     const result = await runWakeUp({ ...deps, db }, tester, entries, now);
+    if (result.movedTo) return { moved: result.reasoning ?? "moved" };
     if (!result.text) return null;
     return { text: result.text, reasoning: result.reasoning };
   };

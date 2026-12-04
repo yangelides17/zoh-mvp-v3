@@ -267,3 +267,39 @@ describe("forget tool → schedule entry cancelled (integration)", () => {
     expect(entry!.outcome).toBe("source forgotten");
   });
 });
+
+describe("forget rebuilds the plan and stops rules from their texts (review of #305)", () => {
+  it("forgetting a page asks for a replan", async () => {
+    const { root } = await ensureRequiredPages(db, tester, baseNow);
+    const [page] = await db.insert(memoryPages).values({
+      testerId: tester.id, parentId: root.id, tier: 1, kind: "person", title: "Max", about: "Golden retriever",
+    }).returning();
+    const replans: string[] = [];
+    const result = await runMemoryTool(db, tester, "forget", { pages: [pageRef(page!.id)], note: "my dog" },
+      { at: baseNow, budget: { lookups: 0, searches: 0 }, replan: (t) => replans.push(t.id) });
+    expect(result.ok).toBe(true);
+    expect(replans).toEqual([tester.id]);
+  });
+
+  it("forget everything stops the rules their texts made, keeps the defaults, and asks for a replan", async () => {
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "Remind me every night at 8", createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await addRule(db, {
+      testerId: tester.id, title: "Nightly reminder", guidance: "Remind them at 8 pm", days: "every_day",
+      window: { from: "20:00", to: "21:00" }, sourceMessageId: msg!.id, reason: "tester asked", by: "coach", now: baseNow,
+    });
+    const activeBefore = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+
+    const replans: string[] = [];
+    const result = await runMemoryTool(db, tester, "forget", { everything: true },
+      { at: baseNow, budget: { lookups: 0, searches: 0 }, replan: (t) => replans.push(t.id) });
+    expect(result.ok).toBe(true);
+
+    const active = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+    expect(active.some((r) => r.title === "Nightly reminder")).toBe(false);
+    expect(active).toHaveLength(activeBefore.length - 1);
+    expect(replans).toEqual([tester.id]);
+  });
+});

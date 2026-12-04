@@ -167,7 +167,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});
@@ -279,9 +279,10 @@ export async function runMemoryTool(
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
         const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
-        // #261: cancel all pending schedule entries and stop all rules.
+        // #261: cancel all pending schedule entries, stop the rules that came from their texts, rebuild the plan.
         const { runForgetHook } = await import("../schedule/forget-hook.js");
         await runForgetHook(db, tester.id, { everything: true, forgottenMessageIds: [], now: at });
+        ctx.replan?.(updated, at);
         return { ok: true, message: "Forgot everything: memory is empty and older texts won't be read again.", tester: updated, memoryChanged: true };
       }
       if (!facts?.length && !pages?.length && !trimmedNote) return { ok: false, error: "Give the facts' or pages' refs, a note, or everything: true." };
@@ -448,6 +449,8 @@ ${memTree}`;
         const { runForgetHook } = await import("../schedule/forget-hook.js");
         await runForgetHook(db, tester.id, { forgottenMessageIds: forgottenMsgIds, forgottenPageIds, forgottenEntryIds, now: at });
       }
+      // The brief and entries may still carry what they asked to forget: rebuild them.
+      ctx.replan?.(tester, at);
 
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
       return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };

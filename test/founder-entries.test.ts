@@ -298,4 +298,64 @@ describe("own_text request status follows the entry", () => {
     const [row] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
     expect(row!.requestStatus).toBe("cancelled");
   });
+
+  it("own_text entry the wake-up skips → request shows cancelled, not pending forever", async () => {
+    const request = await addRequest(db, {
+      testerId: tester.id, author: "Yanni",
+      body: "Ask about reading progress", exact: false, sendNow: false,
+      delivery: "own_text", at: baseNow,
+    });
+    await createOwnTextEntry(db, {
+      tester, body: "Ask about reading progress", reason: `Founder request [${requestRef(request.id)}]`,
+      now: baseNow, createdByRef: `request:${request.id}`,
+    });
+    const sb = new FakeSendblue();
+    const d = createDispatcher({
+      db, log, sendblue: sb as unknown as SendblueClient, allowedNumbers: ["*"], dayKeeper: noopDayKeeper,
+      wakeUp: async () => null,
+    });
+    await d.tickTester(tester, new Date(baseNow.getTime() + 2000));
+
+    expect(sb.sent).toHaveLength(0);
+    const [row] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
+    expect(row!.requestStatus).toBe("cancelled");
+  });
+});
+
+describe("mid-conversation (10 min): founder texts in ZOH's words wait for the chat to settle", () => {
+  async function texted(minutesAgo: number) {
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone, content: "just texted",
+      createdAt: new Date(baseNow.getTime() - minutesAgo * 60_000), sentAt: new Date(baseNow.getTime() - minutesAgo * 60_000),
+    });
+  }
+  function dispatcher(sb: FakeSendblue) {
+    return createDispatcher({
+      db, log, sendblue: sb as unknown as SendblueClient, allowedNumbers: ["*"], dayKeeper: noopDayKeeper,
+      wakeUp: async () => ({ text: "In ZOH's words" }),
+    });
+  }
+
+  it("an own_text entry waits while they texted 5 min ago, then goes once 10 min have passed", async () => {
+    await texted(5);
+    await createOwnTextEntry(db, { tester, body: "Ask about the book", reason: "Founder request", now: baseNow });
+    const sb = new FakeSendblue();
+    const d = dispatcher(sb);
+
+    await d.tickTester(tester, new Date(baseNow.getTime() + 2000));
+    expect(sb.sent).toHaveLength(0);
+    const [held] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(held!.status).toBe("pending");
+
+    await d.tickTester(tester, new Date(baseNow.getTime() + 6 * 60_000));
+    expect(sb.sent.map((s) => s.content)).toEqual(["In ZOH's words"]);
+  });
+
+  it("a word-for-word founder text isn't held by it (only the 2-min reply check applies)", async () => {
+    await texted(5);
+    await createSendTextEntry(db, { tester, body: "Exact words", reason: "Founder send_text", now: baseNow });
+    const sb = new FakeSendblue();
+    await dispatcher(sb).tickTester(tester, new Date(baseNow.getTime() + 2000));
+    expect(sb.sent.map((s) => s.content)).toEqual(["Exact words"]);
+  });
 });

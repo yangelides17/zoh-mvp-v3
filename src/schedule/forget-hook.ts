@@ -7,7 +7,7 @@
  * - Queue a planner run to rebuild the brief.
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   rules,
@@ -65,14 +65,15 @@ export async function forgetCancelAll(db: Db, testerId: string, now: Date): Prom
   return pending.length;
 }
 
-/** Stop rules whose source_message_id is in the forgotten list. */
+/** Stop rules whose source_message_id is in the forgotten list ("everything": every rule that came from their texts). */
 export async function forgetStopRules(
   db: Db,
   testerId: string,
   forgottenMessageIds: string[],
   now: Date,
+  everything = false,
 ): Promise<number> {
-  if (forgottenMessageIds.length === 0) return 0;
+  if (!everything && forgottenMessageIds.length === 0) return 0;
   const affectedRules = await db
     .select()
     .from(rules)
@@ -80,7 +81,7 @@ export async function forgetStopRules(
       and(
         eq(rules.testerId, testerId),
         eq(rules.active, true),
-        inArray(rules.sourceMessageId, forgottenMessageIds),
+        everything ? isNotNull(rules.sourceMessageId) : inArray(rules.sourceMessageId, forgottenMessageIds),
       ),
     );
   for (const rule of affectedRules) {
@@ -91,7 +92,7 @@ export async function forgetStopRules(
 
 /**
  * Run all forget-hook actions: cancel pointed entries, stop rules, return a summary.
- * The caller is responsible for queueing the planner run.
+ * The caller queues the planner run (the coach's forget tool, through its `replan`).
  */
 export async function runForgetHook(
   db: Db,
@@ -117,7 +118,7 @@ export async function runForgetHook(
         now,
       );
 
-  const rulesStopped = await forgetStopRules(db, testerId, opts.forgottenMessageIds, now);
+  const rulesStopped = await forgetStopRules(db, testerId, opts.forgottenMessageIds, now, opts.everything);
 
   return { entriesCancelled, rulesStopped };
 }

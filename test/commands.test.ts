@@ -446,17 +446,17 @@ describe("failures", () => {
     expect((await alerts("failure"))[0]!.body).toMatch(/A reply didn't send/);
   });
 
-  it("a nudge that never sends is marked failed after retries", async () => {
+  it("a scheduled text Sendblue refuses is marked failed and never tried again (it may have gone)", async () => {
     await setup();
     t.sendblue.failSend = true;
-    // Run enough ticks for MAX_WAKEUP_ATTEMPTS (3) retries.
     await ticks(MON, "08:55", "09:15");
-    // #261: the dispatcher marks planner entries as failed after 3 attempts (no console alert
-    // for planner entries, unlike founder entries). Check the entry status instead.
+    // #261: a Sendblue error isn't retried: a 500 can still deliver, and a retry would text them twice.
+    // Planner entries raise no console alert (founder entries do), so check the entries instead.
     const { eq } = await import("drizzle-orm");
     const entries = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "failed"));
     expect(entries.length).toBeGreaterThanOrEqual(1);
-    expect(entries[0]!.outcome).toContain("attempts failed");
+    expect(entries.every((e) => e.outcome?.startsWith("send failed"))).toBe(true);
+    expect(t.sendblue.calls.filter((c) => c.kind === "send")).toHaveLength(entries.length);
   });
 
   it("at most one per tester per hour", async () => {

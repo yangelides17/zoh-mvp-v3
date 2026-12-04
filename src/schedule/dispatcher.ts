@@ -4,7 +4,7 @@
  * entries, runs send checks, claims atomically, and hands to the wake-up or sends exact_text.
  */
 
-import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { tickTesters, type DayKeeper } from "../tracker/day-keeper.js";
 import type { Db } from "../db/client.js";
 import {
@@ -18,6 +18,7 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
+import { isAllowed } from "../config.js";
 import { isJumping, onTesterClock, testerNow } from "../testers/clock.js";
 import { getTester } from "../testers/testers.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -64,8 +65,11 @@ export type SendCheck =
   | { blocked: false }
   | { blocked: true; reason: string };
 
+/** One text for the whole group, a move of the first entry (it's pending again at its new time), or null to skip. */
+export type WakeUpOutcome = { text: string; reasoning?: string } | { moved: string } | null;
+
 export interface WakeUpFn {
-  (db: Db, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<{ text: string; reasoning?: string } | null>;
+  (db: Db, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<WakeUpOutcome>;
 }
 
 export interface DispatcherDeps {
@@ -169,19 +173,13 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
   const date = serviceDate(now, tester);
   const slipCapped = await isSlipCapped(db, tester, date, now);
 
-  // 5. Group entries within 30 minutes and dispatch.
-  // Per-entry send checks run inside dispatchEntry, so tester_asked can skip the unanswered cap.
-  const groups = groupEntries(due);
-  for (const group of groups) {
+  // 5. Group entries within 30 minutes: each group wakes once and sends at most one text.
+  // Per-entry send checks run inside dispatchGroup, so tester_asked can skip the unanswered cap.
+  for (const group of groupEntries(due)) {
     const toSend = slipCapped
       ? group.filter((e) => e.createdBy === "founder" || e.testerAsked)
       : group;
-
-    if (toSend.length === 0) continue;
-
-    for (const entry of toSend) {
-      await dispatchEntry(deps, tester, entry, toSend, now);
-    }
+    await dispatchGroup(deps, tester, toSend, now);
   }
 
   await checkRequiredNeeds(deps, stored, now);
@@ -232,7 +230,15 @@ export async function sendChecksForEntry(db: Db, tester: Tester, entry: Schedule
     if (goalCap) return goalCap;
   }
   const base = await sendChecks(db, tester, now);
-  if (!base.blocked) return base;
+  if (!base.blocked) {
+    // Mid-conversation (10 min): a founder's "ZOH texts about…" or ask-now waits for the chat to settle.
+    // Word-for-word texts go as soon as the reply-in-progress check clears, as before.
+    if (entry.createdBy === "founder" && !entry.exactText) {
+      const lastIn = await lastInboundAt(db, tester);
+      if (lastIn && now.getTime() - lastIn.getTime() < MID_CONVERSATION_MS) return { blocked: true, reason: "mid-conversation" };
+    }
+    return base;
+  }
   // sendNow (founder exact text "send now"): skips quiet hours only.
   if (entry.sendNow && base.reason === "quiet hours") return { blocked: false };
   // tester_asked skips the unanswered cap only.
@@ -254,49 +260,56 @@ export async function sendChecksForEntry(db: Db, tester: Tester, entry: Schedule
   return base;
 }
 
-// ---- Dispatching an entry ----
+// ---- Dispatching a group ----
 
-async function dispatchEntry(
-  deps: DispatcherDeps,
-  tester: Tester,
-  entry: ScheduleEntry,
-  group: ScheduleEntry[],
-  now: Date,
-): Promise<void> {
+/**
+ * Send checks and claim for each entry. Word-for-word entries go one by one; the rest share one wake-up,
+ * which writes one text for all of them (a kickoff and a check-in due together never become two texts).
+ */
+async function dispatchGroup(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<void> {
   const { db, log } = deps;
-
-  // Per-entry send check (tester_asked skips unanswered cap).
-  const check = await sendChecksForEntry(db, tester, entry, now);
-  if (check.blocked) {
-    // Log the block; entry stays pending for the next tick.
-    await logEvent(db, entry.id, now, "blocked", "dispatcher", check.reason);
-    // Goal limit: one alert per entry so founders know why it's waiting.
-    if (check.reason === "goal limit" && entry.createdBy === "founder") {
-      await raiseAlert(db, {
-        testerId: tester.id,
-        topic: "goal_limit",
-        key: `goal_limit:${entry.id}`,
-        body: `${tester.name ?? "They"} ${tester.name ? "is" : "are"} at their goal limit, so ZOH will ask once there's room`,
-        at: now,
-      });
-    }
+  const shared: ScheduleEntry[] = [];
+  for (const entry of entries) {
+    if (!(await clearToSend(deps, tester, entry, now))) continue;
+    // Atomic claim: UPDATE WHERE status = 'pending' RETURNING.
+    if (!(await claimEntry(db, entry.id, now))) continue; // Another dispatcher got it.
+    if (entry.exactText) await sendExact(deps, tester, entry, now);
+    else shared.push(entry);
+  }
+  if (shared.length === 0) return;
+  if (!deps.wakeUp) {
+    for (const entry of shared) await markFailed(db, entry.id, "no wake-up configured", now, log);
     return;
   }
+  await sendWithWakeUp(deps, tester, shared, now);
+}
 
-  // Atomic claim: UPDATE WHERE status = 'pending' RETURNING.
-  const claimed = await claimEntry(db, entry.id, now);
-  if (!claimed) return; // Another dispatcher got it.
-
-  if (entry.exactText) {
-    // exact_text: send verbatim, no model.
-    await sendExact(deps, tester, entry, now);
-  } else if (deps.wakeUp) {
-    // Model-based wake-up.
-    await sendWithWakeUp(deps, tester, entry, group, now);
-  } else {
-    // No wake-up configured; mark failed.
-    await markFailed(db, entry.id, "no wake-up configured", now, log);
+/** Per-entry send check; a blocked entry stays pending for the next tick. */
+async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<boolean> {
+  const { db } = deps;
+  const check = await sendChecksForEntry(db, tester, entry, now);
+  if (!check.blocked) return true;
+  // One "blocked" event per reason, not one a minute: the wake-up reads the events as what's new.
+  const [last] = await db
+    .select({ kind: scheduleEvents.kind, note: scheduleEvents.note })
+    .from(scheduleEvents)
+    .where(eq(scheduleEvents.entryId, entry.id))
+    .orderBy(desc(scheduleEvents.at))
+    .limit(1);
+  if (last?.kind !== "blocked" || last.note !== check.reason) {
+    await logEvent(db, entry.id, now, "blocked", "dispatcher", check.reason);
   }
+  // Goal limit: one alert per entry so founders know why it's waiting.
+  if (check.reason === "goal limit" && entry.createdBy === "founder") {
+    await raiseAlert(db, {
+      testerId: tester.id,
+      topic: "goal_limit",
+      key: `goal_limit:${entry.id}`,
+      body: `${tester.name ?? "They"} ${tester.name ? "is" : "are"} at their goal limit, so ZOH will ask once there's room`,
+      at: now,
+    });
+  }
+  return false;
 }
 
 // ---- Atomic claim ----
@@ -310,6 +323,80 @@ async function claimEntry(db: Db, entryId: string, now: Date): Promise<boolean> 
   return result.length > 0;
 }
 
+/** Put claimed entries back to pending (a retry, or the rest of a group whose first entry moved). */
+async function releaseClaims(db: Db, entries: ScheduleEntry[], now: Date): Promise<void> {
+  if (entries.length === 0) return;
+  await db
+    .update(scheduleEntries)
+    .set({ status: "pending", updatedAt: now })
+    .where(and(inArray(scheduleEntries.id, entries.map((e) => e.id)), eq(scheduleEntries.status, "claimed")));
+}
+
+// ---- Delivering a text ----
+
+/**
+ * Send one text for these claimed entries. Once Sendblue has taken it the entries are sent and never retried:
+ * a bookkeeping error after that is logged, not treated as a failed send (that would text them twice).
+ */
+async function deliver(
+  deps: DispatcherDeps,
+  tester: Tester,
+  entries: ScheduleEntry[],
+  text: string,
+  record: { outcome: string | null; by: string; note: string },
+  now: Date,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { db, log } = deps;
+  let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
+  try {
+    sent = await deps.sendblue!.sendMessage({ number: tester.phone, content: text });
+  } catch (err) {
+    return { ok: false, error: errorText(err) };
+  }
+  const ids = entries.map((e) => e.id);
+  try {
+    await db.update(scheduleEntries).set({ status: "sent", outcome: record.outcome, updatedAt: now }).where(inArray(scheduleEntries.id, ids));
+    const message = await insertOutbound(db, {
+      contactNumber: tester.phone,
+      lineNumber: deps.lineNumber ?? null,
+      content: text,
+      sendblueHandle: sent.messageHandle ?? null,
+      status: sent.status ?? null,
+      inReplyTo: null,
+      sentAt: now,
+      createdAt: onTesterClock(tester, now),
+      raw: sent.raw as object,
+    });
+    await db.update(scheduleEntries).set({ messageId: message.id }).where(inArray(scheduleEntries.id, ids));
+    for (const entry of entries) {
+      await logEvent(db, entry.id, now, "sent", record.by, record.note);
+      // Close the linked founder request so the console shows it went (word for word → "sent", own words → "done").
+      if (entry.createdBy === "founder") {
+        await closeLinkedRequest(db, tester.id, entry, entry.exactText ? "sent" : "done", message.id, now);
+      }
+    }
+  } catch (err) {
+    log.error({ contact: maskNumber(tester.phone), entryIds: ids, err: safeError(err) }, "Text sent, but recording it failed");
+  }
+  return { ok: true };
+}
+
+/** A send that failed: recorded, not retried (it may have gone); founders hear about their own and asked-for texts. */
+async function failEntries(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], reason: string, alert: string, now: Date): Promise<void> {
+  for (const entry of entries) {
+    await markFailed(deps.db, entry.id, reason, now, deps.log);
+    if (entry.createdBy === "founder" || entry.testerAsked) {
+      await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
+      // Cancel the linked request so the console shows the failure.
+      await cancelLinkedRequest(deps.db, tester.id, entry, now);
+    }
+  }
+}
+
+function errorText(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).slice(0, 200);
+}
+
 // ---- Send exact text ----
 
 async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<void> {
@@ -318,108 +405,73 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
     await markFailed(db, entry.id, "no sendblue or exact text", now, log);
     return;
   }
-  try {
-    const sent = await deps.sendblue.sendMessage({ number: tester.phone, content: entry.exactText });
-    const message = await insertOutbound(db, {
-      contactNumber: tester.phone,
-      lineNumber: deps.lineNumber ?? null,
-      content: entry.exactText,
-      sendblueHandle: sent.messageHandle ?? null,
-      status: sent.status ?? null,
-      inReplyTo: null,
-      sentAt: now,
-      createdAt: onTesterClock(tester, now),
-      raw: sent.raw as object,
-    });
-    await db.update(scheduleEntries).set({ status: "sent", messageId: message.id, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
-    await logEvent(db, entry.id, now, "sent", "dispatcher", "exact text sent");
-    // #261 PR 2: close the linked founder request so the console shows "sent".
-    if (entry.createdBy === "founder") {
-      await closeLinkedRequest(db, tester.id, entry, "sent", message.id, now);
-    }
-    log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Exact text sent");
-  } catch (err) {
-    // No retry for exact texts: may have been sent.
-    await markFailed(db, entry.id, `send failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`, now, log);
-    if (entry.createdBy === "founder" || entry.testerAsked) {
-      await alertFailure(db, tester.id, `A scheduled text didn't send: ${entry.purpose.slice(0, 100)}`, now);
-      // Cancel the linked request so the console shows the failure.
-      await cancelLinkedRequest(db, tester.id, entry, now);
-    }
+  const result = await deliver(deps, tester, [entry], entry.exactText, { outcome: null, by: "dispatcher", note: "exact text sent" }, now);
+  if (!result.ok) {
+    await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now);
+    return;
   }
+  log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Exact text sent");
 }
 
 // ---- Send with wake-up ----
 
-async function sendWithWakeUp(
-  deps: DispatcherDeps,
-  tester: Tester,
-  entry: ScheduleEntry,
-  group: ScheduleEntry[],
-  now: Date,
-): Promise<void> {
+/** One wake-up for the claimed group: one text, a skip, or a move of the first entry. */
+async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<void> {
   const { db, log } = deps;
+  const lead = entries[0]!;
   if (!deps.wakeUp || !deps.sendblue) {
-    await markFailed(db, entry.id, "no wake-up or sendblue", now, log);
+    for (const entry of entries) await markFailed(db, entry.id, "no wake-up or sendblue", now, log);
     return;
   }
 
-  // Count attempts (events with kind "woke" for this entry).
+  // Count attempts (events with kind "woke" for the group's first entry).
   const attempts = await db
     .select({ n: count() })
     .from(scheduleEvents)
-    .where(and(eq(scheduleEvents.entryId, entry.id), eq(scheduleEvents.kind, "woke")));
+    .where(and(eq(scheduleEvents.entryId, lead.id), eq(scheduleEvents.kind, "woke")));
   const attemptCount = (attempts[0]?.n ?? 0) + 1;
+  for (const entry of entries) await logEvent(db, entry.id, now, "woke", "dispatcher", `attempt ${attemptCount}`);
 
-  await logEvent(db, entry.id, now, "woke", "dispatcher", `attempt ${attemptCount}`);
-
+  let result: WakeUpOutcome;
   try {
-    const result = await deps.wakeUp(db, tester, group, now);
-    if (!result) {
-      // Wake-up decided to skip.
-      const reason = "wake-up skipped";
+    result = await deps.wakeUp(db, tester, entries, now);
+  } catch (err) {
+    if (attemptCount >= MAX_WAKEUP_ATTEMPTS) {
+      await failEntries(deps, tester, entries, `${MAX_WAKEUP_ATTEMPTS} attempts failed: ${errorText(err)}`, `A scheduled text failed after ${MAX_WAKEUP_ATTEMPTS} attempts`, now);
+    } else {
+      // Release the claims back to pending for retry.
+      await releaseClaims(db, entries, now);
+      log.warn({ contact: maskNumber(tester.phone), entryId: lead.id, attempt: attemptCount, err: safeError(err) }, "Wake-up attempt failed; will retry");
+    }
+    return;
+  }
+
+  if (!result) {
+    // Wake-up decided to skip.
+    const reason = "wake-up skipped";
+    for (const entry of entries) {
       await db.update(scheduleEntries).set({ status: "skipped", outcome: reason, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
       await logEvent(db, entry.id, now, "skipped", "wakeup", reason);
       // Founder entries: tell the founders why in the console thread.
-      if (entry.createdBy === "founder") {
-        await notifyFounderSkip(db, tester.id, entry, reason, now);
-      }
-      log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Wake-up skipped entry");
-      return;
+      if (entry.createdBy === "founder") await notifyFounderSkip(db, tester.id, entry, reason, now);
     }
-
-    const sent = await deps.sendblue.sendMessage({ number: tester.phone, content: result.text });
-    const message = await insertOutbound(db, {
-      contactNumber: tester.phone,
-      lineNumber: deps.lineNumber ?? null,
-      content: result.text,
-      sendblueHandle: sent.messageHandle ?? null,
-      status: sent.status ?? null,
-      inReplyTo: null,
-      sentAt: now,
-      createdAt: onTesterClock(tester, now),
-      raw: sent.raw as object,
-    });
-    await db.update(scheduleEntries).set({ status: "sent", messageId: message.id, outcome: result.reasoning ?? null, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
-    await logEvent(db, entry.id, now, "sent", "wakeup", result.reasoning ?? "sent");
-    // Close the linked founder request (own_text → "done", same as send_text → "sent").
-    if (entry.createdBy === "founder") {
-      await closeLinkedRequest(db, tester.id, entry, "done", message.id, now);
-    }
-    log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Wake-up text sent");
-  } catch (err) {
-    if (attemptCount >= MAX_WAKEUP_ATTEMPTS) {
-      await markFailed(db, entry.id, `${MAX_WAKEUP_ATTEMPTS} attempts failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`, now, log);
-      if (entry.createdBy === "founder" || entry.testerAsked) {
-        await alertFailure(db, tester.id, `A scheduled text failed after ${MAX_WAKEUP_ATTEMPTS} attempts: ${entry.purpose.slice(0, 100)}`, now);
-        await cancelLinkedRequest(db, tester.id, entry, now);
-      }
-    } else {
-      // Release claim back to pending for retry.
-      await db.update(scheduleEntries).set({ status: "pending", updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
-      log.warn({ contact: maskNumber(tester.phone), entryId: entry.id, attempt: attemptCount, err: safeError(err) }, "Wake-up attempt failed; will retry");
-    }
+    log.info({ contact: maskNumber(tester.phone), entryId: lead.id }, "Wake-up skipped entry");
+    return;
   }
+
+  if ("moved" in result) {
+    // The wake-up put the first entry back to pending at its new time; the rest go on their own next tick.
+    await releaseClaims(db, entries.slice(1), now);
+    log.info({ contact: maskNumber(tester.phone), entryId: lead.id }, "Wake-up moved entry");
+    return;
+  }
+
+  const sent = await deliver(deps, tester, entries, result.text, { outcome: result.reasoning ?? null, by: "wakeup", note: result.reasoning ?? "sent" }, now);
+  if (!sent.ok) {
+    await failEntries(deps, tester, entries, `send failed: ${sent.error}`, "A scheduled text didn't send", now);
+    return;
+  }
+  log.info({ contact: maskNumber(tester.phone), entryIds: entries.map((e) => e.id) }, "Wake-up text sent");
 }
 
 // ---- Stale claims ----
@@ -640,8 +692,9 @@ async function unansweredCount(db: Db, tester: Tester, now: Date): Promise<numbe
     .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "inbound"), gte(messages.createdAt, tester.contextStartedAt), delivered));
   const lastIn = inRow?.at ? new Date(inRow.at) : undefined;
   const since = lastIn ?? tester.contextStartedAt;
+  // Texts, not entries: a group's entries share one text (one message id).
   const [row] = await db
-    .select({ n: count() })
+    .select({ n: sql<number>`count(distinct coalesce(${scheduleEntries.messageId}::text, ${scheduleEntries.id}::text))`.mapWith(Number) })
     .from(scheduleEntries)
     .where(
       and(
@@ -716,9 +769,8 @@ async function checkGoalCap(db: Db, tester: Tester): Promise<SendCheck | null> {
 async function notifyFounderSkip(db: Db, testerId: string, entry: ScheduleEntry, reason: string, now: Date): Promise<void> {
   const short = entry.purpose.slice(0, 100);
   await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Skipped: ${short} — ${reason} (${founderTime(now)})`, at: now });
-  // Also update the linked request status if there is one.
-  const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
-  const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
+  // Also update the linked request status if there is one (word for word by text, own words by request:<id>).
+  const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
     await db.update(consoleMessages).set({ requestStatus: "cancelled", doneAt: now }).where(eq(consoleMessages.id, match.id));
   }
@@ -747,10 +799,20 @@ export async function fireEntry(
   const { db } = deps;
   const [entry] = await db.select().from(scheduleEntries).where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
   if (!entry) return { fired: false, reason: "entry not found or not pending" };
+  // The same number checks as the tick: this app's numbers, on ALLOWED_NUMBERS.
+  if (!owns(deps.routing ?? PRODUCTION_ONLY, tester.phone, tester.route) || !isAllowed(deps.allowedNumbers, tester.phone)) {
+    return { fired: false, reason: "this app doesn't text that number" };
+  }
 
   const check = await sendChecksForEntry(db, tester, entry, now);
   if (check.blocked) return { fired: false, reason: check.reason };
 
-  await dispatchEntry(deps, tester, entry, [entry], now);
-  return { fired: true };
+  await dispatchGroup(deps, tester, [entry], now);
+  // Report what actually happened, not just that it was tried.
+  const [after] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
+  if (after?.status === "sent") return { fired: true };
+  if (after?.status === "pending") {
+    return { fired: false, reason: after.dueAt > now ? `ZOH moved it to ${founderTime(after.dueAt)}` : "the wake-up failed; it will be retried" };
+  }
+  return { fired: false, reason: `${after?.status ?? "gone"}: ${after?.outcome ?? "no reason recorded"}` };
 }

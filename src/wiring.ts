@@ -6,6 +6,8 @@ import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
 import { CONSOLE_JOB_MAX_TOKENS, createConsoleJobs, type ConsoleJobs } from "./console/jobs.js";
 import type { Db } from "./db/client.js";
+import type { Tester } from "./db/schema.js";
+import { safeError } from "./errors.js";
 import { createFfmpegRewrapper } from "./media/rewrap.js";
 import { createGeminiWatcher, type VideoWatcher } from "./video/gemini.js";
 import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage.js";
@@ -59,7 +61,11 @@ export function appDeps(
       typingIndicator: pick("typingIndicator", () => config.typingIndicator),
       lines: pick("lines", () => new ReplyLines({ holdMs: config.typingHoldSeconds * 1000, graceMs: Math.round(config.replyGraceSeconds * 1000) })),
       sendblue,
-      replier: pick("replier", () => makeCoach(config, db, media, watcher)),
+      // #261: after a forget, the planner rebuilds their brief and entries in the background (through its lock).
+      replier: pick("replier", () => makeCoach(config, db, media, watcher, (tester, now) => {
+        const replan = async () => { if (deps.runPlanner && (await isTesterActiveForPlanner(db, tester, now))) await deps.runPlanner(tester, now, "replan"); };
+        void replan().catch((err: unknown) => console.error("Replan after forget failed:", safeError(err)));
+      })),
       media,
       watcher,
       transcriber: pick("transcriber", () => makeTranscriber(config)),
@@ -85,12 +91,12 @@ export function appDeps(
   if (config.claude.apiKey && !extra.ruleSeedFailed) {
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
-    deps.runPlanner = async (tester, now) => {
+    deps.runPlanner = async (tester, now, trigger = "console") => {
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
       if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
-      const runId = await recordRunStart(db, tester.id, "console", now);
+      const runId = await recordRunStart(db, tester.id, trigger, now);
       try {
-        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console", plannerRunId: runId }, tester);
+        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger, plannerRunId: runId }, tester);
         await finishPlannerRun(db, runId, tester.id, result, now);
       } catch (err) {
         await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
@@ -104,9 +110,11 @@ export function appDeps(
     deps.fireEntry = async (tester, entryId, now) => {
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
       const dk = createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
+      // The same wake-up and line as the tick, so a fired entry is written and recorded the same way.
       const dispatcherDeps = {
         db: p.db, log, sendblue: p.sendblue, allowedNumbers: p.allowedNumbers, routing: routingOf(p),
-        dayKeeper: dk, runPlanner: deps.runPlanner, now: p.now,
+        lineNumber: config.sendblue.number, dayKeeper: dk, runPlanner: deps.runPlanner, now: p.now,
+        ...(p.replier?.startText ? { wakeUp: createWakeUpFn({ db: p.db, log, replier: p.replier }) } : {}),
       };
       return fireEntryFn(dispatcherDeps, tester, entryId, now);
     };
@@ -300,12 +308,13 @@ function makeSendblue(config: Config) {
  */
 export const APP_NOTES = true;
 
-function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined) {
+function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void) {
   return config.claude.apiKey
     ? createCoach({
         db,
         media,
         watcher,
+        replan,
         goalCap: config.goalCap,
         appNotes: APP_NOTES,
         model: createClaudeModel({

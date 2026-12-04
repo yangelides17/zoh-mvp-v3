@@ -164,6 +164,8 @@ export interface CoachOptions {
    * On unless false; false is #200's placement (the sheet at the end of the latest message, rebuilt every round).
    */
   appNotes?: boolean;
+  /** #261: rebuilds their schedule and brief in the background after they ask ZOH to forget something. */
+  replan?: (tester: Tester, now: Date) => void;
 }
 
 /**
@@ -428,7 +430,7 @@ export function createCoach(opts: CoachOptions): Replier {
           }
           const isMem = isMemoryTool(call.name);
           const result = isMem
-            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher })
+            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan })
             : await runTool(db, state, call.name, call.input, now);
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.

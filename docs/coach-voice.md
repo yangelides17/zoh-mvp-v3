@@ -438,7 +438,7 @@ Silence: when they've gone quiet, plan the one text most likely to get an honest
 ## The wake-up <!-- rules: wakeup -->
 
 <!-- people only -->
-⚠️ Yanni: this section tells the wake-up agent (the model that writes each scheduled text) how to decide and write. It doesn't change what testers see until the dispatcher is live.
+⚠️ Yanni: this section tells the wake-up agent (the model that writes each scheduled text) how to decide and write. It is live with the dispatcher (#305): every scheduled text a tester gets is decided under it.
 <!-- /people only -->
 
 PRECEDENCE (every wake-up decision): **newest texts > tracker > memory > situation brief > the entry's own "why".**
