@@ -1718,7 +1718,7 @@
    "change": "new"
   },
   {
-   "text": "Texts planned for the next week (plans: the overnight planner can change them, and you can't)",
+   "text": "Texts planned for the next week (plans: the overnight planner can change them; one they ask to change, manage_schedule)",
    "file": "src/coach/prompt.ts",
    "where": "PLANNED_HEADER",
    "kind": "status sheet",
@@ -7597,8 +7597,7 @@
    "where": "Memory (rules: memory)",
    "kind": "rule",
    "change": "new",
-   "reason": "Promise a time only when the tool confirmed it",
-   "rule": false
+   "reason": "Promise a time only when the tool confirmed it"
   },
   {
    "text": "- Unsure: confirmed when they come up naturally, never as a quiz.",
