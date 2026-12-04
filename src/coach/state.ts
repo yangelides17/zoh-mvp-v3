@@ -18,7 +18,6 @@ import {
   type MaintenanceCheckin,
   type Pause,
   type Plan,
-  type ScheduleEntry,
   type Suggestion,
   type TesterGoal,
   type PlanInput,
@@ -170,8 +169,6 @@ export interface CoachState {
   planned: PlannedText[];
   /** #311: texts they asked for in the last week that couldn't go out. */
   unkept: UnkeptText[];
-  /** #334: missed schedule entries the tester asked for (not yet acknowledged). */
-  missedTesterAsked: { id: string; purpose: string; dueAt: Date }[];
   /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
   pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
   now: Date;
@@ -320,11 +317,6 @@ export async function loadCoachState(
     })(),
     planned: await plannedTexts(db, tester, opts.now),
     unkept: await unkeptTexts(db, tester, opts.now),
-    // #334: missed tester-asked entries.
-    missedTesterAsked: await db
-      .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })
-      .from(scheduleEntries)
-      .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.testerAsked, true), eq(scheduleEntries.status, "missed"))),
     // #334: pending founder entries with no exactText, due or past due.
     pendingFounderEntries: await db
       .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })
