@@ -1216,6 +1216,8 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
     // #160: what the step shows they can now do, and gaps, so the grader can check both against the conversation.
     ...days.flatMap((d) => [...(d.canDo ? [`Can now do (${d.date}): ${d.canDo}`] : []), ...(d.gaps ? [`Gaps (${d.date}): ${d.gaps}`] : [])]),
     ...days.flatMap((d) => (d.step && !d.status ? [`Step set for ${d.date}${d.agreedAt ? ", agreed" : ", not agreed"}: ${d.step}`] : [])),
+    // A step moved for its day only (move_today) keeps its step text: show the new time too.
+    ...days.flatMap((d) => (d.movedTime ? [`Moved for ${d.date} only: to ${d.movedTime}`] : [])),
     ...questions.map((q) => `Team question "${q.body}": ${q.answerStatus === "answered" ? `recorded their answer: ${q.answer}` : "recorded that they talked past it"}`),
     ...overridden.map((g) => `Team guidance "${g.text}": marked overridden by their request "${g.overriddenBy}"`),
   ];
