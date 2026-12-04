@@ -52,6 +52,8 @@ export interface FounderOwnTextInput {
   body: string;
   reason: string;
   now: Date;
+  /** Links back to the console request so the dispatcher can close it on send/fail. */
+  createdByRef?: string;
 }
 
 /** Create an entry due now for a founder's own_text request (wake-up writes it). */
@@ -67,6 +69,7 @@ export async function createOwnTextEntry(
     purpose: `Founder asked ZOH to text about: ${input.body.slice(0, 100)}`,
     why: input.reason || "Founder requested",
     createdBy: "founder",
+    createdByRef: input.createdByRef,
     reason: input.reason || "Founder own_text",
     now: input.now,
   });

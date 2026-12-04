@@ -3,13 +3,16 @@ import { and, eq } from "drizzle-orm";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  memoryForgotten, messages, plans, rules,
+  memoryForgotten, memoryPages, memoryEntries, messages, plans, rules,
   scheduleEntries, schedulePointers,
   testers, type Tester,
 } from "../src/db/schema.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { addEntry } from "../src/schedule/store.js";
 import { addRule } from "../src/schedule/store.js";
+import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
+import { ensureRequiredPages } from "../src/memory/store.js";
+import { pageRef } from "../src/memory/store.js";
 import {
   forgetCancelEntries,
   forgetCancelAll,
@@ -217,5 +220,50 @@ describe("runForgetHook", () => {
     });
 
     expect(result.entriesCancelled).toBe(1);
+  });
+});
+
+describe("forget tool → schedule entry cancelled (integration)", () => {
+  it("forgetting a page cancels a pending entry pointing at it", async () => {
+    // 1. Create a memory page with an entry (needs a source message).
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "My dog Max is a golden retriever", createdAt: new Date("2026-11-30T12:00:00Z"),
+    }).returning();
+    const { root } = await ensureRequiredPages(db, tester, baseNow);
+    const [page] = await db.insert(memoryPages).values({
+      testerId: tester.id, parentId: root.id, tier: 1, kind: "person",
+      title: "Max", about: "Golden retriever",
+    }).returning();
+    await db.insert(memoryEntries).values({
+      pageId: page!.id, testerId: tester.id, type: "fact", status: "current",
+      text: "Max is a golden retriever", sourceMessageId: msg!.id,
+    });
+
+    // 2. Create a schedule entry with a pointer to that page.
+    await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Check in about Max",
+      why: "tester mentioned the dog",
+      createdBy: "planner",
+      reason: "test",
+      pointers: [{ kind: "memory_page", ref: page!.id }],
+      now: new Date(baseNow.getTime() - 60 * 60_000),
+    });
+
+    // 3. Run the forget tool to forget the page.
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "forget", {
+      pages: [pageRef(page!.id)],
+      note: "my dog",
+    }, { at: baseNow, budget });
+    expect(result.ok).toBe(true);
+
+    // 4. The schedule entry is cancelled with "source forgotten".
+    const [entry] = await db.select().from(scheduleEntries)
+      .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "cancelled")));
+    expect(entry).toBeDefined();
+    expect(entry!.outcome).toBe("source forgotten");
   });
 });

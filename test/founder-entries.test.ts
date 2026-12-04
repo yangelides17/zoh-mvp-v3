@@ -3,9 +3,10 @@ import { eq } from "drizzle-orm";
 import { makeDb, noopDayKeeper } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  messages, plans, scheduleEntries,
+  consoleMessages, messages, plans, scheduleEntries,
   testers, type Tester,
 } from "../src/db/schema.js";
+import { addRequest, requestRef } from "../src/console/requests.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import {
   createSendTextEntry,
@@ -211,5 +212,90 @@ describe("founder entries", () => {
     await d.tickTester(stopped[0]!, pastTooLate);
     [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
     expect(entry!.status).toBe("missed");
+  });
+});
+
+describe("own_text request status follows the entry", () => {
+  it("own_text entry sent → request shows done", async () => {
+    // Create a request with delivery "own_text".
+    const request = await addRequest(db, {
+      testerId: tester.id, author: "Yanni",
+      body: "Ask about reading progress", exact: false, sendNow: false,
+      delivery: "own_text", at: baseNow,
+    });
+
+    // Create the entry with createdByRef linking to the request.
+    await createOwnTextEntry(db, {
+      tester,
+      body: "Ask about reading progress",
+      reason: `Founder request [${requestRef(request.id)}]`,
+      now: baseNow,
+      createdByRef: `request:${request.id}`,
+    });
+
+    // Dispatch with a fake wake-up.
+    const sb = new FakeSendblue();
+    const fakeWakeUp: WakeUpFn = async () => ({ text: "Hey Alex, how's the reading?" });
+    const d = createDispatcher({
+      db, log,
+      sendblue: sb as unknown as SendblueClient,
+      allowedNumbers: ["*"],
+      dayKeeper: noopDayKeeper,
+      wakeUp: fakeWakeUp,
+    });
+    await d.tickTester(tester, new Date(baseNow.getTime() + 2000));
+
+    expect(sb.sent).toHaveLength(1);
+    // The request is closed.
+    const [row] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
+    expect(row!.requestStatus).toBe("done");
+  });
+
+  it("own_text entry missed → request shows cancelled", async () => {
+    // Create a stopped tester for the miss scenario.
+    const [stopped] = await db.insert(testers).values({
+      phone: "+19085550198",
+      name: "Missed",
+      timeZone: "America/New_York",
+      timeZoneStatus: "confirmed",
+      phase: "active",
+      goalSlug: "reading",
+      consentAt: new Date("2026-11-01T12:00:00Z"),
+      contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+      stoppedAt: new Date("2026-11-20T12:00:00Z"),
+    }).returning();
+    await db.insert(plans).values({
+      testerId: stopped!.id, goalSlug: "reading", status: "locked", version: 1,
+      step: "Read", stepTime: "14:00", days: ["mon", "tue", "wed", "thu", "fri"],
+      proof: "photo", reason: "agreed",
+    });
+
+    const request = await addRequest(db, {
+      testerId: stopped!.id, author: "Yanni",
+      body: "Ask about their day", exact: false, sendNow: false,
+      delivery: "own_text", at: baseNow,
+    });
+
+    await createOwnTextEntry(db, {
+      tester: stopped!,
+      body: "Ask about their day",
+      reason: `Founder request [${requestRef(request.id)}]`,
+      now: baseNow,
+      createdByRef: `request:${request.id}`,
+    });
+
+    const d = createDispatcher({
+      db, log,
+      sendblue: new FakeSendblue() as unknown as SendblueClient,
+      allowedNumbers: ["*"],
+      dayKeeper: noopDayKeeper,
+      wakeUp: async () => ({ text: "Hey!" }),
+    });
+
+    // Tick past too_late_at: entry missed.
+    await d.tickTester(stopped!, new Date(baseNow.getTime() + 48 * 60 * 60_000));
+
+    const [row] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, request.id));
+    expect(row!.requestStatus).toBe("cancelled");
   });
 });

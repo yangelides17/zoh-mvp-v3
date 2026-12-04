@@ -402,12 +402,17 @@ async function sendWithWakeUp(
     });
     await db.update(scheduleEntries).set({ status: "sent", messageId: message.id, outcome: result.reasoning ?? null, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
     await logEvent(db, entry.id, now, "sent", "wakeup", result.reasoning ?? "sent");
+    // Close the linked founder request (own_text → "done", same as send_text → "sent").
+    if (entry.createdBy === "founder") {
+      await closeLinkedRequest(db, tester.id, entry, "done", message.id, now);
+    }
     log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Wake-up text sent");
   } catch (err) {
     if (attemptCount >= MAX_WAKEUP_ATTEMPTS) {
       await markFailed(db, entry.id, `${MAX_WAKEUP_ATTEMPTS} attempts failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`, now, log);
       if (entry.createdBy === "founder" || entry.testerAsked) {
         await alertFailure(db, tester.id, `A scheduled text failed after ${MAX_WAKEUP_ATTEMPTS} attempts: ${entry.purpose.slice(0, 100)}`, now);
+        await cancelLinkedRequest(db, tester.id, entry, now);
       }
     } else {
       // Release claim back to pending for retry.
@@ -466,6 +471,7 @@ async function markMissedEntries(db: Db, testerId: string, now: Date, log: Logge
     // Founder alerts on misses: only for founder and tester_asked entries.
     if (entry.createdBy === "founder" || entry.testerAsked) {
       await alertFailure(db, entry.testerId, `A scheduled text was missed: ${entry.purpose.slice(0, 100)} (${reason})`, now);
+      await cancelLinkedRequest(db, entry.testerId, entry, now);
     }
     log.info({ entryId: entry.id, reason }, "Entry missed");
   }
@@ -663,19 +669,33 @@ async function logEvent(db: Db, entryId: string, at: Date, kind: import("../db/s
 
 // ---- Request-status bridge: close/cancel the console request linked to a founder entry ----
 
+/** Find the linked console request for a founder entry: by exact text match, or by createdByRef. */
+async function findLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, now: Date): Promise<import("../db/schema.js").ConsoleMessage | undefined> {
+  // Exact text match (send_text entries).
+  if (entry.exactText) {
+    const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
+    return pending.find((r) => r.body === entry.exactText);
+  }
+  // createdByRef match (own_text entries: "request:<uuid>").
+  if (entry.createdByRef?.startsWith("request:")) {
+    const requestId = entry.createdByRef.slice("request:".length);
+    const [row] = await db.select().from(consoleMessages).where(and(eq(consoleMessages.id, requestId), eq(consoleMessages.testerId, testerId))).limit(1);
+    return row;
+  }
+  return undefined;
+}
+
 /** Close the linked founder request when the entry sends (exact text → "sent", others → "done"). */
 async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, status: "sent" | "done", messageId: string | undefined, now: Date): Promise<void> {
-  const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
-  const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
+  const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
     await closeRequest(db, { request: match, status, at: now, messageId, line: doneLine(match.body ?? "", status === "sent" ? "sent word for word" : "in ZOH's words", now) });
   }
 }
 
-/** Cancel the linked founder request when the entry fails. */
+/** Cancel the linked founder request when the entry fails or misses. */
 async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, now: Date): Promise<void> {
-  const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
-  const match = pending.find((r) => entry.exactText && r.body === entry.exactText);
+  const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
     await db.update(consoleMessages).set({ requestStatus: "cancelled", doneAt: now }).where(eq(consoleMessages.id, match.id));
     await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Couldn't send your text (${founderTime(now)})`, at: now });
