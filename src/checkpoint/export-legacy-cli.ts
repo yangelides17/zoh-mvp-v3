@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
- * #345 hotfix: production export CLI.
+ * Export for production versions before the checkpoint release; delete once production
+ * runs #345's export.
  *
+ * #345 hotfix: production export CLI.
  * Exports one tester's account as a checkpoint bundle compatible with #345's import.
  * Discovers tables dynamically from information_schema, writes the bundle to the bucket
  * under exports/, and prints a pre-signed download link (1 hour).
  *
  * Usage:
- *   node dist/checkpoint/export-cli.js --tester <last4> --consent "<note>"
- *   node dist/checkpoint/export-cli.js --cleanup
+ *   node dist/checkpoint/export-legacy-cli.js --tester <last4> --consent "<note>"
+ *   node dist/checkpoint/export-legacy-cli.js --cleanup
  *
  * Run via: railway ssh -e production
  */
@@ -343,7 +345,7 @@ async function main() {
 }
 
 // Only run main when executed directly (not when imported by tests)
-const isMain = process.argv[1]?.endsWith("export-cli.js") || process.argv[1]?.endsWith("export-cli.ts");
+const isMain = process.argv[1]?.endsWith("export-legacy-cli.js") || process.argv[1]?.endsWith("export-legacy-cli.ts");
 if (isMain) {
   main().catch((err) => {
     console.error("Export failed:", err);

@@ -9,7 +9,7 @@ export interface MediaStore {
   /** Removes an object; a key that's already gone is fine. */
   delete(key: string): Promise<void>;
   check(): Promise<void>;
-  /** #345: generate a pre-signed download URL. */
+  /** #345: pre-signed download URL, valid for `expiresInSeconds` (default 3600). */
   presign(key: string, expiresInSeconds?: number): Promise<string>;
   /** #345: list all keys under a prefix. */
   list(prefix: string): Promise<string[]>;

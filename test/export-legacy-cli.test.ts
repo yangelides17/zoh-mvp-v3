@@ -8,7 +8,7 @@ import type { Db } from "../src/db/client.js";
 import { migrationsFolder } from "../src/db/paths.js";
 import { FakeMedia } from "./helpers.js";
 import { discoverTables, checkColumnCoverage } from "../src/checkpoint/discover.js";
-import { exportTester, readMigrationIdx, cleanup, parseArgs, type Bundle } from "../src/checkpoint/export-cli.js";
+import { exportTester, readMigrationIdx, cleanup, parseArgs, type Bundle } from "../src/checkpoint/export-legacy-cli.js";
 
 let db: Db;
 let client: PGlite;
