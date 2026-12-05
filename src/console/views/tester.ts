@@ -43,12 +43,16 @@ function headerHtml(h: TesterHeader): string {
   const focus = h.goals.find((g) => g.goal.role === "focus");
   const maintenance = h.goals.filter((g) => g.goal.role === "maintenance");
   const paused = h.pause && `paused${h.pause.until ? ` until ${h.pause.until}` : ""}`;
+  const clockLabel = t.clockOffsetMs
+    ? t.clockOffsetMs > 0 ? `⏩ test clock +${aheadBy(t.clockOffsetMs)}` : `⏪ clock ${aheadBy(-t.clockOffsetMs)} behind`
+    : undefined;
   const status = [
     t.scenario && "synthetic",
     t.stoppedAt && "stopped",
     paused,
     t.autoTextsPausedAt && "automatic texts paused",
-    t.clockOffsetMs && `⏩ test clock +${aheadBy(t.clockOffsetMs)}`,
+    t.loadedCheckpoint && `📌 ${t.loadedCheckpoint}`,
+    clockLabel,
   ].filter(Boolean);
   const stats = focus
     ? `<span class="minis"><span class="mini"><b>🔥 ${focus.current?.length ?? 0}</b> streak</span><span class="mini"><b>${esc(hitRatePct(focus))}</b> hit rate${focus.hitRate.closed ? ` (${focus.hitRate.done}/${focus.hitRate.closed})` : ""}</span></span>`

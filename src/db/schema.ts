@@ -121,6 +121,12 @@ export const testers = pgTable(
     memoryThrough: date("memory_through", { mode: "string" }),
     /** #334: set when a schedule hook queues a planner review; cleared when the dispatcher runs it after 2 min. */
     reviewQueuedAt: timestamp("review_queued_at", { withTimezone: true }),
+    /** #345: consent note for production export ("agreed on onboarding call, Dec 2026"). Null = no export allowed. */
+    checkpointOk: text("checkpoint_ok"),
+    /** #345: which checkpoint is loaded (the name), or null for the tester's own account. */
+    loadedCheckpoint: text("loaded_checkpoint"),
+    /** #345: when the current checkpoint was loaded. */
+    loadedAt: timestamp("loaded_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1440,3 +1446,36 @@ export type ScheduleNeed = typeof scheduleNeeds.$inferSelect;
 export type PlannerBrief = typeof plannerBriefs.$inferSelect;
 export type MemoryChange = typeof memoryChanges.$inferSelect;
 export type ScheduleEvent = typeof scheduleEvents.$inferSelect;
+
+// --- Checkpoint tables (#345) ---
+
+/**
+ * #345: a named checkpoint — a snapshot of a real account as a bundle in staging's bucket.
+ * Production exports and staging saves both produce the same bundle format.
+ */
+export const checkpoints = pgTable(
+  "checkpoints",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull().unique(),
+    note: text("note"),
+    /** The moment in the source tester's clock when the snapshot was taken. */
+    takenAt: timestamp("taken_at", { withTimezone: true }).notNull(),
+    /** The migration journal index the bundle was created at. */
+    migrationIdx: integer("migration_idx").notNull(),
+    /** The original tester's phone (masked for display; identifies the source for forget cleanup). */
+    sourcePhone: text("source_phone").notNull(),
+    /** Path to the bundle JSON in staging's bucket (e.g. "checkpoints/<name>/bundle.json"). */
+    bundleKey: text("bundle_key").notNull(),
+    /** True for auto-saves created by load. */
+    isAutosave: boolean("is_autosave").notNull().default(false),
+    /** The founder's phone this auto-save belongs to (for the keep-last-5 cleanup). */
+    autosaveFor: text("autosave_for"),
+    /** Who created it: a founder's name or "export". */
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("checkpoints_name_idx").on(t.name)],
+);
+
+export type Checkpoint = typeof checkpoints.$inferSelect;

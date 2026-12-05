@@ -47,3 +47,27 @@ export function whileJumping(testerId: string, work: () => Promise<void>): Promi
   running.set(testerId, tracked);
   return tracked;
 }
+
+// ---- Checkpoint loading (#345) ----
+
+/** Testers whose checkpoint is being loaded. The dispatcher and reply pipeline skip them. */
+const loading = new Map<string, Promise<void>>();
+
+export function isLoading(testerId: string): boolean {
+  return loading.has(testerId);
+}
+
+/** Waits for a running checkpoint load (if any) to finish. */
+export async function loadSettled(testerId: string): Promise<void> {
+  await loading.get(testerId)?.catch(() => undefined);
+}
+
+/** Marks the tester as loading while `work` runs. */
+export function whileLoading(testerId: string, work: () => Promise<void>): Promise<void> {
+  const done = loadSettled(testerId).then(work);
+  const tracked = done.finally(() => {
+    if (loading.get(testerId) === tracked) loading.delete(testerId);
+  });
+  loading.set(testerId, tracked);
+  return tracked;
+}
