@@ -7,6 +7,8 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
@@ -79,7 +81,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
       if (!col) {
         // Fallback: raw SQL for camelCase mismatch
         const rows = await db.execute(sql`SELECT * FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(testerIdColumn)} = ${testerId}`);
-        tables[tableName] = rows.rows as Record<string, unknown>[];
+        tables[tableName] = (rows as { rows: Record<string, unknown>[] }).rows;
         continue;
       }
       const rows = await db.select().from(tableObj).where(eq(col, testerId));
@@ -96,7 +98,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
       tables[tableName] = rows as Record<string, unknown>[];
     } else {
       const rows = await db.execute(sql`SELECT * FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(phoneColumn)} = ${testerPhone}`);
-      tables[tableName] = rows.rows as Record<string, unknown>[];
+      tables[tableName] = (rows as { rows: Record<string, unknown>[] }).rows;
     }
   }
 
@@ -121,7 +123,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
       const rows = await db.execute(
         sql`SELECT * FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(parentColumn)} IN (${sql.join(parentIds.map((id) => sql`${id}`), sql`, `)})`,
       );
-      tables[tableName] = rows.rows as Record<string, unknown>[];
+      tables[tableName] = (rows as { rows: Record<string, unknown>[] }).rows;
     }
     // memory_links: also include links where to_page_id is one of our pages
     if (tableName === "memory_links") {
@@ -222,14 +224,14 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
   // The source tester's ID maps to the target tester's ID
   const sourceTesterRows = bundle.tables.testers ?? [];
   if (sourceTesterRows.length !== 1) throw new Error(`Bundle must have exactly one tester row, got ${sourceTesterRows.length}`);
-  const sourceTesterId = (sourceTesterRows[0].id ?? sourceTesterRows[0].id) as string;
+  const sourceTesterId = sourceTesterRows[0]!.id as string;
   idMap.set(sourceTesterId, targetTesterId);
 
   // Generate fresh IDs for every other row
   for (const [tableName, rows] of Object.entries(bundle.tables)) {
     if (tableName === "testers") continue; // already mapped
     for (const row of rows) {
-      const oldId = (row.id ?? row.id) as string;
+      const oldId = row.id as string;
       if (oldId && !idMap.has(oldId)) {
         idMap.set(oldId, randomUUID());
       }
@@ -279,10 +281,11 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
 
     if (tableName === "testers") {
       // Update the existing tester row instead of inserting
-      const testerData = rows[0];
+      const testerData = { ...rows[0]! };
       // Remove the id and phone (they stay as the target's)
-      const { id: _id, phone: _phone, ...updateData } = testerData;
-      await db.update(schema.testers).set(updateData).where(eq(schema.testers.id, targetTesterId));
+      delete testerData.id;
+      delete testerData.phone;
+      await db.update(schema.testers).set(testerData).where(eq(schema.testers.id, targetTesterId));
       continue;
     }
 
@@ -476,12 +479,8 @@ async function deleteTargetData(db: Db, testerId: string, phone: string): Promis
 }
 
 /** Get the current migration index from the journal. */
-export function currentMigrationIdx(): number {
-  // Read from the compiled journal (available at runtime as a JSON import or file read)
-  // For now, return the count of migration files
-  const { readFileSync } = require("node:fs") as typeof import("node:fs");
-  const { join } = require("node:path") as typeof import("node:path");
-  const journalPath = join(__dirname, "../../drizzle/meta/_journal.json");
-  const journal = JSON.parse(readFileSync(journalPath, "utf-8"));
-  return journal.entries[journal.entries.length - 1].idx;
+export function currentMigrationIdx(migrationsFolder: string): number {
+  const journalPath = join(migrationsFolder, "meta", "_journal.json");
+  const journal: { entries: { idx: number }[] } = JSON.parse(readFileSync(journalPath, "utf-8"));
+  return journal.entries[journal.entries.length - 1]!.idx;
 }

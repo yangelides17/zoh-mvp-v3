@@ -153,7 +153,7 @@ describe("checkpoint registry coverage", () => {
       const cols = columnsOf(table);
       for (const col of cols) {
         if (col.columnType !== "PgJsonb") continue;
-        const key = `${name}.${col.column ?? col.name}`;
+        const key = `${name}.${col.name}`;
         if (!noIds.has(key) && !hasIds.has(key)) {
           unaccounted.push(key);
         }
