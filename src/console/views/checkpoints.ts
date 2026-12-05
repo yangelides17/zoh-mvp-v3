@@ -17,7 +17,7 @@ export function checkpointsPanelHtml(ckpts: Checkpoint[], tester: Tester, tester
           <td class="muted">${c.takenAt.toLocaleDateString("en-US", { month: "short", day: "numeric" })}</td>
           <td class="row">
             <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/load"><input type="hidden" name="name" value="${esc(c.name)}"><button class="small">Load</button></form>
-            <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/delete" onsubmit="return confirm('Delete ${esc(c.name)}?')"><input type="hidden" name="name" value="${esc(c.name)}"><button class="small warn">Delete</button></form>
+            <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/delete" data-name="${esc(c.name)}" onsubmit="return confirm('Delete ' + this.dataset.name + '?')"><input type="hidden" name="name" value="${esc(c.name)}"><button class="small warn">Delete</button></form>
           </td></tr>`).join("")
       }</tbody></table>`;
 
@@ -61,8 +61,9 @@ export function checkpointExportHtml(tester: Tester, testerId: string): string {
   return `<details class="card"><summary><h2>Export to staging</h2></summary>
 <div class="card-body">
   <p class="muted">Exports ${esc(tester.name ?? "this tester")}'s full account as a checkpoint bundle. The link is valid for 1 hour.</p>
-  <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/export" id="export-form">
-    <button class="small" onclick="if(!confirm('Export ${esc(tester.name ?? "this tester")}\\'s account to staging?'))event.preventDefault()">Export checkpoint</button>
+  <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/export" id="export-form"
+    data-confirm="Export this account to staging?">
+    <button class="small">Export checkpoint</button>
   </form>
   <div id="export-result" class="mt" style="display:none">
     <p>Pre-signed URL (copy and paste into staging's import):</p>
@@ -72,6 +73,7 @@ export function checkpointExportHtml(tester: Tester, testerId: string): string {
   <script>
     document.getElementById('export-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!confirm(e.target.dataset.confirm)) return;
       const btn = e.target.querySelector('button');
       btn.disabled = true;
       btn.textContent = 'Exporting…';
