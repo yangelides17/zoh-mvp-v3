@@ -1,4 +1,5 @@
-import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, NoSuchKey, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, ListObjectsV2Command, NoSuchKey, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /** Private object storage for photos and audio (Railway Storage Bucket, S3-compatible). */
 export interface MediaStore {
@@ -8,6 +9,10 @@ export interface MediaStore {
   /** Removes an object; a key that's already gone is fine. */
   delete(key: string): Promise<void>;
   check(): Promise<void>;
+  /** #345: generate a pre-signed download URL. */
+  presign(key: string, expiresInSeconds?: number): Promise<string>;
+  /** #345: list all keys under a prefix. */
+  list(prefix: string): Promise<string[]>;
 }
 
 export interface S3MediaStoreOptions {
@@ -45,6 +50,19 @@ export function createS3MediaStore(opts: S3MediaStoreOptions): MediaStore {
     },
     async check() {
       await s3.send(new HeadBucketCommand({ Bucket: opts.bucket }));
+    },
+    async presign(key, expiresInSeconds = 3600) {
+      return getSignedUrl(s3, new GetObjectCommand({ Bucket: opts.bucket, Key: key }), { expiresIn: expiresInSeconds });
+    },
+    async list(prefix) {
+      const keys: string[] = [];
+      let token: string | undefined;
+      do {
+        const res = await s3.send(new ListObjectsV2Command({ Bucket: opts.bucket, Prefix: prefix, ContinuationToken: token }));
+        for (const obj of res.Contents ?? []) if (obj.Key) keys.push(obj.Key);
+        token = res.NextContinuationToken;
+      } while (token);
+      return keys;
     },
   };
 }
