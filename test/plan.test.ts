@@ -397,7 +397,7 @@ describe("switching goals", () => {
     const block = buildStateBlock(s);
     // #199: the fact on the sheet; reusing what fits (save_plan_inputs) is PLAN AGREEMENT's.
     expect(block).toContain("Answers from an earlier goal: exercise: what = dumbbells");
-    expect(PLAN_AGREEMENT).toContain("reuse their earlier answers that fit (save_plan_inputs)");
+    expect(PLAN_AGREEMENT).toContain("reuse their answers that fit (save_plan_inputs)");
     expect(block).toContain("Plan: not proposed yet");
 
     expect(await run("propose_plan", GYM)).toMatchObject({ ok: false, error: "Ask these first: what, when, how_long" });
