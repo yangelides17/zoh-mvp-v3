@@ -6,15 +6,19 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { eq } from "drizzle-orm";
 import { makeApp, ME, DEV, type TestApp } from "./helpers.js";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
+import { ReplyLines } from "../src/pipeline/conversation.js";
 import * as schema from "../src/db/schema.js";
 
 const SECRET = "console-test-secret";
 let app: TestApp;
+let lines: ReplyLines;
 
 beforeEach(async () => {
+  lines = new ReplyLines();
   app = await makeApp({
     appEnv: "staging",
     devCommands: true,
+    lines,
     console: { password: "pw", sessionSecret: SECRET, names: ["Yanni", "Stamati"] },
   });
 });
@@ -108,6 +112,73 @@ describe("checkpoint console routes", () => {
     const exportAlert = alerts.find((a) => a.topic === "checkpoint_export");
     expect(exportAlert).toBeDefined();
     expect(exportAlert!.body).toContain("Yanni");
+  });
+
+  it("console load waits for an in-flight reply to finish", async () => {
+    const id = await seedDevTester();
+    // Save a checkpoint so we have something to load
+    await post(`/console/testers/${id}/checkpoint/save`, { name: "drain-test" });
+
+    // Simulate a reply being written
+    const line = lines.line(DEV);
+    line.running = true;
+
+    // Start the load — it blocks waiting for the reply to finish
+    const events: string[] = [];
+    const loadPromise = post(`/console/testers/${id}/checkpoint/load`, { name: "drain-test" }).then((res) => {
+      events.push("load-done");
+      return res;
+    });
+
+    // Let it poll a few times then finish the reply
+    await new Promise((r) => setTimeout(r, 300));
+    events.push("reply-done");
+    line.running = false;
+
+    const res = await loadPromise;
+    expect(res.statusCode).toBe(302);
+    // The load waited for the reply: "reply-done" comes before "load-done"
+    expect(events).toEqual(["reply-done", "load-done"]);
+  });
+
+  it("import reports how many media files failed to copy", async () => {
+    const id = await seedDevTester();
+
+    // Build a fake bundle with media entries that will fail
+    const bundle = {
+      version: 1, migrationIdx: 45,
+      takenAt: new Date().toISOString(),
+      sourcePhone: "+19085550199",
+      tables: {
+        testers: [{ id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", phone: "+19085550199", name: "Test", phase: "active",
+          timeZone: "America/New_York", timeZoneStatus: "confirmed", consentAt: new Date().toISOString(),
+          contextStartedAt: new Date().toISOString(), clockOffsetMs: 0, createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString() }],
+      },
+      media: {
+        "photos/a.jpg": { contentType: "image/jpeg", url: "http://127.0.0.1:1/will-fail-a.jpg" },
+        "photos/b.jpg": { contentType: "image/jpeg", url: "http://127.0.0.1:1/will-fail-b.jpg" },
+      },
+    };
+
+    // Serve the bundle from a temporary route on the test app
+    app.app.get("/test-bundle", async () => bundle);
+    const bundleUrl = `http://localhost:${(app.app.server.address() as { port: number })?.port ?? 0}/test-bundle`;
+    // If not listening, inject and get the URL a different way
+    // Use app.inject to get the bundle URL
+    await app.app.listen({ port: 0 });
+    const addr = app.app.server.address() as { port: number };
+    const realBundleUrl = `http://127.0.0.1:${addr.port}/test-bundle`;
+
+    const res = await app.app.inject({
+      method: "POST", url: `/console/testers/${id}/checkpoint/import`,
+      headers: { cookie: cookie(), "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({ name: "fail-test", url: realBundleUrl }).toString(),
+    });
+
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toContain("media_failed=2");
+    expect(decodeURIComponent(res.headers.location as string)).toContain("photos/a.jpg");
   });
 
   it("save is blocked on production", async () => {

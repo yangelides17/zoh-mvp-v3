@@ -92,6 +92,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
+  /** #345: the pipeline's reply lines, so a console load can drain in-flight replies. */
+  lines?: import("../pipeline/conversation.js").ReplyLines;
   now?: () => Date;
 }
 
@@ -874,7 +876,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!ckptName) return reply.code(400).send({ error: "Missing name" });
     if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
     const { loadCheckpoint } = await import("../checkpoint/operations.js");
-    await loadCheckpoint(opts.db, opts.media, tester, ckptName);
+    await loadCheckpoint(opts.db, opts.media, tester, ckptName, opts.lines ? { lines: opts.lines } : undefined);
     return reply.redirect(`/console/testers/${tester.id}?tab=schedule&loaded=${ckptName}`);
   }));
 
@@ -902,7 +904,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const bundleBytes = new TextEncoder().encode(JSON.stringify(bundle));
     await opts.media.put(bundleKey, bundleBytes, "application/json");
 
-    // Download media
+    // Download media — track failures so the founder knows what's missing
+    const failedMedia: string[] = [];
     for (const [oldKey, fileInfo] of Object.entries(bundle.media ?? {})) {
       if (fileInfo.url) {
         try {
@@ -911,8 +914,12 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
             const bytes = new Uint8Array(await fileResp.arrayBuffer());
             await opts.media!.put(`checkpoints/${ckptName}/${oldKey.split("/").pop() ?? oldKey}`, bytes, fileInfo.contentType);
             bundle.media[oldKey] = { contentType: fileInfo.contentType, base64: Buffer.from(bytes).toString("base64") };
+          } else {
+            failedMedia.push(oldKey);
           }
-        } catch { /* skip failed files */ }
+        } catch {
+          failedMedia.push(oldKey);
+        }
       }
     }
 
@@ -930,7 +937,8 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       createdBy: "import",
     });
 
-    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&imported=${ckptName}`);
+    const failParam = failedMedia.length > 0 ? `&media_failed=${failedMedia.length}&media_failed_keys=${encodeURIComponent(failedMedia.join(","))}` : "";
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&imported=${ckptName}${failParam}`);
   }));
 
   // Production: export a tester's account as a checkpoint bundle.

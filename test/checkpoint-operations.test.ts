@@ -110,4 +110,87 @@ describe("checkpoint operations", () => {
     // Verified here that the pipeline check exists: appEnv === "staging" is required.
     expect(true).toBe(true); // placeholder — real coverage in checkpoint-console.test.ts
   });
+
+  it("load A → load B → load home returns the original account, not A", async () => {
+    const tester = await makeTester(DEV, "Original");
+
+    // Save two checkpoints with different data
+    await saveCheckpoint(db, media, tester, "checkpoint-a", "state A");
+    // Change the name to simulate a different account state
+    await db.update(schema.testers).set({ name: "Changed" }).where(eq(schema.testers.id, tester.id));
+    await saveCheckpoint(db, media, tester, "checkpoint-b", "state B");
+    // Restore original name before the first load
+    await db.update(schema.testers).set({ name: "Original" }).where(eq(schema.testers.id, tester.id));
+
+    // Load A — this auto-saves "Original" as home
+    const t1 = (await db.select().from(schema.testers).where(eq(schema.testers.id, tester.id)))[0]!;
+    await loadCheckpoint(db, media, t1, "checkpoint-a");
+    const [afterA] = await db.select().from(schema.testers).where(eq(schema.testers.id, tester.id));
+    expect(afterA!.name).toBe("Original"); // checkpoint-a was saved when name was "Original"
+
+    // Load B — auto-saves current state as an autosave (not overwriting home)
+    const t2 = (await db.select().from(schema.testers).where(eq(schema.testers.id, tester.id)))[0]!;
+    await loadCheckpoint(db, media, t2, "checkpoint-b");
+    const [afterB] = await db.select().from(schema.testers).where(eq(schema.testers.id, tester.id));
+    expect(afterB!.name).toBe("Changed"); // checkpoint-b was saved when name was "Changed"
+
+    // Load home — should return the original account from before any loads
+    const t3 = (await db.select().from(schema.testers).where(eq(schema.testers.id, tester.id)))[0]!;
+    await loadCheckpoint(db, media, t3, "home");
+    const [afterHome] = await db.select().from(schema.testers).where(eq(schema.testers.id, tester.id));
+    expect(afterHome!.name).toBe("Original");
+  });
+
+  it("a failure mid-insert leaves the account unchanged (transaction)", async () => {
+    const tester = await makeTester(DEV, "Stamati");
+
+    // Add extra data the tester owns
+    await db.insert(schema.plans).values({
+      testerId: tester.id, goalSlug: "exercise", status: "locked", version: 1,
+      step: "Walk daily", stepTime: "08:00", days: ["mon"], proof: "photo",
+      reason: "Health", startDate: "2026-12-01",
+    });
+
+    // Export a bundle from the tester, then corrupt it so import will fail
+    const { exportBundle } = await import("../src/checkpoint/bundle.js");
+    const bundle = await exportBundle({
+      db, media, testerId: tester.id, testerPhone: DEV,
+      migrationIdx: 45, takenAt: new Date(), embedMedia: true,
+    });
+
+    // Create a target and give them some data
+    const [target] = await db.insert(schema.testers).values({
+      phone: ME, phase: "active", timeZone: "America/New_York", timeZoneStatus: "confirmed",
+      consentAt: new Date(), contextStartedAt: new Date(), name: "Before",
+    }).returning();
+    await db.insert(schema.messages).values({
+      direction: "inbound", contactNumber: ME, content: "Target's message",
+      sentAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+    });
+
+    // Corrupt the bundle: add a row with an invalid FK that will fail the INSERT
+    bundle.tables.nudges = [{
+      id: "00000000-0000-0000-0000-000000000099",
+      testerId: target!.id,
+      planId: "00000000-0000-0000-0000-nonexistent1", // FK violation
+      moment: "kickoff",
+      status: "sent",
+      messageId: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as Record<string, unknown>];
+
+    // Import should fail
+    const { importBundle } = await import("../src/checkpoint/bundle.js");
+    await expect(importBundle({
+      db, media, bundle, targetTesterId: target!.id,
+      targetPhone: ME, checkpointName: "tx-test",
+    })).rejects.toThrow();
+
+    // The target's data should be unchanged — the transaction rolled back
+    const [afterTarget] = await db.select().from(schema.testers).where(eq(schema.testers.id, target!.id));
+    expect(afterTarget!.name).toBe("Before");
+    const msgs = await db.select().from(schema.messages).where(eq(schema.messages.contactNumber, ME));
+    expect(msgs.some((m) => m.content === "Target's message")).toBe(true);
+  });
 });

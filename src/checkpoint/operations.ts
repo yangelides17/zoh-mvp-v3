@@ -79,6 +79,9 @@ export async function loadCheckpoint(
   name: string,
   deps?: Pick<PipelineDeps, "lines">,
 ): Promise<LoadResult> {
+  // "load home" resolves to the founder's per-phone home checkpoint
+  if (name === "home") name = homeNameFor(tester.phone);
+
   // Find the checkpoint
   const [ckpt] = await db.select().from(checkpoints).where(eq(checkpoints.name, name));
   if (!ckpt) throw new Error(`Checkpoint "${name}" not found`);
@@ -127,24 +130,20 @@ export async function loadCheckpoint(
   return result;
 }
 
-/** Auto-save: "home" on first load, else an autosave. Cleans up old autosaves. */
+/** The home checkpoint name for a founder, unique per phone. */
+export function homeNameFor(phone: string): string {
+  return `home-${phone.slice(-4)}`;
+}
+
+/** Auto-save: "home" on first load (never overwritten), else an autosave. Cleans up old autosaves. */
 async function autoSave(db: Db, media: MediaStore, tester: Tester): Promise<void> {
-  // Check if home exists for this tester
-  const [home] = await db.select().from(checkpoints).where(
-    and(eq(checkpoints.name, "home"), eq(checkpoints.autosaveFor, tester.phone)),
-  );
+  const homeName = homeNameFor(tester.phone);
+  const [home] = await db.select().from(checkpoints).where(eq(checkpoints.name, homeName));
 
   if (!home) {
-    // First load: save as "home"
-    // Check if "home" name is taken (another founder's home)
-    const homeForMe = `home-${tester.phone.slice(-4)}`;
-    const existing = await db.select().from(checkpoints).where(eq(checkpoints.name, homeForMe));
-    const saveName = existing.length > 0 ? `home-${Date.now()}` : homeForMe;
-
-    await saveCheckpoint(db, media, tester, saveName, "Auto-saved home state", "autosave");
-    await db.update(checkpoints).set({ isAutosave: false, autosaveFor: tester.phone }).where(eq(checkpoints.name, saveName));
-    // Also update the name to "home" if possible
-    // Actually, let's just use the unique name and treat it as home
+    // First load ever: save the current account as home (once).
+    await saveCheckpoint(db, media, tester, homeName, "Auto-saved home state", "autosave");
+    await db.update(checkpoints).set({ isAutosave: false, autosaveFor: tester.phone }).where(eq(checkpoints.name, homeName));
     return;
   }
 

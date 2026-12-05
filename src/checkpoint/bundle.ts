@@ -291,55 +291,49 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
     rewrittenTables[tableName] = rows.map((row) => rewriteRow(tableName, row, idMap, keyMap, targetPhone, bundle.sourcePhone));
   }
 
-  // 5. Delete the target's current data (reverse order of INSERT_ORDER)
-  await deleteTargetData(db, targetTesterId, targetPhone);
+  // 5. Delete + insert in one transaction so a failure leaves the account unchanged.
+  await db.transaction(async (tx) => {
+    await deleteTargetData(tx, targetTesterId, targetPhone);
 
-  // 6. Insert in dependency order
-  for (const tableName of INSERT_ORDER) {
-    const rows = rewrittenTables[tableName];
-    if (!rows || rows.length === 0) continue;
+    for (const tableName of INSERT_ORDER) {
+      const rows = rewrittenTables[tableName];
+      if (!rows || rows.length === 0) continue;
 
-    if (tableName === "testers") {
-      // Update the existing tester row instead of inserting
-      const testerData = { ...rows[0]! };
-      // Remove the id and phone (they stay as the target's)
-      delete testerData.id;
-      delete testerData.phone;
-      // Convert ISO date strings from JSON back to Dates for Drizzle
-      for (const [k, v] of Object.entries(testerData)) {
-        if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) testerData[k] = new Date(v);
+      if (tableName === "testers") {
+        const testerData = { ...rows[0]! };
+        delete testerData.id;
+        delete testerData.phone;
+        for (const [k, v] of Object.entries(testerData)) {
+          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) testerData[k] = new Date(v);
+        }
+        await tx.update(schema.testers).set(testerData).where(eq(schema.testers.id, targetTesterId));
+        continue;
       }
-      await db.update(schema.testers).set(testerData).where(eq(schema.testers.id, targetTesterId));
-      continue;
-    }
 
-    // Batch insert via raw SQL — convert camelCase keys to snake_case for Postgres
-    for (const row of rows) {
-      const snakeRow = toSnakeCase(row);
-      const columns = Object.keys(snakeRow);
-      const values = columns.map((c) => {
-        const v = snakeRow[c];
-        if (v === null || v === undefined) return sql`${v}`;
-        // text[] columns: Drizzle returns them as JS arrays of strings
-        if (Array.isArray(v) && TEXT_ARRAY_COLUMNS.has(`${tableName}.${c}`)) {
-          if (v.length === 0) return sql`'{}'::text[]`;
-          return sql`${`{${v.map((s: string) => `"${String(s).replace(/"/g, '\\"')}"`).join(",")}}`}::text[]`;
-        }
-        // JSON/object values: cast to jsonb
-        if (typeof v === "object" && !(v instanceof Date) && !ArrayBuffer.isView(v)) {
-          return sql`${JSON.stringify(v)}::jsonb`;
-        }
-        // ISO date strings → timestamps
-        if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
-          return sql`${new Date(v)}`;
-        }
-        return sql`${v}`;
-      });
-      await db.execute(
-        sql`INSERT INTO ${sql.identifier(tableName)} (${sql.join(columns.map((c) => sql.identifier(c)), sql`, `)}) VALUES (${sql.join(values, sql`, `)})`,
-      );
+      for (const row of rows) {
+        const snakeRow = toSnakeCase(row);
+        const columns = Object.keys(snakeRow);
+        const values = columns.map((c) => {
+          const v = snakeRow[c];
+          if (v === null || v === undefined) return sql`${v}`;
+          if (Array.isArray(v) && TEXT_ARRAY_COLUMNS.has(`${tableName}.${c}`)) {
+            if (v.length === 0) return sql`'{}'::text[]`;
+            return sql`${`{${v.map((s: string) => `"${String(s).replace(/"/g, '\\"')}"`).join(",")}}`}::text[]`;
+          }
+          if (typeof v === "object" && !(v instanceof Date) && !ArrayBuffer.isView(v)) {
+            return sql`${JSON.stringify(v)}::jsonb`;
+          }
+          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
+            return sql`${new Date(v)}`;
+          }
+          return sql`${v}`;
+        });
+        await tx.execute(
+          sql`INSERT INTO ${sql.identifier(tableName)} (${sql.join(columns.map((c) => sql.identifier(c)), sql`, `)}) VALUES (${sql.join(values, sql`, `)})`,
+        );
+      }
     }
-  }
+  });
 }
 
 /** Convert camelCase object keys to snake_case for raw SQL. */
