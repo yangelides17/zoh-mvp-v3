@@ -40,7 +40,7 @@ import { dayStep, loadCoachState, localTime, onboardingComplete, type CoachState
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
 import { nextStepDay } from "../tracker/plan.js";
-import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, RETURN_DESIGN_TOOL, type DesignOutcome, type StepDesigner } from "./designer.js";
+import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, planFallbackForCoach, planForCoach, RETURN_DESIGN_TOOL, type DesignOutcome, type DesignRequest, type StepDesigner } from "./designer.js";
 
 /**
  * Claude calls per reply. The last one can't use tools, so it always ends in text. Five, so a
@@ -91,6 +91,9 @@ export function droppedDraftNote(d: DroppedDraft | undefined): string | null {
 
 /** Lines per finished action in a dropped draft: the tool and the first line of its result. */
 const ACTION_RESULT_CHARS = 200;
+
+/** Why no design came, in the words the reply reads. */
+const noDesignWhy = (out: { status: string }) => (out.status === "capped" ? "the day's designs are used up" : "the designer couldn't finish");
 
 /**
  * #131: told when a round writes text alongside tool calls. Only the final round's text is sent, but the
@@ -370,9 +373,11 @@ export function createCoach(opts: CoachOptions): Replier {
         const parsed = designStepInput.safeParse(raw ?? {});
         if (!parsed.success) return { text: parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "), error: true };
         const designer = opts.designer;
-        const plan = state.plan;
-        if (!designer || tester.phase !== "active" || !plan) return { text: "No locked plan yet.", error: true };
+        if (!designer) return { text: "No step designer here.", error: true };
         const { purpose, said } = parsed.data;
+        if (purpose === "plan" || purpose === "plan_change") return designPlan(designer, purpose, said);
+        const plan = state.plan;
+        if (state.tester.phase !== "active" || !plan) return { text: "No locked plan yet.", error: true };
         const day = purpose === "step_change" ? (parsed.data.day ?? "today") : "next";
         if (day === "next" && state.reflection?.open) {
           return { text: "Today's reflection is still open: the next step comes once it has landed (save_reflection landed first).", error: true };
@@ -380,38 +385,63 @@ export function createCoach(opts: CoachOptions): Replier {
         const date = day === "next" ? nextStepDay(plan, state.today) : state.today;
         if (!date) return { text: "No step day in the next week.", error: true };
         const asked = { tester, purpose, targetDate: date, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
-        const key = `${tester.id}|${purpose}|${date}|${said ?? ""}`;
-        usedDesigns.push(key);
-        const outcome = designFor(key, () => designer.design(asked));
-        const typing = setInterval(() => onActivity?.("thinking"), opts.designTypingMs ?? DESIGN_TYPING_MS);
-        let out: DesignOutcome;
-        try {
-          out = await outcome;
-        } finally {
-          clearInterval(typing);
-        }
-        if (out.ok) {
-          for (const link of out.found) {
-            found.push(link);
-            allowed.seen.add(linkKey(link));
-          }
-          for (const url of out.watched) {
-            watched.push(url);
-            allowed.seen.add(linkKey(url));
-            allowed.watched.add(linkKey(url));
-          }
-          onLookup?.(`designed the step for ${date} (${out.status}, design ${out.id}): ${out.result.step.slice(0, ACTION_RESULT_CHARS)}`);
-          const action = `design_step (${out.result.step.slice(0, ACTION_RESULT_CHARS)})`;
-          done.push(action);
-          onAction?.(action);
-          return { text: designForCoach(out.result, day, date) };
-        }
-        onLookup?.(`no design for ${date} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
+        const out = await runDesign(designer, asked, `the step for ${date}`);
+        if (out.ok) return { text: designForCoach(out.result, day, date) };
         const usual = dayStep(plan);
         const doneStep = state.todayRow && isDoneRow(state.todayRow) ? state.todayRow.step : null;
         const again = doneStep && doneStep !== usual.step ? doneStep : undefined;
-        const why = out.status === "capped" ? "the day's designs are used up" : "the designer couldn't finish";
-        return { text: fallbackForCoach(why, `${usual.step}${usual.minutes ? `, ${usual.minutes} min` : ""}`, again, day) };
+        return { text: fallbackForCoach(noDesignWhy(out), `${usual.step}${usual.minutes ? `, ${usual.minutes} min` : ""}`, again, day) };
+      }
+
+      /**
+       * PR B: a plan from the designer: their first one once every answer it needs is in (never on an onboarding call,
+       * where the founder sets it), or a change to a locked plan beyond its time or length, with their words.
+       */
+      async function designPlan(designer: StepDesigner, purpose: "plan" | "plan_change", said: string | undefined): Promise<{ text: string; error?: true }> {
+        if (purpose === "plan") {
+          if (state.tester.phase === "active") return { text: "Their plan is locked: a change to it is plan_change, with their words.", error: true };
+          if (state.onboardingCall) return { text: "On the onboarding call the plan comes from the call: show the one they started on (propose_plan updates it).", error: true };
+          if (state.tester.phase !== "planning" || !state.goal) return { text: "Finish the onboarding questions first.", error: true };
+          if (state.openRequired.length) return { text: `Ask these first: ${state.openRequired.map((q) => q.key).join(", ")}`, error: true };
+        } else {
+          if (state.tester.phase !== "active" || !state.plan) return { text: "No locked plan yet: a plan before lock is purpose plan.", error: true };
+          if (!said) return { text: "plan_change needs said: their words asking for the change, exactly.", error: true };
+        }
+        const asked = { tester: state.tester, purpose, targetDate: state.today, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
+        const out = await runDesign(designer, asked, purpose === "plan" ? "their plan" : "the plan change");
+        if (out.ok) return { text: planForCoach(out.result, purpose) };
+        return { text: planFallbackForCoach(noDesignWhy(out), purpose) };
+      }
+
+      /** Runs a design (or waits on the same one a redraft or retry already started), keeping the bubble up meanwhile. */
+      async function runDesign(designer: StepDesigner, asked: DesignRequest, what: string): Promise<DesignOutcome> {
+        const key = `${asked.tester.id}|${asked.purpose}|${asked.targetDate}|${asked.said ?? ""}`;
+        usedDesigns.push(key);
+        const typing = setInterval(() => onActivity?.("thinking"), opts.designTypingMs ?? DESIGN_TYPING_MS);
+        let out: DesignOutcome;
+        try {
+          out = await designFor(key, () => designer.design(asked));
+        } finally {
+          clearInterval(typing);
+        }
+        if (!out.ok) {
+          onLookup?.(`no design for ${what} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
+          return out;
+        }
+        for (const link of out.found) {
+          found.push(link);
+          allowed.seen.add(linkKey(link));
+        }
+        for (const url of out.watched) {
+          watched.push(url);
+          allowed.seen.add(linkKey(url));
+          allowed.watched.add(linkKey(url));
+        }
+        onLookup?.(`designed ${what} (${out.status}, design ${out.id}): ${out.result.step.slice(0, ACTION_RESULT_CHARS)}`);
+        const action = `design_step (${out.result.step.slice(0, ACTION_RESULT_CHARS)})`;
+        done.push(action);
+        onAction?.(action);
+        return out;
       }
 
       for (let round = 1; round <= MAX_ROUNDS; round++) {
@@ -829,8 +859,9 @@ function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   // #334: schedule tools only in active phase.
   const schedule = tester.phase === "active" ? [MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL] : [];
-  // #312: the step designer, once the plan is locked.
-  const design = designer && tester.phase === "active" ? [DESIGN_STEP_TOOL] : [];
+  // #312: the step designer: steps once the plan is locked; PR B, the plan itself (onboarding included, for the text
+  // that finishes it and goes straight into the plan).
+  const design = designer ? [DESIGN_STEP_TOOL] : [];
   return [...base, ...memory, ...schedule, ...design];
 }
 

@@ -43,6 +43,14 @@ describe("effort by moment (#308)", () => {
   }
 });
 
+describe("with the step designer (#312)", () => {
+  it("the plan is the designer's decision, so a planning reply drops to medium; an onboarding call (no designer) stays high", () => {
+    expect(effortFor(state({ tester: tester({ phase: "planning" }) }), true)).toBe("medium");
+    expect(effortFor(state({ onboardingCall: { notesReady: true } }), true)).toBe("high");
+    expect(effortFor(state(LANDED), true)).toBe("medium");
+  });
+});
+
 describe("through the real coach (#308)", () => {
   let t: TestApp;
   let model: FakeClaudeModel;

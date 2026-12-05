@@ -26,6 +26,6 @@ export async function designOvernight(deps: { db: Db; designer: StepDesigner; lo
   if (await hasDesignFor(db, tester.id, state.today)) return;
   const out = await designer.design({ tester, purpose: "overnight", targetDate: state.today, turns: [], sheet: buildStateBlock(state), now });
   if (!out.ok) return;
-  const saved = await runTool(db, state, "set_today_step", { step: out.result.step, kind: out.result.kind, day: "today", reason: out.result.why }, now);
+  const saved = await runTool(db, state, "set_today_step", { step: out.result.step, kind: out.result.kind ?? "same", day: "today", reason: out.result.why }, now);
   if (!saved.ok) log.warn({ tester: tester.id, error: saved.error }, "Overnight step design not saved");
 }

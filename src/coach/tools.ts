@@ -54,7 +54,7 @@ import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan
 import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, type CoachState } from "./state.js";
-import { hasDesignFor, noteSaved } from "./designs.js";
+import { hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
@@ -508,7 +508,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
 ];
 
-function planProperties(): Record<string, unknown> {
+export function planProperties(): Record<string, unknown> {
   return {
     destination: { type: "string", description: 'Where they\'re headed: a near goal, about 3 to 7 steps out ("jog 5 minutes without stopping by Sunday"); empty removes it' },
     setup_step: { type: "string", description: "One-time step for day 1, only when it helps" },
@@ -657,6 +657,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         return { ok: false, error: `Ask these first: ${state.openRequired.map((q) => q.key).join(", ")}` };
       }
       const draft = state.draft?.goalSlug === state.goal.slug ? state.draft : undefined;
+      // #312 PR B: with the step designer, their first plan is its design (a failed or capped try counts: then ZOH
+      // builds it from their answers). Revisions to a draft stay ZOH's.
+      if (ctx?.designer && !draft && !(await hasPlanDesignOn(db, tester.id, state.today))) {
+        return { ok: false, error: "Not saved: their first plan comes from design_step (plan). Call it, then show what it returns." };
+      }
       const merged = mergePlan(draft, input as PlanFieldsInput);
       if (typeof merged === "string") return { ok: false, error: merged };
       if (draft) {

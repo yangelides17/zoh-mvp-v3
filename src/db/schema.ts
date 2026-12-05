@@ -1255,8 +1255,11 @@ export const personNoteRuns = pgTable(
   (t) => [index("person_note_runs_tester_date_idx").on(t.testerId, t.date)],
 );
 
-/** #312: why the step designer was asked: the next step after a reflection, the week talk, a different step, a kickoff overnight. */
-export const DESIGN_PURPOSES = ["next_step", "week", "step_change", "overnight"] as const;
+/**
+ * #312: why the step designer was asked: the next step after a reflection, the week talk, a different step, a kickoff
+ * overnight; PR B: their first plan, or a change to a locked plan beyond its time or length.
+ */
+export const DESIGN_PURPOSES = ["next_step", "week", "step_change", "overnight", "plan", "plan_change"] as const;
 export type DesignPurpose = (typeof DESIGN_PURPOSES)[number];
 /** #312: ok; failed (an error); cut_off (it ran out of time and returned what it had); capped (over the day's designs, never run). */
 export const DESIGN_STATUSES = ["ok", "failed", "cut_off", "capped"] as const;
@@ -1264,9 +1267,13 @@ export type DesignStatus = (typeof DESIGN_STATUSES)[number];
 
 /** #312: the step the designer returned, in plain words for ZOH to present. */
 export interface DesignResult {
+  /** A step; for a plan, day 1's step (a change: the new usual step, when it changes). */
   step: string;
-  kind: "same" | "easier" | "harder";
+  /** A step only: vs. the step before. */
+  kind?: "same" | "easier" | "harder";
   why: string;
+  /** PR B: a plan's fields as propose_plan and change_plan take them (a change: only those that change). */
+  plan?: DesignPlan;
   toward?: string;
   fallback?: string;
   ifThen?: string;
@@ -1276,6 +1283,18 @@ export interface DesignResult {
   ask?: string;
   /** Which of the rest go in ZOH's text (the step always does); the others only if they ask. Missing on early rows. */
   inText?: DesignSlot[];
+}
+
+/** #312 PR B: the plan fields a design gives, named as propose_plan takes them, so ZOH saves them as they are. */
+export interface DesignPlan {
+  destination?: string;
+  setup_step?: string;
+  place?: string;
+  time?: string;
+  days?: string[];
+  minutes?: number;
+  proof?: string;
+  proof_note?: string;
 }
 
 /** #312: the parts of a design the designer can put in ZOH's text, beyond the step itself. */
