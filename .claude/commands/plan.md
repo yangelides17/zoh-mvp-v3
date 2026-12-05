@@ -38,7 +38,9 @@ branches, whether you'd build them as parallel agents (see `/build`) and why it'
    already does it the way this repo does); any database change
    (one migration at most, for a group too); one line per **Must** saying how it's tested; the side-by-side's
    estimated spend if one is recommended (`npm run side -- <cases> --dry-run`, free; the budget in `CLAUDE.md`; in a
-   group, one run at the end covers every issue); overlaps with work in flight; size (small, medium, large).
+   group, one run at the end covers every issue); overlaps with work in flight; size (small, medium, large). If ZOH's words change: what the model will have in
+   front of it (context, effort), whether the fix belongs in the context rather than the wording, and whether a
+   section needs drafting in its own conversation first ("Writing and changing ZOH's prompts" in `CLAUDE.md`).
    **The side-by-side goes in the briefing**, as one short line after section 4: recommended or not (recommend it
    when ZOH's words or the coach's behavior change; it's optional, the builder decides), and if so the case names
    only, no per-case detail: up to 5, the 2 or 3 closest to the change plus 1 or 2 from neighboring moments, from

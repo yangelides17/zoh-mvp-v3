@@ -123,12 +123,10 @@ plus `decide` (a question waiting for Yes / Later / No) and `bug`.
 - **Side-by-side budget: $1 per issue on the branch, up to $3 for a group**, enforced from what the API actually
   billed, and shown before (`--dry-run`, free) and after every run. A release's run has its own $4.50, over which it
   asks you. The tests in `npm run check` are free. Live testing and the beta are the main check.
-- **How a change to ZOH's words is made** (#201). One method, written in the voice page's people-only header and
-  pointed to by `/spec`, `/build`, `/quick` and `/review`: find the principle it refines and sharpen that line rather
-  than add one; place it (the core, or one moment's section, and onboarding's short version or not); write the
-  reason with it; look for lines it contradicts; an example only for a judgment call, as a contrasting pair; then a
-  side-by-side when it's worth it and an entry on #196's "Refined along the way" list. A miss is judged by "would a
-  real person feel this?", never answered with a new rule. The PR lists what it found, and `/review` checks it.
+- **How a change to ZOH's words is made.** "Writing and changing ZOH's prompts" in `CLAUDE.md`, which every
+  command points to: brief the model like a brilliant new hire, explain why, show with examples; check it has the
+  context and room to think before changing words; read outputs and fix causes rather than adding rules; leave each
+  prompt no longer than you found it. Big prompt work is drafted in its own conversation, not mid-build.
 - **How a change to ZOH's words is tested** (#310). Optional and never graded: `/plan` names up to 5 cases (from
   `eval/short-list.md` first) on one line, the build plays each once on old ZOH (`dev`) and once on new (the branch),
   and the page it writes (`eval/side-by-side/`, committed) shows the two conversations side by side with what each
