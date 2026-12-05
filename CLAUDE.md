@@ -166,7 +166,11 @@ room to think (#308), and no sentence makes up for those. **Then change by readi
 touches (`npm run side`), name in plain words what feels off ("generic: it ignored that her mornings are chaos"),
 and fix the cause, never with a rule for the instance. **Leave each prompt no longer than you found it:** with
 every change, cut something (a repeat, a rule code enforces, a fix whose cause is gone) and fix what it now
-contradicts; when a section has collected patch after patch, rewrite it from its purpose. **Draft big prompt work
+contradicts. **Rewrite rather than patch a fourth time:** each section carries a people-only line,
+`<!-- people only -->Rewritten <date> (#n) · patches since: N<!-- /people only -->`; a change bumps N, and once N
+reaches 3 (or the section reads like a pile of rules) the change becomes a rewrite from the section's purpose,
+which resets N to 0. A section without the line yet gets one the next time it's touched, counting from `git log`.
+**Draft big prompt work
 in its own conversation** (often with Claude on claude.ai), not mid-build.
 
 `docs/coach-voice.md` is read word for word after onboarding, minus `<!-- people only -->` parts; its rule sections

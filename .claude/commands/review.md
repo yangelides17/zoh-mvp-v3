@@ -64,7 +64,7 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
    - **Tests:** "All N Must tests pass", or what failed.
    - **How the words changed** (if ZOH's words changed): does the new text read as a briefing, with the purpose, a
      reason for each instruction and examples where they help, rather than new bare rules? What was cut, and is the
-     prompt no longer than before? Conflicts fixed? ("Writing and changing ZOH's prompts" in `CLAUDE.md`.)
+     prompt no longer than before? Was the section's "patches since" bumped, and was a fourth patch made a rewrite? Conflicts fixed? ("Writing and changing ZOH's prompts" in `CLAUDE.md`.)
    - **Side-by-side** (if there was one): Yanni's verdicts in a line (how many better, same, worse), the page, and the
      spend against the budget.
    - **What ZOH will say differently:** the instruction change in a sentence or two, and one or two exchanges from
