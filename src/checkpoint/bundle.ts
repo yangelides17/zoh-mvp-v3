@@ -158,12 +158,13 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     }
   }
 
-  // 4. Filter out forgotten messages
+  // 4. Filter out forgotten messages and their markers (the markers' FK points to the excluded messages)
   const forgottenMessageIds = new Set(
     (tables.memory_forgotten ?? []).map((r) => r.messageId ?? r.message_id).filter(Boolean) as string[],
   );
-  if (forgottenMessageIds.size > 0 && tables.messages) {
-    tables.messages = tables.messages.filter((m) => !forgottenMessageIds.has((m.id ?? m.id) as string));
+  if (forgottenMessageIds.size > 0) {
+    if (tables.messages) tables.messages = tables.messages.filter((m) => !forgottenMessageIds.has((m.id ?? m.id) as string));
+    tables.memory_forgotten = [];
   }
 
   // 5. Collect media files
