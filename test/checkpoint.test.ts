@@ -3,7 +3,7 @@
  * End to end through wiring: save a tester's account, load it, verify the state matches.
  */
 import { describe, expect, it, beforeEach } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { makeDb, FakeMedia, ME, DEV } from "./helpers.js";
 import * as schema from "../src/db/schema.js";
 import { exportBundle, importBundle } from "../src/checkpoint/bundle.js";
@@ -140,6 +140,67 @@ describe("checkpoint export/import", () => {
     const targetEntries = await db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, targetId));
     const sourceIds = new Set(sourceEntries.map((e) => e.id));
     for (const e of targetEntries) expect(sourceIds.has(e.id)).toBe(false);
+  });
+
+  it("refs in briefs and entries resolve after load (ref-preserving IDs)", async () => {
+    const sourceId = await seedTester(ME);
+
+    // Get the memory page and entry IDs to build refs
+    const [page] = await db.select().from(schema.memoryPages).where(eq(schema.memoryPages.testerId, sourceId));
+    const [entry] = await db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, sourceId));
+    const pageRef = `p:${page!.id.slice(0, 8)}`;
+    const entryRef = `e:${entry!.id.slice(0, 8)}`;
+
+    // Add a planner brief with refs
+    await db.insert(schema.plannerBriefs).values({
+      testerId: sourceId, at: new Date(), brief: `George runs daily (${entryRef}).`,
+      refs: { "George runs daily": `${pageRef}, ${entryRef}` },
+    });
+
+    const bundle = await makeBundle(sourceId, ME);
+    const targetId = await createTarget(DEV);
+    await importBundle({ db, media, bundle, targetTesterId: targetId, targetPhone: DEV, checkpointName: "ref-test" });
+
+    // The imported page and entry should have new IDs but the same 8-char prefix
+    const [importedPage] = await db.select().from(schema.memoryPages).where(eq(schema.memoryPages.testerId, targetId));
+    const [importedEntry] = await db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, targetId));
+    expect(importedPage!.id.slice(0, 8)).toBe(page!.id.slice(0, 8));
+    expect(importedEntry!.id.slice(0, 8)).toBe(entry!.id.slice(0, 8));
+    // But full IDs are different
+    expect(importedPage!.id).not.toBe(page!.id);
+    expect(importedEntry!.id).not.toBe(entry!.id);
+
+    // The brief's refs should still resolve through prefix lookup
+    const [brief] = await db.select().from(schema.plannerBriefs).where(eq(schema.plannerBriefs.testerId, targetId));
+    expect(brief).toBeDefined();
+    expect(brief!.brief).toContain(entryRef);
+    const briefRefs = brief!.refs as Record<string, string>;
+    expect(briefRefs["George runs daily"]).toContain(pageRef);
+
+    // Resolve the refs the way the coach does: id::text like 'prefix%'
+    const pagePrefix = pageRef.replace("p:", "");
+    const resolved = await db.select().from(schema.memoryPages)
+      .where(sql`${schema.memoryPages.id}::text like ${`${pagePrefix}%`} and ${schema.memoryPages.testerId} = ${targetId}`);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]!.title).toBe("George");
+  });
+
+  it("two accounts from one checkpoint don't share full IDs despite same prefixes", async () => {
+    const sourceId = await seedTester(ME);
+    const bundle = await makeBundle(sourceId, ME);
+
+    const t1 = await createTarget(DEV);
+    const t2 = await createTarget("+19085550102");
+    await importBundle({ db, media, bundle, targetTesterId: t1, targetPhone: DEV, checkpointName: "a" });
+    await importBundle({ db, media, bundle, targetTesterId: t2, targetPhone: "+19085550102", checkpointName: "b" });
+
+    // Same prefix but different full IDs
+    const e1 = await db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, t1));
+    const e2 = await db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, t2));
+    expect(e1).toHaveLength(1);
+    expect(e2).toHaveLength(1);
+    expect(e1[0]!.id.slice(0, 8)).toBe(e2[0]!.id.slice(0, 8)); // same prefix
+    expect(e1[0]!.id).not.toBe(e2[0]!.id); // different full ID
   });
 
   it("same checkpoint in two accounts has no shared IDs", async () => {

@@ -149,6 +149,8 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "onboarding_calls", column: "suggested" },
   { table: "onboarding_calls", column: "box" },
   { table: "onboarding_calls", column: "touched" },
+  // planner_briefs.refs contains ref prefixes (p:1a2b3c4d) not full IDs; safe because
+  // importBundle uses refPreservingId which keeps the first 8 chars of every UUID.
   { table: "planner_briefs", column: "refs" },
   { table: "planner_runs", column: "rejected" },
   { table: "rule_defaults", column: "days" },

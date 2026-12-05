@@ -26,6 +26,23 @@ import {
   INSERT_ORDER,
 } from "./registry.js";
 
+/**
+ * #345: Generate a fresh UUID that preserves the first REF_LENGTH (8) characters of the original.
+ * This keeps text refs (p:1a2b3c4d, e:5f6g7h8i, m:...) working after a load, since they're
+ * resolved by prefix lookup within one tester's rows. The rest of the UUID is random, so the
+ * same checkpoint loaded twice produces different full IDs.
+ */
+const REF_LENGTH = 8;
+function refPreservingId(oldId: string): string {
+  const prefix = oldId.replace(/-/g, "").slice(0, REF_LENGTH);
+  const fresh = randomUUID();
+  // Replace the first 8 hex chars of the fresh UUID with the original's prefix
+  const freshHex = fresh.replace(/-/g, "");
+  const merged = prefix + freshHex.slice(REF_LENGTH);
+  // Re-insert dashes in UUID format: 8-4-4-4-12
+  return `${merged.slice(0, 8)}-${merged.slice(8, 12)}-${merged.slice(12, 16)}-${merged.slice(16, 20)}-${merged.slice(20, 32)}`;
+}
+
 /** Columns that are text[] (Postgres arrays), not jsonb. */
 const TEXT_ARRAY_COLUMNS = new Set([
   "memory_pages.other_names",
@@ -227,13 +244,16 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
   const sourceTesterId = sourceTesterRows[0]!.id as string;
   idMap.set(sourceTesterId, targetTesterId);
 
-  // Generate fresh IDs for every other row
+  // Generate fresh IDs for every other row.
+  // Preserve the first REF_LENGTH (8) characters of the original UUID so that
+  // text refs (p:1a2b3c4d, e:5f6g7h8i, m:...) embedded in briefs, entry why fields
+  // and other text columns still resolve through prefix lookup within one tester.
   for (const [tableName, rows] of Object.entries(bundle.tables)) {
     if (tableName === "testers") continue; // already mapped
     for (const row of rows) {
       const oldId = row.id as string;
       if (oldId && !idMap.has(oldId)) {
-        idMap.set(oldId, randomUUID());
+        idMap.set(oldId, refPreservingId(oldId));
       }
     }
   }
