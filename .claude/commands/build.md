@@ -58,8 +58,8 @@ side-by-side once the first is on `dev`.
      written to the DB: add `needs-signoff` (`gh issue edit $ARGUMENTS --add-label needs-signoff`).
    - Purely internal choices (a variable name, a loop vs. map) need neither.
 6. **Side-by-side** (optional, #310; only if ZOH's words or the coach's behavior change). If ZOH's words change,
-   first follow "How to change what ZOH says" in the voice page's people-only header; the PR lists the principle,
-   the placement and conflicts found and fixed. If the plan recommends a side-by-side and you choose to run it (say
+   write them as `CLAUDE.md`'s "Writing and changing ZOH's prompts" says (a briefing with reasons and examples, no
+   longer than before); the PR says what the change is for, what was cut and any conflicts fixed. If the plan recommends a side-by-side and you choose to run it (say
    in the PR either way), run the plan's cases once the change is in: `npm run side -- <feature>/<case id>...`
    (check the cost first with `--dry-run`, free; never `--over-budget` without Yanni's OK). Old ZOH (`dev`) and new
    ZOH (this branch) each play every case once; it writes a page in `eval/side-by-side/` and records the spend

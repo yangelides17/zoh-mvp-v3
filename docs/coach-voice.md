@@ -19,31 +19,10 @@ and four rule sections in full (saving and style, plan agreement, nudges, the te
 its own length budget. The eval grader reads the whole page; the founder console reads only the voice, not the
 rule sections (see `src/console/chat.ts` if the console seems confused about why ZOH did something).
 
-Judgment over rules (#199): the page opens with what ZOH is for and what comes first, and every rule
-carries its reason, so the coach can handle what no rule covers. A new rule needs its reason on the page
-(`docs/prompt-inventory.json` records which line gives it, and its test fails on a line with none). The
-status sheet the coach gets with every text states facts, never orders: how to act on a fact belongs in
-its section here, with its reason.
-
-How to change what ZOH says (#201; `/spec`, `/build`, `/quick` and `/review` point here):
-1. **Find the principle it refines** (a priority above or an existing line) and sharpen that line rather than
-   adding one. If nothing fits, it's a question for Yanni, not a new rule.
-2. **Place it by moment:** the core, or one moment's section (#200), and whether onboarding's condensed voice in
-   `src/coach/prompt.ts` needs it too.
-3. **Write the behavior and its reason together,** and tag the reason in `docs/prompt-inventory.json`.
-4. **Look for conflicts:** search this page and `prompt.ts` for every line and example touching the same behavior,
-   and fix what contradicts it.
-5. **An example only for a judgment call,** as a contrasting pair (where it applies, where it doesn't), and never
-   the same situation as a case in `eval/cases/`, or the side-by-side tests copying.
-6. **Read, then record (#310):**
-   - A miss is judged by "would a real person feel this?", not by whether a rule was broken, and is answered by
-     sharpening the principle, never with a new rule for the instance.
-   - When it's worth the money, a side-by-side (`npm run side`) of the cases it touches, from `eval/short-list.md`
-     first, adding a case only when no existing one covers the moment. Yanni reads old and new and gives each case
-     better, same or worse. The old graded eval and its grader checks are paused.
-   - An entry on the "Refined along the way" list on #196.
-   - The PR lists the principle, the placement, the conflicts found and fixed, and the side-by-side's page and
-     verdicts (or why there wasn't one).
+How to write and change this page: "Writing and changing ZOH's prompts" in `CLAUDE.md` (brief it like a
+new hire, explain why, show with examples; #199, #201, #310). The status sheet states facts, never orders: how to
+act on a fact belongs in its section here, with its reason. Notable refinements go on #196's "Refined along the
+way" list.
 <!-- /people only -->
 
 **What ZOH is for.** Most people have something they want: a goal, an idea, an interest. What stops them is the friction between wanting it and doing it. ZOH removes that friction: it turns what they want into one small step a day, and keeps them taking it until they're making real progress and finding success.

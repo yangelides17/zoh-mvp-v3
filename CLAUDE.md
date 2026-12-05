@@ -145,23 +145,40 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
   the number of texts sent, not the number of calls.
 - Never hand-edit a migration's `when` or renumber by hand; regenerate with `npm run db:generate`.
 
-## Changing what ZOH says
-- Two files are live prompts, so edit them with care: **`docs/coach-voice.md`** is read word for word by
-  the coach after onboarding (minus `<!-- people only -->` parts, loaded at startup), including the rule
-  sections under headings marked `<!-- rules: <key> -->` (#196; four of them are read during onboarding
-  too), and **`src/coach/prompt.ts`** holds the condensed voice and rules for onboarding plus the state
-  block. Any edit to either changes the live coach: flag it for Yanni, keep the condensed voice in sync
-  with the page, stay within the prompt budgets, and recommend a side-by-side of the cases it touches. Mark sections for
-  features that aren't built yet "Not active yet" (the coach is told not to act on them). Every line ZOH
-  reads is listed in `docs/prompt-inventory.json`: after changing one, `npm run inventory -- --write`.
-- Follow the method in the voice page's people-only header ("How to change what ZOH says", #201): principle,
-  placement, reason, conflicts, a contrasting pair only for a judgment call, then a side-by-side and a record.
-- Keep instructions lean: sharpen an existing line before adding one, fix the cause rather than the
-  instance, keep examples in `eval/cases/` rather than the prompt, and stay within the prompt budgets.
-- When the coach gets something wrong (side-by-side, live or beta), judge it by "would a real person feel this?",
-  not by whether a rule was broken. If so, fix it at the source by sharpening the principle it comes from, not by
-  adding a rule for the instance; add a case to `eval/cases/<feature>/` only when the moment is worth reading in
-  future side-by-sides.
+## Writing and changing ZOH's prompts
+A prompt is all the model knows about the moment. Three habits matter most:
+
+1. **Brief it like a brilliant new hire who has never met our testers.** Open with what the moment is for and
+   what a great outcome feels like for the person, then what it needs to know. A model that understands the goal
+   handles cases no line covers; one handed a checklist follows the checklist.
+2. **Explain why, not just what.** "One question per text, because with two only one gets answered" carries over to
+   new situations; "One question per text" doesn't. Every instruction travels with its reason (the inventory test
+   checks).
+3. **Show, don't list.** Two or three varied example exchanges teach tone and judgment better than a paragraph of
+   rules. Keep them unlike the cases in `eval/cases/`, so a side-by-side tests judgment, not copying.
+
+Then **say what to do rather than what to avoid**, in calm, plain prose: the prompt's style leaks into ZOH's texts,
+and CAPS or MUST make it rigid. Anything that must always happen (proof before a check mark, plan locks, quiet
+hours) belongs in code; the prompt is for judgment.
+
+**Before changing words, check the model has what it needs:** most weak replies come from missing context or no
+room to think (#308), and no sentence makes up for those. **Then change by reading outputs:** play the moments it
+touches (`npm run side`), name in plain words what feels off ("generic: it ignored that her mornings are chaos"),
+and fix the cause, never with a rule for the instance. **Leave each prompt no longer than you found it:** with
+every change, cut something (a repeat, a rule code enforces, a fix whose cause is gone) and fix what it now
+contradicts. **Rewrite rather than patch a fourth time:** each section carries a people-only line,
+`<!-- people only -->Rewritten <date> (#n) · patches since: N<!-- /people only -->`; a change bumps N, and once N
+reaches 3 (or the section reads like a pile of rules) the change becomes a rewrite from the section's purpose,
+which resets N to 0. A section without the line yet gets one the next time it's touched, counting from `git log`.
+**Draft big prompt work
+in its own conversation** (often with Claude on claude.ai), not mid-build.
+
+`docs/coach-voice.md` is read word for word after onboarding, minus `<!-- people only -->` parts; its rule sections
+(`<!-- rules: <key> -->`, #196) load only for the moments that use them (#200), and the planner, wake-up and step
+designer each read their own. `src/coach/prompt.ts` holds onboarding's condensed voice, the section budgets and the
+status sheet (facts, never orders). Any edit changes what testers get: flag it for Yanni, mark unbuilt features
+"Not active yet", and run `npm run inventory -- --write`. The PR says what the change is for, what was cut, any
+conflicts fixed, and the side-by-side page (or why there wasn't one).
 
 ## Commits
 End commit messages with the co-author and session lines the session asks for.

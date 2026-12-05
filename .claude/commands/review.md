@@ -62,16 +62,17 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
    - **Different from the plan:** only what changed and why; "As planned" if nothing did.
    - **Decisions worth knowing:** only those that affect testers or the design.
    - **Tests:** "All N Must tests pass", or what failed.
-   - **How the words changed** (if ZOH's words changed): the PR lists the principle, the placement and the conflicts
-     found and fixed ("How to change what ZOH says" in the voice page's people-only header); say what's missing.
+   - **How the words changed** (if ZOH's words changed): does the new text read as a briefing, with the purpose, a
+     reason for each instruction and examples where they help, rather than new bare rules? What was cut, and is the
+     prompt no longer than before? Was the section's "patches since" bumped, and was a fourth patch made a rewrite? Conflicts fixed? ("Writing and changing ZOH's prompts" in `CLAUDE.md`.)
    - **Side-by-side** (if there was one): Yanni's verdicts in a line (how many better, same, worse), the page, and the
      spend against the budget.
    - **What ZOH will say differently:** the instruction change in a sentence or two, and one or two exchanges from
      the side-by-side.
    - **Live checks:** the Watch list ranked by where the build is least sure, each of the top one or two with a reason.
    - **Extra review** (risky PRs only): "Extra review: <what it found that was real> / nothing real".
-   - **A rule that would have caught it** (only when the review found a real problem): the `CLAUDE.md` line to sharpen,
-     or one new line, that would have stopped it during the build. Yanni decides; `/quick` adds it.
+   - **A rule that would have caught it** (only when the review found a real problem): the `CLAUDE.md` line to sharpen
+     (or, failing that, one new line) that would have stopped it during the build. Yanni decides; `/quick` adds it.
 5. **Only when Yanni says merge:** `gh pr merge <pr> --merge --delete-branch`; `ExitWorktree` (`keep`) to get back to
    the main folder, then remove this issue's worktrees (`git worktree list`, `git worktree remove --force <path>` with
    the path as listed, relative: `.claude/worktrees/<name>`, or `../zoh-worktrees/<name>` for older ones, `git worktree prune`); bring the main folder up to date
