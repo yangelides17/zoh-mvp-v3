@@ -145,6 +145,8 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
 - A test for a path that sends a text runs it end to end through wiring (tick → wake-up → send) and asserts
   the number of texts sent, not the number of calls.
 - Never hand-edit a migration's `when` or renumber by hand; regenerate with `npm run db:generate`.
+- A branch with a migration, brought up to date with a `dev` that gained one: delete the branch's migration (its
+  `.sql`, `meta/` snapshot and journal entry) and regenerate it with `npm run db:generate`; never fix the journal.
 
 ## Writing and changing ZOH's prompts
 A prompt is all the model knows about the moment. Three habits matter most:

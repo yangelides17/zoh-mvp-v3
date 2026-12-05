@@ -18,4 +18,16 @@ describe("migration journal", () => {
       ).toBeGreaterThan(prev.when);
     }
   });
+
+  // A when set in the future (0042's, Dec 5) makes every migration generated before then sort first, so it's
+  // skipped or fails the order check above. db:generate stamps the current time; anything later was hand-set.
+  it("no when is in the future", () => {
+    const journal = JSON.parse(
+      readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf-8"),
+    );
+    const now = Date.now();
+    for (const e of journal.entries) {
+      expect(e.when, `${e.tag} (idx ${e.idx}) has a when in the future: regenerate it, never set it by hand`).toBeLessThanOrEqual(now);
+    }
+  });
 });
