@@ -49,6 +49,7 @@ export const TESTER_ID_TABLES = new Map<
   [schema.personNotes, { tableName: "person_notes", testerIdColumn: "tester_id" }],
   [schema.personNoteRuns, { tableName: "person_note_runs", testerIdColumn: "tester_id" }],
   [schema.onboardingCalls, { tableName: "onboarding_calls", testerIdColumn: "tester_id" }],
+  [schema.stepDesigns, { tableName: "step_designs", testerIdColumn: "tester_id" }],
 ]);
 
 /**
@@ -114,6 +115,8 @@ export const SOFT_POINTER_COLUMNS: { table: string; column: string; referencesTa
   { table: "schedule_events", column: "rule_id", referencesTable: "rules" },
   // schedule_needs.rule_id is a declared FK, but schedule_entries.rule_id is not
   { table: "schedule_entries", column: "rule_id", referencesTable: "rules" },
+  // step_designs.message_id — no .references() declared
+  { table: "step_designs", column: "message_id", referencesTable: "messages" },
 ];
 
 // ---- JSON columns with IDs ----
@@ -153,6 +156,7 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   // importBundle uses refPreservingId which keeps the first 8 chars of every UUID.
   { table: "planner_briefs", column: "refs" },
   { table: "planner_runs", column: "rejected" },
+  { table: "step_designs", column: "result" },
   { table: "rule_defaults", column: "days" },
   { table: "rule_defaults", column: "window" },
   { table: "rules", column: "days" },
@@ -246,6 +250,7 @@ export const INSERT_ORDER: string[] = [
   "planner_runs",
   "person_notes",
   "person_note_runs",
+  "step_designs",
   // Child tables (no tester_id, reached via parent FK)
   "memory_entry_people",
   "memory_links",
