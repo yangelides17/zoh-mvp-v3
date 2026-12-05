@@ -871,9 +871,11 @@ async function tryCheckpointCommand(deps: PipelineDeps, tester: Tester, inbound:
       case "load": {
         await sendCommandReply(deps, inbound, `Loading ${cmd.name}, one moment.`, tester);
         const result = await loadCheckpoint(db, media, tester, cmd.name, deps);
+        // After a load the inbound message was deleted (the import replaced all messages),
+        // so the confirmation and any error reply must skip inReplyTo.
         const dayStr = result.takenAt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
         const clockDesc = result.clockOffsetMs < 0 ? `${aheadBy(-result.clockOffsetMs)} behind real time` : result.clockOffsetMs > 0 ? `${aheadBy(result.clockOffsetMs)} ahead` : "real time";
-        await sendCommandReply(deps, inbound, `Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.`, tester);
+        await sendCommandReply(deps, inbound, `Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.`, tester, true);
         log.info({ ...ctx, checkpoint: cmd.name }, "Checkpoint loaded");
         return true;
       }
@@ -923,8 +925,9 @@ export async function processEnvReply(deps: PipelineDeps, stored: Message): Prom
   await sendCommandReply(deps, stored, envReply(deps.appEnv ?? "production", deps.build), tester);
 }
 
-/** Sends a fixed reply (no typing bubble, no Claude) and records it. */
-async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: string, tester: Tester): Promise<void> {
+/** Sends a fixed reply (no typing bubble, no Claude) and records it.
+ *  `skipReplyTo`: when true, don't set inReplyTo (the inbound was deleted, e.g. after a checkpoint load). */
+async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: string, tester: Tester, skipReplyTo?: boolean): Promise<void> {
   const { db, log } = deps;
   const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
   if (!deps.sendblue) {
@@ -939,12 +942,12 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
       content,
       sendblueHandle: sent.messageHandle ?? null,
       status: sent.status ?? null,
-      inReplyTo: inbound.id,
+      inReplyTo: skipReplyTo ? null : inbound.id,
       sentAt: testerNow(tester, (deps.now ?? (() => new Date()))()),
       createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
       raw: sent.raw as object,
     });
-    await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
+    if (!skipReplyTo) await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
   } catch (err) {
     log.error({ ...ctx, err: safeError(err) }, "Sending the command reply failed");
     await insertOutbound(db, {
