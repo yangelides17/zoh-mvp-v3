@@ -75,7 +75,9 @@ export const PROMPT_BUDGET_CHARS = {
   // #312: the step designer's own section, read only by the designer (not the reply coach): its purpose, timing,
   // research, the step practices moved from todaysStep and nextStep, respecting dislikes, and its self-check.
   // Review (Yanni, Dec 5): +620 for deciding what goes in ZOH's text and how much to teach (moved from todaysStep).
-  stepDesigner: 4520,
+  // Rewrite (Yanni, Dec 5): 6000, a ceiling with headroom for five worked examples; the designer reads four voice
+  // parts (about 5,000) instead of the whole voice page (about 26,400), so its prompt is about a third of before.
+  stepDesigner: 6000,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
@@ -86,10 +88,24 @@ export const TOOL_RULES = PAGE.rules.tools;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
 /**
- * #312: the step designer's instructions: ZOH's voice word for word (without the rule sections, which are for
- * replies), so it designs steps ZOH would give, then its own section. Built from the page, never a copy.
+ * #312: the step designer's instructions: the four parts of the voice page that bind every step (what ZOH is for, the
+ * priorities without their chat examples, what it helps with and its limits, what it never does), then its own
+ * section. It decides the step and ZOH writes the text, so how ZOH texts, asks and sounds stays out. Taken by heading
+ * from the page, never a copy; a missing part stops the app like any broken page.
  */
-export const STEP_DESIGNER_INSTRUCTIONS = `You are ZOH's step designer. ZOH is a texting coach (iMessage); its voice page follows word for word, so you know how it coaches, then your own instructions. Sections marked "Not active yet" describe features that aren't built yet.\n\nVOICE PAGE\n${PAGE.voice}\n\n${PAGE.rules.stepDesigner}`;
+function designerVoice(voice: string): string {
+  const sections = voiceSections(voice);
+  const part = (heading: string) => {
+    const found = sections.find((v) => v.heading === heading);
+    if (!found) throw new Error(`Voice page: the step designer reads "${heading || "the opening"}", which is missing`);
+    return found.text;
+  };
+  const priorities = part("What comes first");
+  const cut = priorities.indexOf("\n\nHard moments, in pairs");
+  if (cut < 0) throw new Error('Voice page: "What comes first" lost the "Hard moments, in pairs" examples the step designer leaves out');
+  return [part(""), priorities.slice(0, cut), part("What ZOH helps with"), part("What it never does")].join("\n\n");
+}
+export const STEP_DESIGNER_INSTRUCTIONS = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
 /** Feature 6, nudges (spec: GitHub issue "Nudge scheduler"). In both prompts: stalled onboarding gets nudged too. */
 export const NUDGES = [PAGE.rules.nudges, PAGE.rules.nudgeReplies].join("\n");
 /** Each step day's own step (#76): the coach picks it. After onboarding only. */

@@ -128,7 +128,7 @@ describe("#312: the next step comes from the step designer", () => {
     expect(sends()).toHaveLength(2);
   });
 
-  it("the designer reads ZOH's voice, its own section, the person context with 28 days of steps, the sheet and their texts", async () => {
+  it("the designer reads the voice parts that bind a step, its own section, the person context with 28 days of steps, the sheet and their texts", async () => {
     const now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now);
     await landedMonday(t!.db, tester);
@@ -136,9 +136,13 @@ describe("#312: the next step comes from the step designer", () => {
     coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, "Wednesday?");
     await text("glad I did it though");
     const req = designerModel.requests[0]!;
-    expect(req.system[0]!.text).toContain("VOICE PAGE\n");
-    expect(req.system[0]!.text).toContain("THE STEP DESIGNER. Your job is to find the best possible next step");
-    expect(req.system[0]!.text).not.toContain("THE NEXT STEP (no reflection open");
+    const system = req.system[0]!.text;
+    // Dec 5 rewrite: what ZOH is for, the priorities, what it helps with and never does bind every step; how ZOH
+    // texts, asks and sounds (and the priorities' chat examples) is the reply's, which writes the text.
+    for (const part of ["VOICE PAGE\n", "**What ZOH is for.**", "## What comes first", "## What ZOH helps with", "## What it never does"]) expect(system).toContain(part);
+    for (const left of ["## How ZOH asks", "## How it texts", "## Sounds like", "Hard moments, in pairs"]) expect(system).not.toContain(left);
+    expect(system).toContain("You're ZOH's step designer.");
+    expect(system).not.toContain("THE NEXT STEP (no reflection open");
     expect(req.system[1]!.text).toMatch(/^MEMORY \(/);
     const asked = JSON.stringify(req.messages);
     expect(asked).toContain("WHY YOU'RE ASKED: Their step's reflection has landed");
