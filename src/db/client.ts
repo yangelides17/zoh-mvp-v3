@@ -2,6 +2,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import pg from "pg";
+import { assertAllMigrationsApplied } from "./check-migrations.js";
 import { migrationsFolder } from "./paths.js";
 import * as schema from "./schema.js";
 
@@ -26,6 +27,9 @@ export function createDb(databaseUrl: string): DbHandle {
   return {
     db,
     close: () => pool.end(),
-    migrate: () => migrate(drizzle({ client: pool }), { migrationsFolder }),
+    migrate: async () => {
+      await migrate(drizzle({ client: pool }), { migrationsFolder });
+      await assertAllMigrationsApplied((text) => pool.query(text));
+    },
   };
 }
