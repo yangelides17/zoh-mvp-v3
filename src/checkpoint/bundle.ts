@@ -285,6 +285,10 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
       // Remove the id and phone (they stay as the target's)
       delete testerData.id;
       delete testerData.phone;
+      // Convert ISO date strings from JSON back to Dates for Drizzle
+      for (const [k, v] of Object.entries(testerData)) {
+        if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) testerData[k] = new Date(v);
+      }
       await db.update(schema.testers).set(testerData).where(eq(schema.testers.id, targetTesterId));
       continue;
     }
@@ -304,6 +308,10 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
         // JSON/object values: cast to jsonb
         if (typeof v === "object" && !(v instanceof Date) && !ArrayBuffer.isView(v)) {
           return sql`${JSON.stringify(v)}::jsonb`;
+        }
+        // ISO date strings → timestamps
+        if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
+          return sql`${new Date(v)}`;
         }
         return sql`${v}`;
       });
