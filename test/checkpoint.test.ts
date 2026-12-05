@@ -261,4 +261,91 @@ describe("checkpoint export/import", () => {
     expect(imported.length).toBeGreaterThan(0);
     for (const msg of imported) expect(msg.contactNumber).toBe(DEV);
   });
+
+  it("self-referencing FKs survive save → load (in_reply_to, parent pages, replaced entries)", async () => {
+    // Build an account with every kind of self-reference
+    const [tester] = await db.insert(schema.testers).values({
+      phone: ME, phase: "active", timeZone: "America/New_York", timeZoneStatus: "confirmed",
+      consentAt: new Date("2026-12-01"), contextStartedAt: new Date("2026-12-01"),
+      name: "SelfRef", goalSlug: "exercise", styleNotes: "casual",
+    }).returning();
+    const tid = tester!.id;
+
+    // messages.in_reply_to: an inbound and an outbound that replies to it
+    const [inMsg] = await db.insert(schema.messages).values({
+      direction: "inbound", contactNumber: ME, content: "Hello",
+      sentAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+    }).returning();
+    const [outMsg] = await db.insert(schema.messages).values({
+      direction: "outbound", contactNumber: ME, content: "Hi back",
+      inReplyTo: inMsg!.id,
+      sentAt: new Date(), createdAt: new Date(), updatedAt: new Date(),
+    }).returning();
+
+    // memory_pages.parent_id: a root page and a child page under it
+    const [rootPage] = await db.insert(schema.memoryPages).values({
+      testerId: tid, tier: 0, kind: "root", title: "Root",
+    }).returning();
+    const [childPage] = await db.insert(schema.memoryPages).values({
+      testerId: tid, tier: 1, kind: "person", title: "Child", parentId: rootPage!.id,
+    }).returning();
+
+    // memory_entries.replaces_id: an entry and its replacement
+    const [origEntry] = await db.insert(schema.memoryEntries).values({
+      pageId: rootPage!.id, testerId: tid, type: "fact", status: "expired",
+      text: "Old fact", sourceMessageId: inMsg!.id,
+    }).returning();
+    const [newEntry] = await db.insert(schema.memoryEntries).values({
+      pageId: rootPage!.id, testerId: tid, type: "fact", status: "current",
+      text: "New fact", sourceMessageId: inMsg!.id, replacesId: origEntry!.id,
+    }).returning();
+
+    // Export and import into the same account
+    const bundle = await exportBundle({
+      db, media, testerId: tid, testerPhone: ME, migrationIdx: 46,
+      takenAt: new Date(), embedMedia: true,
+    });
+    await importBundle({ db, media, bundle, targetTesterId: tid, targetPhone: ME, checkpointName: "selfref" });
+
+    // Verify: in_reply_to still points within the loaded messages
+    const msgs = await db.select().from(schema.messages).where(eq(schema.messages.contactNumber, ME));
+    const reply = msgs.find((m) => m.inReplyTo !== null);
+    expect(reply).toBeDefined();
+    const replyTarget = msgs.find((m) => m.id === reply!.inReplyTo);
+    expect(replyTarget).toBeDefined();
+    expect(replyTarget!.content).toBe("Hello");
+
+    // Verify: parent_id still points within the loaded pages
+    const pages = await db.select().from(schema.memoryPages).where(eq(schema.memoryPages.testerId, tid));
+    const child = pages.find((p) => p.parentId !== null);
+    expect(child).toBeDefined();
+    const parent = pages.find((p) => p.id === child!.parentId);
+    expect(parent).toBeDefined();
+    expect(parent!.title).toBe("Root");
+
+    // Verify: replaces_id still points within the loaded entries
+    const entries = await db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, tid));
+    const replacement = entries.find((e) => e.replacesId !== null);
+    expect(replacement).toBeDefined();
+    const replaced = entries.find((e) => e.id === replacement!.replacesId);
+    expect(replaced).toBeDefined();
+    expect(replaced!.text).toBe("Old fact");
+
+    // Now import into a SECOND account — references stay internal
+    const [t2] = await db.insert(schema.testers).values({
+      phone: DEV, phase: "active", timeZone: "America/New_York", timeZoneStatus: "confirmed",
+      consentAt: new Date(), contextStartedAt: new Date(),
+    }).returning();
+    await importBundle({ db, media, bundle, targetTesterId: t2!.id, targetPhone: DEV, checkpointName: "selfref2" });
+
+    const msgs2 = await db.select().from(schema.messages).where(eq(schema.messages.contactNumber, DEV));
+    const reply2 = msgs2.find((m) => m.inReplyTo !== null);
+    expect(reply2).toBeDefined();
+    // The reference must point to a message in THIS account, not the first
+    const target2 = msgs2.find((m) => m.id === reply2!.inReplyTo);
+    expect(target2).toBeDefined();
+    // And must not point to any message in the first account
+    const firstAccountMsgIds = new Set(msgs.map((m) => m.id));
+    expect(firstAccountMsgIds.has(reply2!.inReplyTo!)).toBe(false);
+  });
 });

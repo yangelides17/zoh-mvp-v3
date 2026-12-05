@@ -23,6 +23,7 @@ import {
   JSON_ID_REWRITERS,
   KNOWN_NON_FK_UUID_COLUMNS,
   INSERT_ORDER,
+  DEFERRED_FK_COLUMNS,
 } from "../src/checkpoint/registry.js";
 
 /** All Drizzle table objects exported from the schema. */
@@ -221,6 +222,37 @@ describe("checkpoint registry coverage", () => {
     ]);
     const missing = [...all].filter((t) => !ordered.has(t));
     expect(missing, `Tables not in INSERT_ORDER: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  it("every self-referencing FK is in DEFERRED_FK_COLUMNS", () => {
+    const registered = new Set(DEFERRED_FK_COLUMNS.map((d) => `${d.table}.${d.column}`));
+    const tables = allTables();
+    const orderIdx = new Map(INSERT_ORDER.map((t, i) => [t, i]));
+    const missing: string[] = [];
+    for (const { name, table } of tables) {
+      const config = getTableConfig(table as Parameters<typeof getTableConfig>[0]);
+      for (const fk of config.foreignKeys) {
+        const cols = fk.reference().columns;
+        const refCols = fk.reference().foreignColumns;
+        for (let i = 0; i < cols.length; i++) {
+          const refTable = getTableName(refCols[i]!.table);
+          const colName = cols[i]!.name;
+          // Self-referencing FK
+          const isSelfRef = refTable === name;
+          // Forward reference: FK target is later in INSERT_ORDER
+          const sourceIdx = orderIdx.get(name) ?? -1;
+          const targetIdx = orderIdx.get(refTable) ?? -1;
+          const isForwardRef = sourceIdx >= 0 && targetIdx >= 0 && targetIdx > sourceIdx;
+          if ((isSelfRef || isForwardRef) && !registered.has(`${name}.${colName}`)) {
+            missing.push(`${name}.${colName} -> ${refTable}`);
+          }
+        }
+      }
+    }
+    expect(
+      missing,
+      `Self/forward-referencing FKs not in DEFERRED_FK_COLUMNS: ${missing.join(", ")}`,
+    ).toEqual([]);
   });
 
   it("INSERT_ORDER has no duplicates", () => {

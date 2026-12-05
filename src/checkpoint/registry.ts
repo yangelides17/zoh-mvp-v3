@@ -197,6 +197,25 @@ export const SCHEDULE_POINTER_KINDS: Record<string, string> = {
   goal: "goals", // shared table — ref is a slug, not a UUID; skip rewrite
 };
 
+// ---- Self-referencing and forward-referencing FKs ----
+
+/**
+ * Self-referencing or forward-referencing FK columns that need special handling
+ * during import so the referenced row exists when the FK is set.
+ *
+ * - `defer`: nullable. Inserted as NULL, then set in a second UPDATE pass.
+ * - `sort`: has a NOT NULL check constraint. Rows are topologically sorted
+ *   so parents/targets are inserted before rows that reference them.
+ *
+ * Schema-driven: found from the Drizzle schema's .references() declarations.
+ */
+export const DEFERRED_FK_COLUMNS: { table: string; column: string; strategy: "defer" | "sort" }[] = [
+  { table: "messages", column: "in_reply_to", strategy: "defer" },
+  // memory_pages.parent_id has a check constraint: non-root pages must have a parent.
+  { table: "memory_pages", column: "parent_id", strategy: "sort" },
+  { table: "memory_entries", column: "replaces_id", strategy: "defer" },
+];
+
 // ---- Columns explicitly known not to be FK or pointer ----
 
 /**

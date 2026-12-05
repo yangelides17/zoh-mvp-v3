@@ -904,7 +904,10 @@ async function tryCheckpointCommand(deps: PipelineDeps, tester: Tester, inbound:
     }
   } catch (err) {
     log.error({ ...ctx, err: safeError(err) }, "Checkpoint command failed");
-    await sendCommandReply(deps, inbound, `Checkpoint error: ${(err as Error).message?.slice(0, 200)}`, tester);
+    // Show the underlying constraint/column, not the start of the SQL query
+    const inner = (err as { cause?: Error })?.cause;
+    const detail = inner?.message ?? (err as Error).message ?? String(err);
+    await sendCommandReply(deps, inbound, `Checkpoint error: ${detail.slice(0, 200)}`, tester);
     return true;
   }
 }

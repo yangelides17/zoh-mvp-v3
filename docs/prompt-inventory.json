@@ -5183,7 +5183,7 @@
    "change": "new"
   },
   {
-   "text": "Checkpoint error: ${(err as Error).message?.slice(0, 200)}",
+   "text": "Checkpoint error: ${detail.slice(0, 200)}",
    "file": "src/pipeline/inbound.ts",
    "where": "tryCheckpointCommand",
    "kind": "not read by ZOH",

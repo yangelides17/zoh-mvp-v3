@@ -24,6 +24,7 @@ import {
   JSON_ID_REWRITERS,
   SCHEDULE_POINTER_KINDS,
   INSERT_ORDER,
+  DEFERRED_FK_COLUMNS,
 } from "./registry.js";
 
 /**
@@ -292,11 +293,22 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
   }
 
   // 5. Delete + insert in one transaction so a failure leaves the account unchanged.
+  // Self-referencing FKs need special handling so the referenced row exists at insert time:
+  //   "defer": nullable — inserted as NULL, set in a second UPDATE pass.
+  //   "sort":  has a NOT NULL constraint — rows are topologically sorted (parents first).
+  const deferSet = new Set(
+    DEFERRED_FK_COLUMNS.filter((d) => d.strategy === "defer").map((d) => `${d.table}.${d.column}`),
+  );
+  const sortCols = new Map(
+    DEFERRED_FK_COLUMNS.filter((d) => d.strategy === "sort").map((d) => [d.table, d.column]),
+  );
+  const deferred: { table: string; id: string; column: string; value: string }[] = [];
+
   await db.transaction(async (tx) => {
     await deleteTargetData(tx, targetTesterId, targetPhone);
 
     for (const tableName of INSERT_ORDER) {
-      const rows = rewrittenTables[tableName];
+      let rows = rewrittenTables[tableName];
       if (!rows || rows.length === 0) continue;
 
       if (tableName === "testers") {
@@ -310,10 +322,23 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
         continue;
       }
 
+      // Sort strategy: topological sort so parents come before children.
+      const sortCol = sortCols.get(tableName);
+      if (sortCol) {
+        const camelCol = sortCol.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+        rows = topoSort(rows, camelCol);
+      }
+
       for (const row of rows) {
         const snakeRow = toSnakeCase(row);
+        const rowId = snakeRow.id as string;
         const columns = Object.keys(snakeRow);
         const values = columns.map((c) => {
+          // Defer nullable self-referencing FK columns to a second pass
+          if (deferSet.has(`${tableName}.${c}`) && snakeRow[c] != null) {
+            deferred.push({ table: tableName, id: rowId, column: c, value: snakeRow[c] as string });
+            return sql`${null}`;
+          }
           const v = snakeRow[c];
           if (v === null || v === undefined) return sql`${v}`;
           if (Array.isArray(v) && TEXT_ARRAY_COLUMNS.has(`${tableName}.${c}`)) {
@@ -333,7 +358,40 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
         );
       }
     }
+
+    // Second pass: set the deferred FK columns now that every row exists.
+    for (const d of deferred) {
+      await tx.execute(
+        sql`UPDATE ${sql.identifier(d.table)} SET ${sql.identifier(d.column)} = ${d.value} WHERE id = ${d.id}`,
+      );
+    }
   });
+}
+
+/** Topological sort: rows without a ref come first, then rows whose ref is already placed. */
+function topoSort(rows: Record<string, unknown>[], refColumn: string): Record<string, unknown>[] {
+  const placed = new Set<string>();
+  const result: Record<string, unknown>[] = [];
+  const remaining = [...rows];
+  // Keep placing rows whose ref is null or already placed, until all are done or stuck.
+  while (remaining.length > 0) {
+    const before = remaining.length;
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      const row = remaining[i]!;
+      const ref = row[refColumn] as string | null | undefined;
+      if (!ref || placed.has(ref)) {
+        result.push(row);
+        placed.add(row.id as string);
+        remaining.splice(i, 1);
+      }
+    }
+    if (remaining.length === before) {
+      // Cycle or missing ref — just append the rest (the FK will fail, but that's a data problem).
+      result.push(...remaining);
+      break;
+    }
+  }
+  return result;
 }
 
 /** Convert camelCase object keys to snake_case for raw SQL. */
