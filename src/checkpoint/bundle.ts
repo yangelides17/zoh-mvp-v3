@@ -22,6 +22,7 @@ import {
   SOFT_POINTER_COLUMNS,
   TEXT_ID_COLUMNS,
   JSON_ID_REWRITERS,
+  JSON_NO_IDS,
   SCHEDULE_POINTER_KINDS,
   INSERT_ORDER,
   DEFERRED_FK_COLUMNS,
@@ -48,6 +49,12 @@ function refPreservingId(oldId: string): string {
 const TEXT_ARRAY_COLUMNS = new Set([
   "memory_pages.other_names",
   "memory_daily.source_message_ids",
+]);
+
+/** All jsonb columns — string values round-tripped through JSON need an explicit ::jsonb cast. */
+const JSONB_COLUMNS = new Set([
+  ...JSON_NO_IDS.map((j) => `${j.table}.${j.column}`),
+  ...JSON_ID_REWRITERS.map((j) => `${j.table}.${j.column}`),
 ]);
 
 // ---- Bundle format ----
@@ -356,6 +363,11 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
             return sql`${`{${v.map((s: string) => `"${String(s).replace(/"/g, '\\"')}"`).join(",")}}`}::text[]`;
           }
           if (typeof v === "object" && !(v instanceof Date) && !ArrayBuffer.isView(v)) {
+            return sql`${JSON.stringify(v)}::jsonb`;
+          }
+          // A jsonb column that held a string/number/boolean: after JSON round-trip it's
+          // a JS primitive, but Postgres still needs the ::jsonb cast.
+          if (JSONB_COLUMNS.has(`${tableName}.${c}`)) {
             return sql`${JSON.stringify(v)}::jsonb`;
           }
           if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
