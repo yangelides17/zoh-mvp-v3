@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
-import { createStepDesigner, DESIGNER_LIMITS, type StepDesigner } from "../src/coach/designer.js";
+import { createStepDesigner, designForCoach, DESIGNER_LIMITS, type StepDesigner } from "../src/coach/designer.js";
 import { DESIGNS_PER_DAY, designsFor } from "../src/coach/designs.js";
 import { textItemsHtml } from "../src/console/views/threads.js";
 import { designOvernight } from "../src/coach/overnight.js";
@@ -26,6 +26,8 @@ const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
 
 const NEXT = "20 min loop at 7 am, the first 5 at an easy jog on purpose";
 const DESIGN = { step: NEXT, kind: "same" as const, why: "The first 5 minutes were the worst; an easy start takes the edge off.", toward: "Closer to the 5K Saturday." };
+/** What the designer returns for DESIGN: the why and toward go in ZOH's text. */
+const DESIGN_INPUT = { ...DESIGN, in_text: ["why", "toward"] };
 
 let t: TestApp | undefined;
 afterEach(async () => {
@@ -104,7 +106,7 @@ describe("#312: the next step comes from the step designer", () => {
     let now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now);
     await landedMonday(t!.db, tester);
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script(
       { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
       { tools: [{ name: "set_today_step", input: { step: NEXT, kind: "same", day: "next", reason: DESIGN.why } }] },
@@ -130,7 +132,7 @@ describe("#312: the next step comes from the step designer", () => {
     const now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now);
     await landedMonday(t!.db, tester);
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, "Wednesday?");
     await text("glad I did it though");
     const req = designerModel.requests[0]!;
@@ -161,7 +163,7 @@ describe("#312: the next step comes from the step designer", () => {
     });
     await t!.db.insert(stepDays).values({ testerId: tester.id, date: WED, step: "Flat 20 min loop" });
     await t!.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "I really don't like hills, never again please", createdAt: at(MON, "19:45"), sentAt: at(MON, "19:45") });
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script({ tools: [{ name: "design_step", input: { purpose: "step_change", day: "next", said: "can we do something else" } }] }, "Sure.");
     await text("can we do something else");
     const asked = JSON.stringify(designerModel.requests[0]!.messages);
@@ -176,7 +178,7 @@ describe("#312: the next step comes from the step designer", () => {
     const { coach, designerModel, tester } = await build(() => now);
     await t!.db.insert(stepDays).values({ testerId: tester.id, date: WED, step: "20 min run at 7 pm", agreedAt: at(MON, "19:45") });
     const walk = "20 min brisk walk, same loop, same time";
-    designerModel.script({ tools: [{ name: "return_design", input: { step: walk, kind: "easier", why: "Protects the knee and keeps the habit." } }] });
+    designerModel.script({ tools: [{ name: "return_design", input: { step: walk, kind: "easier", why: "Protects the knee and keeps the habit.", in_text: ["why"] } }] });
     const asked = "my knee's sore, can we do something other than running tomorrow";
     coach.script(
       { tools: [{ name: "design_step", input: { purpose: "step_change", day: "next", said: asked } }] },
@@ -213,7 +215,7 @@ describe("#312: the next step comes from the step designer", () => {
     const now = at(SUN, "18:30");
     const { coach, designerModel, tester } = await build(() => now);
     await t!.db.update(plans).set({ startDate: "2026-10-26" }).where(eq(plans.testerId, tester.id));
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script(
       { tools: [{ name: "design_step", input: { purpose: "week" } }] },
       { tools: [{ name: "set_today_step", input: { step: NEXT, kind: "same", day: "next", reason: DESIGN.why } }] },
@@ -273,7 +275,7 @@ describe("#312: the wait", () => {
     const { coach, designerModel, tester } = await build(() => now, { holdMs: 20 });
     await landedMonday(t!.db, tester);
     const slow = designerModel.pause();
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, "Wednesday: the loop. Work for you?");
     await postWebhook(t!, inboundEvent({ content: "glad I did it though", from_number: ME, number: ME }));
     await slow.reached;
@@ -289,7 +291,7 @@ describe("#312: the wait", () => {
     const now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now, { holdMs: 5_000 });
     await landedMonday(t!.db, tester);
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, "Wednesday: the loop. Work for you?");
     await text("glad I did it though");
     expect(sends()).toEqual(["Wednesday: the loop. Work for you?"]);
@@ -300,7 +302,7 @@ describe("#312: the wait", () => {
     const { coach, designerModel, tester } = await build(() => now);
     await landedMonday(t!.db, tester);
     const slow = designerModel.pause();
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     coach.script(
       { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
       // The redraft, answering both texts, asks for the same design.
@@ -324,7 +326,7 @@ describe("#312: the wait", () => {
     const now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now);
     await landedMonday(t!.db, tester);
-    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] }, { tools: [{ name: "return_design", input: { ...DESIGN, step: "hills, 15 min" } }] });
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] }, { tools: [{ name: "return_design", input: { ...DESIGN_INPUT, step: "hills, 15 min" } }] });
     coach.script(
       { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
       "Wednesday: the loop. Work for you?",
@@ -352,7 +354,7 @@ describe("#312: the designer's time limit", () => {
       return create(req);
     };
     const designer = createStepDesigner({ db, model, modelName: "claude-opus-5-5", effort: "medium", clock: () => clock, researchMs: 1000, finalMs: 1000 });
-    model.script({ tools: [{ name: "search_memory", input: { query: "hills" } }] }, { tools: [{ name: "return_design", input: DESIGN }] });
+    model.script({ tools: [{ name: "search_memory", input: { query: "hills" } }] }, { tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     const out = await designer.design({ tester, purpose: "overnight", targetDate: WED, turns: [], sheet: "STATE", now: at(TUE, "03:00") });
     expect(out).toMatchObject({ ok: true, status: "cut_off", result: DESIGN });
     const last = model.requests.at(-1)!;
@@ -380,7 +382,7 @@ describe("#312: overnight, today's kickoff step is designed", () => {
 
   it("a step day with no step: designed after 3 am and saved for the kickoff (not agreed), once", async () => {
     const { db, tester, model, designer } = await night();
-    model.script({ tools: [{ name: "return_design", input: DESIGN }] });
+    model.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
     await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:30"));
     expect(await dayRow(db, WED)).toMatchObject({ step: NEXT, agreedAt: null, nextReason: DESIGN.why });
     expect(await db.select().from(stepDesigns)).toMatchObject([{ purpose: "overnight", targetDate: WED, status: "ok", savedAs: NEXT }]);
@@ -455,5 +457,31 @@ describe("#312: the console shows each design under the text it answered", () =>
     const html = textItemsHtml([text!], at(MON, "20:00"), undefined, await designsFor(db, [text!.id]));
     expect(html).toContain(`🧭 step design for ${WED} (next_step, failed): overloaded`);
     expect(html).toContain(`🧭 step design for ${WED} (next_step, ok · 42s · ~3¢): ${NEXT}`);
+  });
+});
+
+describe("#312: what goes in ZOH's text (Yanni, Dec 5)", () => {
+  it("the designer decides: what it marks goes in the text, the rest only if they ask", async () => {
+    const { db } = await makeDb();
+    const tester = await setup(db);
+    const model = new FakeClaudeModel();
+    const designer = createStepDesigner({ db, model, modelName: "claude-sonnet-5-5", effort: "high" });
+    model.script({
+      tools: [{ name: "return_design", input: { ...DESIGN, resource: "Justin's Am lesson, checked", fallback: "just Am, 5 min", in_text: ["resource"] } }],
+    });
+    const out = await designer.design({ tester, purpose: "next_step", targetDate: WED, turns: [], sheet: "STATE", now: at(MON, "19:40") });
+    expect(out.ok).toBe(true);
+    const handed = designForCoach((out as Extract<typeof out, { ok: true }>).result, "next", WED);
+    const [inText, ifAsked] = handed.split("ONLY IF THEY ASK");
+    expect(inText).toContain("PUT IN YOUR TEXT");
+    expect(inText).toContain(`Step: ${NEXT}`);
+    expect(inText).toContain("Resource: Justin's Am lesson, checked");
+    expect(ifAsked).toContain("Smaller version for a rough day: just Am, 5 min");
+    expect(ifAsked).toContain(`Why it fits them: ${DESIGN.why}`);
+    expect(ifAsked).toContain("Toward their destination");
+  });
+
+  it("an early design with no choice recorded hands everything on for the text", () => {
+    expect(designForCoach(DESIGN, "next", WED)).not.toContain("ONLY IF THEY ASK");
   });
 });

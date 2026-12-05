@@ -3,7 +3,7 @@ import { z } from "zod";
 import { settled, type ClaudeModel, type Effort, type ModelRequest, type ModelResponse, type TokenUsage, type Turn } from "../claude/replier.js";
 import { raiseAlert } from "../console/alerts.js";
 import type { Db } from "../db/client.js";
-import { stepDesigns, type DesignPurpose, type DesignResult, type DesignStatus, type Tester } from "../db/schema.js";
+import { DESIGN_SLOTS, stepDesigns, type DesignPurpose, type DesignResult, type DesignSlot, type DesignStatus, type Tester } from "../db/schema.js";
 import type { MediaStore } from "../media/storage.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { memoryBlock } from "../memory/context.js";
@@ -82,7 +82,7 @@ export interface StepDesignerOptions {
 export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
   name: "return_design",
   description:
-    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text). step: what, where when it matters, when, how long. kind vs. the step before: same, easier or harder. why: why it fits them, in a line. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (only when no good step exists without their answer; a fair guess is designed on and named in why).",
+    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text, in its voice). step: what, where when it matters, when, how long, and its breakdown in parts when it has them. kind vs. the step before: same, easier or harder. why: why it fits them, in a line. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (only when no good step exists without their answer; a fair guess is designed on and named in why). in_text: which of why, toward, if_then, fallback, resource and alternatives ZOH puts in its text (the step always goes in); the rest it keeps for if they ask.",
   input_schema: {
     type: "object",
     properties: {
@@ -95,8 +95,9 @@ export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
       resource: { type: "string" },
       alternatives: { type: "array", items: { type: "string" } },
       ask: { type: "string" },
+      in_text: { type: "array", items: { type: "string", enum: [...DESIGN_SLOTS] } },
     },
-    required: ["step", "kind", "why"],
+    required: ["step", "kind", "why", "in_text"],
   },
 };
 
@@ -110,6 +111,7 @@ const designInput = z.object({
   resource: z.string().trim().max(600).optional(),
   alternatives: z.array(z.string().trim().min(1).max(400)).max(3).optional(),
   ask: z.string().trim().max(300).optional(),
+  in_text: z.array(z.enum(DESIGN_SLOTS)),
 });
 
 /** The memory tools it can use: looking up, never saving or forgetting (that's the reply's, on their word). */
@@ -291,7 +293,14 @@ function toResult(d: z.infer<typeof designInput>): DesignResult {
     ...(d.resource ? { resource: d.resource } : {}),
     ...(d.alternatives?.length ? { alternatives: d.alternatives } : {}),
     ...(d.ask ? { ask: d.ask } : {}),
+    // Only parts it actually gave: a marked part left empty has nothing to say.
+    inText: [...new Set(d.in_text)].filter((slot) => given(d, slot)),
   };
+}
+
+function given(d: z.infer<typeof designInput>, slot: DesignSlot): boolean {
+  const v = d[slot];
+  return Array.isArray(v) ? v.length > 0 : Boolean(v);
 }
 
 /** Adds the app's words to the last user turn (their request or tool results), or a new one after the model's turn. */
@@ -340,15 +349,25 @@ export const designStepInput = z.object({
 
 /** What the reply reads back: the design in labelled lines it must never send as they are, and how to save it. */
 export function designForCoach(result: DesignResult, day: "today" | "next", date: string): string {
+  const parts: [DesignSlot, string, string | undefined][] = [
+    ["why", "Why it fits them", result.why],
+    ["toward", "Toward their destination", result.toward],
+    ["if_then", "If-then", result.ifThen],
+    ["fallback", "Smaller version for a rough day", result.fallback],
+    ["resource", "Resource", result.resource],
+    ["alternatives", "Alternatives", result.alternatives?.join(" | ")],
+  ];
+  // Early designs made no choice: everything they gave goes in, as before.
+  const inText = (slot: DesignSlot) => !result.inText || result.inText.includes(slot);
+  const line = ([, label, value]: [DesignSlot, string, string | undefined]) => `${label}: ${value}`;
+  const given = parts.filter(([, , value]) => value);
+  const kept = given.filter(([slot]) => !inText(slot));
   const lines = [
-    `The step designer's step for ${date} (present it in your own words as in TODAY'S STEP; never these labels):`,
+    `The step designer's step for ${date}, as in TODAY'S STEP: everything under PUT IN YOUR TEXT goes in your text, in your own words and voice (never these labels); the rest only if they ask.`,
+    "PUT IN YOUR TEXT",
     `Step: ${result.step}`,
-    `Why it fits them: ${result.why}`,
-    ...(result.toward ? [`Toward their destination: ${result.toward}`] : []),
-    ...(result.ifThen ? [`If-then: ${result.ifThen}`] : []),
-    ...(result.fallback ? [`Smaller version for a rough day: ${result.fallback}`] : []),
-    ...(result.resource ? [`Resource: ${result.resource}`] : []),
-    ...(result.alternatives?.length ? [`Alternatives: ${result.alternatives.join(" | ")}`] : []),
+    ...given.filter(([slot]) => inText(slot)).map(line),
+    ...(kept.length ? ["ONLY IF THEY ASK", ...kept.map(line)] : []),
     ...(result.ask ? [`Ask them first: ${result.ask}`] : []),
     result.ask ? "Ask that first; once they've answered, set it with set_today_step." : `Then set_today_step day ${day}, kind ${result.kind}, with the why as its reason.`,
   ];

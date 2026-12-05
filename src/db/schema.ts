@@ -1268,7 +1268,13 @@ export interface DesignResult {
   alternatives?: string[];
   /** Something only they can answer, which ZOH should ask before the step is set. */
   ask?: string;
+  /** Which of the rest go in ZOH's text (the step always does); the others only if they ask. Missing on early rows. */
+  inText?: DesignSlot[];
 }
+
+/** #312: the parts of a design the designer can put in ZOH's text, beyond the step itself. */
+export const DESIGN_SLOTS = ["why", "toward", "if_then", "fallback", "resource", "alternatives"] as const;
+export type DesignSlot = (typeof DESIGN_SLOTS)[number];
 
 /**
  * #312: a log of the step designer's runs, one row each: for the console, and so later designs see what was offered and

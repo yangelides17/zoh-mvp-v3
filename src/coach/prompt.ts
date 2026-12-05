@@ -50,8 +50,9 @@ export const PROMPT_BUDGET_CHARS = {
   // them for what to go deeper on, when it has landed and a rushed tester leaving with the next step; +10 each for
   // the pointers that now name it.
   // #312: how a step is chosen moved to the step designer's section; this keeps presenting, holding and teaching it,
-  // plus the line on which changes go back to the designer (-540).
-  todaysStep: 2340,
+  // plus the line on which changes go back to the designer (-540). Review (Yanni, Dec 5): how much to teach moved to
+  // the designer, which now decides what goes in the text (-80).
+  todaysStep: 2260,
   proof: 3600,
   // #312: chosen by the designer now (-140).
   nextStep: 510,
@@ -73,7 +74,8 @@ export const PROMPT_BUDGET_CHARS = {
   wakeup: 1200,
   // #312: the step designer's own section, read only by the designer (not the reply coach): its purpose, timing,
   // research, the step practices moved from todaysStep and nextStep, respecting dislikes, and its self-check.
-  stepDesigner: 3900,
+  // Review (Yanni, Dec 5): +620 for deciding what goes in ZOH's text and how much to teach (moved from todaysStep).
+  stepDesigner: 4520,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
