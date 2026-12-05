@@ -37,6 +37,16 @@ export async function hasDesignFor(db: Db, testerId: string, targetDate: string)
   return !!row;
 }
 
+/** PR B: whether the designer was asked for their plan today (their local day; a failed or capped try counts). */
+export async function hasPlanDesignOn(db: Db, testerId: string, day: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: stepDesigns.id })
+    .from(stepDesigns)
+    .where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.purpose, "plan"), eq(stepDesigns.day, day)))
+    .limit(1);
+  return !!row;
+}
+
 /** What ZOH saved for a day from its newest design, so later designs can tell what became of it. */
 export async function noteSaved(db: Db, testerId: string, targetDate: string, step: string): Promise<void> {
   const [latest] = await db

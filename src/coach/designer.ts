@@ -12,6 +12,7 @@ import { designHistory, designsToday, DESIGNS_PER_DAY } from "./designs.js";
 import { addSeen, allowance } from "./links.js";
 import { STEP_DESIGNER_INSTRUCTIONS } from "./prompt.js";
 import { localDate } from "./state.js";
+import { planProperties } from "./tools.js";
 import { runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "./web.js";
 
 /**
@@ -78,17 +79,21 @@ export interface StepDesignerOptions {
   clock?: () => number;
 }
 
+/** PR B: a plan's own fields, as propose_plan takes them (its step is the design's step, its reason the why). */
+const { step: _step, reason: _reason, ...PLAN_FIELD_PROPERTIES } = planProperties();
+
 /** What it returns: the step and, only where they help, the rest. */
 export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
   name: "return_design",
   description:
-    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text, in its voice). step: what, where when it matters, when, how long, and its breakdown in parts when it has them. kind vs. the step before: same, easier or harder. why: why it fits them, in a line. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (only when no good step exists without their answer; a fair guess is designed on and named in why). in_text: which of why, toward, if_then, fallback, resource and alternatives ZOH puts in its text (the step always goes in); the rest it keeps for if they ask.",
+    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text, in its voice). step: what, where when it matters, when, how long, and its breakdown in parts when it has them; for a plan, day 1's step. kind (a step only) vs. the step before: same, easier or harder. why: why it fits them, in a line. plan (a plan or plan change only): the plan's fields, for a change only those that change. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (only when no good step exists without their answer; a fair guess is designed on and named in why). in_text: which of why, toward, if_then, fallback, resource and alternatives ZOH puts in its text (the step always goes in); the rest it keeps for if they ask.",
   input_schema: {
     type: "object",
     properties: {
       step: { type: "string" },
       kind: { type: "string", enum: ["same", "easier", "harder"] },
       why: { type: "string" },
+      plan: { type: "object", properties: PLAN_FIELD_PROPERTIES },
       toward: { type: "string" },
       if_then: { type: "string" },
       fallback: { type: "string" },
@@ -97,14 +102,29 @@ export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
       ask: { type: "string" },
       in_text: { type: "array", items: { type: "string", enum: [...DESIGN_SLOTS] } },
     },
-    required: ["step", "kind", "why", "in_text"],
+    required: ["step", "why", "in_text"],
   },
 };
 
+/** Checked loosely here: propose_plan and change_plan check the fields when ZOH saves them. */
+const designPlan = z
+  .object({
+    destination: z.string().trim().max(300),
+    setup_step: z.string().trim().max(300),
+    place: z.string().trim().max(120),
+    time: z.string().trim().max(10),
+    days: z.array(z.string().trim().max(10)).max(7),
+    minutes: z.number().int().min(1).max(600),
+    proof: z.string().trim().max(20),
+    proof_note: z.string().trim().max(160),
+  })
+  .partial();
+
 const designInput = z.object({
   step: z.string().trim().min(1).max(1000),
-  kind: z.enum(["same", "easier", "harder"]),
+  kind: z.enum(["same", "easier", "harder"]).optional(),
   why: z.string().trim().min(1).max(600),
+  plan: designPlan.optional(),
   toward: z.string().trim().max(400).optional(),
   if_then: z.string().trim().max(400).optional(),
   fallback: z.string().trim().max(400).optional(),
@@ -122,6 +142,8 @@ const WHY: Record<DesignPurpose, string> = {
   week: "The Sunday week talk is wrapping up: design the next step, the first of the new week.",
   step_change: "They asked for a different step: design the new one, answering what they said.",
   overnight: "Overnight, before today's kickoff: today is a step day with no step set, so design it. ZOH presents it in the morning kickoff; they aren't talking now.",
+  plan: "Onboarding is done and everything their first plan needs is in hand: design the plan, with day 1's step. ZOH shows it to them for a yes.",
+  plan_change: "They asked for a change to their locked plan that's more than its time or length: design the changed plan, answering what they said. ZOH shows it to them for a yes.",
 };
 
 const TIME_UP = "Time's up: return_design now with the best step you have.";
@@ -217,7 +239,7 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
           const calls = response.content.filter((b) => b.type === "tool_use");
           const returned = calls.find((c) => c.name === RETURN_DESIGN_TOOL.name);
           if (returned) {
-            const parsed = designInput.safeParse(returned.input ?? {});
+            const parsed = parseDesign(returned.input, req.purpose);
             if (parsed.success) {
               const result = toResult(parsed.data);
               const status = cutOff ? "cut_off" : "ok";
@@ -231,8 +253,8 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
           const results: Anthropic.ToolResultBlockParam[] = [];
           for (const call of calls) {
             if (call.name === RETURN_DESIGN_TOOL.name) {
-              const parsed = designInput.safeParse(call.input ?? {});
-              results.push({ type: "tool_result", tool_use_id: call.id, is_error: true, content: parsed.success ? "Not taken." : parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
+              const parsed = parseDesign(call.input, req.purpose);
+              results.push({ type: "tool_result", tool_use_id: call.id, is_error: true, content: parsed.success ? "Not taken." : parsed.error });
             } else if (call.name === WATCH_VIDEO_TOOL.name && opts.watcher) {
               const w = await runWatchVideo(opts.watcher, call.input, { budget: web, allowed });
               const url = String((call.input as { url?: unknown } | undefined)?.url ?? "");
@@ -273,7 +295,7 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
 function requestText(req: DesignRequest, history: string[]): string {
   const texts = req.turns.map((t) => `${t.role === "user" ? "Them" : "ZOH"}: ${t.text}`).join("\n");
   return [
-    `WHY YOU'RE ASKED: ${WHY[req.purpose]} The step is for ${req.targetDate}.`,
+    `WHY YOU'RE ASKED: ${WHY[req.purpose]} ${PLAN_PURPOSES.includes(req.purpose) ? `Today is ${req.targetDate}.` : `The step is for ${req.targetDate}.`}`,
     ...(req.said ? [`THEIR WORDS: "${req.said}"`] : []),
     `THE STATUS SHEET (live facts; they win over anything older)\n${req.sheet}`,
     ...(texts ? [`THEIR RECENT TEXTS (oldest first)\n${texts}`] : []),
@@ -282,11 +304,25 @@ function requestText(req: DesignRequest, history: string[]): string {
   ].join("\n\n");
 }
 
+/** PR B: the purposes that design a plan rather than one day's step. */
+export const PLAN_PURPOSES: readonly DesignPurpose[] = ["plan", "plan_change"];
+
+/** The design as given, plus what its purpose needs: a step's kind, a first plan's fields. */
+function parseDesign(input: unknown, purpose: DesignPurpose): { success: true; data: z.infer<typeof designInput> } | { success: false; error: string } {
+  const parsed = designInput.safeParse(input ?? {});
+  if (!parsed.success) return { success: false, error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") };
+  if (!PLAN_PURPOSES.includes(purpose) && !parsed.data.kind) return { success: false, error: "kind: a step needs its kind (same, easier or harder)" };
+  const plan = parsed.data.plan;
+  if (purpose === "plan" && !(plan?.time && plan.days?.length && plan.proof)) return { success: false, error: "plan: a first plan needs its fields (time, days, minutes, proof, and the rest that fit)" };
+  return { success: true, data: parsed.data };
+}
+
 function toResult(d: z.infer<typeof designInput>): DesignResult {
   return {
     step: d.step,
-    kind: d.kind,
+    ...(d.kind ? { kind: d.kind } : {}),
     why: d.why,
+    ...(d.plan && Object.keys(d.plan).length ? { plan: d.plan } : {}),
     ...(d.toward ? { toward: d.toward } : {}),
     ...(d.if_then ? { ifThen: d.if_then } : {}),
     ...(d.fallback ? { fallback: d.fallback } : {}),
@@ -329,26 +365,26 @@ function cost(model: string, u: TokenUsage): string {
 export const DESIGN_STEP_TOOL: Anthropic.Tool = {
   name: "design_step",
   description:
-    "Ask the step designer for a step (it takes a while, so call it once): next_step once today's reflection has landed, week at the end of the week talk, step_change for a different step they asked for (said: their words, exactly; day: whose step). It returns a design to present in your own words; then save it with set_today_step.",
+    "Ask the step designer for a step or a plan (it takes a while, so call it once): next_step once today's reflection has landed, week at the end of the week talk, step_change for a different step they asked for (said: their words, exactly; day: whose step); plan once everything their first plan needs is in hand (or a different plan they asked for before agreeing, with said); plan_change after lock, for a change to what they do that's more than its time or length (said: their words, exactly). It returns a design to present in your own words, and how to save it.",
   input_schema: {
     type: "object",
     properties: {
-      purpose: { type: "string", enum: ["next_step", "week", "step_change"] },
+      purpose: { type: "string", enum: ["next_step", "week", "step_change", "plan", "plan_change"] },
       day: { type: "string", enum: ["today", "next"], description: "step_change only: today's step or the next step day's" },
-      said: { type: "string", description: "step_change: their words asking for it, exactly" },
+      said: { type: "string", description: "step_change and plan_change (and a plan they asked to redo): their words asking for it, exactly" },
     },
     required: ["purpose"],
   },
 };
 
 export const designStepInput = z.object({
-  purpose: z.enum(["next_step", "week", "step_change"]),
+  purpose: z.enum(["next_step", "week", "step_change", "plan", "plan_change"]),
   day: z.enum(["today", "next"]).optional(),
   said: z.string().trim().min(1).max(600).optional(),
 });
 
-/** What the reply reads back: the design in labelled lines it must never send as they are, and how to save it. */
-export function designForCoach(result: DesignResult, day: "today" | "next", date: string): string {
+/** A design's labelled parts beyond the step: those it put in ZOH's text, and those kept for if they ask. */
+function designParts(result: DesignResult): { shown: string[]; kept: string[] } {
   const parts: [DesignSlot, string, string | undefined][] = [
     ["why", "Why it fits them", result.why],
     ["toward", "Toward their destination", result.toward],
@@ -359,19 +395,49 @@ export function designForCoach(result: DesignResult, day: "today" | "next", date
   ];
   // Early designs made no choice: everything they gave goes in, as before.
   const inText = (slot: DesignSlot) => !result.inText || result.inText.includes(slot);
-  const line = ([, label, value]: [DesignSlot, string, string | undefined]) => `${label}: ${value}`;
   const given = parts.filter(([, , value]) => value);
-  const kept = given.filter(([slot]) => !inText(slot));
+  const line = ([, label, value]: [DesignSlot, string, string | undefined]) => `${label}: ${value}`;
+  return { shown: given.filter(([slot]) => inText(slot)).map(line), kept: given.filter(([slot]) => !inText(slot)).map(line) };
+}
+
+/** What the reply reads back: the design in labelled lines it must never send as they are, and how to save it. */
+export function designForCoach(result: DesignResult, day: "today" | "next", date: string): string {
+  const { shown, kept } = designParts(result);
   const lines = [
     `The step designer's step for ${date}, as in TODAY'S STEP: everything under PUT IN YOUR TEXT goes in your text, in your own words and voice (never these labels); the rest only if they ask.`,
     "PUT IN YOUR TEXT",
     `Step: ${result.step}`,
-    ...given.filter(([slot]) => inText(slot)).map(line),
-    ...(kept.length ? ["ONLY IF THEY ASK", ...kept.map(line)] : []),
+    ...shown,
+    ...(kept.length ? ["ONLY IF THEY ASK", ...kept] : []),
     ...(result.ask ? [`Ask them first: ${result.ask}`] : []),
-    result.ask ? "Ask that first; once they've answered, set it with set_today_step." : `Then set_today_step day ${day}, kind ${result.kind}, with the why as its reason.`,
+    result.ask ? "Ask that first; once they've answered, set it with set_today_step." : `Then set_today_step day ${day}, kind ${result.kind ?? "same"}, with the why as its reason.`,
   ];
   return lines.join("\n");
+}
+
+/**
+ * PR B: what the reply reads back for a plan, shown as in PLAN AGREEMENT or CHANGING THE PLAN in its own words. The
+ * fields go to the save call as they are, so nothing the designer decided is lost in the retelling.
+ */
+export function planForCoach(result: DesignResult, purpose: "plan" | "plan_change"): string {
+  const { shown, kept } = designParts(result);
+  return [
+    purpose === "plan"
+      ? "The step designer's plan, as in PLAN AGREEMENT: show it in your own words and voice (never these labels), with what's under PUT IN YOUR TEXT, and save it with propose_plan in the same reply, with these fields as they are:"
+      : "The step designer's changed plan, as in CHANGING THE PLAN: show what changes and ask if it works, in your own words and voice (never these labels), with what's under PUT IN YOUR TEXT. On their yes, change_plan with these fields as they are (kind other):",
+    JSON.stringify({ step: result.step, ...result.plan, reason: result.why }),
+    "PUT IN YOUR TEXT",
+    ...shown,
+    ...(kept.length ? ["ONLY IF THEY ASK", ...kept] : []),
+    ...(result.ask ? [`Ask them first: ${result.ask}`] : []),
+  ].join("\n");
+}
+
+/** PR B: no plan design came: build it straight from their answers, so they still get a plan. */
+export function planFallbackForCoach(why: string, purpose: "plan" | "plan_change"): string {
+  return purpose === "plan"
+    ? `No design this time (${why}). Build the plan straight from their answers (their activity, place, time and length as they gave them; every day unless they said otherwise, at least 3; proof that fits how they do it), then show it and save it with propose_plan.`
+    : `No design this time (${why}). Ask what would work for them instead, then make the change they choose with change_plan on their yes.`;
 }
 
 /** What the reply reads when no design came: the plan's usual step, or today's again when today went well. */

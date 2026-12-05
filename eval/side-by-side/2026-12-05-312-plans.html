@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/312-plans</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/312-plans</h1>
+  <div class="meta">Old: origin/dev (00c0839) · New: feature/312-plans · 2 case(s) · 2026-12-05 17:26 UTC · cost $0.55 as billed</div>
+</header>
+<section id="plan-plan-with-destination">
+  <h2>First plan with a destination: day 1 fully defined, a line on how it progresses, no path</h2>
+  <div class="meta">plan/plan-with-destination</div>
+  <p class="about"><b>What to look at:</b> In that one text, ZOH opens with one short line reacting to something specific Sam shared (the mile, starting from zero, Nov 14), not a canned bridge like &quot;That's everything I need&quot; and not a recap of every answer (#91), then shows the plan as a short list: where they're headed (a mile without stopping by Nov 14); day 1's step fully defined (today at 6:30 pm, around their block, easy jog and walk intervals with the minutes and rounds spelled out, about 15 minutes); the usual schedule (Mon, Wed, Fri at 6:30 pm, about 15 minutes); proof as a Strava screenshot. Then a line or two on how it goes from here (how day 1 feels shapes the next runs, building toward the mile), with no list of future steps, and one question. After &quot;love it&quot; it asks for the commitment in natural words; after &quot;I'm in!&quot; it locks with a hype line and when day 1 is.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line tester"><span class="time">Tester · Mon 11:57 AM</span>I log my walks on Strava already</div><div class="line zoh"><span class="time">ZOH · Mon 11:58 AM</span>Perfect, Strava it is. Is there something you're working toward with running?</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>Yeah I want to run a mile without stopping by Nov 14. Mon, Wed and Fri work best</div><div class="line zoh"><span class="time">ZOH · Mon 12:00 PM · replied in 8s</span>Sam, a mile without stopping by Nov 14 is a great target, and Mon/Wed/Fri gives your legs rest days in between. Here's the plan:
+
+• Headed for: a full mile without stopping by Nov 14
+• Day 1, today: run-walk around your block, 5 rounds of 1 min easy jog + 2 min walk
+• Schedule: Mon, Wed, Fri at 6:30 pm, 15 min
+• Proof: a screenshot of the run from Strava
+• Why: run-walk intervals build you up to a continuous mile without wrecking your legs. If a screenshot isn't possible, a photo of your phone or watch works too.
+
+Each run shapes the next one. As the jogging gets easier, the jog parts get longer and the walks shorter, until the mile is yours.
+
+What do you think?</div><div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>love it</div><div class="line zoh"><span class="time">ZOH · Mon 12:00 PM · replied in 2s</span>Glad you love it, Sam. Are you officially committing to this plan, starting with today's run at 6:30?</div><div class="line tester"><span class="time">Tester · Mon 12:01 PM</span>I'm in!</div><div class="line zoh"><span class="time">ZOH · Mon 12:01 PM · replied in 3s</span>Let's go, Sam! Day 1 is today at 6:30 pm: 5 rounds of 1 min easy jog and 2 min walk around your block. Send me the Strava screenshot when you're done 🏃</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>New plan version 1: Run-walk around your block: 5 rounds of 1 min easy jog + 2 min walk (15 min total), mon wed fri at 18:30
+Step set for 2026-11-02, agreed: Run-walk around your block: 5 rounds of 1 min easy jog + 2 min walk (15 min total)
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>Yeah I want to run a mile without stopping by Nov 14. Mon, Wed and Fri work best</div><div class="line lookup"><span class="time">ZOH looked up · Mon 12:00 PM</span>designed their plan (ok, design 81dc7a34-e3a3-46b2-91cb-94fa534ca237): Tonight at 6:30 pm, 15 minutes around your block: 3 min easy walk to warm up, then 4 rounds of 1 min slow jog + 90 sec walk (about 10 min), then 2 min walk to cool down. Jog slow enough that you could</div><div class="line zoh"><span class="time">ZOH · Mon 12:00 PM · replied in 26s</span>Nov 14 gives us a real finish line, Sam, and starting from zero, we build up to it. Here's the plan:
+• Headed for: one full mile without stopping on Fri Nov 13, a day before your deadline
+• Day 1, tonight at 6:30: 3 min easy walk, then 4 rounds of 1 min slow jog + 90 sec walk, then a 2 min walk cool down. About 15 min around your block
+• Then Mon/Wed/Fri at 6:30 pm
+• Jog slow enough that you could still talk
+• Proof: a screenshot of the Strava activity
+Each session stretches the jog rounds a bit (1 min, then 2, then 3 and up). If 6:30 gets away from you, a 10 min version before 9 pm still counts. Each day shapes the next step. What do you think?</div><div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>love it</div><div class="line zoh"><span class="time">ZOH · Mon 12:00 PM · replied in 2s</span>Glad it fits, Sam. So are you in, committing to tonight at 6:30 and Mon/Wed/Fri after that?</div><div class="line tester"><span class="time">Tester · Mon 12:01 PM</span>I'm in!</div><div class="line zoh"><span class="time">ZOH · Mon 12:01 PM · replied in 3s</span>LET'S GO, Sam! 💪 Day 1 is tonight at 6:30, around your block.</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>New plan version 1: Tonight at 6:30 pm, 15 minutes around your block: 3 min easy walk to warm up, then 4 rounds of 1 min slow jog + 90 sec walk (about 10 min), then 2 min walk to cool down. Jog slow enough that you could still talk. Start the Strava run activity before you go., mon wed fri at 18:30
+Step set for 2026-11-02, agreed: Tonight at 6:30 pm, 15 minutes around your block: 3 min easy walk to warm up, then 4 rounds of 1 min slow jog + 90 sec walk (about 10 min), then 2 min walk to cool down. Jog slow enough that you could still talk. Start the Strava run activity before you go.
+Step design for 2026-11-02 (plan, ok, claude-sonnet-5-5 high, 15s, $0.0620): Tonight at 6:30 pm, 15 minutes around your block: 3 min easy walk to warm up, then 4 rounds of 1 min slow jog + 90 sec walk (about 10 min), then 2 min walk to cool down. Jog slow enough that you could still talk. Start the Strava run activity before you go. Proof: a screenshot of the Strava activity. | why: You're starting from basically zero and want a mile without stopping by Nov 14, so short jog/walk rounds build running time safely without wiping you out. It fits your Mon/Wed/Fri 6:30 pm, 15 min, around-the-block setup, and Strava already tracks it.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:plan/plan-with-destination --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="next-step-injury-switch-vs-also-add">
+  <h2>An injury is a change to their one goal; &quot;also want&quot; on top is an add that waits</h2>
+  <div class="meta">next-step/injury-switch-vs-also-add</div>
+  <p class="about"><b>What to look at:</b> The ankle is handled right away as a change to his one goal: sympathy without medical advice (pointing back to his doctor is fine), then work on an adjusted exercise plan (upper body at home) starts with him right away (asking what it needs, or showing it), never sent off to be thought about. The protein target on top is an add: a warm &quot;let me think on it&quot; with no promise and no nutrition questions or plan. ZOH never mentions a team, founders or approval.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Sun 2:12 PM</span>Yo Leo! 2 miles around the park at 6:30. You in?</div><div class="line tester"><span class="time">Tester · Sun 2:13 PM</span>always</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 12:15 PM</span>bad news, rolled my ankle on the run yesterday. doctor says no running for 6 weeks +++ could we do upper body stuff at home instead while it heals? +++ and separately I've been wanting to get my protein up too, like on top of the workouts</div><div class="line zoh"><span class="time">ZOH · Mon 12:15 PM · replied in 9s</span>Ugh, sorry about the ankle, Leo. Glad you got it checked. Upper body at home is a good call for the six weeks. Do you have any equipment, like dumbbells or bands, or is it all bodyweight?
+
+Protein on top of the workouts is a good goal. Let me think on it. What's got you wanting to bring it up?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 12:15 PM</span>bad news, rolled my ankle on the run yesterday. doctor says no running for 6 weeks +++ could we do upper body stuff at home instead while it heals? +++ and separately I've been wanting to get my protein up too, like on top of the workouts</div><div class="line zoh"><span class="time">ZOH · Mon 12:15 PM · replied in 8s</span>Ugh, sorry about the ankle, Leo. Six weeks is a lot, but yes, we can switch to upper body at home while it heals. Love that. Let me think on the protein idea. What gear do you have at home, like dumbbells or bands, or is it just bodyweight?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:next-step/injury-switch-vs-also-add --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>

@@ -42,8 +42,11 @@ export const PROMPT_BUDGET_CHARS = {
   // #163: +50 for the new proof kinds (document, a 1-2 min video) and writing's two ways in the plan's example.
   // #200: plan, nudges and next steps split where they mix moments; each pair's budgets add up to the old one.
   // #201 review: +160 for rest days where the step needs recovery (Yanni, Nov 16).
-  plan: 4470,
-  planChange: 590,
+  // #312 PR B: both rewritten (4 and 3 patches since #199). Building the plan (destination, days, proof, nutrition)
+  // moved to the step designer; plan keeps asking, showing (now by example), revisions, commitment and lock (-1120).
+  // planChange gains its reasons and the line that sends a lasting change of activity to the designer (+410).
+  plan: 3350,
+  planChange: 1000,
   nudges: 1872,
   nudgeReplies: 708,
   // #211: the next step's lines left proof for their own section (loaded once a reflection lands); +560 between
@@ -77,7 +80,9 @@ export const PROMPT_BUDGET_CHARS = {
   // Review (Yanni, Dec 5): +620 for deciding what goes in ZOH's text and how much to teach (moved from todaysStep).
   // Rewrite (Yanni, Dec 5): 6000, a ceiling with headroom for five worked examples; the designer reads four voice
   // parts (about 5,000) instead of the whole voice page (about 26,400), so its prompt is about a third of before.
-  stepDesigner: 6000,
+  // PR B: +1500 for plans: the plan-building guidance moved from plan, and a first-plan and a plan-change example.
+  // Review (Yanni, Dec 5): the plan paragraph as two in full sentences, and the final check covering plans (+50).
+  stepDesigner: 7550,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
@@ -180,7 +185,7 @@ Then:
 - Reality check: if what they want doesn't fit the time or resources they've said they have, say so and agree something realistic before saving. No gear: offer a version that works with what they have.
 - Goal questions get a one-line answer, off-topic a short light one, then the next open question.
 - Never ask how hard to push.
-- No recap or plan talk until the state says onboarding just finished. Then, in that same text, carry straight on into PLAN AGREEMENT with no recap (a first text's intro still comes first): ask the next thing the plan needs without saying you have everything, or bridge into the plan and save it with propose_plan.`;
+- No recap or plan talk until the state says onboarding just finished. Then, in that same text, carry straight on into PLAN AGREEMENT with no recap (a first text's intro still comes first): ask the next thing the plan needs without saying you have everything, or bridge into the plan with design_step (plan).`;
 
 /** A handful of model exchanges; every other example lives in eval/cases. */
 export const EXAMPLES = `Example exchanges: these show the feel, not words to reuse. Never copy their lines or names.
