@@ -43,7 +43,7 @@ import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, goals, memoryEntries, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Tester } from "../db/schema.js";
+import { checkpoints, consoleMessages, goals, memoryEntries, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
@@ -815,6 +815,143 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule&fire_blocked=${encodeURIComponent(result.reason)}`, 303);
     }
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
+  }));
+
+  // ---- Checkpoints (#345) ----
+
+  // Save a checkpoint of the founder's own staging account.
+  app.post("/console/testers/:id/checkpoint/save", action(async (request, reply, name) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!tester.isTestUser) return reply.code(403).send({ error: "Dev numbers only" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    if (!ckptName || !/^[a-zA-Z0-9-]+$/.test(ckptName)) return reply.code(400).send({ error: "Name must be letters, digits and dashes" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { saveCheckpoint } = await import("../checkpoint/operations.js");
+    await saveCheckpoint(opts.db, opts.media, tester, ckptName.toLowerCase(), body.note?.trim(), name);
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&saved=${ckptName}`);
+  }));
+
+  // Delete a checkpoint.
+  app.post("/console/testers/:id/checkpoint/delete", action(async (request, reply) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    if (!ckptName) return reply.code(400).send({ error: "Missing name" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { deleteCheckpoint } = await import("../checkpoint/operations.js");
+    await deleteCheckpoint(opts.db, opts.media, ckptName);
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&deleted=${ckptName}`);
+  }));
+
+  // Load a checkpoint into the founder's staging account.
+  app.post("/console/testers/:id/checkpoint/load", action(async (request, reply) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!tester.isTestUser) return reply.code(403).send({ error: "Dev numbers only" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    if (!ckptName) return reply.code(400).send({ error: "Missing name" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { loadCheckpoint } = await import("../checkpoint/operations.js");
+    await loadCheckpoint(opts.db, opts.media, tester, ckptName);
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&loaded=${ckptName}`);
+  }));
+
+  // Import a checkpoint from a production export (pre-signed URL).
+  app.post("/console/testers/:id/checkpoint/import", action(async (request, reply) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    const url = body.url?.trim();
+    if (!ckptName || !url) return reply.code(400).send({ error: "Missing name or URL" });
+    if (!/^[a-zA-Z0-9-]+$/.test(ckptName)) return reply.code(400).send({ error: "Name must be letters, digits and dashes" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+
+    // Download the bundle
+    const resp = await fetch(url);
+    if (!resp.ok) return reply.code(400).send({ error: `Failed to download: ${resp.status}` });
+    const bundle = (await resp.json()) as { takenAt: string; migrationIdx: number; sourcePhone: string; media: Record<string, { contentType: string; url?: string; base64?: string }> };
+
+    // Store the bundle
+    const bundleKey = `checkpoints/${ckptName}/bundle.json`;
+    const bundleBytes = new TextEncoder().encode(JSON.stringify(bundle));
+    await opts.media.put(bundleKey, bundleBytes, "application/json");
+
+    // Download media
+    for (const [oldKey, fileInfo] of Object.entries(bundle.media ?? {})) {
+      if (fileInfo.url) {
+        try {
+          const fileResp = await fetch(fileInfo.url);
+          if (fileResp.ok) {
+            const bytes = new Uint8Array(await fileResp.arrayBuffer());
+            await opts.media!.put(`checkpoints/${ckptName}/${oldKey.split("/").pop() ?? oldKey}`, bytes, fileInfo.contentType);
+            bundle.media[oldKey] = { contentType: fileInfo.contentType, base64: Buffer.from(bytes).toString("base64") };
+          }
+        } catch { /* skip failed files */ }
+      }
+    }
+
+    // Re-store with embedded media
+    await opts.media.put(bundleKey, new TextEncoder().encode(JSON.stringify(bundle)), "application/json");
+
+    // Create the checkpoint row
+    await opts.db.insert(checkpoints).values({
+      name: ckptName.toLowerCase(),
+      note: "Imported from production",
+      takenAt: new Date(bundle.takenAt),
+      migrationIdx: bundle.migrationIdx,
+      sourcePhone: bundle.sourcePhone,
+      bundleKey,
+      createdBy: "import",
+    });
+
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&imported=${ckptName}`);
+  }));
+
+  // Production: export a tester's account as a checkpoint bundle.
+  app.post("/console/testers/:id/checkpoint/export", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!tester.checkpointOk) return reply.code(403).send({ error: "checkpoint_ok not set for this tester" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { exportBundle, currentMigrationIdx } = await import("../checkpoint/bundle.js");
+    const { migrationsFolder } = await import("../db/paths.js");
+    const { testerNow } = await import("../testers/clock.js");
+    const now = new Date();
+    const bundle = await exportBundle({
+      db: opts.db, media: opts.media, testerId: tester.id, testerPhone: tester.phone,
+      migrationIdx: currentMigrationIdx(migrationsFolder), takenAt: testerNow(tester, now),
+    });
+    const exportKey = `exports/export-${tester.phone.slice(-4)}-${now.toISOString().slice(0, 10)}.json`;
+    await opts.media.put(exportKey, new TextEncoder().encode(JSON.stringify(bundle)), "application/json");
+    const url = await opts.media.presign(exportKey, 3600);
+
+    // Record in console log
+    const { consoleMessages } = await import("../db/schema.js");
+    await opts.db.insert(consoleMessages).values({
+      testerId: tester.id, kind: "alert", body: `Checkpoint exported by ${name}`,
+      topic: "checkpoint_export", eventKey: `checkpoint_export_${tester.id}_${now.toISOString()}`,
+    });
+
+    return reply.send({ ok: true, url, name: tester.name ?? tester.phone.slice(-4) });
   }));
 
   // Proof photos and voice notes, streamed from our private bucket.
