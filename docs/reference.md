@@ -372,6 +372,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   tester's rows are stamped with their clock; everyone else's keep the database's time. `reset`
   goes back to real time and moves their kept history back with it. The walk itself never calls
   Claude; only the texts it sends (and memory for days they texted) do.
+- Dev checkpoints (#345): founders can snapshot a staging account (`save <name>`) and load it into their
+  own account (`load <name>`), or export a production tester's data to staging. One bundle format for both.
+  **Text commands** (dev numbers, staging only): `save <name>`, `load <name>` (auto-saves first), `clock real`,
+  `checkpoint`, `checkpoints`. **Console**: save/delete/import on staging, export button on production (requires
+  `checkpoint_ok` on the tester's row). **Production export**: the console export button writes the bundle to
+  production's bucket under `exports/`, shows a pre-signed URL (1 hour); the staging console's import form downloads
+  it. The export is deleted after 24 hours. **Version upgrade**: a bundle from an older migration is loaded into
+  PGlite at that version, migrations run forward, then the upgraded rows are imported. **Limit**: data migrations
+  that use "now" (like 0042) run at import time, not at the checkpoint's moment — correct for a fresh export, noted
+  for old checkpoints. `checkpoint_ok` set for George: "agreed on onboarding call, Dec 2026".
 - The launch plan doc is the source for timeline and strategy. The coach voice page in Yanni's
   Business Ideas doc is an older copy; `docs/coach-voice.md` is the real one.
 

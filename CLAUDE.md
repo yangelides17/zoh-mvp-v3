@@ -127,7 +127,8 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
 - Schema changes only through `src/db/schema.ts` + a generated migration. Never edit applied migrations.
 - Never log or commit secrets, API keys or full phone numbers (use `maskNumber`).
 - Production holds real users' data: never write to it outside the app's own code paths, never without both
-  founders' OK, and never copy real conversations into evals, issues or sessions.
+  founders' OK, and never copy real conversations into evals, issues or sessions. Production data reaches
+  staging only through the checkpoint export (#345), for testers with `checkpoint_ok` set.
 - Webhook handler stays fast: store, answer 2xx, then do slow work in the `TaskQueue`.
 - Replies only go to `ALLOWED_NUMBERS` (`*` on production since launch: everyone).
 - Each app (staging, production) only stores, answers or texts numbers it owns (`owns` in `src/testers/env.ts`);
