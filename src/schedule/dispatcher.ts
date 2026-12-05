@@ -20,7 +20,7 @@ import {
 } from "../db/schema.js";
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { isAllowed } from "../config.js";
-import { isJumping, onTesterClock, testerNow } from "../testers/clock.js";
+import { isJumping, isLoading, onTesterClock, testerNow } from "../testers/clock.js";
 import { getTester } from "../testers/testers.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
@@ -126,7 +126,7 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     const routing = deps.routing ?? PRODUCTION_ONLY;
     for (const row of rows) {
       if (!owns(routing, row.phone, row.route)) continue;
-      if (isJumping(row.id)) continue;
+      if (isJumping(row.id) || isLoading(row.id)) continue;
       try {
         const tester = (row.isTestUser && (await getTester(deps.db, row.id))) || row;
         await dispatchTester(deps, tester, testerNow(tester, now));

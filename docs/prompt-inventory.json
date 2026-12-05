@@ -5071,6 +5071,97 @@
    "change": "unchanged"
   },
   {
+   "text": "Saved checkpoint ${cmd.name}.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "Loading ${cmd.name}, one moment.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "${aheadBy(-result.clockOffsetMs)} behind real time",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > clockDesc",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "${aheadBy(result.clockOffsetMs)} ahead",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > clockDesc",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "real time",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > clockDesc",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "Clock set to real time. Data stays as loaded.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "Running ${status.checkpointName}. Clock: ${status.clockDescription}.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > msg",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "No checkpoint loaded. Clock: ${status.clockDescription}.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > msg",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "No checkpoints saved yet.",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "• ${c.name}${c.note ? ` — ${c.note}` : \"\"}",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > lines",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "— ${c.note}",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand > lines",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "Checkpoint error: ${(err as Error).message?.slice(0, 200)}",
+   "file": "src/pipeline/inbound.ts",
+   "where": "tryCheckpointCommand",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
    "text": "send: ${errorMessage(err)}",
    "file": "src/pipeline/inbound.ts",
    "where": "sendCommandReply > error",

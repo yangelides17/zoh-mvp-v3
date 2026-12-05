@@ -6,7 +6,7 @@ import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
 import { insertOutbound, mergeTimings, updateMessage } from "../db/messages.js";
 import { coachHistory } from "../memory/context.js";
-import { consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
+import { checkpoints, consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
 import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
 import type { MediaDescriber } from "../memory/describe.js";
 import { MAX_DOCUMENT_PAGES, readDocument, type ReadDocument } from "../media/documents.js";
@@ -21,7 +21,9 @@ import { safeError } from "../errors.js";
 import { alertFailure, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, OPT_OUT_CONFIRMATION, optOut } from "../testers/commands.js";
-import { jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
+import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
+import { saveCheckpoint, loadCheckpoint, clockReal, checkpointStatus, listCheckpoints } from "../checkpoint/operations.js";
+import { aheadBy, jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
 import { getOrCreateTester, getTester, resetTester, updateTester } from "../testers/testers.js";
 import { envReply, ownsNumber, type AppEnv, type BuildInfo, type Routing } from "../testers/env.js";
 
@@ -776,6 +778,12 @@ async function runCommands(
     return { handled: true };
   }
 
+  // #345: checkpoint commands (staging only, dev numbers only)
+  if (tester.isTestUser && deps.appEnv === "staging" && deps.devCommands !== false && deps.media) {
+    const ckptCmd = await tryCheckpointCommand(deps, tester, inbound);
+    if (ckptCmd) return { handled: true };
+  }
+
   if (tester.isTestUser && isResetText(inbound.content)) {
     linesOf(deps).cancel(inbound.contactNumber);
     const moved = tester.clockOffsetMs;
@@ -818,6 +826,87 @@ function devCommandIn(text: string | null): "reset" | "jump" | undefined {
   if (isResetText(text)) return "reset";
   if (isJumpText(text)) return "jump";
   return undefined;
+}
+
+/**
+ * #345: Handle a checkpoint text command. Returns true if the text was handled.
+ * Called only for dev numbers on staging with devCommands on.
+ */
+async function tryCheckpointCommand(deps: PipelineDeps, tester: Tester, inbound: Message): Promise<boolean> {
+  const { db, log } = deps;
+  if (!mightBeCheckpointCommand(inbound.content)) return false;
+
+  // For "load": check if the name exists before claiming it as a command
+  const nameExists = async (name: string): Promise<boolean> => {
+    const [row] = await db.select({ id: checkpoints.id }).from(checkpoints).where(eq(checkpoints.name, name)).limit(1);
+    return !!row;
+  };
+
+  // Build the synchronous checker from an async lookup
+  // We do the lookup first for load commands
+  let loadNameValid = false;
+  const loadMatch = /^load\s+(\S+)$/i.exec(inbound.content?.trim() ?? "");
+  if (loadMatch && /^[a-zA-Z0-9-]+$/.test(loadMatch[1]!)) {
+    const name = loadMatch[1]!.toLowerCase();
+    loadNameValid = name === "home" || await nameExists(name);
+  }
+
+  const cmd = parseCheckpointCommand(inbound.content, (name) => {
+    if (name === "home") return true;
+    return loadNameValid;
+  });
+  if (!cmd) return false;
+
+  const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
+  const media = deps.media!;
+
+  try {
+    switch (cmd.kind) {
+      case "save": {
+        const result = await saveCheckpoint(db, media, tester, cmd.name);
+        log.info({ ...ctx, checkpoint: cmd.name }, "Checkpoint saved");
+        await sendCommandReply(deps, inbound, `Saved checkpoint ${cmd.name}.`, tester);
+        return true;
+      }
+      case "load": {
+        await sendCommandReply(deps, inbound, `Loading ${cmd.name}, one moment.`, tester);
+        const result = await loadCheckpoint(db, media, tester, cmd.name, deps);
+        const dayStr = result.takenAt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
+        const clockDesc = result.clockOffsetMs < 0 ? `${aheadBy(-result.clockOffsetMs)} behind real time` : result.clockOffsetMs > 0 ? `${aheadBy(result.clockOffsetMs)} ahead` : "real time";
+        await sendCommandReply(deps, inbound, `Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.`, tester);
+        log.info({ ...ctx, checkpoint: cmd.name }, "Checkpoint loaded");
+        return true;
+      }
+      case "clock_real": {
+        await clockReal(db, tester.id);
+        log.info(ctx, "Clock set to real time");
+        await sendCommandReply(deps, inbound, "Clock set to real time. Data stays as loaded.", tester);
+        return true;
+      }
+      case "checkpoint": {
+        const status = checkpointStatus(tester);
+        const msg = status.loaded
+          ? `Running ${status.checkpointName}. Clock: ${status.clockDescription}.`
+          : `No checkpoint loaded. Clock: ${status.clockDescription}.`;
+        await sendCommandReply(deps, inbound, msg, tester);
+        return true;
+      }
+      case "checkpoints": {
+        const list = await listCheckpoints(db);
+        if (list.length === 0) {
+          await sendCommandReply(deps, inbound, "No checkpoints saved yet.", tester);
+        } else {
+          const lines = list.map((c) => `• ${c.name}${c.note ? ` — ${c.note}` : ""}`);
+          await sendCommandReply(deps, inbound, lines.join("\n"), tester);
+        }
+        return true;
+      }
+    }
+  } catch (err) {
+    log.error({ ...ctx, err: safeError(err) }, "Checkpoint command failed");
+    await sendCommandReply(deps, inbound, `Checkpoint error: ${(err as Error).message?.slice(0, 200)}`, tester);
+    return true;
+  }
 }
 
 /** Who owns which number (#82), from the pipeline's settings. */

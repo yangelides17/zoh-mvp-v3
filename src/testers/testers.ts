@@ -51,6 +51,9 @@ export type TesterPatch = Partial<
     | "memorySince"
     | "memoryThrough"
     | "route"
+    | "loadedCheckpoint"
+    | "loadedAt"
+    | "reviewQueuedAt"
   >
 >;
 
