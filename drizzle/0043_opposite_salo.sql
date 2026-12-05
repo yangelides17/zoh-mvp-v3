@@ -1,1 +1,1 @@
-ALTER TABLE "testers" ADD COLUMN "review_queued_at" timestamp with time zone;
+ALTER TABLE "testers" ADD COLUMN IF NOT EXISTS "review_queued_at" timestamp with time zone;
