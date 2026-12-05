@@ -82,7 +82,7 @@ export interface StepDesignerOptions {
 export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
   name: "return_design",
   description:
-    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text). step: what, where when it matters, when, how long. kind vs. the step before: same, easier or harder. why: why it fits them, in a line. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (something only they can answer that the step depends on).",
+    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text). step: what, where when it matters, when, how long. kind vs. the step before: same, easier or harder. why: why it fits them, in a line. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (only when no good step exists without their answer; a fair guess is designed on and named in why).",
   input_schema: {
     type: "object",
     properties: {

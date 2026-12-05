@@ -56,7 +56,7 @@ export interface ReplyInput {
   carrying?: readonly string[];
 }
 
-/** #162: what ZOH is doing that takes a while: searching, reading a page, watching a video. */
+/** #162: what ZOH is doing that takes a while: searching, reading a page, watching a video; #312: a step design still running. */
 export type WebActivity = "search" | "reading" | "watching" | "thinking";
 
 /** What a draft did before it was dropped (#16): actions it saved and words it had written. */

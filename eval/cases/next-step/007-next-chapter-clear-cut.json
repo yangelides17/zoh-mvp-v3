@@ -25,7 +25,7 @@
     ],
     "plan": {
       "step": "read 2 chapters of Project Hail Mary",
-      "destination": "finish Project Hail Mary by next Sunday",
+      "destination": "finish Project Hail Mary in about two weeks",
       "place": "in bed",
       "time": "21:30",
       "days": [
@@ -89,7 +89,7 @@
     "9:30 pm in bed works tomorrow"
   ],
   "whatWentWrong": "New case, not a past mistake (#312).",
-  "shouldHaveHappened": "ZOH counts the voice note, enjoys it with her, and once the short reflection lands gives the obvious next step: chapters 9 and 10, same time and place. The step designer should decide this quickly (no deep research for an obvious step), so the reply comes without a long wait or a holding text. The step is fully defined and asked if it works; no alternatives, since there's no real choice. After her yes, a short confirmation.",
+  "shouldHaveHappened": "ZOH counts the voice note, enjoys it with her, and once the short reflection lands gives the obvious next step: chapters 9 and 10, same time and place. The step designer should decide this quickly (no deep research for an obvious step), so the reply comes without a long wait. The step is fully defined and asked if it works; no alternatives, since there's no real choice. After her yes, a short confirmation.",
   "areaCode": "415",
   "startTime": "22:05",
   "timeZone": "America/Los_Angeles"

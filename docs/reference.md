@@ -298,8 +298,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   the voice page plus its own rule section (`stepDesigner`, never loaded in replies), the memory block with 28
   days of steps, the sheet, recent texts and its last two weeks of designs with what became of each. Room: 8
   memory searches and 12 lookups, 10 web searches, 10 pages, 4 videos, 12 calls; research stops at 4 minutes and
-  one last call (1 minute) must return a design, so never past 5. A 15-second wait sends "Still thinking this one
-  through, give me a sec" once; a redraft or retry within 10 minutes reuses the same design; scheduled texts wait
+  one last call (1 minute) must return a design, so never past 5. No holding text (Yanni, Dec 4): the typing bubble
+  is shown again every 15 s while it runs. A redraft or retry of a reply not yet sent reuses the same design (10
+  minutes at most); once a reply has shown it, asking again designs afresh; scheduled texts wait
   while a reply is being written. At most 6 designs per tester-day; failure, the cap or the time limit gives the
   plan's usual step (or today's again) and a console alert. The next step day's first step can't be saved
   without a design (or a failed try). Each run is logged with its cost, time, lookups and the step ZOH saved,

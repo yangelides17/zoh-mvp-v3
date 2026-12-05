@@ -48,8 +48,8 @@ import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, RE
  */
 export const MAX_ROUNDS = 5;
 
-/** #312: the holding line ("Still thinking this one through…") goes once a design has taken this long. */
-export const DESIGN_HOLD_MS = 15_000;
+/** #312: while a design runs, the typing bubble is shown again this often (no holding text: Yanni, Dec 4). */
+export const DESIGN_TYPING_MS = 15_000;
 /** #312: a design asked for again within this long (a redraft after they texted, a retry) is the same one, not a new run. */
 export const DESIGN_REUSE_MS = 10 * 60_000;
 
@@ -179,8 +179,8 @@ export interface CoachOptions {
   scheduleHook?: import("../memory/store.js").ScheduleHook;
   /** #312: designs the next step in its own call (design_step); without it, ZOH chooses steps itself as before. */
   designer?: StepDesigner;
-  /** #312: when the holding line goes during a design (tests shorten it). */
-  designHoldMs?: number;
+  /** #312: how often the typing bubble is shown again during a design (tests shorten it). */
+  designTypingMs?: number;
 }
 
 /**
@@ -214,7 +214,8 @@ export function createCoach(opts: CoachOptions): Replier {
   };
   /**
    * #312: designs running or just finished, by what was asked: a redraft (they texted mid-design) or a retry waits on
-   * the same design rather than starting another. A failed one is dropped, so a retry can try again.
+   * the same design rather than starting another. A failed one is dropped, so a retry can try again; so is one a
+   * finished reply used, so a "no, something else" gets a new design.
    */
   const designs = new Map<string, { at: number; outcome: Promise<DesignOutcome> }>();
   const designFor = (key: string, start: () => Promise<DesignOutcome>): Promise<DesignOutcome> => {
@@ -248,6 +249,8 @@ export function createCoach(opts: CoachOptions): Replier {
       /** #162: links this draft's searches and pages turned up, and videos it watched, handed on if it's dropped. */
       const found: string[] = [];
       const watched: string[] = [];
+      /** #312: designs this reply used; once it's written they've been shown, so the next ask designs afresh. */
+      const usedDesigns: string[] = [];
       /** #16: a safe point. They texted again: stop here, before the next call, action or send. */
       const checkpoint = (text?: string) => {
         if (interrupted?.()) throw new DraftDroppedError(handOn(text));
@@ -361,7 +364,7 @@ export function createCoach(opts: CoachOptions): Replier {
 
       /**
        * #312: design_step. The designer runs in its own call; a redraft or retry asking the same waits on the same
-       * design. The holding line goes once it has taken `DESIGN_HOLD_MS`. No design: the plan's usual step.
+       * design. The typing bubble is shown again every `DESIGN_TYPING_MS` while it runs. No design: the plan's usual step.
        */
       async function designStep(raw: unknown): Promise<{ text: string; error?: true }> {
         const parsed = designStepInput.safeParse(raw ?? {});
@@ -377,13 +380,15 @@ export function createCoach(opts: CoachOptions): Replier {
         const date = day === "next" ? nextStepDay(plan, state.today) : state.today;
         if (!date) return { text: "No step day in the next week.", error: true };
         const asked = { tester, purpose, targetDate: date, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
-        const outcome = designFor(`${tester.id}|${purpose}|${date}|${said ?? ""}`, () => designer.design(asked));
-        const hold = setTimeout(() => onActivity?.("thinking"), opts.designHoldMs ?? DESIGN_HOLD_MS);
+        const key = `${tester.id}|${purpose}|${date}|${said ?? ""}`;
+        usedDesigns.push(key);
+        const outcome = designFor(key, () => designer.design(asked));
+        const typing = setInterval(() => onActivity?.("thinking"), opts.designTypingMs ?? DESIGN_TYPING_MS);
         let out: DesignOutcome;
         try {
           out = await outcome;
         } finally {
-          clearTimeout(hold);
+          clearInterval(typing);
         }
         if (out.ok) {
           for (const link of out.found) {
@@ -490,6 +495,7 @@ export function createCoach(opts: CoachOptions): Replier {
             throw new NoReplyTextError(`Claude returned no text (stop_reason: ${response.stopReason}; rounds: ${trail.join(" | ") || "none"})`);
           }
           checkpoint(reply);
+          for (const key of usedDesigns) designs.delete(key);
           return reply;
         }
         if (text) fallbackText = withoutToolNames(text, ALL_TOOL_NAMES);

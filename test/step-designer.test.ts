@@ -5,7 +5,7 @@ import { createStepDesigner, DESIGNER_LIMITS, type StepDesigner } from "../src/c
 import { DESIGNS_PER_DAY, designsFor } from "../src/coach/designs.js";
 import { textItemsHtml } from "../src/console/views/threads.js";
 import { designOvernight } from "../src/coach/overnight.js";
-import { STATUS_TEXTS, type Logger } from "../src/pipeline/inbound.js";
+import type { Logger } from "../src/pipeline/inbound.js";
 import type { Db } from "../src/db/client.js";
 import { buildPortrait } from "../src/schedule/portrait.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
@@ -85,7 +85,7 @@ async function build(now: () => Date, opts: { holdMs?: number; designer?: (model
   const coach = new FakeClaudeModel();
   const designerModel = new FakeClaudeModel();
   const designer = opts.designer?.(designerModel, db) ?? createStepDesigner({ db, model: designerModel, modelName: "claude-sonnet-5-5", effort: "high" });
-  t = await makeApp({ replier: createCoach({ db, model: coach, designer, designHoldMs: opts.holdMs ?? 60_000 }), now });
+  t = await makeApp({ replier: createCoach({ db, model: coach, designer, designTypingMs: opts.holdMs ?? 60_000 }), now });
   const tester = await setup(t.db);
   return { coach, designerModel, tester };
 }
@@ -268,7 +268,7 @@ describe("#312: the next step comes from the step designer", () => {
 });
 
 describe("#312: the wait", () => {
-  it("a design past the holding time sends exactly one holding text before the reply; a quick one sends none", async () => {
+  it("a long design sends no holding text: the typing bubble is shown again while it runs, then the reply", async () => {
     const now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now, { holdMs: 20 });
     await landedMonday(t!.db, tester);
@@ -277,13 +277,15 @@ describe("#312: the wait", () => {
     coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, "Wednesday: the loop. Work for you?");
     await postWebhook(t!, inboundEvent({ content: "glad I did it though", from_number: ME, number: ME }));
     await slow.reached;
+    const before = t!.sendblue.typings.length;
     await new Promise((r) => setTimeout(r, 60));
     slow.release();
     await t!.queue.idle();
-    expect(sends()).toEqual([STATUS_TEXTS.thinking, "Wednesday: the loop. Work for you?"]);
+    expect(sends()).toEqual(["Wednesday: the loop. Work for you?"]);
+    expect(t!.sendblue.typings.slice(before).filter((c) => c.state === "start").length).toBeGreaterThan(0);
   });
 
-  it("a quick design sends no holding text", async () => {
+  it("a quick design sends only the reply", async () => {
     const now = at(MON, "19:40");
     const { coach, designerModel, tester } = await build(() => now, { holdMs: 5_000 });
     await landedMonday(t!.db, tester);
@@ -316,6 +318,24 @@ describe("#312: the wait", () => {
     expect(designerModel.requests).toHaveLength(1);
     expect(await designs()).toHaveLength(1);
     expect(sends()).toEqual(["Wednesday: the loop. Work for you?"]);
+  });
+
+  it("once a design has been shown, asking again designs afresh (a 'no, something else' never gets the same one back)", async () => {
+    const now = at(MON, "19:40");
+    const { coach, designerModel, tester } = await build(() => now);
+    await landedMonday(t!.db, tester);
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN }] }, { tools: [{ name: "return_design", input: { ...DESIGN, step: "hills, 15 min" } }] });
+    coach.script(
+      { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
+      "Wednesday: the loop. Work for you?",
+      { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
+      "Wednesday: hills, 15 min. Better?",
+    );
+    await text("glad I did it though");
+    await text("nah something different");
+    expect(designerModel.requests).toHaveLength(2);
+    expect(await designs()).toHaveLength(2);
+    expect(sends()).toEqual(["Wednesday: the loop. Work for you?", "Wednesday: hills, 15 min. Better?"]);
   });
 });
 
