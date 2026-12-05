@@ -702,7 +702,7 @@ describe("instructions", () => {
     const { stepDesigner } = splitVoicePage(loadVoiceDoc()).rules;
     expect(stepDesigner).toContain("about 3 to 7 steps out (a week fits best)");
     expect(stepDesigner).toContain("built only on what they've shared");
-    expect(stepDesigner).toContain("Day 1, the first step toward it");
+    expect(stepDesigner).toContain("so each step builds toward something");
     expect(PLAN_AGREEMENT).toContain("No destination yet: ask once, lightly, before the plan");
     expect(PLAN_AGREEMENT).not.toContain("about 3 to 7 steps");
     // After lock, plan agreement isn't loaded: the step designer and the Sunday look-back carry the goal on (#312).

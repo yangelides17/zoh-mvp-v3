@@ -81,7 +81,8 @@ export const PROMPT_BUDGET_CHARS = {
   // Rewrite (Yanni, Dec 5): 6000, a ceiling with headroom for five worked examples; the designer reads four voice
   // parts (about 5,000) instead of the whole voice page (about 26,400), so its prompt is about a third of before.
   // PR B: +1500 for plans: the plan-building guidance moved from plan, and a first-plan and a plan-change example.
-  stepDesigner: 7500,
+  // Review (Yanni, Dec 5): the plan paragraph as two in full sentences, and the final check covering plans (+50).
+  stepDesigner: 7550,
 } as const satisfies Record<RuleKey | "core" | "onboarding" | "examples" | "voice", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
