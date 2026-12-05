@@ -287,7 +287,16 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
     await media.put(newKey, bytes, fileInfo.contentType);
   }
 
-  // 4. Rewrite all rows
+  // 4. Drop memory_forgotten rows whose messages were excluded (old bundles before the export fix)
+  const bundleMessageIds = new Set((bundle.tables.messages ?? []).map((m) => (m.id ?? m.id) as string));
+  if (bundle.tables.memory_forgotten) {
+    bundle.tables.memory_forgotten = bundle.tables.memory_forgotten.filter((r) => {
+      const mid = (r.messageId ?? r.message_id) as string | undefined;
+      return !mid || bundleMessageIds.has(mid);
+    });
+  }
+
+  // 5. Rewrite all rows
   const rewrittenTables: Record<string, Record<string, unknown>[]> = {};
   for (const [tableName, rows] of Object.entries(bundle.tables)) {
     rewrittenTables[tableName] = rows.map((row) => rewriteRow(tableName, row, idMap, keyMap, targetPhone, bundle.sourcePhone));
