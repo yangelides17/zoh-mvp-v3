@@ -1,0 +1,487 @@
+/**
+ * #345: Bundle export and import — the core checkpoint engine.
+ *
+ * A bundle is a JSON snapshot of one tester's entire account: every row from every
+ * tester-owned table, plus pre-signed download links for their media files.
+ * Export and import use the same format for staging saves and production exports.
+ */
+
+import { randomUUID } from "node:crypto";
+import { eq, inArray, sql } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import * as schema from "../db/schema.js";
+import type { MediaStore } from "../media/storage.js";
+import {
+  TESTER_ID_TABLES,
+  CHILD_TABLES,
+  PHONE_KEYED_TABLES,
+  STORAGE_KEY_COLUMNS,
+  PHONE_COLUMNS,
+  SOFT_POINTER_COLUMNS,
+  TEXT_ID_COLUMNS,
+  JSON_ID_REWRITERS,
+  SCHEDULE_POINTER_KINDS,
+  INSERT_ORDER,
+} from "./registry.js";
+
+/** Columns that are text[] (Postgres arrays), not jsonb. */
+const TEXT_ARRAY_COLUMNS = new Set([
+  "memory_pages.other_names",
+  "memory_daily.source_message_ids",
+]);
+
+// ---- Bundle format ----
+
+export interface Bundle {
+  version: 1;
+  /** The migration journal index this bundle was taken at. */
+  migrationIdx: number;
+  /** When the snapshot was taken (the tester's clock). */
+  takenAt: string;
+  /** The original tester's phone (E.164). */
+  sourcePhone: string;
+  /** All tester-owned rows, keyed by table name. */
+  tables: Record<string, Record<string, unknown>[]>;
+  /** Media files: storage key → { contentType, url (pre-signed) or base64 }. */
+  media: Record<string, { contentType: string; url?: string; base64?: string }>;
+}
+
+// ---- Export ----
+
+export interface ExportOptions {
+  db: Db;
+  media: MediaStore;
+  testerId: string;
+  testerPhone: string;
+  migrationIdx: number;
+  takenAt: Date;
+  /** When true, embed file bytes as base64 instead of pre-signed URLs. */
+  embedMedia?: boolean;
+}
+
+/**
+ * Exports one tester's full account as a bundle.
+ * Reads every tester-owned table and all their media files.
+ */
+export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
+  const { db, media, testerId, testerPhone, migrationIdx, takenAt } = opts;
+  const tables: Record<string, Record<string, unknown>[]> = {};
+  const mediaFiles: Bundle["media"] = {};
+
+  // 1. Read tester-id tables
+  for (const [tableObj, { tableName, testerIdColumn }] of TESTER_ID_TABLES) {
+    if (tableName === "testers") {
+      // The tester row itself: read by id
+      const rows = await db.select().from(tableObj).where(eq(tableObj.id, testerId));
+      tables[tableName] = rows as Record<string, unknown>[];
+    } else {
+      const col = tableObj[testerIdColumn.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase())];
+      if (!col) {
+        // Fallback: raw SQL for camelCase mismatch
+        const rows = await db.execute(sql`SELECT * FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(testerIdColumn)} = ${testerId}`);
+        tables[tableName] = rows.rows as Record<string, unknown>[];
+        continue;
+      }
+      const rows = await db.select().from(tableObj).where(eq(col, testerId));
+      tables[tableName] = rows as Record<string, unknown>[];
+    }
+  }
+
+  // 2. Read phone-keyed tables
+  for (const [tableObj, { tableName, phoneColumn }] of PHONE_KEYED_TABLES) {
+    const col = tableObj[phoneColumn.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase())];
+    if (col) {
+      // Also exclude forgotten messages
+      const rows = await db.select().from(tableObj).where(eq(col, testerPhone));
+      tables[tableName] = rows as Record<string, unknown>[];
+    } else {
+      const rows = await db.execute(sql`SELECT * FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(phoneColumn)} = ${testerPhone}`);
+      tables[tableName] = rows.rows as Record<string, unknown>[];
+    }
+  }
+
+  // 3. Read child tables (via parent IDs)
+  for (const [tableObj, { tableName, parentColumn, parentTable }] of CHILD_TABLES) {
+    const parentRows = tables[parentTable] ?? [];
+    if (parentRows.length === 0) {
+      tables[tableName] = [];
+      continue;
+    }
+    const parentIds = parentRows.map((r) => r.id as string).filter(Boolean);
+    if (parentIds.length === 0) {
+      tables[tableName] = [];
+      continue;
+    }
+    const camelCol = parentColumn.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+    const col = tableObj[camelCol];
+    if (col) {
+      const rows = await db.select().from(tableObj).where(inArray(col, parentIds));
+      tables[tableName] = rows as Record<string, unknown>[];
+    } else {
+      const rows = await db.execute(
+        sql`SELECT * FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(parentColumn)} IN (${sql.join(parentIds.map((id) => sql`${id}`), sql`, `)})`,
+      );
+      tables[tableName] = rows.rows as Record<string, unknown>[];
+    }
+    // memory_links: also include links where to_page_id is one of our pages
+    if (tableName === "memory_links") {
+      const toCol = tableObj.toPageId;
+      if (toCol) {
+        const moreRows = await db.select().from(tableObj).where(inArray(toCol, parentIds));
+        const existing = new Set((tables[tableName] as { id: string }[]).map((r) => r.id));
+        for (const row of moreRows) {
+          if (!existing.has((row as { id: string }).id)) {
+            (tables[tableName] as Record<string, unknown>[]).push(row as Record<string, unknown>);
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Filter out forgotten messages
+  const forgottenMessageIds = new Set(
+    (tables.memory_forgotten ?? []).map((r) => r.messageId ?? r.message_id).filter(Boolean) as string[],
+  );
+  if (forgottenMessageIds.size > 0 && tables.messages) {
+    tables.messages = tables.messages.filter((m) => !forgottenMessageIds.has((m.id ?? m.id) as string));
+  }
+
+  // 5. Collect media files
+  for (const { table, column } of STORAGE_KEY_COLUMNS) {
+    const rows = tables[table] ?? [];
+    for (const row of rows) {
+      const camelCol = column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+      const key = (row[camelCol] ?? row[column]) as string | null;
+      if (!key || mediaFiles[key]) continue;
+      if (opts.embedMedia) {
+        const file = await media.get(key);
+        if (file) {
+          mediaFiles[key] = {
+            contentType: file.contentType,
+            base64: Buffer.from(file.bytes).toString("base64"),
+          };
+        }
+      } else {
+        // Pre-signed URL (1 hour)
+        try {
+          const url = await media.presign(key, 3600);
+          // Try to get content type from the file
+          const file = await media.get(key);
+          mediaFiles[key] = {
+            contentType: file?.contentType ?? "application/octet-stream",
+            url,
+          };
+        } catch {
+          // File might not exist — skip it
+        }
+      }
+    }
+  }
+
+  return {
+    version: 1,
+    migrationIdx,
+    takenAt: takenAt.toISOString(),
+    sourcePhone: testerPhone,
+    tables,
+    media: mediaFiles,
+  };
+}
+
+// ---- Import ----
+
+export interface ImportOptions {
+  db: Db;
+  media: MediaStore;
+  bundle: Bundle;
+  /** The founder's tester ID whose account will be replaced. */
+  targetTesterId: string;
+  /** The founder's phone number. */
+  targetPhone: string;
+  /** The checkpoint name (for media key prefixing). */
+  checkpointName: string;
+  /** Fetch a URL and return its bytes. For downloading media from pre-signed URLs. */
+  fetchUrl?: (url: string) => Promise<Uint8Array>;
+}
+
+/**
+ * Imports a bundle into the target tester's account.
+ *
+ * 1. Generates fresh UUIDs for every row
+ * 2. Rewrites all FK, soft pointer, and JSON ID references
+ * 3. Rewrites phone columns to the target's phone
+ * 4. Copies media files to fresh keys
+ * 5. Deletes the target's current data
+ * 6. Inserts the bundle's data
+ */
+export async function importBundle(opts: ImportOptions): Promise<void> {
+  const { db, media, bundle, targetTesterId, targetPhone, checkpointName } = opts;
+
+  // 1. Build old→new ID map
+  const idMap = new Map<string, string>();
+  // The source tester's ID maps to the target tester's ID
+  const sourceTesterRows = bundle.tables.testers ?? [];
+  if (sourceTesterRows.length !== 1) throw new Error(`Bundle must have exactly one tester row, got ${sourceTesterRows.length}`);
+  const sourceTesterId = (sourceTesterRows[0].id ?? sourceTesterRows[0].id) as string;
+  idMap.set(sourceTesterId, targetTesterId);
+
+  // Generate fresh IDs for every other row
+  for (const [tableName, rows] of Object.entries(bundle.tables)) {
+    if (tableName === "testers") continue; // already mapped
+    for (const row of rows) {
+      const oldId = (row.id ?? row.id) as string;
+      if (oldId && !idMap.has(oldId)) {
+        idMap.set(oldId, randomUUID());
+      }
+    }
+  }
+
+  // 2. Build storage key map (old key → new key)
+  const keyMap = new Map<string, string>();
+  for (const [oldKey, fileInfo] of Object.entries(bundle.media)) {
+    const ext = oldKey.includes(".") ? oldKey.slice(oldKey.lastIndexOf(".")) : "";
+    const newKey = `checkpoints/${checkpointName}/${randomUUID()}${ext}`;
+    keyMap.set(oldKey, newKey);
+  }
+
+  // 3. Download/copy media files
+  for (const [oldKey, fileInfo] of Object.entries(bundle.media)) {
+    const newKey = keyMap.get(oldKey)!;
+    let bytes: Uint8Array;
+    if (fileInfo.base64) {
+      bytes = Buffer.from(fileInfo.base64, "base64");
+    } else if (fileInfo.url && opts.fetchUrl) {
+      bytes = await opts.fetchUrl(fileInfo.url);
+    } else if (fileInfo.url) {
+      // Default fetch
+      const resp = await fetch(fileInfo.url);
+      if (!resp.ok) throw new Error(`Failed to download ${fileInfo.url}: ${resp.status}`);
+      bytes = new Uint8Array(await resp.arrayBuffer());
+    } else {
+      continue; // No data available
+    }
+    await media.put(newKey, bytes, fileInfo.contentType);
+  }
+
+  // 4. Rewrite all rows
+  const rewrittenTables: Record<string, Record<string, unknown>[]> = {};
+  for (const [tableName, rows] of Object.entries(bundle.tables)) {
+    rewrittenTables[tableName] = rows.map((row) => rewriteRow(tableName, row, idMap, keyMap, targetPhone, bundle.sourcePhone));
+  }
+
+  // 5. Delete the target's current data (reverse order of INSERT_ORDER)
+  await deleteTargetData(db, targetTesterId, targetPhone);
+
+  // 6. Insert in dependency order
+  for (const tableName of INSERT_ORDER) {
+    const rows = rewrittenTables[tableName];
+    if (!rows || rows.length === 0) continue;
+
+    if (tableName === "testers") {
+      // Update the existing tester row instead of inserting
+      const testerData = rows[0];
+      // Remove the id and phone (they stay as the target's)
+      const { id: _id, phone: _phone, ...updateData } = testerData;
+      await db.update(schema.testers).set(updateData).where(eq(schema.testers.id, targetTesterId));
+      continue;
+    }
+
+    // Batch insert via raw SQL — convert camelCase keys to snake_case for Postgres
+    for (const row of rows) {
+      const snakeRow = toSnakeCase(row);
+      const columns = Object.keys(snakeRow);
+      const values = columns.map((c) => {
+        const v = snakeRow[c];
+        if (v === null || v === undefined) return sql`${v}`;
+        // text[] columns: Drizzle returns them as JS arrays of strings
+        if (Array.isArray(v) && TEXT_ARRAY_COLUMNS.has(`${tableName}.${c}`)) {
+          if (v.length === 0) return sql`'{}'::text[]`;
+          return sql`${`{${v.map((s: string) => `"${String(s).replace(/"/g, '\\"')}"`).join(",")}}`}::text[]`;
+        }
+        // JSON/object values: cast to jsonb
+        if (typeof v === "object" && !(v instanceof Date) && !ArrayBuffer.isView(v)) {
+          return sql`${JSON.stringify(v)}::jsonb`;
+        }
+        return sql`${v}`;
+      });
+      await db.execute(
+        sql`INSERT INTO ${sql.identifier(tableName)} (${sql.join(columns.map((c) => sql.identifier(c)), sql`, `)}) VALUES (${sql.join(values, sql`, `)})`,
+      );
+    }
+  }
+}
+
+/** Convert camelCase object keys to snake_case for raw SQL. */
+function toSnakeCase(row: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    const snakeKey = key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+    result[snakeKey] = value;
+  }
+  return result;
+}
+
+/** Rewrite a single row: IDs, FKs, soft pointers, phone, storage keys. */
+function rewriteRow(
+  tableName: string,
+  row: Record<string, unknown>,
+  idMap: Map<string, string>,
+  keyMap: Map<string, string>,
+  targetPhone: string,
+  sourcePhone: string,
+): Record<string, unknown> {
+  const result = { ...row };
+
+  // Rewrite the row's own ID
+  if (result.id && idMap.has(result.id as string)) {
+    result.id = idMap.get(result.id as string);
+  }
+
+  // Rewrite declared FK columns (any uuid column that's in the idMap)
+  for (const [key, value] of Object.entries(result)) {
+    if (key === "id") continue;
+    if (typeof value === "string" && idMap.has(value)) {
+      result[key] = idMap.get(value);
+    }
+  }
+
+  // Rewrite soft pointer columns
+  for (const pointer of SOFT_POINTER_COLUMNS) {
+    if (pointer.table === tableName) {
+      const camelCol = pointer.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+      const val = result[camelCol] ?? result[pointer.column];
+      if (typeof val === "string" && idMap.has(val)) {
+        if (camelCol in result) result[camelCol] = idMap.get(val);
+        else result[pointer.column] = idMap.get(val);
+      }
+    }
+  }
+
+  // Rewrite text ID columns (schedule_pointers.ref)
+  for (const textId of TEXT_ID_COLUMNS) {
+    if (textId.table === tableName) {
+      const camelCol = textId.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+      const val = (result[camelCol] ?? result[textId.column]) as string | undefined;
+      if (val && textId.referencesTable === "_dynamic" && tableName === "schedule_pointers") {
+        // Dynamic: look up what kind of pointer this is
+        const kind = (result.kind ?? result.kind) as string;
+        const targetTable = SCHEDULE_POINTER_KINDS[kind];
+        if (targetTable && targetTable !== "goals") {
+          // goals refs are slugs, not UUIDs — don't rewrite
+          if (idMap.has(val)) {
+            if (camelCol in result) result[camelCol] = idMap.get(val);
+            else result[textId.column] = idMap.get(val);
+          }
+        }
+      } else if (val && idMap.has(val)) {
+        if (camelCol in result) result[camelCol] = idMap.get(val);
+        else result[textId.column] = idMap.get(val);
+      }
+    }
+  }
+
+  // Rewrite JSON columns with IDs
+  for (const rewriter of JSON_ID_REWRITERS) {
+    if (rewriter.table === tableName) {
+      const camelCol = rewriter.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+      const val = result[camelCol] ?? result[rewriter.column];
+      if (val != null) {
+        const rewritten = rewriter.rewrite(val, idMap);
+        if (camelCol in result) result[camelCol] = rewritten;
+        else result[rewriter.column] = rewritten;
+      }
+    }
+  }
+
+  // Rewrite phone columns
+  for (const phone of PHONE_COLUMNS) {
+    if (phone.table === tableName) {
+      const camelCol = phone.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+      const val = result[camelCol] ?? result[phone.column];
+      if (val === sourcePhone) {
+        if (camelCol in result) result[camelCol] = targetPhone;
+        else result[phone.column] = targetPhone;
+      }
+    }
+  }
+
+  // Rewrite event_key (console_messages): contains embedded tester IDs
+  if (tableName === "console_messages" && result.eventKey) {
+    let ek = result.eventKey as string;
+    for (const [oldId, newId] of idMap) {
+      ek = ek.replaceAll(oldId, newId);
+    }
+    result.eventKey = ek;
+  }
+
+  // Rewrite sendblue_handle (unique constraints): give each a fresh value
+  if (result.sendblueHandle && typeof result.sendblueHandle === "string") {
+    result.sendblueHandle = `ckpt_${randomUUID()}`;
+  }
+
+  // Rewrite storage key columns
+  for (const sk of STORAGE_KEY_COLUMNS) {
+    if (sk.table === tableName) {
+      const camelCol = sk.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
+      const val = (result[camelCol] ?? result[sk.column]) as string | null;
+      if (val && keyMap.has(val)) {
+        if (camelCol in result) result[camelCol] = keyMap.get(val);
+        else result[sk.column] = keyMap.get(val);
+      }
+    }
+  }
+
+  return result;
+}
+
+/** Delete all tester-owned data for the target, in reverse INSERT_ORDER. */
+async function deleteTargetData(db: Db, testerId: string, phone: string): Promise<void> {
+  // Reverse order: children first, then parents
+  const reversed = [...INSERT_ORDER].reverse();
+  for (const tableName of reversed) {
+    if (tableName === "testers") continue; // We update, not delete, the tester row
+
+    // Check if this table is phone-keyed
+    const phoneKeyed = [...PHONE_KEYED_TABLES.values()].find((v) => v.tableName === tableName);
+    if (phoneKeyed) {
+      await db.execute(
+        sql`DELETE FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(phoneKeyed.phoneColumn)} = ${phone}`,
+      );
+      continue;
+    }
+
+    // Check if this is a child table
+    const child = [...CHILD_TABLES.values()].find((v) => v.tableName === tableName);
+    if (child) {
+      // Child table rows cascade when parent is deleted, but delete explicitly for safety
+      const parentInfo = [...TESTER_ID_TABLES.values()].find((v) => v.tableName === child.parentTable);
+      if (parentInfo) {
+        await db.execute(
+          sql`DELETE FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(child.parentColumn)} IN (
+            SELECT id FROM ${sql.identifier(child.parentTable)} WHERE ${sql.identifier(parentInfo.testerIdColumn)} = ${testerId}
+          )`,
+        );
+      }
+      continue;
+    }
+
+    // Tester-id table
+    const testerIdInfo = [...TESTER_ID_TABLES.values()].find((v) => v.tableName === tableName);
+    if (testerIdInfo) {
+      await db.execute(
+        sql`DELETE FROM ${sql.identifier(tableName)} WHERE ${sql.identifier(testerIdInfo.testerIdColumn)} = ${testerId}`,
+      );
+    }
+  }
+}
+
+/** Get the current migration index from the journal. */
+export function currentMigrationIdx(): number {
+  // Read from the compiled journal (available at runtime as a JSON import or file read)
+  // For now, return the count of migration files
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const journalPath = join(__dirname, "../../drizzle/meta/_journal.json");
+  const journal = JSON.parse(readFileSync(journalPath, "utf-8"));
+  return journal.entries[journal.entries.length - 1].idx;
+}

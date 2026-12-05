@@ -1,0 +1,253 @@
+/**
+ * #345: Schema-driven registries for checkpoint export/import.
+ *
+ * Every tester-owned table, FK, soft pointer, phone column, storage-key column and
+ * JSON-with-IDs column is declared here. The coverage test (`test/checkpoint-coverage.test.ts`)
+ * introspects the Drizzle schema and fails if any uuid/id column, JSON column, phone column
+ * or storage-key column isn't accounted for.
+ */
+
+import * as schema from "../db/schema.js";
+
+// ---- Tester-owned tables ----
+
+/**
+ * Tables with a direct `tester_id` column. Export reads all rows for the tester.
+ * The key is the Drizzle table object; the value is the column name holding the tester_id.
+ */
+export const TESTER_ID_TABLES = new Map<
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Drizzle table types are complex
+  any,
+  { tableName: string; testerIdColumn: string }
+>([
+  [schema.testers, { tableName: "testers", testerIdColumn: "id" }],
+  [schema.planInputs, { tableName: "plan_inputs", testerIdColumn: "tester_id" }],
+  [schema.testerGoals, { tableName: "tester_goals", testerIdColumn: "tester_id" }],
+  [schema.plans, { tableName: "plans", testerIdColumn: "tester_id" }],
+  [schema.maintenanceCheckins, { tableName: "maintenance_checkins", testerIdColumn: "tester_id" }],
+  [schema.suggestions, { tableName: "suggestions", testerIdColumn: "tester_id" }],
+  [schema.consoleMessages, { tableName: "console_messages", testerIdColumn: "tester_id" }],
+  [schema.coachingGuidance, { tableName: "coaching_guidance", testerIdColumn: "tester_id" }],
+  [schema.coachingChanges, { tableName: "coaching_changes", testerIdColumn: "tester_id" }],
+  [schema.flags, { tableName: "flags", testerIdColumn: "tester_id" }],
+  [schema.pauses, { tableName: "pauses", testerIdColumn: "tester_id" }],
+  [schema.stepDays, { tableName: "step_days", testerIdColumn: "tester_id" }],
+  [schema.takeaways, { tableName: "takeaways", testerIdColumn: "tester_id" }],
+  [schema.nudges, { tableName: "nudges", testerIdColumn: "tester_id" }],
+  [schema.memoryForgotten, { tableName: "memory_forgotten", testerIdColumn: "tester_id" }],
+  [schema.memoryPages, { tableName: "memory_pages", testerIdColumn: "tester_id" }],
+  [schema.memoryEntries, { tableName: "memory_entries", testerIdColumn: "tester_id" }],
+  [schema.memoryDaily, { tableName: "memory_daily", testerIdColumn: "tester_id" }],
+  [schema.memoryForgetTopics, { tableName: "memory_forget_topics", testerIdColumn: "tester_id" }],
+  [schema.memoryChanges, { tableName: "memory_changes", testerIdColumn: "tester_id" }],
+  [schema.jumps, { tableName: "jumps", testerIdColumn: "tester_id" }],
+  [schema.scheduleEntries, { tableName: "schedule_entries", testerIdColumn: "tester_id" }],
+  [schema.rules, { tableName: "rules", testerIdColumn: "tester_id" }],
+  [schema.scheduleNeeds, { tableName: "schedule_needs", testerIdColumn: "tester_id" }],
+  [schema.plannerBriefs, { tableName: "planner_briefs", testerIdColumn: "tester_id" }],
+  [schema.plannerRuns, { tableName: "planner_runs", testerIdColumn: "tester_id" }],
+  [schema.personNotes, { tableName: "person_notes", testerIdColumn: "tester_id" }],
+  [schema.personNoteRuns, { tableName: "person_note_runs", testerIdColumn: "tester_id" }],
+  [schema.onboardingCalls, { tableName: "onboarding_calls", testerIdColumn: "tester_id" }],
+]);
+
+/**
+ * Tables found through FK chains, not by tester_id. Export reads them by joining through
+ * the parent table. Import inserts them after the parent.
+ */
+export const CHILD_TABLES = new Map<
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  any,
+  { tableName: string; parentColumn: string; parentTable: string }
+>([
+  [schema.memoryEntryPeople, { tableName: "memory_entry_people", parentColumn: "entry_id", parentTable: "memory_entries" }],
+  [schema.memoryLinks, { tableName: "memory_links", parentColumn: "from_page_id", parentTable: "memory_pages" }],
+  [schema.schedulePointers, { tableName: "schedule_pointers", parentColumn: "entry_id", parentTable: "schedule_entries" }],
+  [schema.scheduleLinks, { tableName: "schedule_links", parentColumn: "entry_id", parentTable: "schedule_entries" }],
+  [schema.scheduleEvents, { tableName: "schedule_events", parentColumn: "entry_id", parentTable: "schedule_entries" }],
+]);
+
+/**
+ * Tables keyed by the tester's phone number, not by tester_id.
+ * The phone registry drives both row discovery (which rows to copy) and rewriting.
+ */
+export const PHONE_KEYED_TABLES = new Map<
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  any,
+  { tableName: string; phoneColumn: string }
+>([
+  [schema.messages, { tableName: "messages", phoneColumn: "contact_number" }],
+]);
+
+/** Shared/reference tables: never copied, references matched by key on the target. */
+export const SHARED_TABLES = new Set(["goals", "rule_defaults"]);
+
+/** The checkpoints table itself: never copied into a bundle. */
+export const META_TABLES = new Set(["checkpoints"]);
+
+// ---- Phone columns ----
+
+/** Every column that can hold the tester's phone number. Rewritten on load. */
+export const PHONE_COLUMNS: { table: string; column: string }[] = [
+  { table: "testers", column: "phone" },
+  { table: "messages", column: "contact_number" },
+];
+
+// ---- Storage-key columns ----
+
+/** Every column that holds a bucket storage key. Files are copied and keys rewritten on load. */
+export const STORAGE_KEY_COLUMNS: { table: string; column: string }[] = [
+  { table: "messages", column: "media_key" },
+  { table: "console_messages", column: "media_key" },
+  { table: "onboarding_calls", column: "recording_key" },
+  { table: "onboarding_calls", column: "rec2_key" },
+];
+
+// ---- Soft pointer columns (non-FK uuid references) ----
+
+/**
+ * UUID columns that reference other rows but aren't declared as FKs.
+ * Each gets an ID rewrite rule during import.
+ */
+export const SOFT_POINTER_COLUMNS: { table: string; column: string; referencesTable: string }[] = [
+  // schedule_events.rule_id → rules.id (no FK declared)
+  { table: "schedule_events", column: "rule_id", referencesTable: "rules" },
+  // schedule_needs.rule_id is a declared FK, but schedule_entries.rule_id is not
+  { table: "schedule_entries", column: "rule_id", referencesTable: "rules" },
+];
+
+// ---- JSON columns with IDs ----
+
+/**
+ * JSON columns that contain IDs needing rewrite, with a function to do the rewrite.
+ * Columns not listed here are marked as "no IDs" in the coverage test.
+ */
+export interface JsonIdRewriter {
+  table: string;
+  column: string;
+  /** Rewrites IDs inside the JSON value using the old→new map. Returns the updated value. */
+  rewrite: (value: unknown, idMap: Map<string, string>) => unknown;
+}
+
+/** schedule_pointers.ref is a text column (not JSON) containing an ID — handled as a soft pointer. */
+export const TEXT_ID_COLUMNS: { table: string; column: string; referencesTable: string }[] = [
+  { table: "schedule_pointers", column: "ref", referencesTable: "_dynamic" },
+];
+
+/**
+ * JSON columns known NOT to contain IDs (safe to copy as-is).
+ * The coverage test requires every jsonb column to be in either JSON_ID_REWRITERS or JSON_NO_IDS.
+ */
+export const JSON_NO_IDS: { table: string; column: string }[] = [
+  { table: "messages", column: "timings" },
+  { table: "messages", column: "raw" },
+  { table: "testers", column: "extra" }, // doesn't exist yet, placeholder removed below
+  { table: "plan_inputs", column: "extra_notes" },
+  { table: "plans", column: "days" },
+  { table: "suggestions", column: "plan_changes" },
+  { table: "console_messages", column: "draft_input" },
+  { table: "onboarding_calls", column: "suggested" },
+  { table: "onboarding_calls", column: "box" },
+  { table: "onboarding_calls", column: "touched" },
+  { table: "planner_briefs", column: "refs" },
+  { table: "planner_runs", column: "rejected" },
+  { table: "rule_defaults", column: "days" },
+  { table: "rule_defaults", column: "window" },
+  { table: "rules", column: "days" },
+  { table: "rules", column: "window" },
+  { table: "memory_pages", column: "other_names" }, // text[] stored as array, but declared via sql
+  { table: "memory_daily", column: "source_message_ids" }, // text[] of message IDs — but these are for search, not FK
+  { table: "goals", column: "plan_questions" },
+  { table: "schedule_needs", column: "declined" }, // text, not jsonb, but in case
+];
+
+/**
+ * JSON columns that DO contain IDs. Each has a rewriter function.
+ * memory_daily.source_message_ids is a text[] of message IDs used only for forget-search;
+ * we rewrite them so a forget after load still works.
+ */
+export const JSON_ID_REWRITERS: JsonIdRewriter[] = [
+  {
+    table: "memory_daily",
+    column: "source_message_ids",
+    rewrite: (value, idMap) => {
+      if (!Array.isArray(value)) return value;
+      return value.map((id: string) => idMap.get(id) ?? id);
+    },
+  },
+];
+
+// ---- Dynamic pointer: schedule_pointers.ref ----
+
+/**
+ * schedule_pointers has a `kind` that determines what `ref` points to.
+ * This maps kind → the table whose IDs `ref` contains.
+ */
+export const SCHEDULE_POINTER_KINDS: Record<string, string> = {
+  memory_entry: "memory_entries",
+  memory_page: "memory_pages",
+  message: "messages",
+  plan: "plans",
+  goal: "goals", // shared table — ref is a slug, not a UUID; skip rewrite
+};
+
+// ---- Columns explicitly known not to be FK or pointer ----
+
+/**
+ * UUID/ID columns that are NOT FKs, NOT soft pointers, and NOT primary keys.
+ * They're explicitly marked as safe to skip during ID rewriting.
+ * The coverage test requires every uuid column to be: a PK, a declared FK,
+ * in SOFT_POINTER_COLUMNS, or in KNOWN_NON_FK_UUID_COLUMNS.
+ */
+export const KNOWN_NON_FK_UUID_COLUMNS: { table: string; column: string; reason: string }[] = [
+  // planner_briefs.run_id is a text column (not uuid), used as a trace ID
+  // schedule_entries.created_by_ref is text, not uuid
+];
+
+/**
+ * The insertion order for tester-owned tables. Parents before children,
+ * so FK constraints are satisfied.
+ */
+/**
+ * Insertion order: parents before children, so FK constraints are satisfied.
+ * messages is early because memory_entries, nudges, console_messages etc. reference it.
+ */
+export const INSERT_ORDER: string[] = [
+  "testers",
+  // Phone-keyed tables — messages must come before anything referencing messages.id
+  "messages",
+  "onboarding_calls",
+  "plans",
+  "plan_inputs",
+  "tester_goals",
+  "suggestions",
+  "console_messages",
+  "coaching_guidance",
+  "coaching_changes",
+  "flags",
+  "pauses",
+  "step_days",
+  "maintenance_checkins",
+  "takeaways",
+  "nudges",
+  "memory_forgotten",
+  "memory_pages",
+  "memory_entries",
+  "memory_daily",
+  "memory_forget_topics",
+  "memory_changes",
+  "jumps",
+  "rules",
+  "schedule_entries",
+  "schedule_needs",
+  "planner_briefs",
+  "planner_runs",
+  "person_notes",
+  "person_note_runs",
+  // Child tables (no tester_id, reached via parent FK)
+  "memory_entry_people",
+  "memory_links",
+  "schedule_pointers",
+  "schedule_links",
+  "schedule_events",
+];
