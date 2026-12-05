@@ -15,7 +15,13 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Bundle } from "./bundle.js";
-import { INSERT_ORDER } from "./registry.js";
+import { INSERT_ORDER, STORAGE_KEY_COLUMNS, PHONE_COLUMNS } from "./registry.js";
+
+/** Columns that are text[] (Postgres arrays), not jsonb. Must match bundle.ts. */
+const TEXT_ARRAY_COLUMNS = new Set([
+  "memory_pages.other_names",
+  "memory_daily.source_message_ids",
+]);
 
 interface JournalEntry {
   idx: number;
@@ -60,6 +66,14 @@ export async function upgradeBundle(bundle: Bundle, migrationsFolder: string): P
     // 2. Seed shared tables (goals, rule_defaults) — migrations insert them
     // They're already in from the migrations above.
 
+    // 2b. Discover jsonb columns so we can JSON.stringify scalar JSONB values (e.g. "step_days")
+    const jsonbResult = await pg.query(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND data_type = 'jsonb'`,
+    );
+    const jsonbColumns = new Set(
+      (jsonbResult.rows as { table_name: string; column_name: string }[]).map((r) => `${r.table_name}.${r.column_name}`),
+    );
+
     // 3. Insert the bundle's data (snake_case column names)
     for (const tableName of INSERT_ORDER) {
       const rows = bundle.tables[tableName];
@@ -71,7 +85,17 @@ export async function upgradeBundle(bundle: Bundle, migrationsFolder: string): P
         const placeholders = columns.map((_, i) => `$${i + 1}`);
         const values = columns.map((c) => {
           const v = snakeRow[c];
-          if (v !== null && v !== undefined && typeof v === "object" && !(v instanceof Date)) {
+          if (v === null || v === undefined) return v;
+          // text[] columns: convert JS array to Postgres array literal
+          if (Array.isArray(v) && TEXT_ARRAY_COLUMNS.has(`${tableName}.${c}`)) {
+            if (v.length === 0) return "{}";
+            return `{${v.map((s: string) => `"${String(s).replace(/"/g, '\\"')}"`).join(",")}}`;
+          }
+          // JSONB columns: always stringify (handles objects, arrays, and scalar strings like "step_days")
+          if (jsonbColumns.has(`${tableName}.${c}`)) {
+            return JSON.stringify(v);
+          }
+          if (typeof v === "object" && !(v instanceof Date)) {
             return JSON.stringify(v);
           }
           return v;

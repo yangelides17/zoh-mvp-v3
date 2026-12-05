@@ -145,14 +145,27 @@ async function exportTester(
     tables[t.tableName] = rows;
   }
 
-  // 3. Filter out forgotten messages
+  // 3. Filter out forgotten messages and clear memory_forgotten (matching #345's export behavior:
+  // the referenced messages aren't in the bundle, so the FK would break on import)
   const forgottenIds = new Set(
     (tables.memory_forgotten ?? [])
       .map((r) => (r.messageId ?? r.message_id) as string | undefined)
       .filter(Boolean) as string[],
   );
-  if (forgottenIds.size > 0 && tables.messages) {
-    tables.messages = tables.messages.filter((m) => !forgottenIds.has(m.id as string));
+  if (forgottenIds.size > 0) {
+    if (tables.messages) {
+      tables.messages = tables.messages.filter((m) => !forgottenIds.has(m.id as string));
+    }
+    tables.memory_forgotten = [];
+    // Null out references to forgotten message IDs across all tables
+    for (const rows of Object.values(tables)) {
+      for (const row of rows) {
+        for (const [key, val] of Object.entries(row)) {
+          if (key === "id" || typeof val !== "string") continue;
+          if (forgottenIds.has(val)) row[key] = null;
+        }
+      }
+    }
   }
 
   // 4. Collect media files via pre-signed URLs

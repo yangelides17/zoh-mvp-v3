@@ -366,8 +366,8 @@ describe("export-cli", () => {
       // Onboarding calls
       expect(bundle.tables.onboarding_calls).toHaveLength(1);
 
-      // Memory forgotten is in the bundle (the records themselves)
-      expect(bundle.tables.memory_forgotten).toHaveLength(1);
+      // Memory forgotten rows are cleared (their FK targets are excluded)
+      expect(bundle.tables.memory_forgotten).toHaveLength(0);
     });
 
     it("excludes forgotten messages from the messages table", async () => {
