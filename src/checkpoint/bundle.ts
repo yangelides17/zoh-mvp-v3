@@ -174,6 +174,19 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     tables.memory_forgotten = [];
   }
 
+  // 5. Null out references to removed IDs across all tables.
+  // Currently only forgotten messages are removed; any column referencing one becomes null.
+  if (forgottenMessageIds.size > 0) {
+    for (const rows of Object.values(tables)) {
+      for (const row of rows) {
+        for (const [key, val] of Object.entries(row)) {
+          if (key === "id" || typeof val !== "string") continue;
+          if (forgottenMessageIds.has(val)) row[key] = null;
+        }
+      }
+    }
+  }
+
   // 5. Collect media files
   for (const { table, column } of STORAGE_KEY_COLUMNS) {
     const rows = tables[table] ?? [];
@@ -294,13 +307,29 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
     await media.put(newKey, bytes, fileInfo.contentType);
   }
 
-  // 4. Drop memory_forgotten rows whose messages were excluded (old bundles before the export fix)
+  // 4. Heal old bundles: drop memory_forgotten rows whose messages were excluded,
+  // and null out any reference to a removed ID (e.g. messages.in_reply_to → a forgotten message).
+  // Build the set of IDs present in the bundle to detect orphaned forgotten markers.
   const bundleMessageIds = new Set((bundle.tables.messages ?? []).map((m) => (m.id ?? m.id) as string));
   if (bundle.tables.memory_forgotten) {
+    // Collect IDs of messages that memory_forgotten references but that aren't in the bundle
+    const removedIds = new Set<string>();
     bundle.tables.memory_forgotten = bundle.tables.memory_forgotten.filter((r) => {
       const mid = (r.messageId ?? r.message_id) as string | undefined;
-      return !mid || bundleMessageIds.has(mid);
+      if (mid && !bundleMessageIds.has(mid)) { removedIds.add(mid); return false; }
+      return true;
     });
+    // Null out references to removed messages in every table (e.g. in_reply_to, source_message_id)
+    if (removedIds.size > 0) {
+      for (const rows of Object.values(bundle.tables)) {
+        for (const row of rows) {
+          for (const [key, val] of Object.entries(row)) {
+            if (key === "id" || typeof val !== "string") continue;
+            if (removedIds.has(val)) row[key] = null;
+          }
+        }
+      }
+    }
   }
 
   // 5. Rewrite all rows
@@ -382,7 +411,10 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
     }
 
     // Second pass: set the deferred FK columns now that every row exists.
+    // Skip values whose target was removed from the bundle (the rewrite left the old ID).
+    const newIds = new Set(idMap.values());
     for (const d of deferred) {
+      if (!newIds.has(d.value)) continue;
       await tx.execute(
         sql`UPDATE ${sql.identifier(d.table)} SET ${sql.identifier(d.column)} = ${d.value} WHERE id = ${d.id}`,
       );
