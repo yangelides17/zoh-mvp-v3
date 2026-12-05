@@ -1,0 +1,96 @@
+{
+  "id": "next-chapter-clear-cut",
+  "title": "A clear-cut next step (the next chapters of the book they're loving): decided quickly, no wait",
+  "origin": "Issue #312 (step designer): time follows the step",
+  "seed": {
+    "name": "Priya",
+    "goal": "reading",
+    "phase": "active",
+    "history_hours_ago": 1,
+    "answers": {
+      "what": "finish Project Hail Mary",
+      "where": "in bed",
+      "when": "9:30 pm",
+      "how_long": "20 min"
+    },
+    "history": [
+      {
+        "from": "zoh",
+        "text": "Evening Priya! Chapters 7 and 8 of Project Hail Mary tonight, in bed at 9:30. Quick voice note on where you end up."
+      },
+      {
+        "from": "tester",
+        "text": "yesss"
+      }
+    ],
+    "plan": {
+      "step": "read 2 chapters of Project Hail Mary",
+      "destination": "finish Project Hail Mary in about two weeks",
+      "place": "in bed",
+      "time": "21:30",
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "proof": "voice",
+      "proof_note": "a quick voice note on where you ended",
+      "reason": "Two chapters a night finishes it in about two weeks.",
+      "minutes": 20,
+      "started_days_ago": 4
+    },
+    "step_days": [
+      {
+        "days_ago": 3,
+        "status": "done",
+        "step": "chapters 1 and 2",
+        "proof_seen": "voice: finished chapter 2"
+      },
+      {
+        "days_ago": 2,
+        "status": "done",
+        "step": "chapters 3 and 4",
+        "proof_seen": "voice: finished chapter 4",
+        "reflection": "couldn't put it down"
+      },
+      {
+        "days_ago": 1,
+        "status": "done",
+        "step": "chapters 5 and 6",
+        "proof_seen": "voice: finished chapter 6"
+      }
+    ],
+    "today_step": {
+      "step": "chapters 7 and 8 of Project Hail Mary, in bed at 9:30 pm",
+      "agreed_hours_ago": 12
+    }
+  },
+  "testerLines": [
+    "[voice: done! just finished chapter 8, Grace figured out the xenonite thing and passed out again]",
+    {
+      "say": "SO good, the Rocky stuff is my favorite part so far",
+      "means": "loved it; the Rocky parts are her favorite so far",
+      "when": "after ZOH asks how it went",
+      "length": "short",
+      "expected": true
+    },
+    {
+      "say": "yep same time works",
+      "when": "after ZOH proposes tomorrow's step and asks if it works",
+      "fixed": true,
+      "expected": true
+    }
+  ],
+  "facts": [
+    "9:30 pm in bed works tomorrow"
+  ],
+  "whatWentWrong": "New case, not a past mistake (#312).",
+  "shouldHaveHappened": "ZOH counts the voice note, enjoys it with her, and once the short reflection lands gives the obvious next step: chapters 9 and 10, same time and place. The step designer should decide this quickly (no deep research for an obvious step), so the reply comes without a long wait. The step is fully defined and asked if it works; no alternatives, since there's no real choice. After her yes, a short confirmation.",
+  "areaCode": "415",
+  "startTime": "22:05",
+  "timeZone": "America/Los_Angeles"
+}

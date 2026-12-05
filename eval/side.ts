@@ -27,7 +27,27 @@ import { flags, renderSidePage, type SidePair } from "./side-page.js";
 import type { RegressionCase } from "./types.js";
 
 export const PAGES_DIR = `${REPO_ROOT}eval/side-by-side/`;
-const USAGE = "Usage: npm run side -- <feature>/<case id>... [--release | --old <ref>] [--dry-run] [--over-budget] [--no-open]";
+const USAGE = 'Usage: npm run side -- <feature>/<case id>... [--release | --old <ref>] [--also "<label> KEY=value..."] [--dry-run] [--over-budget] [--no-open]';
+
+/** #312: an extra column: the branch's code again, with these variables set (e.g. another model for one agent). */
+export interface AlsoSide {
+  label: string;
+  env: Record<string, string>;
+}
+
+/** Reads `--also "Opus medium STEP_DESIGNER_MODEL=claude-opus-5-5 STEP_DESIGNER_EFFORT=medium"`: words, then KEY=value. */
+export function parseAlso(spec: string): AlsoSide {
+  const words = spec.trim().split(/\s+/);
+  const env: Record<string, string> = {};
+  const label: string[] = [];
+  for (const w of words) {
+    const m = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(w);
+    if (m) env[m[1]!] = m[2]!;
+    else label.push(w);
+  }
+  if (!Object.keys(env).length) throw new Error(`--also "${spec}" sets no KEY=value`);
+  return { label: label.join(" ") || Object.entries(env).map(([k, v]) => `${k}=${v}`).join(" "), env };
+}
 
 /** Each `<feature>/<case id>` as its case, from this checkout's files; unknown ones throw. */
 export async function resolveCases(refs: string[]): Promise<{ feature: string; case: RegressionCase }[]> {
@@ -66,21 +86,35 @@ export async function runSide(label: string, root: string, inputs: PlayInput[], 
 }
 
 /** Both sides at once; the pairs in the order the cases were asked for. */
-export async function playBothSides(opts: { oldRoot: string; newRoot: string; cases: { feature: string; case: RegressionCase }[]; env: NodeJS.ProcessEnv }): Promise<{ pairs: SidePair[]; costUsd: number; byModel: Meter["byModel"] }> {
+export async function playBothSides(opts: { oldRoot: string; newRoot: string; cases: { feature: string; case: RegressionCase }[]; env: NodeJS.ProcessEnv; also?: AlsoSide[] }): Promise<{ pairs: SidePair[]; costUsd: number; byModel: Meter["byModel"] }> {
   const workDir = await mkdtemp(join(tmpdir(), "zoh-side-"));
   try {
     const inputs: PlayInput[] = opts.cases.map((c) => ({ feature: c.feature, case: c.case }));
-    const [oldOut, newOut] = await Promise.all([runSide("old", opts.oldRoot, inputs, opts.env, workDir), runSide("new", opts.newRoot, inputs, opts.env, workDir)]);
+    const also = opts.also ?? [];
+    const [oldOut, newOut, ...alsoOuts] = await Promise.all([
+      runSide("old", opts.oldRoot, inputs, opts.env, workDir),
+      runSide("new", opts.newRoot, inputs, opts.env, workDir),
+      ...also.map((a, i) => runSide(`also${i + 1}`, opts.newRoot, inputs, { ...opts.env, ...a.env }, workDir)),
+    ]);
     const find = (out: PlayOutput, feature: string, id: string): Played => out.played.find((p) => p.feature === feature && p.id === id) ?? { feature, id, error: "not played" };
-    const pairs = opts.cases.map(({ feature, case: c }) => ({ feature, id: c.id, title: c.title, about: c.shouldHaveHappened, old: find(oldOut, feature, c.id), new: find(newOut, feature, c.id) }));
+    const pairs = opts.cases.map(({ feature, case: c }) => ({
+      feature,
+      id: c.id,
+      title: c.title,
+      about: c.shouldHaveHappened,
+      old: find(oldOut!, feature, c.id),
+      new: find(newOut!, feature, c.id),
+      ...(also.length ? { also: also.map((a, i) => ({ label: a.label, played: find(alsoOuts[i]!, feature, c.id) })) } : {}),
+    }));
     const byModel: Meter["byModel"] = {};
-    for (const out of [oldOut, newOut]) {
+    const outs = [oldOut!, newOut!, ...alsoOuts];
+    for (const out of outs) {
       for (const [model, u] of Object.entries(out.byModel)) {
         const m = (byModel[model] ??= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
         for (const k of ["input", "cacheRead", "cacheWrite", "output"] as const) m[k] += u[k];
       }
     }
-    return { pairs, costUsd: oldOut.costUsd + newOut.costUsd, byModel };
+    return { pairs, costUsd: outs.reduce((sum, o) => sum + o.costUsd, 0), byModel };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
@@ -88,7 +122,7 @@ export async function playBothSides(opts: { oldRoot: string; newRoot: string; ca
 
 /** Cases the build reruns: a side that couldn't run, or anything the page flags (an error, ZOH silent, a moment never reached). */
 export function brokenCases(pairs: SidePair[]): string[] {
-  return pairs.filter((p) => [p.old, p.new].some((s) => !s.result || flags(s.result).length > 0)).map((p) => `${p.feature}/${p.id}`);
+  return pairs.filter((p) => [p.old, p.new, ...(p.also ?? []).map((a) => a.played)].some((s) => !s.result || flags(s.result).length > 0)).map((p) => `${p.feature}/${p.id}`);
 }
 
 /** The old side's own checkout at `ref`, clean, with packages: the main folder's when the lockfiles match. */
@@ -120,7 +154,7 @@ async function preparePackages(mainRoot: string, root: string): Promise<void> {
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { release: { type: "boolean" }, old: { type: "string" }, "dry-run": { type: "boolean" }, "over-budget": { type: "boolean" }, "no-open": { type: "boolean" } },
+    options: { release: { type: "boolean" }, old: { type: "string" }, also: { type: "string", multiple: true }, "dry-run": { type: "boolean" }, "over-budget": { type: "boolean" }, "no-open": { type: "boolean" } },
   });
   if (positionals.length === 0) {
     console.error(USAGE);
@@ -136,6 +170,14 @@ async function main(): Promise<number> {
     return 1;
   }
   const oldRef = values.old ?? (values.release ? "origin/main" : "origin/dev");
+  let also: AlsoSide[];
+  try {
+    also = (values.also ?? []).map(parseAlso);
+  } catch (err) {
+    console.error((err as Error).message, `\n${USAGE}`);
+    return 1;
+  }
+  const sides = 2 + also.length;
 
   // Both sides play every case once; no grader (graderCalls 0).
   const coachModel = loadConfig({ DATABASE_URL: "unused", CLAUDE_MODEL: env.CLAUDE_MODEL }).claude.model;
@@ -151,14 +193,14 @@ async function main(): Promise<number> {
       memory: getFeature(feature)!.memory,
       graderCalls: 0,
     });
-    total.low += 2 * est.dollars.low;
-    total.high += 2 * est.dollars.high;
+    total.low += sides * est.dollars.low;
+    total.high += sides * est.dollars.high;
   }
   const branch = currentBranch(REPO_ROOT);
   const ledgerPath = `${REPORTS_DIR}spend.json`;
   const budgetUsd = values.release && !Number(env.EVAL_BUDGET_USD) ? RELEASE_BUDGET_USD : budgetFor(env, branch);
   const spentUsd = (await readLedger(ledgerPath))[branch]?.spentUsd ?? 0;
-  console.log(`${cases.length} case(s), each once on old (${oldRef}) and once on new (${branch}). About $${total.low.toFixed(2)}–$${total.high.toFixed(2)}.`);
+  console.log(`${cases.length} case(s), each once on old (${oldRef}) and once on new (${branch})${also.map((a) => `, once as "${a.label}"`).join("")}. About $${total.low.toFixed(2)}–$${total.high.toFixed(2)}.`);
   console.log(`Budget: $${spentUsd.toFixed(2)} of $${budgetUsd.toFixed(2)} spent on ${branch}${values.release ? " (the release's cap)" : ""}.`);
   const tooMuch = overBudgetMessage({ spentUsd, estimateUsd: total, budgetUsd, branch });
   if (tooMuch && !values["over-budget"]) {
@@ -184,14 +226,14 @@ async function main(): Promise<number> {
   await preparePackages(mainRoot, oldRoot);
   const oldCommit = execFileSync("git", ["-C", oldRoot, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
 
-  const { pairs, costUsd, byModel } = await playBothSides({ oldRoot, newRoot: REPO_ROOT, cases, env });
+  const { pairs, costUsd, byModel } = await playBothSides({ oldRoot, newRoot: REPO_ROOT, cases, env, also });
   const ledger = await recordSpend(ledgerPath, branch, costUsd);
 
   await mkdir(PAGES_DIR, { recursive: true });
   const stem = `${new Date().toISOString().slice(0, 10)}-${branch.replace(/^feature\//, "").replace(/[^\w.-]+/g, "-")}`;
   let page = `${PAGES_DIR}${stem}.html`;
   for (let n = 2; existsSync(page); n++) page = `${PAGES_DIR}${stem}-${n}.html`;
-  await writeFile(page, renderSidePage({ branch, oldRef: `${oldRef} (${oldCommit})`, createdAt: new Date(), costUsd, pairs }));
+  await writeFile(page, renderSidePage({ branch, also: also.map((a) => `${a.label}: ${Object.entries(a.env).map(([k, v]) => `${k}=${v}`).join(" ")}`), oldRef: `${oldRef} (${oldCommit})`, createdAt: new Date(), costUsd, pairs }));
 
   for (const [model, u] of Object.entries(byModel)) console.log(`  ${model}: $${billedDollars(u, model).toFixed(2)}`);
   console.log(`Cost $${costUsd.toFixed(2)} as billed (estimated $${total.low.toFixed(2)}–$${total.high.toFixed(2)}); $${ledger[branch]!.spentUsd.toFixed(2)} of $${budgetUsd.toFixed(2)} spent on ${branch}.`);

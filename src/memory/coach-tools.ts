@@ -149,6 +149,9 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
 export interface LookupBudget {
   lookups: number;
   searches: number;
+  /** #312: the step designer's own caps; a reply uses MAX_LOOKUPS and MAX_SEARCHES. */
+  maxLookups?: number;
+  maxSearches?: number;
 }
 
 /** #163: what open_file shows Claude beyond words: a photo or a PDF. */
@@ -235,7 +238,7 @@ export async function runMemoryTool(
 
     case "open_pages": {
       const { pages, history } = parsed.data as z.infer<typeof schemas.open_pages>;
-      if (budget.lookups + pages.length > MAX_LOOKUPS) return { ok: false, error: spent };
+      if (budget.lookups + pages.length > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: spent };
       budget.lookups += pages.length;
       const out: string[] = [];
       const { renderPageForCoach } = await import("./writer.js");
@@ -248,7 +251,7 @@ export async function runMemoryTool(
 
     case "search_memory": {
       const { query } = parsed.data as z.infer<typeof schemas.search_memory>;
-      if (budget.lookups + 1 > MAX_LOOKUPS || budget.searches + 1 > MAX_SEARCHES) return { ok: false, error: spent };
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS) || budget.searches + 1 > (budget.maxSearches ?? MAX_SEARCHES)) return { ok: false, error: spent };
       budget.lookups += 1;
       budget.searches += 1;
       const { searchMemory } = await import("./writer.js");

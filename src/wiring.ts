@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
 import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
 import { COACH_MAX_TOKENS, createCoach } from "./coach/coach.js";
+import { designOvernight } from "./coach/overnight.js";
+import { createStepDesigner, DESIGN_FINAL_MS, DESIGN_RESEARCH_MS, DESIGNER_MAX_TOKENS, type StepDesigner } from "./coach/designer.js";
 import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
 import { CONSOLE_JOB_MAX_TOKENS, createConsoleJobs, type ConsoleJobs } from "./console/jobs.js";
@@ -205,6 +207,8 @@ export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?:
     dayKeeper: dk,
     wakeUp,
     runPlanner: deps.runPlanner,
+    // #312: a scheduled text waits while a reply (a step design can take minutes) is being written for them.
+    ...(p.lines ? { replying: (phone: string) => p.lines!.isReplying(phone) } : {}),
     now: p.now,
   });
 }
@@ -240,6 +244,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
         timeoutMs: 180_000,
       })
     : undefined;
+  const designer = makeDesigner(config, p.db, p.media, p.watcher);
   return createMemoryKeeper({
     db: p.db,
     log,
@@ -259,6 +264,8 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     personNotes: plannerModel && checkerModel
       ? (tester, now) => nightlyNotes({ db: p.db, model: plannerModel, checker: checkerModel, log }, tester, now)
       : undefined,
+    // #312: kickoffs without a step get one designed overnight, so the morning text needs no wait.
+    ...(designer ? { stepDesign: (tester: Tester, now: Date) => designOvernight({ db: p.db, designer, log }, tester, now) } : {}),
     afterMemoryPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
           if (!isPastMemoryRunAt(now, tester.timeZone)) return;
@@ -317,7 +324,24 @@ function makeSendblue(config: Config) {
  */
 export const APP_NOTES = true;
 
+/**
+ * #312: the step designer, on its own model and effort (`STEP_DESIGNER_MODEL`, `STEP_DESIGNER_EFFORT`). Each call
+ * stops at the research deadline or its final minute, so the client's own timeout only backs that up.
+ */
+export function makeDesigner(config: Config, db: Db, media?: MediaStore, watcher?: VideoWatcher): StepDesigner | undefined {
+  if (!config.claude.apiKey) return undefined;
+  const model = createClaudeModel({
+    apiKey: config.claude.apiKey,
+    model: config.claude.designerModel,
+    maxTokens: DESIGNER_MAX_TOKENS,
+    effort: config.claude.designerEffort,
+    timeoutMs: DESIGN_RESEARCH_MS + DESIGN_FINAL_MS,
+  });
+  return createStepDesigner({ db, model, modelName: config.claude.designerModel, effort: config.claude.designerEffort, media, watcher });
+}
+
 function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void, scheduleHook?: import("./memory/store.js").ScheduleHook) {
+  const designer = makeDesigner(config, db, media, watcher);
   return config.claude.apiKey
     ? createCoach({
         db,
@@ -325,6 +349,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         watcher,
         replan,
         scheduleHook,
+        ...(designer ? { designer } : {}),
         goalCap: config.goalCap,
         appNotes: APP_NOTES,
         model: createClaudeModel({

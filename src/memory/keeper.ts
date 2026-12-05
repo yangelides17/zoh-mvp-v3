@@ -77,6 +77,8 @@ export interface MemoryKeeperDeps {
   afterMemoryPass?: (tester: Tester, now: Date, memoryFailed: boolean) => Promise<void>;
   /** #311: the person notes, after the day is filed and before the planner; only when the pass didn't fail. */
   personNotes?: (tester: Tester, now: Date) => Promise<void>;
+  /** #312: today's kickoff step designed, after the person notes and before the planner. Runs even if the pass failed. */
+  stepDesign?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
 }
 
@@ -165,6 +167,13 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         await deps.personNotes(tester, now);
       } catch (err) {
         deps.log.error({ ...ctx, err: safeError(err) }, "Person notes step failed");
+      }
+    }
+    if (deps.stepDesign) {
+      try {
+        await deps.stepDesign(tester, now);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Overnight step design failed");
       }
     }
     // #267: the nightly planner runs once per local day after 3 am, once the memory pass

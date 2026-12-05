@@ -1249,6 +1249,69 @@ export const personNoteRuns = pgTable(
   (t) => [index("person_note_runs_tester_date_idx").on(t.testerId, t.date)],
 );
 
+/** #312: why the step designer was asked: the next step after a reflection, the week talk, a different step, a kickoff overnight. */
+export const DESIGN_PURPOSES = ["next_step", "week", "step_change", "overnight"] as const;
+export type DesignPurpose = (typeof DESIGN_PURPOSES)[number];
+/** #312: ok; failed (an error); cut_off (it ran out of time and returned what it had); capped (over the day's designs, never run). */
+export const DESIGN_STATUSES = ["ok", "failed", "cut_off", "capped"] as const;
+export type DesignStatus = (typeof DESIGN_STATUSES)[number];
+
+/** #312: the step the designer returned, in plain words for ZOH to present. */
+export interface DesignResult {
+  step: string;
+  kind: "same" | "easier" | "harder";
+  why: string;
+  toward?: string;
+  fallback?: string;
+  ifThen?: string;
+  resource?: string;
+  alternatives?: string[];
+  /** Something only they can answer, which ZOH should ask before the step is set. */
+  ask?: string;
+  /** Which of the rest go in ZOH's text (the step always does); the others only if they ask. Missing on early rows. */
+  inText?: DesignSlot[];
+}
+
+/** #312: the parts of a design the designer can put in ZOH's text, beyond the step itself. */
+export const DESIGN_SLOTS = ["why", "toward", "if_then", "fallback", "resource", "alternatives"] as const;
+export type DesignSlot = (typeof DESIGN_SLOTS)[number];
+
+/**
+ * #312: a log of the step designer's runs, one row each: for the console, and so later designs see what was offered and
+ * what became of it (worked out when read, against the step saved for that day). `savedAs` is the step ZOH saved for
+ * `targetDate` from this design. Deleted on reset and on any forget: it's short-lived context, not memory.
+ */
+export const stepDesigns = pgTable(
+  "step_designs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    /** Their local day it ran, for the daily cap. */
+    day: date("day", { mode: "string" }).notNull(),
+    targetDate: date("target_date", { mode: "string" }).notNull(),
+    purpose: text("purpose", { enum: DESIGN_PURPOSES }).notNull(),
+    /** Their words, for a change they asked for. */
+    said: text("said"),
+    status: text("status", { enum: DESIGN_STATUSES }).notNull(),
+    result: jsonb("result").$type<DesignResult>(),
+    /** What it looked up, a line each. */
+    lookups: text("lookups"),
+    model: text("model"),
+    effort: text("effort"),
+    costUsd: text("cost_usd"),
+    durationMs: integer("duration_ms"),
+    error: text("error"),
+    savedAs: text("saved_as"),
+    /** The text it was designed in reply to (none overnight). */
+    messageId: uuid("message_id"),
+  },
+  (t) => [index("step_designs_tester_target_idx").on(t.testerId, t.targetDate)],
+);
+export type StepDesign = typeof stepDesigns.$inferSelect;
+
 export const MEMORY_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
 export type MemoryChangeKind = (typeof MEMORY_CHANGE_KINDS)[number];
 

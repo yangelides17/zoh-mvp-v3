@@ -78,7 +78,7 @@ export interface PipelineDeps {
 export const HOLDING_AFTER_MS = 0;
 
 /** #162: what ZOH says the moment it starts something slow; fixed, so it goes at once with no Claude call. */
-export const STATUS_TEXTS: Record<WebActivity, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀" };
+export const STATUS_TEXTS: Record<Exclude<WebActivity, "thinking">, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀" };
 
 /** #163: what ZOH says while it watches or reads a file they sent (the same as #162's status texts). */
 export const HOLDING_TEXTS = { video: STATUS_TEXTS.watching, document: STATUS_TEXTS.reading } as const;
@@ -394,6 +394,15 @@ async function draftReply(
   /** #162: status texts on their way; the reply waits for them, so it never arrives first. */
   const statusSends: Promise<void>[] = [];
   const onActivity = (kind: WebActivity) => {
+    // #312: a design still running gets the typing bubble again, never a text (Yanni, Dec 4).
+    if (kind === "thinking") {
+      if (deps.typingIndicator && sendblue && !interrupted()) {
+        sendblue.sendTypingIndicator(latest.inbound.contactNumber, "start").catch((err: unknown) => {
+          log.warn({ ...ctx, err: safeError(err) }, "Showing the typing bubble again failed");
+        });
+      }
+      return;
+    }
     // One per kind and at most two per reply, redrafts included; none once they've texted again.
     if (!sendblue || status.has(kind) || status.size >= MAX_STATUS_TEXTS || interrupted()) return;
     status.add(kind);

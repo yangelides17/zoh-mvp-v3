@@ -26,6 +26,7 @@ import {
 } from "../db/schema.js";
 import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
 import { summarizeDays } from "../tracker/streak.js";
+import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { loadRecentDays, localDate } from "../coach/state.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { messageRef, messageTime } from "../memory/helpers.js";
@@ -98,6 +99,12 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
       const recent = await loadRecentDays(db, tester, date);
       const summary = summarizeDays(recent, []);
       goalLines.push(`${g.goalSlug} (${g.role}): streak ${summary.streak}, ${summary.missesInARow} misses in a row${plan ? `, step "${plan.step}" at ${plan.stepTime}, ${plan.days.join("/")}${plan.minutes ? `, ${plan.minutes} min` : ""}` : ""}`);
+      // #312: the coming step day's own step, from the step designer, or not designed yet (the plan's usual goes).
+      const stepDay = plan && g.role === "focus" ? (isStepDay(plan, date) ? date : nextStepDay(plan, date)) : undefined;
+      if (stepDay) {
+        const [row] = await db.select({ step: stepDays.step }).from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, stepDay))).limit(1);
+        goalLines.push(`  ${stepDay}'s step: ${row?.step ? `"${row.step}"` : "not designed yet (the plan's usual step)"}`);
+      }
     }
     sections.push(`GOALS AND TRACKER\n${goalLines.join("\n")}`);
   }

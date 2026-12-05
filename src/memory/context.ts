@@ -68,7 +68,7 @@ export async function coachHistory(db: Db, tester: Tester, now: Date, cap: numbe
  * facts (the plan, today, yesterday, the streak) are on the status sheet. Built once per reply with the reply's clock,
  * and cached between its calls (one block: any overnight change re-caches all of it, whatever the order).
  */
-export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()): Promise<string> {
+export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date(), opts: { stepHistoryDays?: number } = {}): Promise<string> {
   const { root, coaching } = await ensureRequiredPages(db, tester, now);
   const allPages = await getPages(db, tester.id);
   const sections: string[] = ["MEMORY (a tree of what you know about them; updated overnight)"];
@@ -114,7 +114,7 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
 
   // 5. The step history before yesterday.
   const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
-  sections.push(...(await stepHistory(db, tester, yesterday)));
+  sections.push(...(await stepHistory(db, tester, yesterday, opts.stepHistoryDays ?? STEP_HISTORY_DAYS)));
 
   // 6. Last 7 daily summaries
   const dailies = await getDailies(db, tester.id, DAILY_DOCS_SHOWN);
@@ -140,10 +140,10 @@ const dayLabel = (date: string) => `${weekdayOf(date).slice(0, 1).toUpperCase()}
 /** Texts from before "forget everything" are never read again; nor are step days or files from then. */
 
 /**
- * #311: closed step days before yesterday (up to 14), with how each went in their words. Never ZOH's private take or
+ * #311: closed step days before yesterday (up to 14; #312: the step designer reads 28), with how each went in their words. Never ZOH's private take or
  * what they can now do (those stay with the founders), nor days from before "forget everything".
  */
-async function stepHistory(db: Db, tester: Tester, yesterday: string): Promise<string[]> {
+async function stepHistory(db: Db, tester: Tester, yesterday: string, days: number): Promise<string[]> {
   // The day of "forget everything" is left out whole: what they said that morning was forgotten too.
   const since = tester.memorySince ? serviceDate(tester.memorySince, tester) : undefined;
   const rows = await db
@@ -151,7 +151,7 @@ async function stepHistory(db: Db, tester: Tester, yesterday: string): Promise<s
     .from(stepDays)
     .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, yesterday), isNotNull(stepDays.status), ...(since ? [gt(stepDays.date, since)] : [])))
     .orderBy(desc(stepDays.date))
-    .limit(STEP_HISTORY_DAYS);
+    .limit(days);
   if (!rows.length) return [];
   const lines = rows.map((d) => {
     const how = [

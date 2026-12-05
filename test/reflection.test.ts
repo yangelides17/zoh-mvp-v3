@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCoach, NOT_SENT_NOTE } from "../src/coach/coach.js";
 import { buildStateBlock, NUDGES, partsFor, PROOF, TODAYS_STEP } from "../src/coach/prompt.js";
 import { loadCoachState, loadDaySummary } from "../src/coach/state.js";
+import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
 import { runTool } from "../src/coach/tools.js";
 import { messages, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
@@ -144,7 +145,8 @@ describe("takeaways", () => {
     );
     // #199: bringing one back or building it into a step is PROOF's and TODAY'S STEP's guidance, not the sheet's.
     expect(PROOF).toContain("Recall: now and then, about 1, 3 and 7 days on, bring one back in a check-in or the conversation");
-    expect(TODAYS_STEP).toContain("Build an earlier takeaway in when it fits (about 1, 3 and 7 days on)");
+    // #312: building one into a step is the step designer's.
+    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("An earlier takeaway built in when it fits (about 1, 3 and 7 days on)");
   });
 
   it("shows only the last two weeks, and is gone after a reset", async () => {

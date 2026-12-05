@@ -13,10 +13,14 @@ export interface SidePair {
   about: string;
   old: Played;
   new: Played;
+  /** #312: more columns of the branch's code with other settings (`--also`), labelled. */
+  also?: { label: string; played: Played }[];
 }
 
 export interface SidePageInput {
   branch: string;
+  /** #312: what each `--also` column changes, for the header. */
+  also?: string[];
   oldRef: string;
   createdAt: Date;
   costUsd: number;
@@ -48,7 +52,7 @@ export function renderSidePage(input: SidePageInput): string {
   h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
   .meta, .about { color: #555; } .about { margin: 0 0 12px; }
   section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
-  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
   .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
   .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
   .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
@@ -63,7 +67,7 @@ export function renderSidePage(input: SidePageInput): string {
 <body>
 <header>
   <h1>Side by side: ${esc(input.branch)}</h1>
-  <div class="meta">Old: ${esc(input.oldRef)} · New: ${esc(input.branch)} · ${input.pairs.length} case(s) · ${input.createdAt.toISOString().slice(0, 16).replace("T", " ")} UTC · cost $${input.costUsd.toFixed(2)} as billed</div>
+  <div class="meta">Old: ${esc(input.oldRef)} · New: ${esc(input.branch)}${(input.also ?? []).map((a) => ` · ${esc(a)}`).join("")} · ${input.pairs.length} case(s) · ${input.createdAt.toISOString().slice(0, 16).replace("T", " ")} UTC · cost $${input.costUsd.toFixed(2)} as billed</div>
 </header>
 ${cases}
 </body>
@@ -82,6 +86,7 @@ function renderPair(p: SidePair): string {
   <div class="cols">
     ${renderSide("Old", p.old, zone)}
     ${renderSide("New", p.new, zone)}
+    ${(p.also ?? []).map((a) => renderSide(a.label, a.played, zone)).join("\n    ")}
   </div>
   <div class="verdict"><b>Verdict:</b> ${verdictMarker(p.feature, p.id)}<i>(Yanni's, at /review)</i><!-- /verdict --></div>
 </section>`;
@@ -112,7 +117,8 @@ export function flags(r: ConversationResult): { text: string; broken: boolean }[
 function renderLine(l: TranscriptLine, zone: string): string {
   const who = l.from === "zoh" ? (l.console ? "ZOH (console)" : "ZOH") : l.from === "tester" ? "Tester" : l.from === "founder" ? "Founder" : "ZOH looked up";
   const placeholder = l.from === "zoh" && PLACEHOLDER.test(l.text) ? `<div class="flag">Not written by the coach in this run (a scheduler placeholder in the eval).</div>` : "";
-  return `<div class="line ${l.from}${l.started ? " started" : ""}"><span class="time">${esc(who)} · ${esc(localTime(l.at, zone))}${l.started ? " · ZOH started it" : ""}</span>${esc(l.text)}</div>${placeholder}`;
+  const took = l.ms === undefined ? "" : ` · replied in ${Math.round(l.ms / 1000)}s`;
+  return `<div class="line ${l.from}${l.started ? " started" : ""}"><span class="time">${esc(who)} · ${esc(localTime(l.at, zone))}${l.started ? " · ZOH started it" : ""}${took}</span>${esc(l.text)}</div>${placeholder}`;
 }
 
 function localTime(iso: string, zone: string): string {

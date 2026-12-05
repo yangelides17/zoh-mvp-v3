@@ -133,6 +133,11 @@ export class ReplyLines {
     line.wake();
   }
 
+  /** #312: a reply to them is being written (or sent) right now. */
+  isReplying(phone: string): boolean {
+    return Boolean(this.lines.get(phone)?.running);
+  }
+
   /** They're typing now: a fresh "typing" with no "stopped" since. */
   isTyping(phone: string): boolean {
     const t = this.lines.get(phone)?.typing;
