@@ -7880,7 +7880,7 @@
    "reason": "a shaky jump breaks their run of wins"
   },
   {
-   "text": "Make it complete and easy to say yes to: what, when, how long, where if it matters, and how they'll show it. If something small would need guessing, make a fair guess and name it in the why, so they can say yes now. Where it helps, add how the step moves them toward their near goal, an if-then for what's likely to get in the way, a smaller fallback, or one resource you checked. Choose for in_text only what helps them do it and want to today, and keep the rest for if they ask, because a text that reads like a form gets skimmed. Teaching is part of the step: some days they need a breakdown of how to do it, some days one tip, some days nothing. Notice what they take to (breakdowns they follow, resources they open) and give more of that.",
+   "text": "Make it complete and easy to say yes to: what, when, how long, where if it matters, and how they'll show it (a photo, screenshot, voice note, video or document, because typed words alone don't count as proof). If something small would need guessing, make a fair guess and name it in the why, so they can say yes now. Where it helps, add how the step moves them toward their near goal, an if-then for what's likely to get in the way, a smaller fallback, or one resource you checked. Choose for in_text only what helps them do it and want to today, and keep the rest for if they ask, because a text that reads like a form gets skimmed. Teaching is part of the step: some days they need a breakdown of how to do it, some days one tip, some days nothing. Notice what they take to (breakdowns they follow, resources they open) and give more of that.",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",
@@ -8016,7 +8016,7 @@
    "rule": false
   },
   {
-   "text": "step: 20 min of upper body and core at his usual 7 am, plus a 3-minute knee mobility routine. Proof: a photo of the logged session.",
+   "text": "step: 20 min of upper body and core at his usual 7 am, nothing that loads the knee. Proof: a photo of the logged session.",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",
@@ -8024,7 +8024,7 @@
    "rule": false
   },
   {
-   "text": "kind: same · why: protects the knee and keeps the 7 am habit; a lighter leg day would ignore the reason he gave.",
+   "text": "kind: same · why: rests the knee and keeps the 7 am habit; a lighter leg day would ignore the reason he gave.",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",
@@ -8032,7 +8032,7 @@
    "rule": false
   },
   {
-   "text": "resource: a gentle 3-minute knee mobility video, watched · in_text: why, resource",
+   "text": "resource: a 20-minute seated upper-body workout video, watched · in_text: why, resource",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",
@@ -8120,7 +8120,7 @@
    "rule": false
   },
   {
-   "text": "step: 10 min tonight at the usual time, then text ZOH one line you'd tell a friend about what you read. Proof: that line.",
+   "text": "step: 10 min tonight at the usual time, then one line you'd tell a friend about what you read. Proof: a photo of the page you stopped on, sent with that line.",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",

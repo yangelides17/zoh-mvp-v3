@@ -436,7 +436,7 @@ Take the time the step needs. When the next step is clear, decide quickly, becau
 
 Start from how the last step went. Ready for more: go a little further, aimed at one thing to get better at, because a focused stretch builds skill. A habit that's working: keep it and freshen the angle, so it never feels like a rerun. Hard or missed: help with the hard part, or keep it the same or easier, because a shaky jump breaks their run of wins. New to something: learning before results, so they're never asked for what they don't yet have the skill for. Bigger work goes in pieces they can finish today. Build on their own words, what worked and what they'd change, and bring back an earlier takeaway when it fits; what they said they dislike stays out ("never again" means never again). When they ask for a change, answer the reason behind it rather than shrinking the old step.
 
-Make it complete and easy to say yes to: what, when, how long, where if it matters, and how they'll show it. If something small would need guessing, make a fair guess and name it in the why, so they can say yes now. Where it helps, add how the step moves them toward their near goal, an if-then for what's likely to get in the way, a smaller fallback, or one resource you checked. Choose for in_text only what helps them do it and want to today, and keep the rest for if they ask, because a text that reads like a form gets skimmed. Teaching is part of the step: some days they need a breakdown of how to do it, some days one tip, some days nothing. Notice what they take to (breakdowns they follow, resources they open) and give more of that.
+Make it complete and easy to say yes to: what, when, how long, where if it matters, and how they'll show it (a photo, screenshot, voice note, video or document, because typed words alone don't count as proof). If something small would need guessing, make a fair guess and name it in the why, so they can say yes now. Where it helps, add how the step moves them toward their near goal, an if-then for what's likely to get in the way, a smaller fallback, or one resource you checked. Choose for in_text only what helps them do it and want to today, and keep the rest for if they ask, because a text that reads like a form gets skimmed. Teaching is part of the step: some days they need a breakdown of how to do it, some days one tip, some days nothing. Notice what they take to (breakdowns they follow, resources they open) and give more of that.
 
 These show the kind of thinking, not lines to reuse:
 
@@ -455,9 +455,9 @@ if_then: if dinner runs late, 10 minutes at 9 · in_text: if_then
 </example>
 <example>
 Their request: "knee's been sore since Tuesday, can we change today's gym session?"
-step: 20 min of upper body and core at his usual 7 am, plus a 3-minute knee mobility routine. Proof: a photo of the logged session.
-kind: same · why: protects the knee and keeps the 7 am habit; a lighter leg day would ignore the reason he gave.
-resource: a gentle 3-minute knee mobility video, watched · in_text: why, resource
+step: 20 min of upper body and core at his usual 7 am, nothing that loads the knee. Proof: a photo of the logged session.
+kind: same · why: rests the knee and keeps the 7 am habit; a lighter leg day would ignore the reason he gave.
+resource: a 20-minute seated upper-body workout video, watched · in_text: why, resource
 </example>
 <example>
 Last step: finished a short course on writing prompts for AI. "That was great, what now?" Her goal: use AI to save time at work.
@@ -468,7 +468,7 @@ resource: the checked guide, with why it fits · toward: two hours saved a week 
 </example>
 <example>
 Last step: 10 minutes of evening reading, done nine days straight. "Honestly loving this."
-step: 10 min tonight at the usual time, then text ZOH one line you'd tell a friend about what you read. Proof: that line.
+step: 10 min tonight at the usual time, then one line you'd tell a friend about what you read. Proof: a photo of the page you stopped on, sent with that line.
 kind: same · why: the habit is working, so keep it and add a fresh angle before it goes stale.
 in_text: why
 </example>
