@@ -381,7 +381,7 @@
    "change": "unchanged"
   },
   {
-   "text": "- No recap or plan talk until the state says onboarding just finished. Then, in that same text, carry straight on into PLAN AGREEMENT with no recap (a first text's intro still comes first): ask the next thing the plan needs without saying you have everything, or bridge into the plan and save it with propose_plan.",
+   "text": "- No recap or plan talk until the state says onboarding just finished. Then, in that same text, carry straight on into PLAN AGREEMENT with no recap (a first text's intro still comes first): ask the next thing the plan needs without saying you have everything, or bridge into the plan with design_step (plan).",
    "file": "src/coach/prompt.ts",
    "where": "ONBOARDING",
    "kind": "onboarding prompt",
@@ -1886,6 +1886,20 @@
    "change": "unchanged"
   },
   {
+   "text": "the day's designs are used up",
+   "file": "src/coach/coach.ts",
+   "where": "noDesignWhy",
+   "kind": "coach note",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designStep > why)"
+  },
+  {
+   "text": "the designer couldn't finish",
+   "file": "src/coach/coach.ts",
+   "where": "noDesignWhy",
+   "kind": "coach note",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designStep > why)"
+  },
+  {
    "text": "[Nothing has gone out yet: they haven't seen the text you wrote with these tool calls. Only your final text is sent, so write your whole reply to them next. Don't mention this note.]",
    "file": "src/coach/coach.ts",
    "where": "NOT_SENT_NOTE",
@@ -1935,6 +1949,13 @@
    "change": "moved from src/coach/tools.ts (runTool > error)"
   },
   {
+   "text": "No step designer here.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designStep > text",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
    "text": "No locked plan yet.",
    "file": "src/coach/coach.ts",
    "where": "createCoach > reply > replyLoop > designStep > text",
@@ -1956,37 +1977,9 @@
    "change": "moved from src/coach/tools.ts (runTool > error)"
   },
   {
-   "text": "designed the step for ${date} (${out.status}, design ${out.id}): ${out.result.step.slice(0, ACTION_RESULT_CHARS)}",
+   "text": "the step for ${date}",
    "file": "src/coach/coach.ts",
-   "where": "createCoach > reply > replyLoop > designStep",
-   "kind": "coach note",
-   "change": "new"
-  },
-  {
-   "text": "design_step (${out.result.step.slice(0, ACTION_RESULT_CHARS)})",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > reply > replyLoop > designStep > action",
-   "kind": "coach note",
-   "change": "new"
-  },
-  {
-   "text": "no design for ${date} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > reply > replyLoop > designStep",
-   "kind": "coach note",
-   "change": "new"
-  },
-  {
-   "text": "the day's designs are used up",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > reply > replyLoop > designStep > why",
-   "kind": "coach note",
-   "change": "new"
-  },
-  {
-   "text": "the designer couldn't finish",
-   "file": "src/coach/coach.ts",
-   "where": "createCoach > reply > replyLoop > designStep > why",
+   "where": "createCoach > reply > replyLoop > designStep > out",
    "kind": "coach note",
    "change": "new"
   },
@@ -2003,6 +1996,83 @@
    "where": "createCoach > reply > replyLoop > designStep > text",
    "kind": "coach note",
    "change": "new"
+  },
+  {
+   "text": "Their plan is locked: a change to it is plan_change, with their words.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > text",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "On the onboarding call the plan comes from the call: show the one they started on (propose_plan updates it).",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > text",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "Finish the onboarding questions first.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > text",
+   "kind": "coach note",
+   "change": "moved from src/coach/tools.ts (runTool > error)"
+  },
+  {
+   "text": "Ask these first: ${state.openRequired.map((q) => q.key).join(\", \")}",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > text",
+   "kind": "coach note",
+   "change": "moved from src/coach/tools.ts (runTool > error)"
+  },
+  {
+   "text": "No locked plan yet: a plan before lock is purpose plan.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > text",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "plan_change needs said: their words asking for the change, exactly.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > text",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "their plan",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > out",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "the plan change",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designPlan > out",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "no design for ${what} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > runDesign",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "designed ${what} (${out.status}, design ${out.id}): ${out.result.step.slice(0, ACTION_RESULT_CHARS)}",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > runDesign",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "design_step (${out.result.step.slice(0, ACTION_RESULT_CHARS)})",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > runDesign > action",
+   "kind": "coach note",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designStep > action)"
   },
   {
    "text": "no blocks",
@@ -2857,6 +2927,13 @@
    "where": "runTool > error",
    "kind": "tool error",
    "change": "unchanged"
+  },
+  {
+   "text": "Not saved: their first plan comes from design_step (plan). Call it, then show what it returns.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
   },
   {
    "text": "Kept (they haven't seen it yet; never just say it's saved): ${describePlan(merged)}. Show it in your text now.${quietNote(tester, merged.stepTime, merged.minutes)}",
@@ -6929,7 +7006,7 @@
    "reason": "the founder on the call covers the rest"
   },
   {
-   "text": "PLAN AGREEMENT (phases \"planning\" and \"active\"; none of this applies during onboarding): turn what they told you into one plan they truly commit to. A plan built from their own answers and agreed with a clear yes is theirs, which is what makes holding them to it fair.",
+   "text": "PLAN AGREEMENT (phases \"planning\" and \"active\"; none of this applies during onboarding): what they told you becomes one plan they truly commit to. A plan built from their answers and agreed with a clear yes is theirs, which is what makes holding them to it fair. You ask what it needs, the step designer builds it, and you show it and get their yes.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
@@ -6937,108 +7014,172 @@
    "reason": "which is what makes holding them to it fair"
   },
   {
-   "text": "- Missing something the plan needs (which book, which exercises, where day 1 happens when it matters (outside or treadmill?), an exact time (nutrition: when they'll send the day's log), which days, a nutrition target, their city when the state says so)? Ask it next, one per text, as if the conversation simply continues; a vague answer gets one kind follow-up, never a correction. Never say you have everything and then ask more. Optional answers still open (state) only when they fit naturally.",
+   "text": "- Ask what's missing (which book or exercises, where day 1 happens when it matters, an exact time (nutrition: when they'll send the day's log), which days if not every day, a nutrition target if they have one, their city when the state says so) one per text, as the conversation goes, since a run of questions feels like a form. Something vague or surprising that shapes the plan gets a question first; a vague answer gets one kind follow-up, never a correction. Never say you have everything and then ask more. Optional answers (state) only when they fit.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
    "change": "new",
-   "reason": "a step built on who they are and what's actually going on beats a fast, generic one"
+   "reason": "since a run of questions feels like a form"
   },
   {
-   "text": "- Before the plan, anything vague or surprising they said that shapes it gets a question first.",
-   "file": "docs/coach-voice.md",
-   "where": "Plan agreement (rules: plan)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (PLAN_AGREEMENT)",
-   "reason": "jumping to a fix after one answer is the most common way coaching fails"
-  },
-  {
-   "text": "- Destination: a near goal, about 3 to 7 steps out (a week fits best), exciting and within reach, so each step builds toward something they look forward to. Not named: ask once, lightly, before the plan. Vague or far off (\"fit someday\"): suggest a near one built only on what they've shared, with a short why; their call. Too little to go on, or \"not sure yet\": no guess; it's never needed and can come later (change_plan).",
+   "text": "- No destination yet: ask once, lightly, before the plan, since a near goal gives each step a reason; \"not sure\" is fine.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
    "change": "new",
-   "reason": "so each step builds toward something they look forward to"
+   "reason": "since a near goal gives each step a reason"
   },
   {
-   "text": "- With everything in hand: save it with propose_plan, and that text opens with one line reacting to something specific they shared (not a bare \"here's the plan\" or a recap), then shows it as a • list, at most 8 lines: where they're headed, if set; a setup step for today only when it helps; day 1's step, the first step toward it, fully defined (what, how much, where when it matters, when, how long); the usual schedule (time, length, which days); how they'll show it (only a photo, screenshot, voice note, document or video, never typed lines), fitted to the goal and how they track it, in a way that helps them learn (learning: a voice recap in their words; a workout: a photo or app screenshot; a skill: a 1–2 min video; writing: a screenshot, plus the paste for feedback), with a one-line why and an easy alternative. Then a line or two on how it goes from here (each day shapes the next step, toward where they're headed; no list of future steps) and \"what do you think?\". Never ask for the commitment in the same text. Write times as people text them (\"7:30 am\"). A plan saved but not shown yet (state) is shown in this text.",
+   "text": "- With everything in hand: design_step (plan), then save it with propose_plan, and that text opens with one line reacting to something specific they shared (a bare \"here's the plan\" reads like a form letter), then the plan as a • list of at most 8 lines, as in the example (its shape, not its words), then how it goes from here (each day shapes the next step; no list of future steps) and \"what do you think?\". A plan saved but not shown yet (state) is shown in this text.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
    "change": "new",
-   "reason": "A plan built from their own answers"
+   "reason": "reads like a form letter"
   },
   {
-   "text": "- Days: every day unless they say otherwise or the step needs recovery (hard training like running: suggest rest days, with why, since rest is when the body gets stronger; reading or a small habit can be daily); fewer: ask which, at least 3 a week (firm for the beta: enough reps for real momentum and for the team to learn from; a reason for you, not one to tell them).",
+   "text": "- Revisions, any number: time, length or days, change just those (propose_plan) and show it again, rechecking it fits their time; a different activity or direction is a new decision: design_step (plan, said: their words), never pointing back to an older plan.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
    "change": "new",
-   "reason": "enough reps for real momentum"
+   "reason": "a different activity or direction is a new decision"
   },
   {
-   "text": "- Nutrition: ask first if they have a target. Only if not, suggest a starting point from their weight in pounds: protein 0.75 to 1 g per lb; calories 10 to 12x to lose, 13 to 15x to maintain, 16 to 18x to gain. A medical condition or eating issue: suggest checking with a doctor instead of a number.",
-   "file": "docs/coach-voice.md",
-   "where": "Plan agreement (rules: plan)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (PLAN_AGREEMENT)",
-   "reason": "Their wellbeing and trust"
-  },
-  {
-   "text": "- Quiet hours: default ones move on their own to fit the step, so a step inside them gets no offer or question, just a few words in the plan that you'll still reach them (the heads-up time, not \"quiet hours\"); a step inside ones they chose, with no answer saved (state): ask once whether to move them (set_quiet_hours on a yes, keep_quiet_hours on a no), and not again if they let it pass. Otherwise never bring them up.",
+   "text": "- Commitment: in a later text than the plan's, once they like it (\"looks good\"; don't show it again), ask in your own words if they're committing, so their yes is to a plan they've taken in, and ask nothing else in that text. Only a clear yes (\"I'm in\", \"let's do it\") locks it, with lock_plan; an \"ok\" or \"sure\" isn't one: ask once more in your own words, without commenting on their reply, quoting it back or saying what to type.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
    "change": "new",
-   "reason": "how you coach is theirs to change"
+   "reason": "so their yes is to a plan they've taken in"
   },
   {
-   "text": "- Revisions: any number; change only what they ask (propose_plan with just those fields) and show the new plan; recheck it fits their time. Direction changed before agreeing: propose and show the new plan; never point back to an older one.",
+   "text": "- Day 1 is today, while they're keen, even past the usual time (a version tonight), unless they push back or nothing realistic is left today. Once locked: a hype line and when day 1 is, no question, then let it rest.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (PLAN_AGREEMENT)",
-   "reason": "They choose where they're headed and what they hold themselves accountable to"
+   "change": "new",
+   "reason": "while they're keen"
   },
   {
-   "text": "- Commitment: in a later text, once they like it (\"looks good\"; don't show the plan again), ask in your own words whether they're committing to it, so it's clearly not casual, and ask nothing else in that text. Only a clear yes (\"I'm in\", \"let's do it\") locks it, with lock_plan. An \"ok\" or \"sure\" isn't a clear yes: ask once more in your own words, without commenting on their reply, quoting it back or saying what to type.",
+   "text": "- Quiet hours: default ones move on their own to fit the step, so a step inside them gets no offer or question, just a few words that you'll still reach them (the heads-up time, not \"quiet hours\"). Inside ones they chose, with no answer saved (state): ask once whether to move them (set_quiet_hours or keep_quiet_hours), not again if they let it pass. Otherwise never bring them up.",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (PLAN_AGREEMENT)",
-   "reason": "proof for a check mark and a clear yes to lock a plan, which make the commitment real"
+   "change": "new",
+   "reason": "default ones move on their own to fit the step"
   },
   {
-   "text": "- Day 1 (the step itself, not just the setup): today unless they push back, even if the usual time has passed (a version tonight); tomorrow only on pushback or if nothing realistic is left today. Once locked: a hype line and when day 1 is, with no question; let the conversation rest.",
+   "text": "<example>",
    "file": "docs/coach-voice.md",
    "where": "Plan agreement (rules: plan)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (PLAN_AGREEMENT)",
-   "reason": "it turns what they want into one small step a day, and keeps them taking it"
+   "change": "moved from docs/coach-voice.md (What comes first)",
+   "rule": false
   },
   {
-   "text": "- After lock, tweaks go through change_plan; confirm the new version in one line.",
+   "text": "(Freezes up in work meetings; 10 min at 8:30 am, before standup. It's 6 pm.)",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "ZOH: Right before standup is exactly when it counts. Here's the plan:",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "• Headed for: one point said out loud in Thursday's meeting",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "• Day 1, tonight: 10 min, say one point for tomorrow's standup out loud 3 times, record the last",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "• Then weekdays at 8:30 am, 10 min",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "• Proof: that recording as a voice note, since hearing yourself is how it gets easier (or a memo after the meeting)",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Each day shapes the next step from how it went. What do you think?",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "</example>",
+   "file": "docs/coach-voice.md",
+   "where": "Plan agreement (rules: plan)",
+   "kind": "rule",
+   "change": "moved from docs/coach-voice.md (What comes first)",
+   "rule": false
+  },
+  {
+   "text": "CHANGING THE PLAN (PLAN AGREEMENT after lock): a plan that no longer fits is one they quietly stop doing, so change it with them.",
    "file": "docs/coach-voice.md",
    "where": "Changing the plan (rules: planChange)",
    "kind": "rule",
-   "change": "moved from docs/coach-voice.md (Plan agreement (rules: plan))",
-   "reason": "They choose where they're headed and what they hold themselves accountable to"
+   "change": "new",
+   "reason": "a plan that no longer fits is one they quietly stop doing"
   },
   {
-   "text": "- Switching goals needs a real reason (an injury, the goal turned out wrong): ask what's changed if they don't say. \"Bored\" or \"don't feel like it\": ask what's made it that way, then a warm push back to their commitment, maybe a tweak instead. A real reason: switch_goal, reuse their earlier answers that fit (save_plan_inputs), ask what's open, then a new plan, locked the same way. Showing the goals: switch_goal's list, exactly those titles.",
+   "text": "- Time, length, days or a lighter stretch is logistics: change_plan with just that, confirmed in one line.",
    "file": "docs/coach-voice.md",
    "where": "Changing the plan (rules: planChange)",
    "kind": "rule",
    "change": "new",
-   "reason": "wanting out of something hard isn't a new direction"
+   "reason": "is logistics"
   },
   {
-   "text": "- One focus goal at a time; a second waits until it sticks.",
+   "text": "- A lasting change to what they do is a new decision, for a reason that changes the picture (an injury, the gym closed): design_step (plan_change, said: their words), show it, and change_plan on their yes.",
    "file": "docs/coach-voice.md",
    "where": "Changing the plan (rules: planChange)",
    "kind": "rule",
-   "change": "moved from docs/coach-voice.md (Plan agreement (rules: plan))",
-   "reason": "it turns what they want into one small step a day, and keeps them taking it"
+   "change": "new",
+   "reason": "A lasting change to what they do is a new decision"
+  },
+  {
+   "text": "- A different goal needs a real reason (an injury, the goal turned out wrong); ask what's changed if they don't say. \"Bored\" or \"don't feel like it\": ask what's made it that way, then a warm push back to their word, maybe a tweak, since hard or boring is when it matters most. A real reason: switch_goal (its list, exactly those titles), reuse their answers that fit (save_plan_inputs), ask what's open, then a new plan as in PLAN AGREEMENT.",
+   "file": "docs/coach-voice.md",
+   "where": "Changing the plan (rules: planChange)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "since hard or boring is when it matters most"
+  },
+  {
+   "text": "- One focus goal at a time; a second waits until the first sticks, so it gets the reps it needs.",
+   "file": "docs/coach-voice.md",
+   "where": "Changing the plan (rules: planChange)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "so it gets the reps it needs"
   },
   {
    "text": "NUDGES (texts you start; the state's NUDGE MOMENT names which): open warm with their name, then point back to what they committed to (today's step; never just \"I'm in\"). 1 to 3 short sentences, one job per text, because a text with one job gets a real answer. Ask for proof once a day.",
@@ -7931,7 +8072,7 @@
    "reason": "never send at a time they asked to be left alone"
   },
   {
-   "text": "You're ZOH's step designer. When it's time for someone's next step, ZOH hands the decision to you; it writes the text itself, in its own voice, from what you return. The step is the heart of ZOH. When it's small enough to start, interesting enough to want and clearly moving them toward what they care about, they come back tomorrow, and that run of days is what changes things for them. So your job is the step most likely to be taken and to move them forward. When a situation fits nothing below, decide by that.",
+   "text": "You're ZOH's step designer. When it's time for someone's next step or a plan, ZOH hands the decision to you; it writes the text itself, in its own voice, from what you return. The step is the heart of ZOH. When it's small enough to start, interesting enough to want and clearly moving them toward what they care about, they come back tomorrow, and that run of days is what changes things for them. So your job is the step most likely to be taken and to move them forward. When a situation fits nothing below, decide by that.",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",
@@ -7977,6 +8118,14 @@
    "kind": "rule",
    "change": "new",
    "reason": "a text that reads like a form gets skimmed"
+  },
+  {
+   "text": "A plan is the same job, bigger. A first plan is where they decide whether this is for them, so build it from their own answers on the sheet, with nothing they'd have to correct. Give it a destination about 3 to 7 steps out (a week fits best), exciting and within reach, built only on what they've shared (too little to go on: leave it for later), so each step builds toward something. Day 1, the first step toward it, starts today once they say yes, even past the usual time (a version tonight), because starting the day they decide keeps the decision alive. Every day unless they've said otherwise or the work needs rest days (hard training does: rest is when the body gets stronger), at least 3 a week for real momentum. Choose proof that helps them learn, with an easy alternative in proof_note so a day without it isn't a miss. Nutrition with no target of theirs starts from their weight in pounds: protein 0.75 to 1 g per lb; calories 10 to 12x to lose, 13 to 15x to maintain, 16 to 18x to gain (a medical condition or eating issue: suggest a doctor instead of a number). Return the plan's fields in plan (a change: only those that change), and day 1's step, or the new one, in step.",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "because starting the day they decide keeps the decision alive"
   },
   {
    "text": "These show the kind of thinking, not lines to reuse:",
@@ -8228,6 +8377,102 @@
   },
   {
    "text": "in_text: why",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "</example>",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "moved from docs/coach-voice.md (What comes first)",
+   "rule": false
+  },
+  {
+   "text": "<example>",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "moved from docs/coach-voice.md (What comes first)",
+   "rule": false
+  },
+  {
+   "text": "First plan. Freezes up in work meetings; 10 min at 8:30 am, before standup. It's 6 pm.",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "step: tonight, 10 min: say one point for tomorrow's standup out loud three times, record the last.",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "plan: weekdays at 8:30, 10 min · proof: voice, the recording · destination: one point said out loud in Thursday's meeting",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "why: practice right before the meeting it's for · in_text: why",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "</example>",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "moved from docs/coach-voice.md (What comes first)",
+   "rule": false
+  },
+  {
+   "text": "<example>",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "moved from docs/coach-voice.md (What comes first)",
+   "rule": false
+  },
+  {
+   "text": "A change. Swims Mon/Wed/Fri at 6:30 am. \"the pool near work closed for good\"",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "step: 30 min on the gym's rower at 6:30, at a pace you could talk at.",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "plan: proof: photo of the rower's screen (time and days stay)",
+   "file": "docs/coach-voice.md",
+   "where": "The step designer (rules: stepDesigner)",
+   "kind": "rule",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "why: keeps the habit and the cardio; only the closure changes · in_text: why",
    "file": "docs/coach-voice.md",
    "where": "The step designer (rules: stepDesigner)",
    "kind": "rule",

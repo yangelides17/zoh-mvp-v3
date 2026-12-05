@@ -698,11 +698,15 @@ describe("instructions", () => {
   });
 
   it("make the destination a near goal built on what they've shared, renewed each week (#165)", () => {
-    expect(PLAN_AGREEMENT).toContain("about 3 to 7 steps");
-    expect(PLAN_AGREEMENT).toContain("built only on what they've shared");
-    expect(PLAN_AGREEMENT).toContain("the first step toward it");
+    // #312 PR B: the step designer builds the plan, destination included; plan agreement asks for one once.
+    const { stepDesigner } = splitVoicePage(loadVoiceDoc()).rules;
+    expect(stepDesigner).toContain("about 3 to 7 steps out (a week fits best)");
+    expect(stepDesigner).toContain("built only on what they've shared");
+    expect(stepDesigner).toContain("Day 1, the first step toward it");
+    expect(PLAN_AGREEMENT).toContain("No destination yet: ask once, lightly, before the plan");
+    expect(PLAN_AGREEMENT).not.toContain("about 3 to 7 steps");
     // After lock, plan agreement isn't loaded: the step designer and the Sunday look-back carry the goal on (#312).
-    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("how the step moves them toward their near goal");
+    expect(stepDesigner).toContain("how the step moves them toward their near goal");
     expect(WEEK_LOOKBACK).toContain("kept, adjusted or moved up");
   });
 
@@ -765,7 +769,7 @@ describe("the voice page", () => {
     expect(core!.text).toContain('Sections marked "Not active yet" describe features that aren\'t built yet: don\'t act on them.');
     expect(core!.text).toContain(TOOL_RULES);
     expect(parts!.text).toContain('PLAN AGREEMENT (phases "planning" and "active"');
-    expect(parts!.text).toContain("- After lock, tweaks go through change_plan");
+    expect(parts!.text).toContain("CHANGING THE PLAN (PLAN AGREEMENT after lock)");
     // Nothing a plan that isn't locked can use: slipping, proof, the week, memory.
     expect(`${core!.text}${parts!.text}`).not.toContain("## When they start to slip");
     expect(`${core!.text}${parts!.text}`).not.toContain("PROOF (phase");
