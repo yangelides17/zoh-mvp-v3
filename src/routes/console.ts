@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import sharp from "sharp";
 import type { ConsoleConfig } from "../config.js";
@@ -37,6 +37,7 @@ import { progressTabHtml } from "../console/views/progress.js";
 import { scheduleTabHtml } from "../console/views/schedule.js";
 import { loadScheduleTab } from "../console/schedule-data.js";
 import { asTab, testerView, type Tab } from "../console/views/tester.js";
+import { checkpointsPanelHtml, checkpointAllowHtml, checkpointExportHtml } from "../console/views/checkpoints.js";
 import { coachThinking, consoleTabHtml, itemHtml, newest, sideHtml, textItemsHtml, textsTabHtml, thinkingLabel, threadItemsHtml, type ThreadContext } from "../console/views/threads.js";
 import { confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
 import { cancelDraft } from "../console/drafts.js";
@@ -244,6 +245,14 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       const fireBlocked = typeof queryParams?.fire_blocked === "string" ? queryParams.fire_blocked as string : undefined;
       if (fireBlocked) schedData.fireBlocked = fireBlocked;
       content = scheduleTabHtml(schedData, id);
+      // #345: Checkpoints section on the schedule tab (staging, dev numbers)
+      if (routing.appEnv === "staging" && header.tester.isTestUser) {
+        const ckpts = await opts.db.select().from(checkpoints).where(eq(checkpoints.isAutosave, false)).orderBy(desc(checkpoints.createdAt)).limit(20);
+        content += checkpointsPanelHtml(ckpts, header.tester, id);
+      }
+      // #345: Checkpoint allow toggle + export button (any environment, any tester)
+      content += checkpointAllowHtml(header.tester, id);
+      if (header.tester.checkpointOk) content += checkpointExportHtml(header.tester, id);
     }
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     html(reply, testerView(header, tab, content, name, notice), code);
@@ -945,13 +954,32 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const url = await opts.media.presign(exportKey, 3600);
 
     // Record in console log
-    const { consoleMessages } = await import("../db/schema.js");
     await opts.db.insert(consoleMessages).values({
       testerId: tester.id, kind: "alert", body: `Checkpoint exported by ${name}`,
       topic: "checkpoint_export", eventKey: `checkpoint_export_${tester.id}_${now.toISOString()}`,
     });
 
     return reply.send({ ok: true, url, name: tester.name ?? tester.phone.slice(-4) });
+  }));
+
+  // Set or clear checkpoint_ok (founder toggle on any tester's page).
+  app.post("/console/testers/:id/checkpoint/allow", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const body = request.body as Record<string, string>;
+    const note = body.note?.trim() || null;
+    const enable = body.enable === "1";
+    const value = enable ? (note || "allowed") : null;
+    await opts.db.update(testers).set({ checkpointOk: value, updatedAt: new Date() }).where(eq(testers.id, id));
+    // Console log entry
+    await opts.db.insert(consoleMessages).values({
+      testerId: tester.id, kind: "alert",
+      body: enable ? `Checkpoint copies allowed by ${name}: ${value}` : `Checkpoint copies disallowed by ${name}`,
+      topic: "checkpoint_allow", eventKey: `checkpoint_allow_${tester.id}_${Date.now()}`,
+    });
+    return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=console`);
   }));
 
   // Proof photos and voice notes, streamed from our private bucket.
