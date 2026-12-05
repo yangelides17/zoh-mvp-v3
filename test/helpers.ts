@@ -323,6 +323,12 @@ export class FakeMedia implements MediaStore {
     this.objects.delete(key);
   }
   async check() {}
+  async presign(key: string) {
+    return `https://fake-bucket.test/${key}?presigned=1`;
+  }
+  async list(prefix: string) {
+    return [...this.objects.keys()].filter((k) => k.startsWith(prefix));
+  }
 }
 
 export class FakeTranscriber implements Transcriber {
