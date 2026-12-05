@@ -2243,11 +2243,18 @@
    "change": "unchanged"
   },
   {
-   "text": "Onboarding finished: ask the next thing the plan needs, or bridge into the plan with propose_plan.",
+   "text": "Onboarding finished: ask the next thing the plan needs, or bridge into the plan with ${designer ? \"design_step (plan)\" : \"propose_plan\"}.",
    "file": "src/coach/coach.ts",
    "where": "progress",
    "kind": "coach note",
-   "change": "unchanged"
+   "change": "new"
+  },
+  {
+   "text": "design_step (plan)",
+   "file": "src/coach/coach.ts",
+   "where": "progress",
+   "kind": "coach note",
+   "change": "new"
   },
   {
    "text": "Still open: ${open}.",

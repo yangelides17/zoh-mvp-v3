@@ -583,7 +583,7 @@ export function createCoach(opts: CoachOptions): Replier {
           }
           // #163: open_file hands back the file itself (a photo, a PDF) after its words.
           const files = result.ok && "blocks" in result ? (result.blocks ?? []) : [];
-          const words = result.ok ? `${result.message}${progress(state)}` : "";
+          const words = result.ok ? `${result.message}${progress(state, !!opts.designer)}` : "";
           results.push({
             type: "tool_result",
             tool_use_id: call.id,
@@ -905,9 +905,10 @@ function addUsage(total: TokenUsage, u: TokenUsage | undefined): void {
 }
 
 /** Short progress note on each successful tool result, so the next round sees what's left. */
-function progress(state: CoachState): string {
+function progress(state: CoachState, designer: boolean): string {
   if (!state.goal) return " Goal: not chosen yet.";
-  if (state.justFinished && !state.draft) return " Onboarding finished: ask the next thing the plan needs, or bridge into the plan with propose_plan.";
+  // #312 PR B: with the step designer, the first plan is its design (propose_plan refuses one without it).
+  if (state.justFinished && !state.draft) return ` Onboarding finished: ask the next thing the plan needs, or bridge into the plan with ${designer ? "design_step (plan)" : "propose_plan"}.`;
   const open = state.openRequired.map((q) => q.key).join(", ");
   return open ? ` Still open: ${open}.` : "";
 }

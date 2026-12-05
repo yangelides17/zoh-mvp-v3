@@ -312,7 +312,8 @@ function parseDesign(input: unknown, purpose: DesignPurpose): { success: true; d
   const parsed = designInput.safeParse(input ?? {});
   if (!parsed.success) return { success: false, error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") };
   if (!PLAN_PURPOSES.includes(purpose) && !parsed.data.kind) return { success: false, error: "kind: a step needs its kind (same, easier or harder)" };
-  if (purpose === "plan" && !parsed.data.plan) return { success: false, error: "plan: a first plan needs its fields (time, days, minutes, proof, and the rest that fit)" };
+  const plan = parsed.data.plan;
+  if (purpose === "plan" && !(plan?.time && plan.days?.length && plan.proof)) return { success: false, error: "plan: a first plan needs its fields (time, days, minutes, proof, and the rest that fit)" };
   return { success: true, data: parsed.data };
 }
 

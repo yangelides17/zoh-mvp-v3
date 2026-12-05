@@ -596,6 +596,34 @@ describe("#312 PR B: plans come from the step designer", () => {
     expect(designerModel.requests).toHaveLength(0);
   });
 
+  it("review: the reply that finishes onboarding is pointed at design_step (plan), not straight at propose_plan", async () => {
+    const now = at(MON, "18:00");
+    const { coach } = await build(() => now, {
+      who: async (db) => {
+        const tester = await planning(db);
+        await db.update(testers).set({ phase: "onboarding" }).where(eq(testers.id, tester.id));
+        await db.update(planInputs).set({ where: null }).where(eq(planInputs.testerId, tester.id));
+        return tester;
+      },
+    });
+    coach.script({ tools: [{ name: "save_plan_inputs", input: { where: "home" } }] }, "Got it.");
+    await text("at home");
+    const note = JSON.stringify(coach.requests[1]!.messages.findLast((m) => m.role === "user"));
+    expect(note).toContain("Onboarding finished");
+    expect(note).toContain("design_step (plan)");
+    expect(note).not.toContain("with propose_plan");
+  });
+
+  it("review: a first plan's design without its time, days and proof goes back to the designer", async () => {
+    const now = at(MON, "18:00");
+    const { coach, designerModel } = await build(() => now, { who: planning });
+    designerModel.script({ tools: [{ name: "return_design", input: { ...PLAN_DESIGN, plan: { destination: "3 full workouts by Friday" } } }] }, { tools: [{ name: "return_design", input: PLAN_DESIGN }] });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: PROPOSED }] }, "Here's the plan…");
+    await text("7:30 works, before work");
+    expect(JSON.stringify(designerModel.requests[1]!.messages)).toContain("plan: a first plan needs");
+    expect(await designs()).toMatchObject([{ purpose: "plan", status: "ok", result: { plan: { time: "07:30", days: ["mon", "wed", "fri"] } } }]);
+  });
+
   it("a plan before every required answer is in waits for them", async () => {
     const now = at(MON, "18:00");
     const { coach, designerModel, tester } = await build(() => now, { who: planning });
