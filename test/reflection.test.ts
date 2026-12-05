@@ -146,7 +146,7 @@ describe("takeaways", () => {
     // #199: bringing one back or building it into a step is PROOF's and TODAY'S STEP's guidance, not the sheet's.
     expect(PROOF).toContain("Recall: now and then, about 1, 3 and 7 days on, bring one back in a check-in or the conversation");
     // #312: building one into a step is the step designer's.
-    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("An earlier takeaway built in when it fits (about 1, 3 and 7 days on)");
+    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("bring back an earlier takeaway when it fits");
   });
 
   it("shows only the last two weeks, and is gone after a reset", async () => {
