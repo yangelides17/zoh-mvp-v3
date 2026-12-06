@@ -489,7 +489,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "record_team_answer",
     description:
-      "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it).",
+      "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once and then only listened for, never chased, since the answer is something the team would like, not something they owe.",
     input_schema: {
       type: "object",
       properties: { question: { type: "string" }, outcome: { type: "string", enum: [...ANSWER_STATUSES] }, answer: { type: "string" } },

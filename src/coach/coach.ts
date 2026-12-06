@@ -200,7 +200,7 @@ export function createCoach(opts: CoachOptions): Replier {
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
     if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
     if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
-    const { core, moments } = instructionsFor(phase, parts, opts.voice);
+    const { core, moments } = instructionsFor(parts, opts.voice);
     return moments ? [core, moments] : [core];
   };
   /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
@@ -236,7 +236,7 @@ export function createCoach(opts: CoachOptions): Replier {
   /** #309: the moment instructions for parts reached partway through a reply, for its next app note. */
   const partsNote = (phase: Tester["phase"], added: readonly Part[]): string | undefined => {
     if (added.length === 0 || (phase !== "planning" && phase !== "active")) return undefined;
-    return `${NEW_PARTS_HEADER}\n${instructionsFor(phase, added, opts.voice).moments}`;
+    return `${NEW_PARTS_HEADER}\n${instructionsFor(added, opts.voice).moments}`;
   };
   return {
     async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onCall, onActivity, onLookup, onMemory, interrupted, signal, dropped, media, carrying }: ReplyInput) {

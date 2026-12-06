@@ -18,7 +18,8 @@ describe("the prompt inventory", () => {
   it("catches a new tool error, a new status line and a new page line", () => {
     const tools = `${readFileSync("src/coach/tools.ts", "utf8")}\nfunction extra() { return { ok: false, error: "Not now: ask them first." } as const; }\n`;
     const prompt = `${readFileSync("src/coach/prompt.ts", "utf8")}\nfunction more(): string[] { return [\`Their mood: \${"x"}, keep it light.\`]; }\n`;
-    const page = `${readFileSync("docs/coach-voice.md", "utf8")}\n- **A brand new rule.** Always do the new thing.\n`;
+    // #314 PR 2: the page now ends in rule sections, so the new voice line goes into a voice section.
+    const page = readFileSync("docs/coach-voice.md", "utf8").replace("## Lines it holds\n", "## Lines it holds\n\n- **A brand new rule.** Always do the new thing.\n");
     const found = scan((p) => (p === "src/coach/tools.ts" ? tools : p === "src/coach/prompt.ts" ? prompt : p === "docs/coach-voice.md" ? page : readFileSync(p, "utf8")));
     const { missing } = compare(found, readInventory());
     expect(missing.map((m) => [m.text, kindOf(m)])).toEqual([

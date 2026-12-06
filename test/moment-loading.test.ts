@@ -1,15 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CALL_WAITING_INSTRUCTIONS,
   FIXED_INSTRUCTIONS,
-  FULL_VOICE_INTRO,
   fullVoiceInstructions,
   instructionsFor,
-  MEMORY,
   moments,
+  OPENING_BRIEF,
   PARTS,
   partsFor,
-  TEAM,
-  TOOL_RULES,
   type Moment,
   type Part,
   type Reach,
@@ -109,7 +107,7 @@ const CASES: Case[] = [
 /** The instructions a situation reads: onboarding's own prompt, or the core and its parts. */
 function read(s: CoachState, reach?: Reach): string {
   if (s.tester.phase === "onboarding") return FIXED_INSTRUCTIONS;
-  const { core, moments } = instructionsFor(s.tester.phase === "planning" ? "planning" : "active", partsFor(s, reach));
+  const { core, moments } = instructionsFor(partsFor(s, reach));
   return [core, moments].join("\n\n");
 }
 
@@ -124,8 +122,6 @@ const GUIDANCE: Record<Moment, string> = {
   "When they start to slip": "## When they start to slip",
   "Sunday look-back": "WEEK LOOK-BACK (phase",
   "Next steps": "- A next step the state lists as approved",
-  "The team": "THE TEAM:",
-  "Saving, style and requests": "SAVING, STYLE AND REQUESTS",
 };
 
 describe("which parts each reply loads (#200)", () => {
@@ -156,12 +152,16 @@ describe("which parts each reply loads (#200)", () => {
     }
   });
 
-  it("the core holds saving and style (pause, stop), the team, and memory once the plan is locked", () => {
-    const active = instructionsFor("active", []).core;
-    for (const always of [TOOL_RULES, TEAM, MEMORY]) expect(active).toContain(always);
-    expect(instructionsFor("planning", []).core).not.toContain(MEMORY);
-    // The core is the same for every reply in a phase, whatever loads after it, so its cache is shared.
-    expect(instructionsFor("active", ["proof"]).core).toBe(active);
+  // #314 PR 2: the core is the opening brief and the page's core sections, the same on every path.
+  it("the core is the brief and the page's core, the same on every path", () => {
+    const core = instructionsFor([]).core;
+    expect(core.startsWith(OPENING_BRIEF)).toBe(true);
+    for (const heading of ["## What comes first", "## How ZOH talks", "## Sounds like ZOH", "## What ZOH helps with", "## Lines it holds", "## Using what you know"]) expect(core).toContain(heading);
+    // One voice: the front desk and (dormant) text onboarding open with the very same core as every reply.
+    expect(CALL_WAITING_INSTRUCTIONS.startsWith(core)).toBe(true);
+    expect(FIXED_INSTRUCTIONS.startsWith(core)).toBe(true);
+    // The core is the same for every reply, whatever loads after it, so its cache is shared.
+    expect(instructionsFor(["proof"]).core).toBe(core);
   });
 });
 
@@ -177,7 +177,7 @@ describe("no reply reads more than before (#200)", () => {
     const lines = (text: string) => text.split("\n").filter(Boolean).sort();
     // planner and stepDesigner (#312) are read by their own agents, not the coach; callWaiting is the waiting stage's own prompt (#282). wakeup is a part
     // only a scheduled text loads (#305 leftover), so every part loaded includes it.
-    const whole = [FULL_VOICE_INTRO, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "planner" && k !== "callWaiting" && k !== "stepDesigner").map((k) => page.rules[k])].join("\n");
+    const whole = [OPENING_BRIEF, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "planner" && k !== "callWaiting" && k !== "stepDesigner").map((k) => page.rules[k])].join("\n");
     expect(lines(before)).toEqual(lines(whole));
     expect(partsFor(state(), { media: true }).length).toBeLessThan(PARTS.length);
   });

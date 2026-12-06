@@ -2,7 +2,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { alertFailure } from "../src/console/alerts.js";
 import { addRequest } from "../src/console/requests.js";
-import { buildStateBlock, FIXED_INSTRUCTIONS, TOOL_RULES } from "../src/coach/prompt.js";
+import { buildStateBlock } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool, TOOL_DEFINITIONS } from "../src/coach/tools.js";
 import { consoleMessages, messages, pauses, plans, stepDays, testers, type Tester } from "../src/db/schema.js";
@@ -379,11 +379,9 @@ describe("after a stop", () => {
     const block = async () => buildStateBlock(await loadCoachState(t.db, (await getTester(t.db, sam.id))!, { now: at(MON, "12:00"), isFirstText: false, lastTesterText: "" }));
     // #199: the sheet states the stop and whether ZOH has asked; #314: what to do with that is restart_coaching's description.
     expect(await block()).toMatch(/STOPPED: they texted stop on .*Nothing you'd start goes out\. Not asked yet if they want to restart\./);
-    expect(await block()).toMatch(/Moments now: .*Saving, style and requests/);
     const restart = TOOL_DEFINITIONS.find((x) => x.name === "restart_coaching")!.description!;
     expect(restart).toContain("Ask once, warmly, if they want to pick their goal back up; once asked, just answer, with no new offer, invite or mention of their goal or step.");
     expect(restart).toContain("only on a clear yes to starting again");
-    expect(FIXED_INSTRUCTIONS).toContain(TOOL_RULES);
     await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Thank you very much. Noted. We will stop sending you messages.", createdAt: at(MON, "08:01") });
     expect(await block()).toContain("Not asked yet if they want to restart.");
     // A reply that never reached them doesn't count as asking.
