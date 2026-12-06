@@ -247,6 +247,14 @@ describe("locking", () => {
     expect((await allPlans())[0]!.status).toBe("draft");
   });
 
+  // #314 PR 3: one clear yes locks it; no set phrase like "I'm in" is needed.
+  it("a plain yes locks it", async () => {
+    await run("propose_plan", GYM);
+    expect(await run("lock_plan", { commitment: "yes", start: "tomorrow" }, "yes")).toMatchObject({ ok: true });
+    expect((await allPlans())[0]!.status).toBe("locked");
+    expect((await tester()).phase).toBe("active");
+  });
+
   it("locks on their words: every field, version 1, today's local date, flagged for review, phase active", async () => {
     await run("propose_plan", GYM);
     const result = await run("lock_plan", { commitment: "i’m IN", start: "today" }, "Yes. I'm in, let's go!!");
