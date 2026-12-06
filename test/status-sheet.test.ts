@@ -133,7 +133,7 @@ const PHASES: Record<Moment, ("onboarding" | "planning" | "active")[]> = {
   Proof: ["active"],
   "When they start to slip": ["active"],
   "Sunday look-back": ["active"],
-  "Next steps and maintenance": ["active"],
+  "Next steps": ["active"],
   "The team": ["onboarding", "planning", "active"],
   "Saving, style and requests": ["onboarding", "planning", "active"],
 };
@@ -169,7 +169,8 @@ describe("moments and their guidance (#199)", () => {
 
 describe("labels in sync (#199)", () => {
   // Every sheet label the page, the coach's notes or a tool description points to.
-  const LABELS = ["This text carries", "WEEK LOOK-BACK", "NUDGE MOMENT", "FROM THE TEAM", "STOPPED", "PAUSED"];
+  // #357: "This text carries" was quoted only by record_checkin; the sheet still states it.
+  const LABELS = ["WEEK LOOK-BACK", "NUDGE MOMENT", "FROM THE TEAM", "STOPPED", "PAUSED"];
   const quoting = [fullVoiceInstructions(), FIXED_INSTRUCTIONS, readFileSync("src/coach/coach.ts", "utf8"), JSON.stringify(TOOL_DEFINITIONS)].join("\n");
   const sheets = [
     sheet({ teamNotes: [note("n1", "x")], teamRequestsDone: [note("r1", "y")], nudgeMoment: "kickoff", today: "2026-11-15", week: week() }),

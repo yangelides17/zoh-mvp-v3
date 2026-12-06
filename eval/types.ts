@@ -127,23 +127,6 @@ export const seedSchema = z.object({
   takeaways: z
     .array(z.object({ days_ago: z.number().int().min(0).max(14), text: z.string(), evidence: z.enum(["explained", "applied", "recalled"]) }))
     .default([]),
-  /**
-   * Maintenance goals (next-step feature, needs a plan): goals kept up in the background, each with
-   * its last plan, the streak it had as focus when it became maintenance, and check-ins since.
-   */
-  maintenance: z
-    .array(
-      z.object({
-        goal: z.string(),
-        step: z.string(),
-        time: z.string().regex(/^\d{2}:\d{2}$/),
-        /** Became maintenance this many days ago, with a streak of `streak_days` every-day steps ending then. */
-        since_days_ago: z.number().int().min(0).max(60),
-        streak_days: z.number().int().min(0).max(60).default(0),
-        checkins: z.array(z.object({ days_ago: z.number().int().min(0).max(60), answer: z.enum(["kept_up", "mostly", "stopped"]).nullable() })).default([]),
-      }),
-    )
-    .default([]),
   /** #69: the seeded plan's "Plan version N to review" alert, unseen, as locking it raises in production. */
   plan_review_alert: z.boolean().default(false),
   /**

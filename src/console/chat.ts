@@ -723,7 +723,6 @@ export interface ConsoleCoachOptions {
   db: Db;
   model: ClaudeModel;
   voice?: string;
-  goalCap?: number;
   /** #168: the founders' files (stored, read before answering, uploaded at Do it), and YouTube links it watches. */
   media?: MediaStore;
   sendblue?: SendblueClient;
@@ -731,7 +730,7 @@ export interface ConsoleCoachOptions {
 }
 
 export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
-  const { db, model, goalCap } = opts;
+  const { db, model } = opts;
   // #196 (Yanni, Nov 16): the console reads only the voice, not the texting coach's rule sections (plan agreement,
   // nudges, proof, the look-back, next steps, the team, memory), as before #196 moved them into the page. If the
   // console seems confused about why ZOH did something in practice (asked for a screenshot, didn't count "ok" as a
@@ -770,7 +769,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
     let continued = 0;
     for (let round = 1; round <= CONSOLE_MAX_ROUNDS; round++) {
       const last = round === CONSOLE_MAX_ROUNDS;
-      const context = await recordBlock(db, tester, now, goalCap);
+      const context = await recordBlock(db, tester, now);
       const response = await model.create({
         system: [
           { type: "text", text: fixed, cache_control: { type: "ephemeral" } },
@@ -962,8 +961,8 @@ function threadTurn(m: ConsoleMessage): Turn {
 }
 
 /** What the console coach sees about the tester right now: the texting coach's state, recent texts, open requests and when ZOH can next reach them. */
-async function recordBlock(db: Db, tester: Tester, now: Date, goalCap?: number): Promise<string> {
-  const state = await loadCoachState(db, tester, { now, isFirstText: false, goalCap });
+async function recordBlock(db: Db, tester: Tester, now: Date): Promise<string> {
+  const state = await loadCoachState(db, tester, { now, isFirstText: false });
   const texts = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
   const open = await openRequests(db, tester.id);
   // The record is rebuilt every round: a request this answer just queued is named as such, not as an earlier one.

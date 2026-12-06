@@ -41,7 +41,6 @@ function goalLine(v: GoalView, label: string, extra = ""): string {
 function headerHtml(h: TesterHeader): string {
   const t = h.tester;
   const focus = h.goals.find((g) => g.goal.role === "focus");
-  const maintenance = h.goals.filter((g) => g.goal.role === "maintenance");
   const paused = h.pause && `paused${h.pause.until ? ` until ${h.pause.until}` : ""}`;
   const clockLabel = t.clockOffsetMs
     ? t.clockOffsetMs > 0 ? `⏩ test clock +${aheadBy(t.clockOffsetMs)}` : `⏪ clock ${aheadBy(-t.clockOffsetMs)} behind`
@@ -59,7 +58,6 @@ function headerHtml(h: TesterHeader): string {
     : "";
   const more = [
     focus ? goalLine(focus, "Focus") : `<div class="muted">No focus goal yet</div>`,
-    ...maintenance.map((m) => goalLine(m, "Also keeping up", ` · ${m.current?.length ?? 0} day streak (maintenance)`)),
     `<div class="muted">${esc(t.timeZone)} · quiet ${esc(t.quietHoursStart)} to ${esc(t.quietHoursEnd)}</div>`,
     // The same name the coach saves (save_name) and reads, so a founder's fix reaches ZOH too.
     `<form class="row" method="post" action="/console/testers/${esc(t.id)}/name"><input name="name" value="${esc(t.name ?? "")}" maxlength="${NAME_MAX}" placeholder="Their first name" aria-label="Name" required><button class="small">Save name</button></form>`,

@@ -85,7 +85,7 @@ export const LOOKBACK_KIND = "lookback";
 export const LOOKBACK_MIN_STEP_DAYS = 3;
 
 /** What a reply carries besides the step (1c: "riding in a reply"). */
-export type ReplyCarry = { suggestionId: string } | { checkinGoal: string } | { requestId: string };
+export type ReplyCarry = { suggestionId: string } | { requestId: string };
 
 /**
  * Step days that have ended (quiet hours started) with nothing marked done: they become misses.

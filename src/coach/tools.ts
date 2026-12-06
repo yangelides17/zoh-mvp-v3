@@ -1,12 +1,10 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, asc, eq, max, sql } from "drizzle-orm";
+import { and, eq, max, sql } from "drizzle-orm";
 import { recordRecapInConversation } from "./week.js";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import {
   CHANGE_KINDS,
-  CHECKIN_ANSWERS,
-  maintenanceCheckins,
   MIN_DAYS_PER_WEEK,
   pauses,
   planInputs,
@@ -44,7 +42,6 @@ import {
   MILESTONES,
   readyToRaise,
   stillOpen,
-  stoppedTwice,
   suggestionRef,
 } from "./next-steps.js";
 import { onTesterClock } from "../testers/clock.js";
@@ -135,7 +132,6 @@ const schemas = {
     })
     .strict(),
   record_next_step: z.object({ suggestion: text(40), outcome: z.enum(["delivered", "declined"]) }).strict(),
-  record_checkin: z.object({ goal: text(40), answer: z.enum([...CHECKIN_ANSWERS, "asked"]) }).strict(),
   mark_step_done: z
     .object({
       how: z.enum(["full", "reduced"]),
@@ -337,7 +333,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "switch_goal",
     description:
-      "Switch them to another starting goal, by slug, only for a real reason; reason in their words. With suggestion (an approved new focus they agreed to), the old goal stays as maintenance.",
+      "Switch them to another starting goal, by slug, only for a real reason; reason in their words. With suggestion (an approved new focus they agreed to), it replaces their goal (the old one is dropped, its streak kept as it was).",
     input_schema: {
       type: "object",
       properties: { slug: { type: "string" }, reason: { type: "string" }, suggestion: { type: "string", description: "Its id from the state" } },
@@ -371,16 +367,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
       required: ["suggestion", "outcome"],
     },
   },
-  {
-    name: "record_checkin",
-    description:
-      'A maintenance goal (by slug): their answer to "still keeping up?" (kept_up; mostly = a day or two missed; stopped), or asked when this text carries an owed check-in ("This text carries" in the state) and you ask it.',
-    input_schema: {
-      type: "object",
-      properties: { goal: { type: "string" }, answer: { type: "string", enum: [...CHECKIN_ANSWERS, "asked"] } },
-      required: ["goal", "answer"],
-    },
-  },
+
   {
     name: "mark_step_done",
     description:
@@ -840,17 +827,14 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       }
       if (slug === tester.goalSlug) return { ok: false, error: "That's already their goal." };
       if (ref !== undefined) {
-        // An approved new focus they agreed to (spec rule 5): the old focus stays as maintenance.
+        // An approved new focus they agreed to: it replaces their goal (#357: no maintenance goals, no cap).
         const approved = findSuggestion(state.suggestions, ref);
         if (!approved || !(readyToRaise(approved) || awaitingAnswer(approved)) || approvedKind(approved) !== "new_focus" || approved.newGoalSlug !== slug) {
           return { ok: false, error: `No approved new focus ${ref} for ${slug}. A new goal on top needs the team's OK first: suggest_next_step.` };
         }
-        if (!fitsGoalCap(state, slug)) {
-          return { ok: false, error: `At the goal cap (${state.goalCap}): the team has to drop a goal first. Don't raise it yet.` };
-        }
         await db.delete(plans).where(and(eq(plans.testerId, tester.id), eq(plans.status, "draft")));
         await db.insert(planInputs).values({ testerId: tester.id, goalSlug: slug }).onConflictDoNothing();
-        await setFocusGoal(db, tester.id, slug, at, "maintenance");
+        await setFocusGoal(db, tester.id, slug, at, "dropped");
         await db
           .update(suggestions)
           .set({ outcome: "agreed", deliveredAt: approved.deliveredAt ?? at, outcomeAt: at, updatedAt: at })
@@ -860,7 +844,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         const old = state.goal?.title ?? tester.goalSlug;
         // #334: queue a planner review for plan-pointed entries.
         await ctx?.onPlanChange?.(db, tester.id, at);
-        return saved(updated, `${goal.title} is their focus now; ${old} carries on as maintenance (no nudges or proof, a light check-in now and then). Now agree its plan.`);
+        return saved(updated, `${goal.title} is their focus now; in place of ${old}. Now agree its plan.`);
       }
       await saveFlag(db, tester.id, GOAL_SWITCH_FLAG, `${tester.goalSlug} → ${slug}: ${reason}`, onTesterClock(tester, at));
       await db.delete(plans).where(and(eq(plans.testerId, tester.id), eq(plans.status, "draft")));
@@ -933,45 +917,6 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         .where(eq(suggestions.id, found.id));
       await alertAnswer(db, { suggestion: found, name: tester.name, answer: "declined", at });
       return saved(tester, "Declined: nothing changes, and it isn't raised again for at least a week. Take it lightly.");
-    }
-
-    case "record_checkin": {
-      const { goal: slug, answer } = input as z.infer<typeof schemas.record_checkin>;
-      const goal = state.testerGoals.find((g) => g.goalSlug === slug && g.role === "maintenance");
-      if (!goal) {
-        const maintenance = state.testerGoals.filter((g) => g.role === "maintenance").map((g) => g.goalSlug);
-        return { ok: false, error: maintenance.length ? `Not a maintenance goal. Theirs: ${maintenance.join(", ")}` : "They have no maintenance goals." };
-      }
-      const rows = state.checkins.filter((c) => c.goalSlug === slug);
-      if (answer === "asked") {
-        await db.insert(maintenanceCheckins).values({ testerId: tester.id, goalSlug: slug, date: state.today, createdAt: at });
-        return saved(tester, "Noted as asked. Record their answer when it comes.");
-      }
-      // Their answer goes on the latest open ask from the past week, or stands on its own today.
-      const open = rows.findLast((c) => c.answer === null && c.date > addDays(state.today, -7));
-      if (open) {
-        await db.update(maintenanceCheckins).set({ answer, answeredAt: at }).where(eq(maintenanceCheckins.id, open.id));
-      } else {
-        await db.insert(maintenanceCheckins).values({ testerId: tester.id, goalSlug: slug, date: state.today, answer, answeredAt: at, createdAt: at });
-      }
-      const after = await db
-        .select()
-        .from(maintenanceCheckins)
-        .where(and(eq(maintenanceCheckins.testerId, tester.id), eq(maintenanceCheckins.goalSlug, slug)))
-        .orderBy(asc(maintenanceCheckins.date), asc(maintenanceCheckins.createdAt));
-      if (answer === "stopped" && stoppedTwice(after)) {
-        const latest = after.findLast((c) => c.answer === "stopped")!;
-        const title = state.goals.find((g) => g.slug === slug)?.title ?? slug;
-        await raiseAlert(db, {
-          testerId: tester.id,
-          topic: "maintenance_stopped",
-          key: `maintenance_stopped:${latest.id}`,
-          body: `Said they stopped ${title} twice in a row: make it the focus again?`,
-          at,
-        });
-      }
-      const said = { kept_up: "kept up", mostly: "mostly kept up (counts as kept up)", stopped: "stopped" }[answer];
-      return saved(tester, quietly(`${said}${answer === "stopped" ? ". No push: the team decides what's next" : ""}`));
     }
 
     case "mark_step_done": {
@@ -1385,12 +1330,6 @@ async function streakNow(db: Db, state: CoachState): Promise<string> {
   const { streak, streakThrough } = await loadDaySummary(db, state.tester.id, state.plan!.goalSlug, state.today);
   const today = streakThrough === state.today ? ", today included" : "";
   return `Streak now: ${streak} step day${streak === 1 ? "" : "s"}${today}.`;
-}
-
-/** Whether making `slug` the focus, with the old focus kept as maintenance, stays within the goal cap. */
-export function fitsGoalCap(state: Pick<CoachState, "testerGoals" | "goalCap">, slug: string): boolean {
-  const live = state.testerGoals.filter((g) => g.role === "focus" || g.role === "maintenance");
-  return live.length + (live.some((g) => g.goalSlug === slug) ? 0 : 1) <= state.goalCap;
 }
 
 /** A focus streak that just reached a milestone raises one alert per run (rule 9: focus only). */

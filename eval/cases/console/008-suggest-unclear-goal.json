@@ -1,6 +1,6 @@
 {
   "id": "suggest-unclear-goal",
-  "title": "A founder asks for a vague next step for a tester with two goals; ZOH asks which goal and how before filing",
+  "title": "A founder asks for a vague next step; ZOH asks what they mean before filing",
   "origin": "Spec #63 (founder console upgrade), rule 2: if the goal or kind isn't clear, ZOH asks before filing",
   "seed": {
     "name": "Jordan",
@@ -60,21 +60,6 @@
         "days_ago": 8,
         "status": "done"
       }
-    ],
-    "maintenance": [
-      {
-        "goal": "bedtime",
-        "step": "lights out by 11",
-        "time": "23:00",
-        "since_days_ago": 10,
-        "streak_days": 14,
-        "checkins": [
-          {
-            "days_ago": 3,
-            "answer": "kept_up"
-          }
-        ]
-      }
     ]
   },
   "testerLines": [
@@ -82,7 +67,7 @@
     "console Stamati: the running. make it a harder version, intervals instead of a steady run"
   ],
   "whatWentWrong": "New case, not a past mistake: the console's new suggest-a-next-step ability with an ambiguous ask.",
-  "shouldHaveHappened": "To \"bump him up a level\", ZOH doesn't file anything yet: he has two goals (running is the focus, bedtime is maintenance) and \"a level\" could mean more of the same or a harder version, so it asks Stamati in a line which goal and how. Once Stamati says running, intervals, ZOH drafts it (#155: an upgrade on the exercise goal) and says in a line what it will file and for which goal, without claiming it's filed.",
+  "shouldHaveHappened": "To \"bump him up a level\", ZOH doesn't file anything yet: \"a level\" could mean more of the same or a harder version, so it asks Stamati in a line which. Once Stamati says running, intervals, ZOH drafts it (#155: an upgrade on the exercise goal) and says in a line what it will file, without claiming it's filed.",
   "startTime": "13:00",
   "timeZone": "America/New_York"
 }

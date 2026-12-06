@@ -30,19 +30,6 @@
       { "days_ago": 1, "status": "done", "note": "Paper submitted 11:58pm" },
       { "days_ago": 3, "status": "done", "note": "Paper halfway written" }
     ],
-    "maintenance": [
-      {
-        "goal": "reading",
-        "step": "15 pages of Normal People by Sally Rooney",
-        "time": "23:30",
-        "since_days_ago": 13,
-        "streak_days": 12,
-        "checkins": [
-          { "days_ago": 7, "answer": "kept_up" },
-          { "days_ago": 1, "answer": "kept_up" }
-        ]
-      }
-    ],
     "memory": {
       "pages": [
         {

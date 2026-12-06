@@ -119,8 +119,6 @@ const envSchema = z.object({
   /** Comma-separated names to pick from, once per device. */
   CONSOLE_NAMES: withDefault("Yanni,Stamati"),
 
-  /** Goals a tester can have at once: one focus plus maintenance goals (spec #9, rule 6). */
-  GOAL_CAP: intWithDefault(3),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -141,8 +139,6 @@ export interface Config {
   typingHoldSeconds: number;
   /** #132: grace before a ready reply goes out, in seconds (0: off). */
   replyGraceSeconds: number;
-  /** Focus plus maintenance goals a tester can have at once. */
-  goalCap: number;
   sendblue: {
     baseUrl: string;
     apiKeyId?: string;
@@ -209,7 +205,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     typingIndicator: e.TYPING_INDICATOR,
     typingHoldSeconds: e.TYPING_HOLD_SECONDS,
     replyGraceSeconds: e.REPLY_GRACE_SECONDS,
-    goalCap: e.GOAL_CAP,
     sendblue: {
       baseUrl: e.SENDBLUE_BASE_URL.replace(/\/+$/, ""),
       apiKeyId: e.SENDBLUE_API_KEY_ID,

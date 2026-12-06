@@ -161,7 +161,6 @@ async function main() {
   const replier = createCoach({
     db,
     model,
-    goalCap: 3,
     appNotes: true,
   });
 

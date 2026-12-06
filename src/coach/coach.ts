@@ -168,8 +168,6 @@ export interface CoachOptions {
   model: ClaudeModel;
   /** The voice, in place of the voice page's (tests); the rule sections always come from docs/coach-voice.md. */
   voice?: string;
-  /** Focus plus maintenance goals a tester can have (`GOAL_CAP`); defaults to 3. */
-  goalCap?: number;
   /** #163: our copies of their files, for open_file; without it, only what was read when they arrived. */
   media?: MediaStore;
   /** #163: re-watches a video for open_file, with their question. */
@@ -196,7 +194,7 @@ export interface CoachOptions {
  * plan question are saved, and tells the model to carry straight on into the plan.
  */
 export function createCoach(opts: CoachOptions): Replier {
-  const { db, model, goalCap } = opts;
+  const { db, model } = opts;
   // The page is read when prompt.ts loads at startup, so a missing page stops the app, not a reply.
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
@@ -334,7 +332,7 @@ export function createCoach(opts: CoachOptions): Replier {
 
       let tester: Tester = initial;
       let justFinished = false;
-      let state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, goalCap, carrying });
+      let state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying });
       // #162: the team's requests (and anything else on the sheet) may carry a link to pass on.
       addSeen(allowed, buildStateBlock(state));
       let fallbackText = "";
@@ -576,11 +574,11 @@ export function createCoach(opts: CoachOptions): Replier {
             // #162: a document or memory it opened may hold a link to pass on.
             addSeen(allowed, result.message);
             tester = result.tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, goalCap, carrying });
+            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
             if (tester.phase === "onboarding" && onboardingComplete(state)) {
               tester = await updateTester(db, tester.id, { phase: "planning" });
               justFinished = true;
-              state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, goalCap, carrying });
+              state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
             }
             parts = grown(parts, partsFor(state, reach));
           } else {
@@ -636,7 +634,7 @@ export function createCoach(opts: CoachOptions): Replier {
         : DECLINE_NOTE;
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
-      let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
+      let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
@@ -692,7 +690,7 @@ export function createCoach(opts: CoachOptions): Replier {
               ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
               : ({ ok: false, error: `Only ${START_TEXT_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
             if (result.ok) {
-              state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment, goalCap });
+              state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment });
               parts = grown(parts, partsFor(state));
             }
             results.push({ type: "tool_result", tool_use_id: call.id, ...(result.ok ? { content: result.message } : { content: result.error, is_error: true }) });

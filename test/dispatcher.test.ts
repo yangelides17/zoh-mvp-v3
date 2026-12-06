@@ -777,8 +777,9 @@ describe("slip-ladder 1/day cap", () => {
   });
 });
 
+// #357: no goal cap: a team-approved new focus sends like any founder entry.
 describe("goal limit", () => {
-  it("sendChecksForEntry blocks a new-focus entry at goal cap", async () => {
+  it("never holds a new-focus entry, whatever goals they have", async () => {
     await db.insert(testerGoals).values([
       { testerId: tester.id, goalSlug: "reading", role: "focus" },
       { testerId: tester.id, goalSlug: "bedtime", role: "maintenance" },
@@ -789,52 +790,7 @@ describe("goal limit", () => {
       now: new Date(baseNow.getTime() - 60 * 60_000),
     });
     if (!("entry" in result)) throw new Error("entry not created");
-    const check = await sendChecksForEntry(db, tester, result.entry, baseNow);
-    expect(check.blocked).toBe(true);
-    if (check.blocked) expect(check.reason).toBe("goal limit");
-  });
-
-  it("new-focus entry at goal cap is blocked; founders alerted once; goes when there's room", async () => {
-    const sb = new FakeSendblue();
-    // Fill the goal cap (default 3) using existing goal slugs.
-    await db.insert(testerGoals).values([
-      { testerId: tester.id, goalSlug: "reading", role: "focus" },
-      { testerId: tester.id, goalSlug: "bedtime", role: "maintenance" },
-      { testerId: tester.id, goalSlug: "fun_skill", role: "maintenance" },
-    ]);
-    // A new-focus suggestion entry (founder-created). Use exactText so it goes through sendExact (no wakeUp needed).
-    await addEntry(db, {
-      ...entryInput(),
-      purpose: "Suggestion: try cooking",
-      createdBy: "founder",
-      createdByRef: "new_focus:cooking",
-      exactText: "Have you thought about cooking?",
-      now: new Date(baseNow.getTime() - 60 * 60_000),
-    });
-
-    const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient }));
-    await d.tickTester(tester, baseNow);
-
-    // Blocked: nothing sent.
-    expect(sb.sent).toHaveLength(0);
-    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
-    expect(entry!.status).toBe("pending");
-
-    // Alert raised once.
-    const alerts = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "goal_limit")));
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]!.body).toContain("goal limit");
-
-    // Second tick: no second alert (same event key).
-    await d.tickTester(tester, new Date(baseNow.getTime() + 60_000));
-    const alerts2 = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "goal_limit")));
-    expect(alerts2).toHaveLength(1);
-
-    // Drop a goal → room opens.
-    await db.delete(testerGoals).where(and(eq(testerGoals.testerId, tester.id), eq(testerGoals.goalSlug, "fun_skill")));
-    await d.tickTester(tester, new Date(baseNow.getTime() + 2 * 60_000));
-    expect(sb.sent).toHaveLength(1);
-    expect(sb.sent[0]!.content).toBe("Have you thought about cooking?");
+    expect(await sendChecksForEntry(db, tester, result.entry, baseNow)).toMatchObject({ blocked: false });
   });
 });
 
