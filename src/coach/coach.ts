@@ -65,6 +65,11 @@ export const START_TEXT_ROUNDS = 3;
 /** The only tools a text ZOH starts may run: everything else waits for their reply. */
 /** #78: record_week_recap is a no-op in the 6 pm recap (its slot is the record), allowed so a stray call can't derail the text. */
 export const START_TEXT_TOOLS: readonly string[] = ["set_today_step", "record_week_recap"];
+/**
+ * #314 PR 3: the memory lookups a text ZOH starts can use (Yanni, Dec 5: memory only, no web search or video), with
+ * a reply's caps, through the same handler a reply uses. Not for the first-step text, which must go out as agreed.
+ */
+export const START_TEXT_LOOKUPS: readonly MemoryToolName[] = ["open_pages", "search_memory", "open_file"];
 /** #37: what the coach is told when its whole reply after a save was only a save confirmation. */
 export const SAVE_ONLY_NOTE =
   "[Your text can't be only a save confirmation: they never hear about saves. Write the whole text to them now, answering their last text and then its next move if it needs one (the next question, the plan or the proposal). Don't mention saving or this note.]";
@@ -638,8 +643,11 @@ export function createCoach(opts: CoachOptions): Replier {
       const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
+      const lookups = moment !== "call_first_step" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
+      const budget: LookupBudget = { lookups: 0, searches: 0 };
       const nudgeTools = [
         ...toolsFor(tester, state.goals).filter((t) => START_TEXT_TOOLS.includes(t.name)),
+        ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
         ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
       ];
       // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline).
@@ -681,6 +689,17 @@ export function createCoach(opts: CoachOptions): Replier {
         if (calls.length) {
           const results: Anthropic.ToolResultBlockParam[] = [];
           for (const call of calls) {
+            if (lookups.includes(call.name as MemoryToolName)) {
+              const found = await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, media: opts.media });
+              // #163: open_file hands back the file itself (a photo, a PDF) after its words.
+              const files = found.ok ? (found.blocks ?? []) : [];
+              results.push({
+                type: "tool_result",
+                tool_use_id: call.id,
+                ...(found.ok ? { content: files.length ? [{ type: "text" as const, text: found.message }, ...files] : found.message } : { content: found.error, is_error: true }),
+              });
+              continue;
+            }
             // #261 PR 2: move_this_text → return a move result to the wake-up.
             if (call.name === "move_this_text" && wakeUp) {
               const input = call.input as Record<string, unknown>;

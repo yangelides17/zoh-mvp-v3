@@ -1,10 +1,11 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq, max, sql } from "drizzle-orm";
+import { and, eq, gte, max, sql } from "drizzle-orm";
 import { recordRecapInConversation } from "./week.js";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import {
   CHANGE_KINDS,
+  messages,
   MIN_DAYS_PER_WEEK,
   pauses,
   planInputs,
@@ -46,11 +47,11 @@ import {
 } from "./next-steps.js";
 import { onTesterClock } from "../testers/clock.js";
 import { NAME_MAX, updateTester } from "../testers/testers.js";
-import { addDays, CHECKIN_LEAD_MS, quietNow, quietOn, weekdayOf, type QuietClock, localClock, zonedTime } from "../time.js";
+import { addDays, CHECKIN_LEAD_MS, quietNow, quietOn, serviceDate, weekdayOf, type QuietClock, localClock, zonedTime } from "../time.js";
 import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan.js";
 import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
-import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, type CoachState } from "./state.js";
+import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, TEXT_PROOF, type CoachState } from "./state.js";
 import { hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
 
@@ -140,6 +141,7 @@ const schemas = {
       note: z.string().trim().max(200).optional(),
       day: z.enum(["today", "yesterday"]).optional(),
       dated: text(60).optional(),
+      text_proof: z.boolean().optional(),
     })
     .strict(),
   proof_unclear: z.object({ verdict: z.enum(["unclear", "doesnt_match"]), seen: text(200) }).strict(),
@@ -371,7 +373,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "mark_step_done",
     description:
-      "The step is done and their photo, screenshot, voice note, video or document shows it: never on their word alone. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly dated yesterday (dated: the date you see on it).",
+      "The step is done and the proof shows it: their photo, screenshot, voice note, video or document, or, for a step whose output is writing (an email, a draft, a plan), that writing in their text: text_proof true, seen a short quote of it, word for word. Never on their word alone: words about doing it aren't the writing. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly from yesterday (dated: the date you see on it; their writing from yesterday needs none).",
     input_schema: {
       type: "object",
       properties: {
@@ -381,6 +383,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
         note: { type: "string" },
         day: { type: "string", enum: ["today", "yesterday"] },
         dated: { type: "string" },
+        text_proof: { type: "boolean" },
       },
       required: ["how", "proof", "seen"],
     },
@@ -447,7 +450,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_reflection",
     description:
-      "How the step went, from what they told you (a voice note, a few texts), in one line in their words where you can, for choosing their next steps. Call again as the talk deepens: it replaces the line. Only what they said with something behind it (a reason, a moment, an example) counts; a label alone (\"okay\", \"fine\", \"it went well\", \"a little awkward\") doesn't: ask what's behind it. how_it_went: how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that. went_well: what went well and what made it work. in_the_way: what got in the way, if they said. differently: what they'd do differently, in their words. An idea for tomorrow is none of these: ask about it. can_do: what this step shows they can now do. gaps: what's still shaky, for a later step to take on as the next challenge, never a weakness. Both only from the proof and their words, never guessed; leave either out if nothing shows it. take: your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more. Proof clear.\"); they never see it. day yesterday: for yesterday's step. landed: today's reflection has done its job (you understand what happened and where they are), in a line: what you now understand; it opens the next step. exit: instead, their own words wanting to wrap up or leave, exactly (a question about tomorrow isn't one).",
+      "How the step went, from what they told you (a voice note, a few texts), in one line in their words where you can, for choosing their next steps. Call again as the talk deepens: it replaces the line. Only what they said with something behind it (a reason, a moment, an example) counts; a label alone (\"okay\", \"fine\", \"it went well\", \"a little awkward\") doesn't: ask what's behind it. how_it_went: how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that. went_well: what went well and what made it work. in_the_way: what got in the way, if they said. differently: what they'd do differently, in their words. An idea for tomorrow is none of these: ask about it. can_do: what this step shows they can now do. gaps: what's still shaky, for a later step to take on as the next challenge, never a weakness. Both only from the proof and their words, never guessed; leave either out if nothing shows it. take: your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more. Proof clear.\"); they never see it. day yesterday: for yesterday's step. landed: today's reflection has done its job (you could say how it went, what made it go that way and what they're taking from it), in a line: what you now understand. exit: instead, when they're rushed or done, their words wanting to wrap up.",
     input_schema: {
       type: "object",
       properties: {
@@ -920,14 +923,29 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     }
 
     case "mark_step_done": {
-      const { how, proof, seen, note, day, dated } = input as z.infer<typeof schemas.mark_step_done>;
+      const { how, proof, seen, note, day, dated, text_proof } = input as z.infer<typeof schemas.mark_step_done>;
       const plan = state.plan;
       if (tester.phase !== "active" || !plan) return { ok: false, error: "No locked plan yet." };
       const status = how === "full" ? "done" : "done_reduced";
-      const values: DayValues = { status, note: note || null, proofVerdict: proof, proofSeen: seen, proofPendingAt: null };
+      // #314 PR 3: their writing is the proof when it's the step's own output (ZOH judges that); code checks only that
+      // the quote is in their texts from the day, loosely matched.
+      const yesterday = addDays(state.today, -1);
+      if (text_proof && !(await wroteIt(db, tester, seen, day === "yesterday" ? [yesterday, state.today] : [state.today], at))) {
+        return { ok: false, error: "That quote isn't in their texts from the day: seen must quote their writing, word for word." };
+      }
+      const values: DayValues = text_proof
+        ? { status, note: note || null, proofVerdict: "clear", proofSeen: `${TEXT_PROOF}: "${seen}"`, proofPendingAt: null }
+        : { status, note: note || null, proofVerdict: proof, proofSeen: seen, proofPendingAt: null };
       const marked = how === "full" ? "done" : "done, reduced";
       if (day === "yesterday") {
-        const yesterday = addDays(state.today, -1);
+        if (text_proof) {
+          const [row] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, yesterday)));
+          if (!isStepDay(plan, yesterday)) return { ok: false, error: "Yesterday wasn't a step day." };
+          if (row?.status && row.status !== "missed") return { ok: false, error: `Yesterday is already ${row.status}.` };
+          await saveDay(db, state, yesterday, values, at);
+          await alertMilestone(db, state, yesterday, at);
+          return saved(tester, `Yesterday (${yesterday}) marked ${marked}. Today is unchanged. ${await streakNow(db, state)}`);
+        }
         if (!dated) return { ok: false, error: "Yesterday needs dated: the date you can see on the proof." };
         if (state.proof.latest === 0) return { ok: false, error: "No photo, screenshot, voice note, video or document in their latest texts: nothing proves yesterday." };
         if (!isStepDay(plan, yesterday)) return { ok: false, error: "Yesterday wasn't a step day." };
@@ -940,8 +958,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         await alertMilestone(db, state, yesterday, at);
         return saved(tester, `Yesterday (${yesterday}) marked ${marked}. Today is unchanged. ${await streakNow(db, state)}`);
       }
-      if (state.proof.today === 0) {
-        return { ok: false, error: "No photo, screenshot, voice note, video or document from them today: words alone don't mark it done. Ask for the proof." };
+      if (state.proof.today === 0 && !text_proof) {
+        return { ok: false, error: "No photo, screenshot, voice note, video or document from them today, and no writing of theirs as the proof (text_proof): words about doing it don't mark it done. Ask for the proof." };
       }
       // #211: the reflection's texts count from the first time it's marked done.
       await saveDay(db, state, state.today, { ...values, doneAt: state.todayRow?.doneAt ?? at }, at);
@@ -1076,11 +1094,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       const { summary, how_it_went, in_the_way, went_well, differently, can_do, gaps, take, day, landed, exit } = input as z.infer<typeof schemas.save_reflection>;
       if (tester.phase !== "active" || !state.plan) return { ok: false, error: "No locked plan yet." };
       const date = day === "yesterday" ? addDays(state.today, -1) : state.today;
-      // #211: a real answer (not a label) is the floor's start; landing opens the next step, never before one
-      // follow-up on it has been answered, unless their own words want to wrap up.
+      // #211: a real answer (not a label) is kept as when one came (the console reads it). #314 PR 3: ZOH decides when
+      // the reflection has landed, with no follow-up gate; an exit records that their wanting to wrap up landed it.
       const real = how_it_went || !!went_well || !!in_the_way || !!differently;
       const open = day !== "yesterday" && state.reflection?.open;
-      const land = open && (landed || exit) ? landing(state, landed, exit) : undefined;
+      const land = open && (landed || exit) ? ({ reason: (landed ?? exit)!, by: landed ? "understood" : "exit" } as const) : undefined;
       // Its own write: saveDay would re-stamp the day's plan, and a reflection never changes how the day went.
       // #93: once they've said how it went it stays said, however the talk goes on; a later call keeps what got in the way unless it has a new one.
       const set = {
@@ -1094,7 +1112,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         ...(can_do ? { canDo: can_do } : {}),
         ...(gaps ? { gaps } : {}),
         ...(real ? { answeredAt: sql`coalesce(${stepDays.answeredAt}, ${at.toISOString()}::timestamptz)` } : {}),
-        ...(land?.ok ? { landedAt: at, landedReason: land.reason, landedBy: land.by } : {}),
+        ...(land ? { landedAt: at, landedReason: land.reason, landedBy: land.by } : {}),
         coachTake: take,
         updatedAt: at,
       };
@@ -1115,8 +1133,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           updatedAt: at,
         })
         .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set });
-      if (land?.ok) return saved(tester, `Reflection for ${date} saved, and landed: the next step is open now (THE NEXT STEP).`);
-      if (land) return saved(tester, `Reflection for ${date} saved. It stays open: ${land.why}`);
+      if (land) return saved(tester, `Reflection for ${date} saved, and landed.`);
       return saved(tester, quietly(`reflection for ${date}`));
     }
 
@@ -1429,22 +1446,23 @@ export function describePlan(p: PlanValues, opts: { reason?: boolean } = {}): st
     .join("; ");
 }
 
-type Landing = { ok: true; reason: string; by: "understood" | "exit" } | { ok: false; why: string };
-
 /**
- * #211: whether today's open reflection can land now. Their own words wanting to wrap up always can, when they're a
- * real phrase of theirs (3+ words, or their whole latest text: "night!"), so a stray "felt good" isn't an exit.
- * Otherwise only once a real answer was saved before ZOH's last text went out: one follow-up on it, answered.
+ * #314 PR 3: whether a quote of their writing is in one of their texts from these local dates, matched loosely: case,
+ * quote styles, punctuation and spacing ignored, and a "…" in the quote skipping words of the same text.
  */
-function landing(state: CoachState, landed: string | undefined, exit: string | undefined): Landing {
-  if (exit) {
-    const words = norm(exit);
-    const theirs = saidIt(exit, state.lastTesterText) && (words.split(" ").length >= 3 || words === norm(state.lastTesterText));
-    if (theirs) return { ok: true, reason: exit, by: "exit" };
-    if (!landed) return { ok: false, why: "those aren't their words wanting to wrap up; keep following what they said in this text." };
-  }
-  if (state.reflection?.answered) return { ok: true, reason: landed!, by: "understood" };
-  return { ok: false, why: "they've only just told you this; follow it up in this text, as a natural reply to what they said." };
+async function wroteIt(db: Db, tester: Tester, quote: string, dates: string[], now: Date): Promise<boolean> {
+  const pieces = quote.split(/…|\.\.\./).map(norm).filter(Boolean);
+  if (!pieces.length) return false;
+  const sent = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt})`;
+  const texts = await db
+    .select({ content: messages.content, sentAt: messages.sentAt, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "inbound"), gte(messages.createdAt, tester.contextStartedAt), gte(sent, new Date(now.getTime() - 3 * 86_400_000))));
+  return texts.some((m) => {
+    if (!m.content || !dates.includes(serviceDate(m.sentAt ?? m.createdAt, tester))) return false;
+    const said = norm(m.content);
+    return pieces.every((p) => said.includes(p));
+  });
 }
 
 /** Lowercase, plain apostrophes, no punctuation, single spaces: how quoted words are compared. */

@@ -7,10 +7,9 @@ import {
   OPENING_BRIEF,
   EXAMPLES,
   FIXED_INSTRUCTIONS,
-  NEXT_STEPS,
+  GOALS,
   fullVoiceInstructions,
   instructionsFor,
-  NUDGES,
   ONBOARDING,
   PLAN_AGREEMENT,
   PROMPT_BUDGET_CHARS,
@@ -334,7 +333,7 @@ describe("finishing onboarding", () => {
     expect(later).toContain("Still open, required: none");
     // #200: plan agreement is in the part a planning reply loads, after the core.
     const fixed = model.requests.at(-1)!.system.map((b) => b.text).join("\n\n");
-    expect(fixed).toContain('PLAN AGREEMENT (phases "planning" and "active"; none of this applies during onboarding)');
+    expect(fixed).toContain(`## Plan agreement\n\n${GOALS.plan}`);
     expect(fixed).not.toContain("PLAN COMING");
     expect(model.requests.at(-1)!.tools.map((x) => x.name)).not.toContain("choose_goal");
     expect((await tester()).phase).toBe("planning");
@@ -635,40 +634,34 @@ describe("instructions", () => {
   it("keep follow-ups, the commitment ask and the quiet-hours offer natural", () => {
     // The coach echoed "say it like you mean it" back word for word.
     expect(PLAN_AGREEMENT).not.toContain("say it like they mean it");
-    // #86: 'Say "I'm in" and I'll lock it' came back after an "ok". #157: and "'Ok' is a soft one": the prompt's own
-    // label for it came back too, so the rule names no label.
-    expect(PLAN_AGREEMENT).toContain("ask once more in your own words, without commenting on their reply, quoting it back or saying what to type");
+    // #86/#157: no label for a soft yes, nothing to type. #314 PR 3: one clear yes locks it, asked however fits.
+    expect(PLAN_AGREEMENT).toContain("a reply that likes the plan without committing to it gets a question back");
     expect(PLAN_AGREEMENT).not.toContain('soft "ok"');
     // #91: "That's everything I need, here's your plan:" felt like a checkout screen; one text bridges in warmly.
     expect(PLAN_AGREEMENT).not.toContain("everything I need");
-    expect(PLAN_AGREEMENT).toContain("save it with propose_plan, and that text opens with one line reacting to something specific they shared");
-    expect(PLAN_AGREEMENT).toContain("ask nothing else in that text");
+    expect(PLAN_AGREEMENT).toContain("Show it your way: start from something specific they shared");
     // "Ha, I need a number" after "yea" to an either/or question.
     expect(ONBOARDING).toContain("never correcting them");
-    expect(PLAN_AGREEMENT).toContain("a vague answer gets one kind follow-up, never a correction");
-    // #48: default quiet hours move to fit the step on their own: no offer, no question, a few words.
-    expect(PLAN_AGREEMENT).toContain("default ones move on their own to fit the step, so a step inside them gets no offer or question");
+    expect(PLAN_AGREEMENT).toContain("Something vague that shapes the plan gets a kind follow-up, never a correction.");
+    // #48: default quiet hours move to fit the step on their own.
+    expect(PLAN_AGREEMENT).toContain("default hours move on their own, so just mention you'll still reach them then");
   });
 
-  it("ask a kickoff agreed ahead whether they're still in, not a first ask (#92)", () => {
-    expect(NUDGES).toContain("one question: are they in, or still in when they agreed ahead (state)");
-    expect(NUDGES).not.toContain("Agreed ahead (state): remind, with any tip, no question");
+  // #314 PR 3: a yes already given isn't asked for again (was #92's "still in?").
+  it("ask a kickoff for their yes only when today isn't settled", () => {
+    expect(GOALS.kickoff).toContain("Ask for their yes only when today isn't settled; when they already said yes, a reminder and some belief in them is enough.");
   });
 
   it("give the coach no nudge wording to echo (#70)", () => {
     // "Your 10 minutes of business articles starts in about 10 minutes." and
     // "Yesterday slipped, but one miss is a slip, two starts a habit." echoed these.
-    for (const phrase of ["starts in about 10 minutes", "yesterday slipped", "once, not twice"]) expect(NUDGES.toLowerCase()).not.toContain(phrase);
-    for (const phrase of ["One miss is a slip. Two starts a habit.", "yesterday slipped"]) expect(loadVoiceDoc()).not.toContain(phrase);
-    expect(NUDGES).toContain("which isn't the step's length");
+    for (const phrase of ["starts in about 10 minutes", "yesterday slipped", "once, not twice", "One miss is a slip. Two starts a habit."]) expect(loadVoiceDoc()).not.toContain(phrase);
   });
 
   it("have the kickoff ask only whether they're in, never for a time (#73)", () => {
     // "Today at 6:30 pm, 10 minutes of business articles… What time are we locking in?"
-    const kickoff = NUDGES.split("\n").find((l) => l.startsWith("- kickoff"))!;
-    expect(kickoff).toContain("one question: are they in");
-    expect(kickoff).toContain("never ask what time");
-    expect(kickoff).not.toContain("a question to commit");
+    expect(GOALS.kickoff).toContain("Its time is settled.");
+    expect(GOALS.kickoff).not.toContain("a question to commit");
     // The voice page's kickoff examples were the source: none asks for a time any more.
     for (const phrase of ["What time are we locking in?", "What time works?"]) expect(loadVoiceDoc()).not.toContain(phrase);
   });
@@ -676,12 +669,9 @@ describe("instructions", () => {
   it("let the coach pick each day's step, and send only a new goal to the team (#76)", () => {
     // #312: how a step is chosen is the step designer's section now.
     expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("keep it the same or easier, because a shaky jump breaks their run of wins");
-    expect(TODAYS_STEP).toContain("ask, don't assume");
-    expect(NEXT_STEPS).not.toContain("Never raise a level-up, a harder step");
-    expect(NEXT_STEPS).toContain("Who decides: day to day, you");
+    expect(TODAYS_STEP).toContain("If the step hinges on a detail only they know, ask before designing.");
+    expect(GOALS.planChange).toContain("A new goal, whether they ask for one or you think they're ready, goes to the team first (suggest_next_step)");
     expect(loadVoiceDoc()).not.toContain("Raises a level-up, a harder step");
-    expect(PLAN_AGREEMENT).toContain("no list of future steps");
-    expect(PLAN_AGREEMENT).toContain("ask once, lightly");
     expect(fullVoiceInstructions("v")).toContain(TODAYS_STEP);
     expect(fullVoiceInstructions("v")).toContain(WEEK_LOOKBACK);
     // Onboarding has no day's step to pick.
@@ -698,9 +688,9 @@ describe("instructions", () => {
     // Guidance, not a checklist: worked examples show the judgment (Dec 5 rewrite).
     expect(stepDesigner).toContain("These show the kind of thinking, not lines to reuse");
     expect(TODAYS_STEP).not.toContain("simple enough to do");
-    expect(TODAYS_STEP).toContain("A new step comes from the step designer (design_step)");
-    expect(nextStep).toContain("design_step (next_step, or week at the end of the week talk)");
-    expect(nextStep).toContain("present it as in TODAY'S STEP");
+    expect(TODAYS_STEP).toContain("The step designer designs new ones (design_step)");
+    expect(nextStep).toContain("design_step designs it from what they said and everything before");
+    expect(nextStep).toContain('present it as your own idea ("Today\'s step")');
   });
 
   it("make the destination a near goal built on what they've shared, renewed each week (#165)", () => {
@@ -709,7 +699,8 @@ describe("instructions", () => {
     expect(stepDesigner).toContain("about 3 to 7 steps out (a week fits best)");
     expect(stepDesigner).toContain("built only on what they've shared");
     expect(stepDesigner).toContain("so each step builds toward something");
-    expect(PLAN_AGREEMENT).toContain("No destination yet: ask once, lightly, before the plan");
+    // #314 PR 3: "No destination yet" is the step designer's (since #351), cut from plan agreement.
+    expect(PLAN_AGREEMENT).not.toContain("No destination yet");
     expect(PLAN_AGREEMENT).not.toContain("about 3 to 7 steps");
     // After lock, plan agreement isn't loaded: the step designer and the Sunday look-back carry the goal on (#312).
     expect(stepDesigner).toContain("how the step moves them toward their near goal");
@@ -753,7 +744,7 @@ describe("the voice page", () => {
     const pointers = [...voice.matchAll(/\("([^"]+)"\)|\b(?:in|see|as in|follow|with|and|names)\s"([^"]+)"/g)]
       .map((m) => (m[1] ?? m[2])!)
       .filter((q) => NAME.test(q));
-    expect(pointers).toContain("How ZOH talks");
+    expect(pointers).toContain("The next step");
     expect(pointers.filter((q) => !names.has(q))).toEqual([]);
   });
 
@@ -765,10 +756,10 @@ describe("the voice page", () => {
 
   it("splits into the voice and its rule sections, and refuses a page with one missing, unknown or twice (#196)", () => {
     const all = RULE_KEYS.map((k) => `## ${k} heading <!-- rules: ${k} -->\n\n${k} rule.`).join("\n\n");
-    const page = `# Voice\n\nIntro.\n\n## Proof\n\nProof voice.\n\n### How it runs <!-- rules: proof -->\n\nPROOF rule.\n- a line\n\n## Breaks\n\nBreak voice.\n\n${all.replace("## proof heading <!-- rules: proof -->\n\nproof rule.\n\n", "")}`;
+    const page = `# Voice\n\nIntro.\n\n## Proof\n\nProof voice.\n\n### How it runs <!-- rules: reflection -->\n\nREFLECTION rule.\n- a line\n\n## Breaks\n\nBreak voice.\n\n${all.replace("## reflection heading <!-- rules: reflection -->\n\nreflection rule.\n\n", "")}`;
     const split = splitVoicePage(page);
     expect(split.voice).toBe("# Voice\n\nIntro.\n\n## Proof\n\nProof voice.\n\n## Breaks\n\nBreak voice.");
-    expect(split.rules.proof).toBe("PROOF rule.\n- a line");
+    expect(split.rules.reflection).toBe("REFLECTION rule.\n- a line");
     expect(split.rules.wakeup).toBe("wakeup rule.");
     expect(() => splitVoicePage(page.replace("<!-- rules: wakeup -->", ""))).toThrow(/missing the rule sections: wakeup/);
     expect(() => splitVoicePage(`${page}\n\n## X <!-- rules: extra -->\n\nx`)).toThrow(/unknown rule section "extra"/);
@@ -791,14 +782,14 @@ describe("the voice page", () => {
     expect(parts).toMatchObject({ text: planning.moments, cache_control: { type: "ephemeral" } });
     expect(core!.text.startsWith(OPENING_BRIEF)).toBe(true);
     expect(core!.text).toContain("## Using what you know");
-    expect(parts!.text).toContain('PLAN AGREEMENT (phases "planning" and "active"');
-    expect(parts!.text).toContain("CHANGING THE PLAN (PLAN AGREEMENT after lock)");
-    // Nothing a plan that isn't locked can use: slipping, proof, the week, memory.
+    expect(parts!.text).toContain(GOALS.plan);
+    expect(parts!.text).toContain(GOALS.planChange);
+    // Nothing a plan that isn't locked can use: slipping, proof, the reflection, the week.
     expect(`${core!.text}${parts!.text}`).not.toContain("## When they start to slip");
-    expect(`${core!.text}${parts!.text}`).not.toContain("PROOF (phase");
-    expect(`${core!.text}${parts!.text}`).not.toContain("MEMORY (phase");
+    expect(`${core!.text}${parts!.text}`).not.toContain("## Proof");
+    expect(`${core!.text}${parts!.text}`).not.toContain(GOALS.reflection);
     expect(FIXED_INSTRUCTIONS).toContain(PLAN_AGREEMENT);
-    expect(FIXED_INSTRUCTIONS).toContain(NUDGES);
+    expect(FIXED_INSTRUCTIONS).toContain(GOALS.stall);
     expect(core!.text).not.toContain(ONBOARDING);
     expect(core!.text).not.toContain("Yanni's coaching voice");
   });

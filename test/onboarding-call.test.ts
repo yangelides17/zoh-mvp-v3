@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { createCoach } from "../src/coach/coach.js";
-import { CALL_WAITING_INSTRUCTIONS, partsFor } from "../src/coach/prompt.js";
+import { CALL_WAITING_INSTRUCTIONS, partsFor, GOALS } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, messages, onboardingCalls, plans, stepDays, testerGoals, testers, type Tester } from "../src/db/schema.js";
@@ -280,10 +280,10 @@ describe("confirming the first step", () => {
     expect(msgText).toContain("Notes from the call: not in yet");
     // #314: it reads only its own goal: no other moments, no wake-up rules, and no invitation to skip (it must go out).
     const system = req.system.map((b) => b.text).join("\n");
-    expect(system).toContain("THE FIRST STEP, FROM THE CALL");
-    expect(system).not.toContain("NUDGES (texts you start");
-    expect(system).not.toContain("PRECEDENCE (every wake-up decision)");
-    expect(system).not.toContain("PLAN AGREEMENT (phases");
+    expect(system).toContain(`### The first step\n\n${GOALS.firstStep}`);
+    expect(system).not.toContain("## Every text you start");
+    expect(system).not.toContain("## Kickoff");
+    expect(system).not.toContain("## Plan agreement");
     expect(msgText).not.toContain("SKIP");
     expect(sent().slice(sentBeforeConfirm)).toHaveLength(1);
   });

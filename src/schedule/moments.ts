@@ -17,7 +17,7 @@ const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
   rest_day: "rest_day",
   week_lookback: "lookback",
   onboarding_followup: "stall",
-  setup_reminder: "kickoff",
+  setup_reminder: "setup_reminder",
 };
 
 /**
@@ -54,7 +54,7 @@ function byWhom(by: string | undefined): StartMoment {
   return by === "founder" ? "team" : by === "coach" ? "reminder" : "planned";
 }
 
-/** What the coach is asked to write; the NUDGES block in the prompt defines each one. */
+/** What the coach is asked to write; each has its own goal on the voice page (#314 PR 3, START_PART in prompt.ts). */
 export const START_MOMENTS = [
   "kickoff",
   "rest_day",
@@ -69,7 +69,9 @@ export const START_MOMENTS = [
   "reminder",
   /** #314: a text the planner added on its own, or from a custom rule it made. */
   "planned",
-  /** #282: ZOH joins the onboarding call with the first step (the voice page's "During the call" defines it). */
+  /** #314 PR 3: the evening before a step that needs setting up (its own goal; it read as a kickoff before). */
+  "setup_reminder",
+  /** #282: ZOH joins the onboarding call with the first step (the voice page's "The first step" defines it). */
   "call_first_step",
 ] as const;
 export type StartMoment = (typeof START_MOMENTS)[number];

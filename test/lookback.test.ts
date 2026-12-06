@@ -1,6 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildStateBlock, WEEK_LOOKBACK } from "../src/coach/prompt.js";
+import { buildStateBlock, GOALS, WEEK_LOOKBACK } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
@@ -350,12 +350,11 @@ describe("the state block on Sunday", () => {
         'Only explained so far (starting to click):\n- "Summarize each chapter in a line" (explained Fri 2026-11-06)\n' +
         "Their destination: finish Dune by Dec 1",
     );
-    // #199: how to use these facts moved to WEEK LOOK-BACK: when (a rest day), the exact numbers (#103), "understood"
-    // (#78) and where they stand vs. the destination.
-    expect(WEEK_LOOKBACK).toContain("A rest day or no step done: once today's talk settles, or when they ask how they did. The recap goes in that text, with record_week_recap.");
-    expect(WEEK_LOOKBACK).toContain('days done, with the block\'s numbers exactly, and "every" or "each" only for what\'s true of every one of those days');
-    expect(WEEK_LOOKBACK).toContain('Only learnings the block lists as understood count as understood or "can do"');
-    expect(WEEK_LOOKBACK).toContain("where they stand vs. their destination, if they have one");
+    // #199: how to use these facts is the look-back's goal: the exact numbers (#103), "understood" (#78) and where
+    // they stand vs. the destination.
+    expect(WEEK_LOOKBACK).toContain("days done with the block's exact numbers");
+    expect(WEEK_LOOKBACK).toContain("A lesson counts as learned once they've applied it; one they've only explained is starting to click.");
+    expect(WEEK_LOOKBACK).toContain("Where they stand against their destination, if they have one");
     const lookback = await block(at(SUN2, "18:00"), "lookback");
     expect(lookback).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: in this text.");
     expect(lookback).toContain("This text carries (not sent yet):\n- the week's recap (WEEK LOOK-BACK below; the app records it)");
@@ -368,7 +367,7 @@ describe("the state block on Sunday", () => {
     const later = await block(at(SUN2, "17:10"));
     expect(later).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: given today (in conversation or its own text).");
     expect(later).not.toContain("the week's recap");
-    expect(WEEK_LOOKBACK).toContain("Their replies to the recap are the week talk.");
+    expect(GOALS.lookbackText).toContain("Their reply leads into the week talk.");
     expect(WEEK_LOOKBACK).not.toContain("isn't given again that week");
   });
 
@@ -378,21 +377,17 @@ describe("the state block on Sunday", () => {
     await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "", mediaUrl: "https://cdn.example/p.jpg", mediaContentType: "image/jpeg", createdAt: at(SUN2, "19:25"), sentAt: at(SUN2, "19:25") });
     expect(await tool("mark_step_done", { how: "full", proof: "clear", seen: "Dune open at page 120" }, at(SUN2, "19:26"))).toMatchObject({ ok: true });
     const first = await block(at(SUN2, "19:27"));
-    // #199: the sheet gives the facts (1st text since their proof, recap not given, the Sunday moment); when the week
-    // comes is WEEK LOOK-BACK's guidance.
-    expect(first).toContain("This reply is your 1st text since their proof today.");
+    // #199: the sheet gives the facts (recap not given, the Sunday moment); when the week comes is the look-back's goal.
     expect(first).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: not given yet.");
     expect(first).toMatch(/Moments now: .*Sunday look-back/);
-    expect(WEEK_LOOKBACK).toContain("talking on Sunday after a step, never in the text that celebrates their proof: first the day's reflection (PROOF)");
+    expect(WEEK_LOOKBACK).toContain('Talking on Sunday after a step: once today\'s reflection has landed ("After proof: reflecting with them"), turn to the week in place of the next step');
     // The text that celebrates their proof can't record the recap; the next one can.
     expect(await tool("record_week_recap", {}, at(SUN2, "19:27"))).toMatchObject({ ok: false, error: expect.stringContaining("today's reflection first") });
     await say(sam, "outbound", at(SUN2, "19:28"), "Page 120! How did it feel?");
     const second = await block(at(SUN2, "19:30"));
-    expect(second).toContain("This reply is your 2nd text since their proof today.");
     expect(second).toContain("Recap: not given yet.");
-    // #102: the text that ends the reflection carries the recap, even when they're done or rushed (now WEEK LOOK-BACK's).
-    expect(WEEK_LOOKBACK).toContain("then turns to the week in place of the next step");
-    expect(WEEK_LOOKBACK).toContain("Done or tired: still a short recap, never a goodnight without it.");
+    // #102: the text that ends the reflection carries the recap, even when they're done or rushed.
+    expect(WEEK_LOOKBACK).toContain("Tired or done still gets a short recap.");
     // #211: the turn to the week is the reflection's wrap-up, so it waits until the reflection has landed.
     expect(await tool("record_week_recap", {}, at(SUN2, "19:30"))).toMatchObject({ ok: false, error: expect.stringContaining("still open") });
     await say(sam, "inbound", at(SUN2, "19:31"), "felt great, the chapter flew by");
@@ -412,7 +407,6 @@ describe("the state block on Sunday", () => {
     await done(sam, THU);
     const sunday = await block(at(SUN2, "17:00"));
     expect(sunday).toContain("Understood this week (applied):\n- none yet");
-    expect(WEEK_LOOKBACK).toContain("Nothing understood yet: name what they did, honestly.");
     expect(sunday).not.toContain("Their destination:");
   });
 });
