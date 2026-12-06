@@ -1,9 +1,10 @@
+import * as prompt from "../src/coach/prompt.js";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { COACH_HISTORY_CAP, createCoach, DECLINE_NOTE, hasToolNameLine, MAX_ROUNDS, NOT_SENT_NOTE, readsAsSendDecision, TOOL_AS_TEXT_NOTE, withoutToolNames } from "../src/coach/coach.js";
 import {
   buildStateBlock,
-  CORE_VOICE,
+  OPENING_BRIEF,
   EXAMPLES,
   FIXED_INSTRUCTIONS,
   NEXT_STEPS,
@@ -15,7 +16,6 @@ import {
   PROMPT_BUDGET_CHARS,
   WEEK_LOOKBACK,
   TODAYS_STEP,
-  TOOL_RULES,
 } from "../src/coach/prompt.js";
 import { loadVoiceDoc, RULE_KEYS, splitVoicePage, voiceForCoach, VOICE_DOC_PATH } from "../src/coach/voice.js";
 import { readFileSync } from "node:fs";
@@ -84,8 +84,10 @@ describe("first text", () => {
     expect(model.requests).toHaveLength(1);
     const req = model.requests[0]!;
     expect(req.system[0]).toMatchObject({ text: FIXED_INSTRUCTIONS, cache_control: { type: "ephemeral" } });
-    // #314: text onboarding reads the core voice (PR 2 deletes the onboarding prompt around it).
-    expect(req.system[0]!.text).toContain(CORE_VOICE);
+    // #314 PR 2: text onboarding (dormant) runs on the new core: the brief and the page's core, with CORE_VOICE gone.
+    expect(req.system[0]!.text.startsWith(OPENING_BRIEF)).toBe(true);
+    for (const heading of ["## What comes first", "## How ZOH talks", "## Lines it holds", "## Using what you know"]) expect(req.system[0]!.text).toContain(heading);
+    expect("CORE_VOICE" in prompt).toBe(false);
     expect(req.system[0]!.text).toContain('they can text "stop" anytime');
     // The coaching-style line belongs in the intro, not dropped mid-conversation.
     expect(req.system[0]!.text).toContain('"stop" anytime, and they can change how you coach anytime');
@@ -174,7 +176,6 @@ describe("tools", () => {
     // #199: the sheet states the guess; #314: not asking during onboarding is set_time_zone's own description.
     expect(westernState).toContain("Time zone: possibly outside Eastern (from their area code), best guess America/Denver; their city not known yet");
     expect(TOOL_DEFINITIONS.find((x) => x.name === "set_time_zone")!.description).toContain("not asked during onboarding (it comes before their plan)");
-    expect(FIXED_INSTRUCTIONS).toContain(TOOL_RULES);
     expect(FIXED_INSTRUCTIONS).not.toMatch(/ask (their|what) city/);
     expect((await tester(WESTERN)).timeZoneStatus).toBe("needs_city");
   });
@@ -619,7 +620,10 @@ describe("a text ZOH starts that it declines (#109)", () => {
 
 describe("instructions", () => {
   it("stay within their length budget", () => {
-    expect(CORE_VOICE.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.core);
+    // #314 PR 2: the brief, and the page's core (every section that isn't a moment's), each within its own.
+    expect(OPENING_BRIEF.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.brief);
+    const core = instructionsFor("active", []).core;
+    expect(core.length - OPENING_BRIEF.length - "\n\nVOICE PAGE\n".length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.core);
     expect(ONBOARDING.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.onboarding);
     expect(EXAMPLES.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.examples);
     // #196: the voice page's own sections, one budget each.
@@ -712,9 +716,10 @@ describe("instructions", () => {
     expect(WEEK_LOOKBACK).toContain("kept, adjusted or moved up");
   });
 
-  it("allow at most 3 Greek words a day, in the onboarding prompt and the voice page", () => {
-    expect(CORE_VOICE).toContain("At most 3 a day");
-    expect(loadVoiceDoc()).toContain("At most 3 a day");
+  // #314 PR 2: no counts for character traits: Greek words are rare enough to stay special, a judgment, not a quota.
+  it("keep Greek words rare without a count", () => {
+    expect(loadVoiceDoc()).toContain("rare enough to stay special");
+    expect(loadVoiceDoc()).not.toContain("At most 3 a day");
   });
 });
 
@@ -734,7 +739,22 @@ describe("the voice page", () => {
     expect(voice).not.toContain("## Learns what works for each person");
     expect(voice).not.toContain("Not active yet: turns on with coach memory");
     expect(voice).not.toContain("Not active yet: turns on with the nudge scheduler");
-    expect(voice).toContain('never reuse these lines or the name "Sam"');
+    expect(voice).toContain("these show the feel, not words to reuse");
+  });
+
+  // #314 PR 2: a section names another in quotes ("The next step") so ZOH connects them; a renamed heading must
+  // not leave the pointer dangling. A pointer is a quoted name alone in brackets, or after "in", "see", "with"...
+  it("points by name only to sections that exist: a heading or a bold lead-in", () => {
+    const voice = loadVoiceDoc();
+    const names = new Set<string>();
+    for (const m of voice.matchAll(/^#{1,3} (.+?)(?: <!--.*)?$/gm)) names.add(m[1]!.trim());
+    for (const m of voice.matchAll(/\*\*([^*]+?)\*\*/g)) names.add(m[1]!.replace(/[.,:]$/, "").trim());
+    const NAME = /^[A-Z][a-z'’]*(?: [A-Za-z'’:]+)*$/;
+    const pointers = [...voice.matchAll(/\("([^"]+)"\)|\b(?:in|see|as in|follow|with|and|names)\s"([^"]+)"/g)]
+      .map((m) => (m[1] ?? m[2])!)
+      .filter((q) => NAME.test(q));
+    expect(pointers).toContain("How ZOH talks");
+    expect(pointers.filter((q) => !names.has(q))).toEqual([]);
   });
 
   it("refuses a missing page or an unclosed marker, so the app can't start without its voice", () => {
@@ -749,10 +769,10 @@ describe("the voice page", () => {
     const split = splitVoicePage(page);
     expect(split.voice).toBe("# Voice\n\nIntro.\n\n## Proof\n\nProof voice.\n\n## Breaks\n\nBreak voice.");
     expect(split.rules.proof).toBe("PROOF rule.\n- a line");
-    expect(split.rules.team).toBe("team rule.");
-    expect(() => splitVoicePage(page.replace("<!-- rules: team -->", ""))).toThrow(/missing the rule sections: team/);
+    expect(split.rules.wakeup).toBe("wakeup rule.");
+    expect(() => splitVoicePage(page.replace("<!-- rules: wakeup -->", ""))).toThrow(/missing the rule sections: wakeup/);
     expect(() => splitVoicePage(`${page}\n\n## X <!-- rules: extra -->\n\nx`)).toThrow(/unknown rule section "extra"/);
-    expect(() => splitVoicePage(`${page}\n\n## Y <!-- rules: team -->\n\ny`)).toThrow(/"team" twice/);
+    expect(() => splitVoicePage(`${page}\n\n## Y <!-- rules: wakeup -->\n\ny`)).toThrow(/"wakeup" twice/);
     expect(() => loadVoiceDoc(VOICE_DOC_PATH)).not.toThrow();
   });
 
@@ -769,8 +789,8 @@ describe("the voice page", () => {
     const planning = instructionsFor("planning", ["plan", "planChange"]);
     expect(core).toMatchObject({ text: planning.core, cache_control: { type: "ephemeral" } });
     expect(parts).toMatchObject({ text: planning.moments, cache_control: { type: "ephemeral" } });
-    expect(core!.text).toContain('Sections marked "Not active yet" describe features that aren\'t built yet: don\'t act on them.');
-    expect(core!.text).toContain(TOOL_RULES);
+    expect(core!.text.startsWith(OPENING_BRIEF)).toBe(true);
+    expect(core!.text).toContain("## Using what you know");
     expect(parts!.text).toContain('PLAN AGREEMENT (phases "planning" and "active"');
     expect(parts!.text).toContain("CHANGING THE PLAN (PLAN AGREEMENT after lock)");
     // Nothing a plan that isn't locked can use: slipping, proof, the week, memory.

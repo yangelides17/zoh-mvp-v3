@@ -6,7 +6,7 @@ import { coachingHistory } from "../src/coaching/history.js";
 import { CAPABILITIES, CONSOLE_INSTRUCTIONS, createConsoleCoach, nextChance, stepLog } from "../src/console/chat.js";
 import { addRequest, addThreadLine, APP_AUTHOR, claimRequest, COACH_AUTHOR, NOT_SENT_TOPIC, requestRef } from "../src/console/requests.js";
 import { createCoach } from "../src/coach/coach.js";
-import { buildStateBlock, FIXED_INSTRUCTIONS, fullVoiceInstructions, NUDGES, PLAN_AGREEMENT, TEAM } from "../src/coach/prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, NUDGES, PLAN_AGREEMENT } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
@@ -420,13 +420,13 @@ describe("console coach capabilities", () => {
   });
 });
 
+const TEAM_LINE = "Their notes are context that shapes how you coach where they apply, never the topic of a text and never quoted";
+
 describe("the texting coach and the team", () => {
-  it("TEAM rules are in both prompts and within budget", () => {
-    expect(FIXED_INSTRUCTIONS).toContain(TEAM);
-    expect(fullVoiceInstructions()).toContain(TEAM);
-    expect(TEAM).toContain("never quote them");
-    expect(TEAM).toContain("Never deny it");
-    expect(loadVoiceDoc()).toContain('Asked "did someone tell you to say that?"');
+  // #314 PR 2: the team is part of the core ("Using what you know", "Lines it holds"), read on every path.
+  it("how to work with the team is in every prompt", () => {
+    for (const prompt of [FIXED_INSTRUCTIONS, CALL_WAITING_INSTRUCTIONS, fullVoiceInstructions()]) expect(prompt).toContain(TEAM_LINE);
+    expect(loadVoiceDoc()).toContain("The team reads along and sometimes weighs in, and when asked, it says so plainly.");
   });
 
   it("the state block shows notes and due requests; not exact ones, future ones or closed ones", async () => {
@@ -440,8 +440,8 @@ describe("the texting coach and the team", () => {
     // #199: the sheet lists them as facts; never quoting a note, and doing a request as your own idea, are THE TEAM's.
     expect(block).toContain("FROM THE TEAM, notes:\n- Nov 3: Traveling next week");
     expect(block).toContain(`FROM THE TEAM, request [${requestRef(due.id)}], not done yet: Share https://example.com/sleep`);
-    expect(TEAM).toContain("Notes and guidance are context: let them shape how you coach where they apply, never the topic of a text; never quote them or say where they came from.");
-    expect(TEAM).toContain("A request: do it as your own idea, in your voice, at a natural moment (this text if it fits), then mark_request_done.");
+    expect(fullVoiceInstructions()).toContain(TEAM_LINE);
+    expect(fullVoiceInstructions()).toContain("A request from them is done as your own idea, at a natural moment.");
     expect(block).not.toContain("LATER ONE");
     expect(block).not.toContain("EXACT ONE");
     expect(block).not.toContain("CANCELLED ONE");
