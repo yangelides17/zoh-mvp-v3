@@ -5,7 +5,7 @@ import { testerHeader } from "../src/console/data.js";
 import { engagement, metricsPage, retention, rollup, testerMetrics, weekStart, type TesterMetrics } from "../src/console/metrics.js";
 import { TOOL_RULES } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
-import { BACK_OFF_FLAG, runTool } from "../src/coach/tools.js";
+import { BACK_OFF_FLAG, runTool, TOOL_DEFINITIONS } from "../src/coach/tools.js";
 import { flags, messages, pauses, plans, stepDays, takeaways, testerGoals, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { addDays, zonedTime } from "../src/time.js";
 import { optOut } from "../src/testers/commands.js";
@@ -169,7 +169,7 @@ describe("Metrics page", () => {
     expect((await testerMetrics(t.db, sam, now)).progression.addedGoal).toBeUndefined();
   });
 
-  it("counts only understood learnings (applied or recalled), this week and in all (#88)", async () => {
+  it("counts only understood learnings (applied), this week and in all (#88)", async () => {
     const sam = await seedSam();
     const lesson = (text: string, day: string, evidence: "explained" | "applied" | "recalled") => ({ testerId: sam.id, goalSlug: "reading", text, day, evidence });
     await t.db.insert(takeaways).values([
@@ -178,7 +178,7 @@ describe("Metrics page", () => {
       lesson("read before bed, not after.", "2026-11-09", "applied"),
       // Applied last week: in all only.
       lesson("Phone in the other room", "2026-11-04", "applied"),
-      // Recalled last week: in all only.
+      // An old recall (#314: recall is gone): not counted.
       lesson("Short chapters keep it going", "2026-11-06", "recalled"),
       // Only explained: not understood.
       lesson("Audiobooks count too", "2026-11-09", "explained"),
@@ -186,8 +186,8 @@ describe("Metrics page", () => {
       lesson("Notes in the margin", "2026-11-11", "applied"),
     ]);
     const m = await testerMetrics(t.db, sam, now);
-    expect(m.understood).toEqual({ thisWeek: 1, total: 3 });
-    expect((await get("/console/metrics")).body).toContain("<td>1 · 3</td>");
+    expect(m.understood).toEqual({ thisWeek: 1, total: 2 });
+    expect((await get("/console/metrics")).body).toContain("<td>1 · 2</td>");
     // Before a plan or a lesson there's nothing to count.
     const fresh = await tester(WESTERN, "New");
     expect((await testerMetrics(t.db, fresh, now)).understood).toBeUndefined();
@@ -370,6 +370,7 @@ describe("flag_back_off", () => {
 
   it("is in the every-phase rules, and stopping is for good", () => {
     expect(TOOL_RULES).toContain("flag_back_off");
-    expect(TOOL_RULES).toContain("stop hearing from you for good");
+    // #314: when to stop lives in opt_out's own description.
+    expect(TOOL_DEFINITIONS.find((x) => x.name === "opt_out")!.description).toContain("stop texting them for good");
   });
 });

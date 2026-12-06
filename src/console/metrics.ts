@@ -123,7 +123,7 @@ export interface TesterMetrics {
   hitRate?: HitRate;
   /** Verified steps (rule 4): this week, and the average a week since their plan started. */
   verified?: { thisWeek: number; total: number; perWeek: number };
-  /** Lessons applied or recalled (#77's takeaways, #78's "understood"): this week, and in all; undefined before a plan or a lesson. */
+  /** Lessons applied (#77's takeaways, #78's "understood"): this week, and in all; undefined before a plan or a lesson. */
   understood?: { thisWeek: number; total: number };
   /**
    * #93: done days where they said how it went (a lesson alone doesn't count), this week and overall,

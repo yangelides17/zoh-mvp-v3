@@ -125,6 +125,10 @@ describe("waiting for the call", () => {
     const req = coachModel.requests[0]!;
     expect(req.system[0]!.text).toBe(CALL_WAITING_INSTRUCTIONS);
     expect(req.tools.map((tool) => tool.name).sort()).toEqual(["opt_out", "save_name", "send_feedback"]);
+    // #314: it reads only what it can use: no rules for tools it doesn't have, no goals to pick from.
+    expect(req.system[0]!.text).not.toContain("SAVING, STYLE AND REQUESTS");
+    expect(JSON.stringify(req.messages)).not.toContain("Goal list:");
+    expect(JSON.stringify(req.messages)).not.toContain("choose_goal");
     const [alert] = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.kind, "alert"), eq(consoleMessages.topic, "call_waiting")));
     expect(alert?.body).toContain("waits for an onboarding call");
     // A second text raises no second alert.

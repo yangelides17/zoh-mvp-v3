@@ -96,7 +96,7 @@ const CASES: Case[] = [
     loads: ["slip", "planChange", "nextSteps"],
   },
   { name: "the kickoff after a miss", state: state({ nudgeMoment: "kickoff", days: { streak: 0, missesInARow: 1, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["slip"] },
-  { name: "the check-in (a takeaway may come back)", state: state({ nudgeMoment: "checkin" }), loads: ["proof", "todaysStep"] },
+  { name: "the check-in (#314: no recall, so no proof rules)", state: state({ nudgeMoment: "checkin" }), loads: ["todaysStep"], not: ["proof"] },
   { name: "a rest-day text", state: state({ ...REST_DAY, nudgeMoment: "rest_day" }), loads: ["nudges"], not: ["todaysStep", "proof", "slip", "nudgeReplies"] },
   { name: "the 6 pm Sunday recap", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), loads: ["nudges", "weekLookback"], not: ["nudgeReplies"] },
   {

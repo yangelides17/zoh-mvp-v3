@@ -17,20 +17,20 @@ export interface Learning {
 }
 
 export interface Learnings {
-  /** Applied in a step or recalled later (in the window, when one is given): what counts as understood. */
+  /** Applied in a step (in the window, when one is given): what counts as understood (#314: recall is gone). */
   understood: Learning[];
   /** Only ever put in their own words: starting to click, not understood yet. */
   explained: Learning[];
 }
 
-const SHOWN: readonly TakeawayEvidence[] = ["applied", "recalled"];
+const SHOWN: readonly TakeawayEvidence[] = ["applied"];
 
-/** The same lesson saved again (a recall, an application) groups with the first, whatever the case or punctuation. */
+/** The same lesson saved again (applied after explained) groups with the first, whatever the case or punctuation. */
 const key = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 /**
- * Groups takeaway rows into lessons. Understood: applied or recalled, on or after `since` when given
- * (explained once isn't enough). Explained: never applied or recalled. A lesson shown only before `since`
+ * Groups takeaway rows into lessons. Understood: applied, on or after `since` when given
+ * (explained once isn't enough). Explained: put in their own words, never applied. A lesson shown only before `since`
  * is in neither: it was earlier progress.
  */
 export function learnings(rows: Pick<Takeaway, "text" | "day" | "evidence">[], since?: string): Learnings {
@@ -45,7 +45,8 @@ export function learnings(rows: Pick<Takeaway, "text" | "day" | "evidence">[], s
   const all = [...byKey.values()];
   return {
     understood: all.filter((l) => l.evidence.some((e) => SHOWN.includes(e.kind) && (!since || e.day >= since))),
-    explained: all.filter((l) => l.evidence.every((e) => !SHOWN.includes(e.kind))),
+    // An old "recalled" alone (#314: recall is gone) is neither: it was never put in their words here.
+    explained: all.filter((l) => l.evidence.every((e) => !SHOWN.includes(e.kind)) && l.evidence.some((e) => e.kind === "explained")),
   };
 }
 

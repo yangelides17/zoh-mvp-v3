@@ -300,7 +300,8 @@ describe("the recap's time on a Sunday step day", () => {
 describe("what counts as understood", () => {
   const row = (text: string, evidence: "explained" | "applied" | "recalled", day: string) => ({ text, evidence, day });
 
-  it("only lessons applied or recalled; explained once isn't enough", () => {
+  // #314: recall is gone, so a lesson counts as understood only once it's applied; old "recalled" rows don't count.
+  it("only lessons applied; explained once, or an old recall, isn't enough", () => {
     const { understood, explained } = learnings(
       [
         row("Slow enough to talk is the right pace", "explained", MON),
@@ -312,13 +313,12 @@ describe("what counts as understood", () => {
     );
     expect(understood).toEqual([
       { text: "Slow enough to talk is the right pace", evidence: [{ kind: "explained", day: MON }, { kind: "applied", day: WED }] },
-      { text: "Read before the phone", evidence: [{ kind: "recalled", day: FRI }] },
     ]);
     expect(explained).toEqual([{ text: "Breathe out on the hill", evidence: [{ kind: "explained", day: THU }] }]);
   });
 
   it("this week's understood leaves out a lesson shown only before the week", () => {
-    const rows = [row("Old lesson", "explained", "2026-10-26"), row("Old lesson", "recalled", "2026-10-28")];
+    const rows = [row("Old lesson", "explained", "2026-10-26"), row("Old lesson", "applied", "2026-10-28")];
     expect(learnings(rows, MON)).toEqual({ understood: [], explained: [] });
     // With no window (the console), it's understood.
     expect(learnings(rows).understood.map((l) => l.text)).toEqual(["Old lesson"]);
@@ -346,7 +346,7 @@ describe("the state block on Sunday", () => {
       "WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: not given yet.\n" +
         // #103: the tally is the only count ZOH may give, and "each" only for what's true of every day.
         "This week: 5 done in full (Mon, Tue, Wed, Thu, Fri), 0 smaller, 0 missed, today included; rest days: Sun.\n" +
-        'Understood this week (applied or recalled):\n- "Phone in the other room" (explained Mon 2026-11-02, applied Thu 2026-11-05)\n' +
+        'Understood this week (applied):\n- "Phone in the other room" (explained Mon 2026-11-02, applied Thu 2026-11-05)\n' +
         'Only explained so far (starting to click):\n- "Summarize each chapter in a line" (explained Fri 2026-11-06)\n' +
         "Their destination: finish Dune by Dec 1",
     );
@@ -410,7 +410,7 @@ describe("the state block on Sunday", () => {
     expect(await block(at(SUN2, "17:00"))).not.toContain("WEEK LOOK-BACK");
     await done(sam, THU);
     const sunday = await block(at(SUN2, "17:00"));
-    expect(sunday).toContain("Understood this week (applied or recalled):\n- none yet");
+    expect(sunday).toContain("Understood this week (applied):\n- none yet");
     expect(WEEK_LOOKBACK).toContain("Nothing understood yet: name what they did, honestly.");
     expect(sunday).not.toContain("Their destination:");
   });

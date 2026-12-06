@@ -137,14 +137,15 @@ describe("takeaways", () => {
     expect(await block(at(MON, "19:50"))).toContain('- today (Mon): "Slow enough to talk is the right pace" (explained)');
     expect(await block(at(TUE, "10:00"))).toContain('- yesterday (Mon): "Slow enough to talk is the right pace" (explained)');
 
-    // A recall two days later is saved too, newest first.
-    expect(await tool("save_takeaway", { text: "Slow enough to talk is the right pace", evidence: "recalled" }, at(WED, "18:50"))).toMatchObject({ ok: true });
+    // Applied two days later is saved too, newest first.
+    expect(await tool("save_takeaway", { text: "Slow enough to talk is the right pace", evidence: "applied" }, at(WED, "18:50"))).toMatchObject({ ok: true });
     const wed = await block(at(WED, "19:00"));
     expect(wed).toContain(
-      'Takeaways, newest first:\n- today (Wed): "Slow enough to talk is the right pace" (recalled)\n- 2 days ago (Mon): "Slow enough to talk is the right pace" (explained)',
+      'Takeaways, newest first:\n- today (Wed): "Slow enough to talk is the right pace" (applied)\n- 2 days ago (Mon): "Slow enough to talk is the right pace" (explained)',
     );
-    // #199: bringing one back or building it into a step is PROOF's and TODAY'S STEP's guidance, not the sheet's.
-    expect(PROOF).toContain("Recall: now and then, about 1, 3 and 7 days on, bring one back in a check-in or the conversation");
+    // #314: recall is gone: lessons are kept for the step designer and the recap, never brought back on a schedule.
+    expect(await tool("save_takeaway", { text: "Slow enough to talk is the right pace", evidence: "recalled" }, at(WED, "18:55"))).toMatchObject({ ok: false });
+    expect(PROOF).not.toMatch(/recall/i);
     // #312: building one into a step is the step designer's.
     expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("bring back an earlier takeaway when it fits");
   });

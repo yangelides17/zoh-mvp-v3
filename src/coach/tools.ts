@@ -82,6 +82,9 @@ const planFields = {
   minutes: z.number().int().min(0).max(600).optional(),
 };
 
+/** #314: recall is gone, so a lesson is saved as explained or applied; old "recalled" rows stay as they are. */
+const SAVED_EVIDENCE = ["explained", "applied"] as const satisfies readonly (typeof TAKEAWAY_EVIDENCE)[number][];
+
 const schemas = {
   save_name: z.object({ name: text(NAME_MAX) }).strict(),
   choose_goal: z
@@ -176,7 +179,7 @@ const schemas = {
       exit: optionalText(200),
     })
     .strict(),
-  save_takeaway: z.object({ text: text(200), evidence: z.enum(TAKEAWAY_EVIDENCE) }).strict(),
+  save_takeaway: z.object({ text: text(200), evidence: z.enum(SAVED_EVIDENCE) }).strict(),
   record_week_recap: z.object({}).strict(),
   mark_request_done: z.object({ request: text(40) }).strict(),
   record_team_answer: z.object({ question: text(40), outcome: z.enum(ANSWER_STATUSES), answer: optionalText(500) }).strict(),
@@ -262,7 +265,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "opt_out",
-    description: 'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. Stops them; the app sends the confirmation.',
+    description: 'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. Stops them; the app sends the confirmation. Never push back on a stop: it\'s their call.',
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -287,7 +290,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "send_feedback",
-    description: "Passes feedback meant for the team to the founders, in their words.",
+    description: 'Feedback meant for the team ("feedback: ...", "tell the team ..."): passes it to the founders in their words. Then acknowledge what they said in your own words, thank them and say the team\'s on it, with no promise of a change, since what changes is the team\'s call.',
     input_schema: { type: "object", properties: { feedback: { type: "string" } }, required: ["feedback"] },
   },
   {
@@ -479,10 +482,10 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_takeaway",
     description:
-      'A lesson from a step, in one line ("slow enough to talk is the right pace"), once it\'s clear. evidence: explained (they put it in their own words), applied (they used it in a step) or recalled (they brought back an earlier one, asked or not): then use its exact text from the state.',
+      'A lesson from a step, in one line ("slow enough to talk is the right pace"), once it\'s clear. evidence: explained (they put it in their own words) or applied (they used it in a step).',
     input_schema: {
       type: "object",
-      properties: { text: { type: "string" }, evidence: { type: "string", enum: [...TAKEAWAY_EVIDENCE] } },
+      properties: { text: { type: "string" }, evidence: { type: "string", enum: [...SAVED_EVIDENCE] } },
       required: ["text", "evidence"],
     },
   },

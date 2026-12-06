@@ -49,7 +49,7 @@ On the third day of misses or silence: the honest day-3 check-in. Go back to the
   {
     key: "checkin",
     title: "Check-in",
-    guidance: `Shortly before the step: get set up. Now and then, a recall of a recent takeaway as its question. 1 to 3 short sentences, one job.`,
+    guidance: `Shortly before the step: get set up. 1 to 3 short sentences, one job.`,
     days: "step_days",
     window: { from: "step_minus_10", to: "step" },
     required: false,

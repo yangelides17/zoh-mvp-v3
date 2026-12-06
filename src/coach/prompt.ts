@@ -74,7 +74,8 @@ export const PROMPT_BUDGET_CHARS = {
   memory: 1620,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
-  planner: 2700,
+  // #314: the code's copy (what the planner actually read) moved here unchanged in place of the stale page one (+1100).
+  planner: 3800,
   // #261 PR 2: the wake-up's rules, read by the wake-up agent (not the reply coach).
   wakeup: 1200,
   // #312: the step designer's own section, read only by the designer (not the reply coach): its purpose, timing,
@@ -92,6 +93,9 @@ const PAGE = splitVoicePage(loadVoiceDoc());
 
 /** The rules in every phase that the voice doesn't cover: saving and style requests. */
 export const TOOL_RULES = PAGE.rules.tools;
+
+/** #314: the planner's rules, read by the planner (src/schedule/planner.ts), not by ZOH's replies. */
+export const PLANNER_RULES = PAGE.rules.planner;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
 /**
@@ -212,7 +216,8 @@ ZOH: Love the ambition. You said you've got about 20 minutes at night. What woul
 export const FIXED_INSTRUCTIONS = [CORE_VOICE, TOOL_RULES, ONBOARDING, PLAN_AGREEMENT, NUDGES, TEAM, EXAMPLES].join("\n\n");
 
 /** #282: the whole prompt while they wait for their onboarding call: the condensed voice, saving, and the front desk. */
-export const CALL_WAITING_INSTRUCTIONS = [CORE_VOICE, TOOL_RULES, PAGE.rules.callWaiting].join("\n\n");
+// #314: only what it can use: its three tools say when to use them, so the shared saving rules stay out.
+export const CALL_WAITING_INSTRUCTIONS = [CORE_VOICE, PAGE.rules.callWaiting].join("\n\n");
 
 /** Opens the voice page in the after-onboarding prompt. */
 export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your voice is the page below, word for word. Sections marked "Not active yet" describe features that aren't built yet: don't act on them. One text per reply.`;
@@ -276,8 +281,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
     if (s.nudgeMoment) {
       parts.add("nudges");
       if (now.includes("Today's step")) parts.add("todaysStep");
-      // A check-in may bring back a recent takeaway (PROOF).
-      if (now.includes("Proof") || s.nudgeMoment === "checkin") parts.add("proof");
+      if (now.includes("Proof")) parts.add("proof");
     } else {
       // Any reply can bring a tweak, a switch or a request for more.
       parts.add("planChange").add("nextSteps");
@@ -516,7 +520,8 @@ function themLines(s: CoachState, full: boolean): string[] {
   if (whose !== " (default)" || full) lines.push(`Quiet hours: ${q.start} to ${q.end}${whose}`);
   // V2 testers have style notes in Coaching entries instead of here.
   // #75: "something_else" is the hidden off-list route; "Not sure?" isn't a goal, it opens the get-to-know-you chat.
-  if (!locked) {
+  // #314: waiting for the call there's no goal to pick (the call sets it), so no list.
+  if (!locked && (t.phase !== "call" || full)) {
     const listed = s.goals.filter((g) => g.slug !== OFF_LIST_SLUG).map((g) => `• ${g.title}`);
     lines.push(`Goal list:\n${[...listed, `• ${NOT_SURE_LINE}`].join("\n")}`);
     lines.push(`Goal slugs for choose_goal: ${s.goals.map((g) => `${g.slug} = ${g.title} (${g.description})`).join("; ")}`);
@@ -649,7 +654,7 @@ function recentLines(s: CoachState, plan: Plan, full: boolean): string[] {
   // day): the days before it are the step history in memory. `full` (the console) keeps the week.
   const days = full ? s.recentDays.slice(0, 7) : s.recentDays.filter((d) => d.date === addDays(s.today, -1));
   const recent = days.map((d) => {
-    // #160: gaps, for a later step to take on; what they can now do stays off the sheet (the recap's "can do" is applied or recalled lessons only).
+    // #160: gaps, for a later step to take on; what they can now do stays off the sheet (the recap's "can do" is applied lessons only).
     const how = [d.note && `they said: ${d.note}`, d.proofSeen && `proof: ${d.proofSeen}`, d.reflection && `reflection: ${d.reflection}`, d.gaps && `gaps: ${d.gaps}`]
       .filter(Boolean)
       .join("; ");
@@ -667,7 +672,7 @@ function recentLines(s: CoachState, plan: Plan, full: boolean): string[] {
       const n = Math.round((Date.parse(s.today) - Date.parse(date)) / 86_400_000);
       return n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
     };
-    // #77: lessons from the last two weeks with their age, for a recall or a step that builds one in.
+    // #77: lessons from the last two weeks with their age, for a step that builds one in.
     lines.push(`Takeaways, newest first:\n${s.takeaways.map((k) => `- ${ago(k.day)} (${label(weekdayOf(k.day))}): "${k.text}" (${k.evidence})`).join("\n")}`);
   }
   return lines;
@@ -700,11 +705,11 @@ function weekLines(s: CoachState, plan: Plan): string[] {
   return lines;
 }
 
-/** #78: what a recap may call progress: understood (applied or recalled) vs. only explained, and the destination. */
+/** #78: what a recap may call progress: understood (applied) vs. only explained, and the destination. */
 function weekProgress(w: WeekLookback, plan: Plan, which: string): string[] {
   const { understood, explained } = w.learnings;
   const lines = [
-    `Understood ${which} (applied or recalled):\n${understood.map((l) => `- "${l.text}" (${evidenceText(l)})`).join("\n") || "- none yet"}`,
+    `Understood ${which} (applied):\n${understood.map((l) => `- "${l.text}" (${evidenceText(l)})`).join("\n") || "- none yet"}`,
     `Only explained so far (starting to click):\n${explained.map((l) => `- "${l.text}" (${evidenceText(l)})`).join("\n") || "- none"}`,
   ];
   if (plan.destination) lines.push(`Their destination: ${plan.destination}`);
