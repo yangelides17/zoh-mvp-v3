@@ -350,7 +350,6 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         replan,
         scheduleHook,
         ...(designer ? { designer } : {}),
-        goalCap: config.goalCap,
         appNotes: APP_NOTES,
         model: createClaudeModel({
           apiKey: config.claude.apiKey,
@@ -372,7 +371,6 @@ function makeConsoleCoach(config: Config, db: Db, files: { media?: MediaStore; s
     ? createConsoleCoach({
         db,
         ...files,
-        goalCap: config.goalCap,
         model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CONSOLE_MAX_TOKENS, effort: "medium", timeoutMs: WEB_TIMEOUT_MS }),
       })
     : undefined;

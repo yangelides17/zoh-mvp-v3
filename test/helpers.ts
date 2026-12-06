@@ -76,7 +76,6 @@ export function entryMoment(text: string): string {
     if (lower.includes(title.toLowerCase())) return moment;
   }
   if (lower.includes("founder")) return "team";
-  if (lower.includes("maintenance check-in")) return "checkin";
   if (lower.includes("first step")) return "call_first_step";
   return "unknown";
 }

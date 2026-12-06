@@ -3,9 +3,9 @@ import { addDays, serviceDate, weekdayOf } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
-import { approvedKind, approvedProposal, awaitingAnswer, checkinOwed, readyToRaise, suggestionRef } from "./next-steps.js";
+import { approvedKind, approvedProposal, awaitingAnswer, readyToRaise, suggestionRef } from "./next-steps.js";
 import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, PLAN_FIELDS, REFLECTION_LITTLE_BACK, REFLECTION_SAFETY_NET, type CoachState, type ReflectionClose } from "./state.js";
-import { describePlan, fitsGoalCap } from "./tools.js";
+import { describePlan } from "./tools.js";
 import { loadVoiceDoc, splitVoicePage, voiceSections, type RuleKey } from "./voice.js";
 import { evidenceText, type WeekLookback } from "./week.js";
 
@@ -243,7 +243,7 @@ const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   proof: { heading: "Proof", rule: "proof" },
   nextStep: { rule: "nextStep" },
   weekLookback: { heading: "Sunday look-back", rule: "weekLookback" },
-  nextSteps: { heading: "Next steps and maintenance", rule: "nextSteps" },
+  nextSteps: { heading: "Next steps", rule: "nextSteps" },
   nextStepsTeam: { rule: "nextStepsTeam" },
   // #305 leftover: a text the scheduler wakes ZOH for (never a reply, so partsFor never adds it; startText does).
   wakeup: { rule: "wakeup" },
@@ -296,7 +296,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
     if (now.includes("Sunday look-back")) parts.add("weekLookback");
     // #211: the next step, wherever proof or the week talk can lead to it, once no reflection holds it back.
     if ((parts.has("proof") || parts.has("weekLookback")) && !held) parts.add("nextStep");
-    if (now.includes("Next steps and maintenance")) parts.add("nextStepsTeam");
+    if (now.includes("Next steps")) parts.add("nextStepsTeam");
     // #282/#283: ZOH joined an onboarding call: the call's own rules, and plan agreement for the plan it ends on.
     if (s.onboardingCall) parts.add("onboardingCall").add("plan");
   }
@@ -343,7 +343,7 @@ export const MOMENTS = [
   "Proof",
   "When they start to slip",
   "Sunday look-back",
-  "Next steps and maintenance",
+  "Next steps",
   "The team",
   "Saving, style and requests",
 ] as const;
@@ -366,10 +366,8 @@ export function moments(s: CoachState): Moment[] {
     if (isDone(s.todayRow) || s.proof.today > 0 || s.todayRow?.proofPendingAt || yesterdayUntold(s)) m.push("Proof");
     if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2) m.push("When they start to slip");
     if (s.week) m.push("Sunday look-back");
-    const carriesNext = !!s.carry && ("checkinGoal" in s.carry || "suggestionId" in s.carry);
-    if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x)) || s.testerGoals.some((g) => g.role === "maintenance")) {
-      m.push("Next steps and maintenance");
-    }
+    const carriesNext = !!s.carry && "suggestionId" in s.carry;
+    if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x))) m.push("Next steps");
   }
   if (s.guidance.length || s.teamNotes.length || s.teamRequests.length || s.teamRequestsDone.length || s.teamQuestions.length) m.push("The team");
   // Paused or stopped: the guidance for both is in the saving rules, read in every phase (onboarding too).
@@ -403,24 +401,13 @@ function suggestionWhat(s: CoachState, x: Suggestion): string {
   return `${approvedKind(x) === "adjust" ? "plan change" : approvedKind(x)}: ${approvedProposal(x)}${x.newGoalSlug ? ` (${goalTitle(s, x.newGoalSlug)})` : ""}`;
 }
 
-/**
- * Next steps the team approved and not raised yet; a new focus waits silently while the tester is at the cap. One
- * the founders asked for the morning (#214) is only for the morning text that carries it.
- */
+/** Next steps the team approved and not raised yet. One the founders asked for the morning (#214) is only for the morning text that carries it. */
 const raisable = (s: CoachState) =>
   s.suggestions.filter(
     (x) =>
       readyToRaise(x) &&
-      (approvedKind(x) !== "new_focus" || fitsGoalCap(s, x.newGoalSlug ?? "")) &&
       (x.delivery !== "morning" || (!!s.carry && "suggestionId" in s.carry && s.carry.suggestionId === x.id)),
   );
-
-/** Maintenance goals whose check-in is owed on its own in this reply (their last 2 went unanswered). */
-function owedCheckins(s: CoachState): string[] {
-  if (s.nudgeMoment || s.tester.phase !== "active") return [];
-  return s.testerGoals.filter((g) => g.role === "maintenance" && checkinOwed(s.checkins.filter((c) => c.goalSlug === g.goalSlug))).map((g) => g.goalSlug);
-}
-const maintenanceStep = (s: CoachState, slug: string) => (s.maintenanceSteps[slug] ? ` (${s.maintenanceSteps[slug]})` : "");
 
 /** #199: what this text has to carry, each marked whether the app records it or ZOH calls a tool. */
 function carriesLines(s: CoachState): string[] {
@@ -434,13 +421,6 @@ function carriesLines(s: CoachState): string[] {
     const id = s.carry.suggestionId;
     const x = raisable(s).find((y) => y.id === id);
     if (x) items.push(`the next step the team approved ${ref(x.id)} (${suggestionWhat(s, x)}) (${RECORDED_BY_APP})`);
-  }
-  if (plan && s.carry && "checkinGoal" in s.carry) {
-    const slug = s.carry.checkinGoal;
-    items.push(`a maintenance check-in on ${goalTitle(s, slug)}${maintenanceStep(s, slug)} (${RECORDED_BY_APP})`);
-  }
-  for (const slug of owedCheckins(s)) {
-    items.push(`a maintenance check-in on ${goalTitle(s, slug)}${maintenanceStep(s, slug)}, owed: their last 2 went unanswered (you call record_checkin asked)`);
   }
   const carriedId = s.carry && "requestId" in s.carry ? s.carry.requestId : undefined;
   const carried = s.teamRequests.find((r) => r.id === carriedId);
@@ -716,7 +696,7 @@ function weekProgress(w: WeekLookback, plan: Plan, which: string): string[] {
   return lines;
 }
 
-/** Open threads: every goal's streak, the team's notes and requests, next steps and maintenance check-ins (spec #9, #10). */
+/** Open threads: the team's notes and requests, and next steps (spec #9, #10). */
 function threadLines(s: CoachState, plan: Plan | undefined): string[] {
   const lines: string[] = [];
   const day = (at: Date) => new Intl.DateTimeFormat("en-US", { timeZone: s.tester.timeZone, month: "short", day: "numeric" }).format(at);
@@ -736,17 +716,6 @@ function threadLines(s: CoachState, plan: Plan | undefined): string[] {
   }
   if (!plan) return lines;
 
-  const days = (n: number) => `${n} step day${n === 1 ? "" : "s"}`;
-  const live = s.testerGoals.filter((g) => g.role === "focus" || g.role === "maintenance");
-  if (s.streaks.length) {
-    const each = s.streaks.map((g) => {
-      if (g.role === "focus") return `${goalTitle(s, g.goalSlug)} (focus): ${streakLine(s, plan)}`;
-      const record = g.answered ? `; check-ins kept up ${g.keptUp} of ${g.answered}${g.lastConfirmed ? `, last confirmed ${g.lastConfirmed}` : ""}` : "";
-      const streak = g.stopped ? "ended, they said they stopped" : days(g.current?.length ?? 0);
-      return `${goalTitle(s, g.goalSlug)} (maintenance, self-reported): ${streak}${record}`;
-    });
-    lines.push(`Their goals (${live.length} of ${s.goalCap} allowed), each with its own streak: ${each.join("; ")}.`);
-  }
   if (!s.nudgeMoment) {
     for (const x of raisable(s)) lines.push(`Next step the team approved, not raised yet ${ref(x.id)} (${suggestionWhat(s, x)}).`);
   }
@@ -754,11 +723,6 @@ function threadLines(s: CoachState, plan: Plan | undefined): string[] {
     const kind = approvedKind(x);
     const yes = kind === "new_focus" ? "switch_goal" : kind === "adjust" ? "change_plan, for good" : "change_plan";
     lines.push(`Next step you raised ${ref(x.id)} (${suggestionWhat(s, x)}), waiting on their answer: yes → ${yes} with suggestion ${suggestionRef(x.id)}; no → record_next_step declined.`);
-  }
-  const owed = owedCheckins(s);
-  for (const g of live.filter((x) => x.role === "maintenance" && !owed.includes(x.goalSlug))) {
-    const open = s.checkins.filter((c) => c.goalSlug === g.goalSlug).findLast((c) => c.answer === null && c.date > addDays(s.today, -7));
-    if (open) lines.push(`Check-in on ${goalTitle(s, g.goalSlug)} (maintenance) asked ${open.date}, no answer yet: their answer → record_checkin.`);
   }
   return lines;
 }

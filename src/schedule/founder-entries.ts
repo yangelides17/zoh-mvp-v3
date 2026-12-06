@@ -171,39 +171,6 @@ export async function createMorningEntry(
   });
 }
 
-// ---- Maintenance check-in entry ----
-
-export interface CheckinEntryInput {
-  tester: Tester;
-  goalSlug: string;
-  goalTitle: string;
-  now: Date;
-}
-
-/**
- * A maintenance check-in entry: its own text, due at the morning kickoff time
- * so it wakes together with the kickoff. The wake-up asks the check-in question.
- */
-export async function createCheckinEntry(
-  db: Db,
-  input: CheckinEntryInput,
-): Promise<AddEntryResult | StoreError> {
-  const dueAt = await morningDueAt(db, input.tester, input.now);
-  const clock = await withDaySteps(db, input.tester, input.now);
-  const date = serviceDate(dueAt, clock);
-  const { end } = dayBounds(date, clock);
-  return addEntry(db, {
-    testerId: input.tester.id,
-    dueAt,
-    tooLateAt: new Date(end),
-    purpose: `Maintenance check-in: ${input.goalTitle}`,
-    why: `Light check-in on ${input.goalTitle} (maintenance goal)`,
-    createdBy: "founder",
-    reason: "maintenance check-in",
-    now: input.now,
-  });
-}
-
 // ---- Helpers ----
 
 /**

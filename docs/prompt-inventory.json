@@ -479,11 +479,11 @@
    "change": "moved from src/coach/prompt.ts (MOMENTS)"
   },
   {
-   "text": "Next steps and maintenance",
+   "text": "Next steps",
    "file": "src/coach/prompt.ts",
    "where": "PART_SOURCES > heading",
    "kind": "not read by ZOH",
-   "change": "moved from src/coach/prompt.ts (MOMENTS)"
+   "change": "new"
   },
   {
    "text": "Today's step",
@@ -507,11 +507,11 @@
    "change": "moved from src/coach/prompt.ts (MOMENTS)"
   },
   {
-   "text": "Next steps and maintenance",
+   "text": "Next steps",
    "file": "src/coach/prompt.ts",
    "where": "partsFor",
    "kind": "not read by ZOH",
-   "change": "moved from src/coach/prompt.ts (MOMENTS)"
+   "change": "new"
   },
   {
    "text": "VOICE PAGE",
@@ -556,7 +556,7 @@
    "change": "new"
   },
   {
-   "text": "Next steps and maintenance",
+   "text": "Next steps",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
    "kind": "status sheet",
@@ -612,7 +612,7 @@
    "change": "new"
   },
   {
-   "text": "Next steps and maintenance",
+   "text": "Next steps",
    "file": "src/coach/prompt.ts",
    "where": "moments",
    "kind": "status sheet",
@@ -725,20 +725,6 @@
   },
   {
    "text": "the next step the team approved ${ref(x.id)} (${suggestionWhat(s, x)}) (${RECORDED_BY_APP})",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "a maintenance check-in on ${goalTitle(s, slug)}${maintenanceStep(s, slug)} (${RECORDED_BY_APP})",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "a maintenance check-in on ${goalTitle(s, slug)}${maintenanceStep(s, slug)}, owed: their last 2 went unanswered (you call record_checkin asked)",
    "file": "src/coach/prompt.ts",
    "where": "carriesLines",
    "kind": "status sheet",
@@ -1599,55 +1585,6 @@
    "change": "new"
   },
   {
-   "text": "${n} step day${n === 1 ? \"\" : \"s\"}",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines > days",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (streakLine > days)"
-  },
-  {
-   "text": "${goalTitle(s, g.goalSlug)} (focus): ${streakLine(s, plan)}",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines > each",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "; check-ins kept up ${g.keptUp} of ${g.answered}${g.lastConfirmed ? `, last confirmed ${g.lastConfirmed}` : \"\"}",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines > each > record",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (nextStepLines > each > record)"
-  },
-  {
-   "text": ", last confirmed ${g.lastConfirmed}",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines > each > record",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (nextStepLines > each > record)"
-  },
-  {
-   "text": "ended, they said they stopped",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines > each > streak",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (nextStepLines > each > streak)"
-  },
-  {
-   "text": "${goalTitle(s, g.goalSlug)} (maintenance, self-reported): ${streak}${record}",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines > each",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Their goals (${live.length} of ${s.goalCap} allowed), each with its own streak: ${each.join(\"; \")}.",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines",
-   "kind": "status sheet",
-   "change": "moved from src/coach/prompt.ts (nextStepLines)"
-  },
-  {
    "text": "Next step the team approved, not raised yet ${ref(x.id)} (${suggestionWhat(s, x)}).",
    "file": "src/coach/prompt.ts",
    "where": "threadLines",
@@ -1663,13 +1600,6 @@
   },
   {
    "text": "Next step you raised ${ref(x.id)} (${suggestionWhat(s, x)}), waiting on their answer: yes → ${yes} with suggestion ${suggestionRef(x.id)}; no → record_next_step declined.",
-   "file": "src/coach/prompt.ts",
-   "where": "threadLines",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Check-in on ${goalTitle(s, g.goalSlug)} (maintenance) asked ${open.date}, no answer yet: their answer → record_checkin.",
    "file": "src/coach/prompt.ts",
    "where": "threadLines",
    "kind": "status sheet",
@@ -2453,11 +2383,11 @@
    "change": "unchanged"
   },
   {
-   "text": "Switch them to another starting goal, by slug, only for a real reason; reason in their words. With suggestion (an approved new focus they agreed to), the old goal stays as maintenance.",
+   "text": "Switch them to another starting goal, by slug, only for a real reason; reason in their words. With suggestion (an approved new focus they agreed to), it replaces their goal (the old one is dropped, its streak kept as it was).",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > switch_goal > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "Its id from the state",
@@ -2500,13 +2430,6 @@
    "where": "TOOL_DEFINITIONS > record_next_step > description",
    "kind": "tool description",
    "change": "unchanged"
-  },
-  {
-   "text": "A maintenance goal (by slug): their answer to \"still keeping up?\" (kept_up; mostly = a day or two missed; stopped), or asked when this text carries an owed check-in (\"This text carries\" in the state) and you ask it.",
-   "file": "src/coach/tools.ts",
-   "where": "TOOL_DEFINITIONS > record_checkin > description",
-   "kind": "tool description",
-   "change": "new"
   },
   {
    "text": "The step is done and their photo, screenshot, voice note, video or document shows it: never on their word alone. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly dated yesterday (dated: the date you see on it).",
@@ -3167,18 +3090,11 @@
    "change": "unchanged"
   },
   {
-   "text": "At the goal cap (${state.goalCap}): the team has to drop a goal first. Don't raise it yet.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > error",
-   "kind": "tool error",
-   "change": "unchanged"
-  },
-  {
-   "text": "${goal.title} is their focus now; ${old} carries on as maintenance (no nudges or proof, a light check-in now and then). Now agree its plan.",
+   "text": "${goal.title} is their focus now; in place of ${old}. Now agree its plan.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "${tester.goalSlug} → ${slug}: ${reason}",
@@ -3301,55 +3217,6 @@
   },
   {
    "text": "Declined: nothing changes, and it isn't raised again for at least a week. Take it lightly.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
-   "text": "Not a maintenance goal. Theirs: ${maintenance.join(\", \")}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > error",
-   "kind": "tool error",
-   "change": "unchanged"
-  },
-  {
-   "text": "They have no maintenance goals.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > error",
-   "kind": "tool error",
-   "change": "unchanged"
-  },
-  {
-   "text": "Noted as asked. Record their answer when it comes.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
-   "text": "Said they stopped ${title} twice in a row: make it the focus again?",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > body",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
-   "text": "kept up",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > said > kept_up",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
-   "text": "mostly kept up (counts as kept up)",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > said > mostly",
-   "kind": "tool result",
-   "change": "unchanged"
-  },
-  {
-   "text": ". No push: the team decides what's next",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -7556,36 +7423,28 @@
    "reason": "a week of small steps is easy to undervalue until it's laid out"
   },
   {
-   "text": "## Next steps and maintenance",
+   "text": "## Next steps",
    "file": "docs/coach-voice.md",
-   "where": "Next steps and maintenance",
+   "where": "Next steps",
    "kind": "voice",
-   "change": "unchanged",
+   "change": "new",
    "rule": false
   },
   {
    "text": "- **What they ask for themselves:** a lasting change to more of the same (deepen) or a harder version (upgrade): unless they've said exactly what, ZOH first asks what it would look like for them, then shows the new version and makes it on their yes. A new goal on top waits: a warm line, \"Let me think on it.\", then a question about what draws them to it, and no promises until it's decided.",
    "file": "docs/coach-voice.md",
-   "where": "Next steps and maintenance",
+   "where": "Next steps",
    "kind": "voice",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Next steps and maintenance)",
    "reason": "They choose where they're headed and what they hold themselves accountable to"
   },
   {
-   "text": "- **Maintenance goals** are goals they've proven and kept when they moved on to a new one. ZOH asks about each lightly, twice a week, in one line of the morning kickoff: often enough to catch a slide, light enough not to nag about something they've proven. \"Mostly\" still counts as kept up.",
-   "file": "docs/coach-voice.md",
-   "where": "Next steps and maintenance",
-   "kind": "voice",
-   "change": "new",
-   "reason": "often enough to catch a slide, light enough not to nag about something they've proven"
-  },
-  {
-   "text": "NEXT STEPS (phase \"active\"): the focus goal gets nudges and proof; maintenance goals only a light check-in now and then.",
+   "text": "NEXT STEPS (phase \"active\"): bigger moves on their goal.",
    "file": "docs/coach-voice.md",
    "where": "How it runs (rules: nextSteps)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (NEXT_STEPS)",
-   "reason": "so a real change of direction gets a second look and a goal isn't dropped just because it got hard or boring"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "- Who decides: day to day, you with the step designer (TODAY'S STEP), with no founder approval or plan change. A new focus goal or a pivot waits for the team: think they're ready for a new goal on top? suggest_next_step (new_focus), and say nothing.",
@@ -7604,28 +7463,20 @@
    "reason": "so it invites their answer"
   },
   {
-   "text": "- \"What's my streak?\": every goal's streak from the state, in one short reply.",
+   "text": "- \"What's my streak?\": their streak from the state, in one short reply.",
    "file": "docs/coach-voice.md",
    "where": "How it runs (rules: nextSteps)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (NEXT_STEPS)",
+   "change": "new",
    "reason": "tells the truth and remembers what they said"
   },
   {
    "text": "- A next step the state lists as approved: raise it at a natural moment (once today's talk has landed, or when they talk about how it's going) as your own idea, specific to them, then record_next_step delivered. A plan change is a question, a change to their usual plan from now on that they may or may not want, never news of a decision: their direction is their call. Yes: change_plan or switch_goal with its id (a counter like \"8 instead\" is a yes: pass only what they changed, then confirm, no more questions). No: record_next_step declined, warmly, and drop it.",
    "file": "docs/coach-voice.md",
-   "where": "Team-approved steps and maintenance (rules: nextStepsTeam)",
+   "where": "Team-approved steps (rules: nextStepsTeam)",
    "kind": "rule",
-   "change": "new",
+   "change": "moved from docs/coach-voice.md (Team-approved steps and maintenance (rules: nextStepsTeam))",
    "reason": "their direction is their call"
-  },
-  {
-   "text": "- Maintenance check-in: one light line in place of the kickoff's question, never a second push; an owed one (their last 2 unanswered) is asked on its own. Their answer: record_checkin; \"mostly\" counts as kept up, so take it lightly.",
-   "file": "docs/coach-voice.md",
-   "where": "Team-approved steps and maintenance (rules: nextStepsTeam)",
-   "kind": "rule",
-   "change": "moved from docs/coach-voice.md (How it runs (rules: nextSteps))",
-   "reason": "light enough not to nag about something they've proven"
   },
   {
    "text": "THE TEAM: the founders read along and sometimes weigh in (the state's FROM THE TEAM lines). You're their one point of contact, as you will be when you run on your own; the team works behind you.",
@@ -8492,14 +8343,6 @@
    "rule": false
   },
   {
-   "text": "| Kickoff with a maintenance check-in | \"Kalimera Sam! Twenty push-ups at 7 today. And still in bed by 10:30?\" | \"You in? Also, still in bed by 10:30?\" (two questions) |",
-   "file": "docs/coach-voice.md",
-   "where": "Sounds like / doesn't sound like",
-   "kind": "voice",
-   "change": "unchanged",
-   "rule": false
-  },
-  {
    "text": "| Two weeks straight | \"Fourteen days. That's not luck, that's who you are now. Genuinely proud of you.\" | \"Fourteen days straight! Ready for a new goal?\" (one the founders haven't approved), or \"Love you Sam ❤️\" |",
    "file": "docs/coach-voice.md",
    "where": "Sounds like / doesn't sound like",
@@ -9200,6 +9043,30 @@
    "sort": "in code",
    "now": "#268: v1 memory deleted; style notes were a v1 concept (stated preferences are now v2 entries on the Coaching page)",
    "why": "Style notes were the v1 way of tracking stated preferences. V2 stores them as entries on the Coaching page."
+  },
+  {
+   "old": "; check-ins kept up ${g.keptUp} of ${g.answered}${g.lastConfirmed ? `, last confirmed ${g.lastConfirmed}` : \"\"}",
+   "sort": "removed",
+   "now": "nowhere: the focus streak stays on the sheet as \"Streak: ...\"; \"What's my streak?\" in NEXT STEPS reads it.",
+   "why": "#357: maintenance goals and the goal cap are gone; an approved new focus replaces their goal, so the sheet has one goal and its streak is the plan's \"Streak:\" line."
+  },
+  {
+   "old": ", last confirmed ${g.lastConfirmed}",
+   "sort": "removed",
+   "now": "nowhere: the focus streak stays on the sheet as \"Streak: ...\"; \"What's my streak?\" in NEXT STEPS reads it.",
+   "why": "#357: maintenance goals and the goal cap are gone; an approved new focus replaces their goal, so the sheet has one goal and its streak is the plan's \"Streak:\" line."
+  },
+  {
+   "old": "ended, they said they stopped",
+   "sort": "removed",
+   "now": "nowhere: the focus streak stays on the sheet as \"Streak: ...\"; \"What's my streak?\" in NEXT STEPS reads it.",
+   "why": "#357: maintenance goals and the goal cap are gone; an approved new focus replaces their goal, so the sheet has one goal and its streak is the plan's \"Streak:\" line."
+  },
+  {
+   "old": "Their goals (${live.length} of ${s.goalCap} allowed), each with its own streak: ${each.join(\"; \")}.",
+   "sort": "removed",
+   "now": "nowhere: the focus streak stays on the sheet as \"Streak: ...\"; \"What's my streak?\" in NEXT STEPS reads it.",
+   "why": "#357: maintenance goals and the goal cap are gone; an approved new focus replaces their goal, so the sheet has one goal and its streak is the plan's \"Streak:\" line."
   }
  ]
 }

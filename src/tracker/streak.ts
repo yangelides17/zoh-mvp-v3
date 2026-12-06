@@ -126,57 +126,6 @@ export interface CheckinRecord {
   answer: CheckinAnswer | null;
 }
 
-/**
- * A maintenance goal's streak (spec rule 4): it carries the streak it had as focus and is assumed to
- * go on over its last plan's step days until they say they stopped; then it ends at the last check-in
- * where they said they'd kept up ("mostly" counts). No answer changes nothing. A "kept up" after a stop
- * starts a new run from the stop. Days count through yesterday.
- */
-export function maintenanceStreak(opts: {
-  /** Its streak when it became maintenance (and its last day). */
-  carried?: StreakRun;
-  /** The local day it became maintenance. */
-  since: string;
-  plan: Pick<Plan, "days" | "startDate">;
-  checkins: CheckinRecord[];
-  today: string;
-}): { current?: StreakRun; past: StreakRun[] } {
-  const stepDaysIn = (after: string, through: string): string[] => {
-    const out: string[] = [];
-    for (let d = addDays(after, 1); d <= through; d = addDays(d, 1)) if (isStepDay(opts.plan, d)) out.push(d);
-    return out;
-  };
-  const extend = (run: StreakRun | undefined, after: string, through: string): StreakRun | undefined => {
-    const added = stepDaysIn(after, through);
-    if (added.length === 0) return run;
-    return run ? { ...run, length: run.length + added.length, to: added.at(-1)! } : { length: added.length, from: added[0]!, to: added.at(-1)! };
-  };
-  const past: StreakRun[] = [];
-  let run = opts.carried;
-  // Days after `from` are assumed kept up; `stopped` until they say they've kept up again.
-  let from = opts.since;
-  let stopped = false;
-  const answered = opts.checkins.filter((c) => c.answer !== null).sort((a, b) => a.date.localeCompare(b.date));
-  for (const c of answered) {
-    if (c.answer === "stopped") {
-      if (stopped) continue;
-      if (run) past.push({ ...run, endedBy: "stopped" });
-      run = undefined;
-      stopped = true;
-      from = c.date;
-    } else if (stopped) {
-      stopped = false;
-      run = extend(undefined, from, c.date);
-      from = c.date;
-    } else {
-      run = extend(run, from, c.date);
-      from = c.date;
-    }
-  }
-  if (!stopped) run = extend(run, from, addDays(opts.today, -1));
-  return { current: run, past };
-}
-
 function inARow(days: DayRecord[], status: DayRecord["status"]): number {
   const firstOther = days.findIndex((d) => d.status !== status);
   return firstOther === -1 ? days.length : firstOther;

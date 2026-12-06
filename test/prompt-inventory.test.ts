@@ -4,6 +4,7 @@ import { compare, droppedSheetLines, extractFromCode, extractFromPage, kindOf, r
 import { FIXED_INSTRUCTIONS, fullVoiceInstructions } from "../src/coach/prompt.js";
 import { loadVoiceDoc } from "../src/coach/voice.js";
 import { MANAGE_SCHEDULE_TOOL } from "../src/schedule/tools.js";
+import { TOOL_DEFINITIONS } from "../src/coach/tools.js";
 
 // #196: every line ZOH reads is listed in docs/prompt-inventory.json, and rearranging changed none of them.
 describe("the prompt inventory", () => {
@@ -62,6 +63,13 @@ describe("judgment over rules (#199)", () => {
   });
 
   // #314: ZOH can send fewer texts now (manage_schedule), so no prompt may say it can't.
+  // #357: maintenance goals are gone, from the prompt and the tools.
+  it("never mentions maintenance goals, and record_checkin is gone", () => {
+    expect(inventory.entries.filter((e) => /maintenance/i.test(e.text)).map((e) => `${e.where}: ${e.text}`)).toEqual([]);
+    expect(TOOL_DEFINITIONS.map((x) => x.name)).not.toContain("record_checkin");
+    expect(JSON.stringify(TOOL_DEFINITIONS)).not.toMatch(/maintenance/i);
+  });
+
   it("never says ZOH can't send fewer texts, and manage_schedule says it's how to change them", () => {
     const cant = /can'?t send fewer|never say you will/i;
     expect(inventory.entries.filter((e) => cant.test(e.text)).map((e) => `${e.where}: ${e.text}`)).toEqual([]);

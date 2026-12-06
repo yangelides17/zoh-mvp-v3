@@ -37,8 +37,7 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   `DEV_NUMBERS` (Yanni's and Stamati's numbers), `BUCKET_*`, `SPEACHES_URL`,
   `SPEACHES_API_KEY`, `LOG_LEVEL`, `CONSOLE_PASSWORD` (the founders' shared console password),
   `CONSOLE_SESSION_SECRET` (signs console cookies; a long random string), optional `CONSOLE_NAMES`
-  (default `Yanni,Stamati`), optional `GOAL_CAP` (goals a tester can have at once, focus plus
-  maintenance; default 3), `APP_ENV` (`staging` on the staging app only; unset means production),
+  (default `Yanni,Stamati`), `APP_ENV` (`staging` on the staging app only; unset means production),
   optional `DEV_COMMANDS` (`on`/`off`: whether dev numbers can text `reset` and `jump`; unset means on
   for staging and **off for production**, which answers "reset is off on production" instead).
   Production has `DEV_COMMANDS=off` set explicitly: to use them there for a while, change it to `on`

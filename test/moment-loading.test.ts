@@ -28,7 +28,6 @@ const SUNDAY = { today: "2026-11-15", now: at("2026-11-15T22:00:00Z"), plan: pla
 /** Tuesday is a rest day on this plan. */
 const REST_DAY = { plan: plan({ days: ["mon", "wed", "fri"] }) };
 const DONE_WITH_PROOF = { todayRow: day({ status: "done" }), proof: { today: 1, zohTextsSince: 1 } as unknown as CoachState["proof"] };
-const MAINTENANCE = { testerGoals: [{ goalSlug: "running", role: "maintenance" }] as unknown as CoachState["testerGoals"] };
 
 interface Case {
   name: string;
@@ -77,7 +76,6 @@ const CASES: Case[] = [
     reach: { media: true },
     loads: ["proof", "weekLookback", "todaysStep"],
   },
-  { name: "a maintenance goal", state: state(MAINTENANCE), loads: ["nextStepsTeam"] },
   { name: "a reply after a stop", state: state({ stopped: { since: at("2026-11-08T15:00:00Z"), asked: true } }), loads: ["planChange"] },
   { name: "a reply while paused", state: state({ pause: { startedAt: at("2026-11-08T15:00:00Z"), reason: null, until: null } as unknown as CoachState["pause"] }), loads: ["planChange"] },
   { name: "a reply before day 1", state: state({ plan: plan({ startDate: "2026-11-12" }) }), loads: ["planChange", "nextSteps"], not: ["todaysStep", "nudgeReplies", "proof", "slip"] },
@@ -89,7 +87,6 @@ const CASES: Case[] = [
     loads: ["nudges", "todaysStep"],
     not: ["nudgeReplies"],
   },
-  { name: "a kickoff carrying a maintenance check-in", state: state({ ...MAINTENANCE, nudgeMoment: "kickoff", carry: { checkinGoal: "running" } }), loads: ["nudges", "nextStepsTeam"] },
   { name: "the day-3 kickoff", state: state({ nudgeMoment: "kickoff", days: { streak: 0, missesInARow: 2, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["nudges", "slip", "todaysStep"] },
   {
     name: "a reply to the day-3 check-in",
@@ -126,7 +123,7 @@ const GUIDANCE: Record<Moment, string> = {
   Proof: "PROOF (phase",
   "When they start to slip": "## When they start to slip",
   "Sunday look-back": "WEEK LOOK-BACK (phase",
-  "Next steps and maintenance": "- A next step the state lists as approved",
+  "Next steps": "- A next step the state lists as approved",
   "The team": "THE TEAM:",
   "Saving, style and requests": "SAVING, STYLE AND REQUESTS",
 };

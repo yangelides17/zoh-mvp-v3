@@ -169,6 +169,7 @@ export const SORTS = {
   fact: "a plain fact, kept (maybe reworded)",
   "fact + guidance": "a fact kept on the sheet; how to act on it moved to its section, with its reason",
   "in code": "already enforced by code (a tool's result or refusal), so dropped",
+  removed: "the feature it described is gone, so dropped",
 } as const;
 
 export interface Resorted {

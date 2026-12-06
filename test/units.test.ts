@@ -8,7 +8,7 @@ import { createSendblueClient, SendblueError } from "../src/sendblue/client.js";
 import { createSpeachesTranscriber } from "../src/transcription/speaches.js";
 import type { CheckinAnswer, Weekday } from "../src/db/schema.js";
 import { addDays } from "../src/time.js";
-import { hitRate, maintenanceStreak, streakRuns } from "../src/tracker/streak.js";
+import { hitRate, streakRuns } from "../src/tracker/streak.js";
 import { makeApp } from "./helpers.js";
 
 describe("config", () => {
@@ -23,8 +23,6 @@ describe("config", () => {
     expect(c.allowedNumbers).toEqual(["+19085550100", "+19175551234"]);
     expect(c.typingIndicator).toBe(true);
     expect(c.claude.model).toBe("claude-sonnet-5-5");
-    expect(c.goalCap).toBe(3);
-    expect(loadConfig({ DATABASE_URL: "postgres://x", GOAL_CAP: "4" }).goalCap).toBe(4);
     expect(missingSettings(c)).toContain("ANTHROPIC_API_KEY");
   });
 
@@ -297,36 +295,5 @@ describe("streaks per goal (spec: Step log and next step, rules 3, 4 and 8)", ()
       { date: d(11), status: null, planId: "v2" }, // still open
     ];
     expect(hitRate(days, [weekdays, lifting])).toEqual({ done: 3, closed: 5 });
-  });
-
-  describe("maintenance streak (rule 4)", () => {
-    // Every day; became maintenance on Monday d(0), with a 10-day streak through that day.
-    const plan = { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as Weekday[], startDate: d(-30) };
-    const carried = { length: 10, from: d(-9), to: d(0) };
-    const streak = (checkins: { date: string; answer: CheckinAnswer | null }[], today: number) =>
-      maintenanceStreak({ carried, since: d(0), plan, checkins, today: d(today) });
-
-    it("grows on its step days, and no answer or a 'mostly' leaves it going", () => {
-      expect(streak([], 4).current).toMatchObject({ length: 13, to: d(3) });
-      expect(streak([{ date: d(2), answer: null }], 4).current).toMatchObject({ length: 13 });
-      expect(streak([{ date: d(2), answer: "mostly" }], 4).current).toMatchObject({ length: 13 });
-    });
-
-    it("Monday yes, Thursday stopped: the streak counts through Monday", () => {
-      const s = streak([{ date: d(7), answer: "kept_up" }, { date: d(10), answer: "stopped" }], 12);
-      expect(s.current).toBeUndefined();
-      expect(s.past).toEqual([{ length: 17, from: d(-9), to: d(7), endedBy: "stopped" }]);
-    });
-
-    it("on a plan with rest days it only counts step days", () => {
-      const mwf = { days: ["mon", "wed", "fri"] as Weekday[], startDate: d(-30) };
-      expect(maintenanceStreak({ since: d(-1), plan: mwf, checkins: [], today: d(7) }).current).toMatchObject({ length: 3, from: d(0), to: d(4) });
-    });
-
-    it("a kept up after a stop starts a new run from the stop", () => {
-      const s = streak([{ date: d(3), answer: "stopped" }, { date: d(6), answer: "kept_up" }], 8);
-      expect(s.past).toEqual([{ ...carried, endedBy: "stopped" }]);
-      expect(s.current).toMatchObject({ length: 4, from: d(4), to: d(7) });
-    });
   });
 });

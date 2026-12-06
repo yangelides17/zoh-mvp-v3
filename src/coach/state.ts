@@ -15,7 +15,6 @@ import {
   WEEKDAYS,
   type ConsoleMessage,
   type Goal,
-  type MaintenanceCheckin,
   type Pause,
   type Plan,
   type Suggestion,
@@ -45,7 +44,7 @@ import { withDaySteps } from "../tracker/quiet.js";
 import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
-import { DEFAULT_GOAL_CAP, goalStreaks, loadCheckins, loadGoalDays, loadTesterGoals, type GoalStreak } from "../testers/goals.js";
+import { loadGoalDays, loadTesterGoals } from "../testers/goals.js";
 import { loadWeek, type WeekLookback } from "./week.js";
 import { startedTextsSince } from "../schedule/store.js";
 import { plannedTexts, unkeptTexts, type PlannedText, type UnkeptText } from "../schedule/planned.js";
@@ -123,20 +122,12 @@ export interface CoachState {
   reflection?: ReflectionNow;
   /** Set when ZOH is starting a text itself rather than replying. */
   nudgeMoment?: StartMoment;
-  /** What that text also carries: an approved next step or a maintenance check-in. */
+  /** What that text also carries: an approved next step or a team request. */
   carry?: ReplyCarry;
-  /** Focus plus maintenance goals a tester can have at once (`GOAL_CAP`). */
-  goalCap: number;
-  /** Every goal they have, with its role (focus, maintenance, dropped). */
+  /** Every goal they have, with its role (focus or dropped; "maintenance" rows from before #357 aren't live). */
   testerGoals: TesterGoal[];
-  /** Each live goal's streak (active phase only). */
-  streaks: GoalStreak[];
   /** Next steps since their context started, oldest first: the coach only ever sees approved ones. */
   suggestions: Suggestion[];
-  /** Maintenance check-ins since their context started, oldest first. */
-  checkins: MaintenanceCheckin[];
-  /** Each maintenance goal's step, from its last locked plan: what a check-in asks about. */
-  maintenanceSteps: Record<string, string>;
   /** Answers saved for goals they switched away from, to reuse where they fit. */
   earlierAnswers: PlanInput[];
   /** The founders' notes from the console: context, never quoted (spec "Founder console", rule 3). */
@@ -185,7 +176,6 @@ export async function loadCoachState(
     lastZohText?: string;
     nudgeMoment?: StartMoment;
     carry?: ReplyCarry;
-    goalCap?: number;
     /** #169: requests earlier (dropped) drafts of this reply claimed: this text must still carry them. */
     carrying?: readonly string[];
   },
@@ -272,18 +262,8 @@ export async function loadCoachState(
     reflection: plan && todayRow && !opts.nudgeMoment ? await loadReflection(db, tester, plan, todayRow, proof, opts.now) : undefined,
     nudgeMoment: opts.nudgeMoment,
     carry: opts.carry,
-    goalCap: opts.goalCap ?? DEFAULT_GOAL_CAP,
     testerGoals: testerGoalRows,
-    streaks: tester.phase === "active" ? await goalStreaks(db, tester, testerGoalRows, today) : [],
     suggestions: suggestionRows,
-    checkins: await loadCheckins(db, tester.id),
-    maintenanceSteps: Object.fromEntries(
-      testerGoalRows.flatMap((g) => {
-        // testerPlans is newest version first.
-        const last = g.role === "maintenance" ? testerPlans.find((p) => p.status === "locked" && p.goalSlug === g.goalSlug) : undefined;
-        return last ? [[g.goalSlug, last.step]] : [];
-      }),
-    ),
     earlierAnswers,
     teamNotes: await notesForCoach(db, tester, opts.now),
     guidance: await listGuidance(db, tester.id),

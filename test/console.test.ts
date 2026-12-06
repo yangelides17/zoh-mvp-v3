@@ -75,8 +75,8 @@ interface Seeded {
 }
 
 /**
- * Sam: reading is the focus (v2, then a deepen v3 waiting for review), exercise is maintenance since
- * Nov 5 with one "kept up" check-in, a done Monday with a photo, memory, a waiting suggestion and its alert.
+ * Sam: reading is the focus (v2, then a deepen v3 waiting for review), exercise a leftover maintenance goal
+ * (from before #357) since Nov 5 with one "kept up" check-in, a done Monday with a photo, memory, a waiting suggestion and its alert.
  */
 async function seed(phone = ME, name = "Sam"): Promise<Seeded> {
   const [tester] = await t.db
@@ -235,7 +235,8 @@ describe("tester list and page", () => {
     expect(res.body).toContain('finish Dune by Dec 1 <span class="muted">· Read &amp; learn more (books, ideas, any topic)</span> · 🔥 2');
     expect(res.body).toContain("streak 2 (since 2026-10-26)");
     expect(res.body).toContain("hit rate 100% (2/2)");
-    expect(res.body).toContain('figuring it out <span class="muted">· Get fitter</span> · 7');
+    // #357: a leftover maintenance goal isn't listed.
+    expect(res.body).not.toContain('figuring it out <span class="muted">· Get fitter</span>');
     expect(res.body).toContain("Page 40, nice.");
     expect(res.body).toContain("2 alerts");
   });
@@ -306,9 +307,9 @@ describe("tester list and page", () => {
     expect(texts).toContain(`/console/media/${s.photoId}`);
     await tab("memory"); // #268: v1 seed removed; memory tab now shows v2 data (empty until seeded)
     const progress = await tab("progress");
-    // Metrics: focus streak and hit rate; maintenance proven, then self-reported
+    // Metrics: focus streak and hit rate; #357: nothing self-reported or check-ins for a leftover maintenance goal
     expect(progress).toContain("Streak 2 (since 2026-10-26)");
-    expect(progress).toContain("Proven through 2026-10-23, self-reported since · last confirmed 2026-11-09");
+    expect(progress).not.toMatch(/self-reported|Check-ins:/);
     // Plan versions, the deepen waiting for review
     expect(progress).toContain("v3");
     expect(progress).toContain("15 pages of Dune");
@@ -544,10 +545,11 @@ describe("#106: compact header and side tab rail", () => {
     const line = h.slice(0, h.indexOf("</summary>"));
     const more = h.slice(h.indexOf("</summary>"));
     for (const x of ["Sam", '<span class="chip">active</span>', "⏩ test clock +2d", ME.slice(-4), "🔥 2", "100%", "More"]) expect(line).toContain(x);
-    for (const x of ["Focus: <strong>finish Dune by Dec 1</strong>", "Category: Read &amp; learn more", "America/New_York", "quiet 22:00 to 09:00", "(maintenance)"]) {
+    for (const x of ["Focus: <strong>finish Dune by Dec 1</strong>", "Category: Read &amp; learn more", "America/New_York", "quiet 22:00 to 09:00"]) {
       expect(more).toContain(x);
       expect(line).not.toContain(x);
     }
+    expect(h).not.toContain("(maintenance)");
   });
 
   it("keeps a pause on the main line", async () => {
