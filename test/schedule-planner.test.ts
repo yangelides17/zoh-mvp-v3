@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { makeDb } from "./helpers.js";
+import { FakeClaudeModel, makeDb } from "./helpers.js";
+import { runPlanner } from "../src/schedule/planner.js";
+import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
+import type { Logger } from "../src/pipeline/inbound.js";
 import type { Db } from "../src/db/client.js";
 import { consoleMessages, memoryForgotten, memoryForgetTopics, messages, plannerBriefs, plannerRuns, plans, scheduleEntries, testers, testerGoals } from "../src/db/schema.js";
 import { buildPortrait, readTexts } from "../src/schedule/portrait.js";
@@ -355,5 +358,20 @@ describe("#261 follow-up #7: silence fields in the portrait", () => {
     const tester = (await db.select().from(testers).where(eq(testers.id, testerId)))[0]!;
     const portrait = await buildPortrait(db, tester, new Date("2026-12-01T15:00:00Z"));
     expect(portrait).toContain("paused");
+  });
+});
+
+// #314: one copy: the planner reads its rules from the voice page, where they used to be a stale duplicate of the code's.
+describe("the planner's instructions", () => {
+  it("come from the voice page's planner section", async () => {
+    await syncRuleDefaults(db);
+    const [tester] = await db.select().from(testers).where(eq(testers.id, testerId));
+    const model = new FakeClaudeModel("Nothing to plan.");
+    const log = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
+    await runPlanner({ db, log, model, checker: new FakeClaudeModel("[]"), now: new Date("2026-11-10T08:00:00Z") }, tester!).catch(() => undefined);
+    const rules = splitVoicePage(loadVoiceDoc()).rules.planner;
+    expect(model.requests[0]!.system[0]!.text).toBe(rules);
+    expect(rules).toContain("YOUR PROCEDURE");
+    expect(rules).not.toContain("Not active yet");
   });
 });

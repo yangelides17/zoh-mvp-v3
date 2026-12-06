@@ -17,6 +17,7 @@ import {
   type CallRecord,
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
+import { plainText } from "./plain.js";
 import { MAX_CONTINUATIONS, MAX_PAGES, MAX_WEB_SEARCHES, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools, type WebBudget } from "./web.js";
 import type { Db } from "../db/client.js";
 import type { Goal, Tester } from "../db/schema.js";
@@ -138,6 +139,9 @@ export function withoutToolNames(text: string, names: readonly string[]): string
 
 /** The coach's whole answer when it skips a kickoff it was allowed to skip (#42), or declines any text it starts (#109). */
 export const SKIP = "SKIP";
+
+/** #314: the first-step text always goes out: they're on the call, waiting for it. */
+const MUST_SEND_NOTE = " This text goes out as you write it: they're waiting for it.";
 
 /** #109: every text ZOH starts may be declined, in one word, never with an explanation the tester would get. */
 export const DECLINE_NOTE = ` The app already checked this text may go now (stops, breaks and quiet hours included). If it still shouldn't, answer only ${SKIP}: never explain.`;
@@ -521,6 +525,7 @@ export function createCoach(opts: CoachOptions): Replier {
             reply = withoutLinks(reply, unseen);
             onLookup?.(`removed a link it never saw: ${unseen.join(" ")}`);
           }
+          reply = plainText(reply);
           if (!reply) {
             throw new NoReplyTextError(`Claude returned no text (stop_reason: ${response.stopReason}; rounds: ${trail.join(" | ") || "none"})`);
           }
@@ -624,7 +629,9 @@ export function createCoach(opts: CoachOptions): Replier {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
       // #261 PR 2: wake-up texts follow the wakeup rules: wrong_if means reshape, not skip.
-      const decline = wakeUp
+      const decline = moment === "call_first_step"
+        ? MUST_SEND_NOTE
+        : wakeUp
         ? ` The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.`
         : DECLINE_NOTE;
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;
@@ -712,7 +719,7 @@ export function createCoach(opts: CoachOptions): Replier {
         // #109: SKIP or words about not sending → decline (held, never sent).
         if (skipped || readsAsSendDecision(text)) return { held: true, wrote: text } satisfies HeldText;
         // #108: a tool's name on its own line never reaches them.
-        const clean = withoutToolNames(text, ALL_TOOL_NAMES);
+        const clean = plainText(withoutToolNames(text, ALL_TOOL_NAMES));
         if (clean) return clean;
         if (retried) throw new NoReplyTextError(`Claude returned no text for the start-text call (stop_reason: ${response.stopReason})`);
         retried = true;

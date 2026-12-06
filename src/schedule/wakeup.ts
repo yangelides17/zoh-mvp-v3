@@ -40,7 +40,7 @@ export interface WakeUpResult {
 }
 
 /** Moments the coach can't decline (the scheduler already decided to send). */
-const NON_DECLINABLE: readonly StartMoment[] = ["one_a_day", "after_miss", "day_three", "call_first_step"];
+const NON_DECLINABLE: readonly StartMoment[] = ["call_first_step"];
 
 /**
  * Run the wake-up for a group of entries. The coach decides and writes in one call.

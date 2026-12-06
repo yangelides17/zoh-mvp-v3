@@ -397,7 +397,7 @@ export interface ProgressTab {
   /** Newest first. */
   stepDays: StepDayView[];
   suggestions: Suggestion[];
-  /** Every lesson (a reset deletes them): understood (applied or recalled) and only explained (#78). */
+  /** Every lesson (a reset deletes them): understood (applied) and only explained (#78). */
   learnings: Learnings;
   /** #107: every break they asked for, oldest first, shown between step days (never counted as one). */
   pauses: Pause[];

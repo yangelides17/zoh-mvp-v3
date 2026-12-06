@@ -355,7 +355,7 @@ describe("tester list and page", () => {
     const progress = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
     expect(progress).toContain("Phone in the other room<div class=\"muted\">explained Mon 2026-11-02, applied Wed 2026-11-04</div>");
     expect(progress).toContain("One line per chapter<div class=\"muted\">explained Thu 2026-11-05</div>");
-    const order = ["Understood (applied or recalled)", "Phone in the other room", "Explained only, starting to click", "One line per chapter"].map((x) => progress.indexOf(x));
+    const order = ["Understood (applied)", "Phone in the other room", "Explained only, starting to click", "One line per chapter"].map((x) => progress.indexOf(x));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order[0]).toBeGreaterThan(-1);
   });
@@ -1083,7 +1083,7 @@ describe("weekly summary", () => {
     await jobs.tick(at("2026-11-08", "09:00"));
     const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.kind, "summary"));
     expect(row!.body).toBe(
-      "Week of 2026-11-01 to 2026-11-07: 3 of 7 step days done (1 reduced), streak 0.\nHeaded for: no destination yet.\nNo lessons applied or recalled this week.",
+      "Week of 2026-11-01 to 2026-11-07: 3 of 7 step days done (1 reduced), streak 0.\nHeaded for: no destination yet.\nNo lessons applied this week.",
     );
   });
 

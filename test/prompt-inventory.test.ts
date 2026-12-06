@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { compare, droppedSheetLines, extractFromCode, extractFromPage, kindOf, readInventory, rebuild, scan, SORTS } from "../scripts/prompt-inventory.js";
 import { FIXED_INSTRUCTIONS, fullVoiceInstructions } from "../src/coach/prompt.js";
 import { loadVoiceDoc } from "../src/coach/voice.js";
+import { MANAGE_SCHEDULE_TOOL } from "../src/schedule/tools.js";
 
 // #196: every line ZOH reads is listed in docs/prompt-inventory.json, and rearranging changed none of them.
 describe("the prompt inventory", () => {
@@ -51,6 +52,20 @@ describe("judgment over rules (#199)", () => {
     expect(lines.filter((e) => !e.reason && e.rule !== false).map((e) => `${e.where}: ${e.text}`)).toEqual([]);
     // The reason is one the coach reads: a quote from the page as the coach sees it.
     expect(lines.filter((e) => e.reason && !page.includes(e.reason)).map((e) => `${e.where}: ${e.reason}`)).toEqual([]);
+  });
+
+  // #314: a tool result says what was recorded; what the scheduler does next isn't the tool's to promise (#354).
+  it("never has a tool result promise what the scheduler will do", () => {
+    const promises = /skipped|are held|is held|no more texts|still goes/i;
+    const results = inventory.entries.filter((e) => e.kind === "tool result" && promises.test(e.text));
+    expect(results.map((e) => `${e.where}: ${e.text}`)).toEqual([]);
+  });
+
+  // #314: ZOH can send fewer texts now (manage_schedule), so no prompt may say it can't.
+  it("never says ZOH can't send fewer texts, and manage_schedule says it's how to change them", () => {
+    const cant = /can'?t send fewer|never say you will/i;
+    expect(inventory.entries.filter((e) => cant.test(e.text)).map((e) => `${e.where}: ${e.text}`)).toEqual([]);
+    expect(MANAGE_SCHEDULE_TOOL.description).toContain("fewer or different texts when they ask");
   });
 
   it("carries a line's reason over while its words stay the same, and drops it once they change", () => {

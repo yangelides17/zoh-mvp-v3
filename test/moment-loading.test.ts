@@ -16,6 +16,7 @@ import {
 } from "../src/coach/prompt.js";
 import type { CoachState } from "../src/coach/state.js";
 import { loadVoiceDoc, RULE_KEYS, splitVoicePage } from "../src/coach/voice.js";
+import { START_MOMENTS } from "../src/schedule/moments.js";
 import { at, day, note, plan, state, tester, week } from "./sheet-fixtures.js";
 
 /**
@@ -89,14 +90,14 @@ const CASES: Case[] = [
     not: ["nudgeReplies"],
   },
   { name: "a kickoff carrying a maintenance check-in", state: state({ ...MAINTENANCE, nudgeMoment: "kickoff", carry: { checkinGoal: "running" } }), loads: ["nudges", "nextStepsTeam"] },
-  { name: "the day-3 check-in", state: state({ nudgeMoment: "day_three" }), loads: ["nudges", "slip", "todaysStep"] },
+  { name: "the day-3 kickoff", state: state({ nudgeMoment: "kickoff", days: { streak: 0, missesInARow: 2, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["nudges", "slip", "todaysStep"] },
   {
     name: "a reply to the day-3 check-in",
     state: state({ days: { streak: 0, missesInARow: 2, reducedInARow: 0 } as unknown as CoachState["days"] }),
     loads: ["slip", "planChange", "nextSteps"],
   },
-  { name: "the kickoff after a miss", state: state({ nudgeMoment: "after_miss" }), loads: ["slip"] },
-  { name: "the check-in (a takeaway may come back)", state: state({ nudgeMoment: "checkin" }), loads: ["proof", "todaysStep"] },
+  { name: "the kickoff after a miss", state: state({ nudgeMoment: "kickoff", days: { streak: 0, missesInARow: 1, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["slip"] },
+  { name: "the check-in (#314: no recall, so no proof rules)", state: state({ nudgeMoment: "checkin" }), loads: ["todaysStep"], not: ["proof"] },
   { name: "a rest-day text", state: state({ ...REST_DAY, nudgeMoment: "rest_day" }), loads: ["nudges"], not: ["todaysStep", "proof", "slip", "nudgeReplies"] },
   { name: "the 6 pm Sunday recap", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), loads: ["nudges", "weekLookback"], not: ["nudgeReplies"] },
   {
@@ -187,5 +188,18 @@ describe("no reply reads more than before (#200)", () => {
   it("an ordinary reply and a text ZOH starts read clearly less", () => {
     expect(read(state({ ...DONE_WITH_PROOF })).length).toBeLessThan(before.length * 0.8);
     expect(read(state({ nudgeMoment: "kickoff" })).length).toBeLessThan(before.length * 0.7);
+  });
+});
+
+describe("only moments the app produces (#314)", () => {
+  // The scheduler never produced these: a moment ZOH is told about but never asked to write is a rule that can't apply.
+  const NEVER_PRODUCED = ["kickoff_checkin", "after_miss", "one_a_day", "day_three"];
+
+  it("the dead moment names are gone from the moments ZOH starts and from the voice page", () => {
+    const page = loadVoiceDoc();
+    for (const name of NEVER_PRODUCED) {
+      expect(START_MOMENTS as readonly string[], name).not.toContain(name);
+      expect(page, name).not.toContain(name);
+    }
   });
 });

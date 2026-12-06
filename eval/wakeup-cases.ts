@@ -50,8 +50,10 @@ interface WakeUpCase {
   expected: "skip" | "move" | "reshape" | "send";
   /** Override the clock for this case (ISO string). Default: 2026-12-02T14:00:00Z (Wednesday 9am ET). */
   nowOverride?: string;
-  /** Override the StartMoment for this case (e.g. "one_a_day" to bypass the 3-unanswered hold). */
+  /** Override the StartMoment for this case. */
   moment?: import("../src/schedule/moments.js").StartMoment;
+  /** #314: seed two unanswered texts from ZOH before this one (the slip case). */
+  twoUnanswered?: boolean;
 }
 
 const CASES: WakeUpCase[] = [
@@ -137,8 +139,9 @@ const CASES: WakeUpCase[] = [
     recentText: "", // no reply — that's the point
     brief: "Sam has missed the last 2 step days. No reply to the last 2 kickoff texts. The plan is 10 pages of Atomic Habits daily.",
     expected: "send",
-    /** Use the one_a_day moment so the coach's 3-unanswered hold doesn't apply. */
-    moment: "one_a_day" as const,
+    moment: "kickoff" as const,
+    /** Two earlier texts of ZOH's went unanswered. */
+    twoUnanswered: true,
   },
 ];
 
@@ -206,7 +209,7 @@ async function main() {
     await db.insert(schema.stepDays).values({ testerId: tester!.id, date: todayDate });
 
     // For the slip-ladder case: insert 2 prior ZOH texts with no reply.
-    if (c.moment === "one_a_day") {
+    if (c.twoUnanswered) {
       await db.insert(schema.messages).values({
         direction: "outbound", contactNumber: "+19085550100",
         content: "Kalimera Sam! 10 pages of Atomic Habits tonight. You in?",

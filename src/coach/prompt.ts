@@ -34,6 +34,8 @@ export const PROMPT_BUDGET_CHARS = {
   // #282: waiting for the onboarding call (its own prompt), and ZOH joining partway through the call.
   callWaiting: 1100,
   onboardingCall: 1700,
+  // #314: the first-step text's own goal (it no longer reads the Nudges section or the wake-up's rules).
+  firstStep: 400,
   examples: 800,
   /** The voice page without its rule sections. #211: +150 for why ZOH reflects (Proof). */
   voice: 26_900,
@@ -72,7 +74,8 @@ export const PROMPT_BUDGET_CHARS = {
   memory: 1620,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
-  planner: 2700,
+  // #314: the code's copy (what the planner actually read) moved here unchanged in place of the stale page one (+1100).
+  planner: 3800,
   // #261 PR 2: the wake-up's rules, read by the wake-up agent (not the reply coach).
   wakeup: 1200,
   // #312: the step designer's own section, read only by the designer (not the reply coach): its purpose, timing,
@@ -90,6 +93,9 @@ const PAGE = splitVoicePage(loadVoiceDoc());
 
 /** The rules in every phase that the voice doesn't cover: saving and style requests. */
 export const TOOL_RULES = PAGE.rules.tools;
+
+/** #314: the planner's rules, read by the planner (src/schedule/planner.ts), not by ZOH's replies. */
+export const PLANNER_RULES = PAGE.rules.planner;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
 /**
@@ -141,7 +147,7 @@ How you ask (curious by default: understand, then prescribe):
 How you text:
 - Mostly about their goal: a little off-topic is fine (learning about them helps), but you're not a general assistant yet: a short, light answer at most, then back to their goal.
 - Short: 1 to 3 sentences per text, the question included. One text per reply. Usually one question, at the end: one great question gets a real answer, and people tend to answer only one (a "tell me about…" counts). Two only to offer two directions and see which they take to; never a tacked-on "weekdays or weekends?".
-- Plain text: no markdown, asterisks or hashtags. Lists only for several items, one per line with •.
+- No hashtags. Lists only for several items, one per line with •.
 - Remember what's been said: once their step, a time or a yes is settled, don't restate or re-ask it in the next texts. Bring it back when it helps (a new time, a slip, they ask) or for emphasis.
 - No filler ("Great question!", "I hope this helps"), no stock lines, no generic praise ("X is a solid plan"), no apologies. Be specific to what they told you.
 - Blunt on substance, soft on people. On what to do, clear calls; on them, ask. Don't hedge with "I think" or "maybe".
@@ -210,7 +216,8 @@ ZOH: Love the ambition. You said you've got about 20 minutes at night. What woul
 export const FIXED_INSTRUCTIONS = [CORE_VOICE, TOOL_RULES, ONBOARDING, PLAN_AGREEMENT, NUDGES, TEAM, EXAMPLES].join("\n\n");
 
 /** #282: the whole prompt while they wait for their onboarding call: the condensed voice, saving, and the front desk. */
-export const CALL_WAITING_INSTRUCTIONS = [CORE_VOICE, TOOL_RULES, PAGE.rules.callWaiting].join("\n\n");
+// #314: only what it can use: its three tools say when to use them, so the shared saving rules stay out.
+export const CALL_WAITING_INSTRUCTIONS = [CORE_VOICE, PAGE.rules.callWaiting].join("\n\n");
 
 /** Opens the voice page in the after-onboarding prompt. */
 export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your voice is the page below, word for word. Sections marked "Not active yet" describe features that aren't built yet: don't act on them. One text per reply.`;
@@ -220,12 +227,13 @@ export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your v
  * it can apply somewhere in that reply. The core (the voice's other sections, saving and style, the team, and once
  * the plan is locked, memory) is in every reply and cached on its own, so it's shared by all of them.
  */
-export const PARTS = ["onboardingCall", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "wakeup"] as const;
+export const PARTS = ["onboardingCall", "firstStep", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "wakeup"] as const;
 export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   onboardingCall: { heading: "Onboarding call", rule: "onboardingCall" },
+  firstStep: { rule: "firstStep" },
   plan: { rule: "plan" },
   planChange: { rule: "planChange" },
   nudges: { rule: "nudges" },
@@ -254,6 +262,8 @@ export interface Reach {
  * switch into a new plan), never drops one partway through. Onboarding keeps its own prompt.
  */
 export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
+  // #314: the first-step text reads only its own goal: it must go out, and other moments' rules reshape it.
+  if (s.nudgeMoment === "call_first_step") return ["firstStep"];
   const parts = new Set<Part>();
   const plan = s.tester.phase === "active" ? s.plan : undefined;
   if (s.tester.phase === "planning") {
@@ -271,8 +281,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
     if (s.nudgeMoment) {
       parts.add("nudges");
       if (now.includes("Today's step")) parts.add("todaysStep");
-      // A check-in may bring back a recent takeaway (PROOF).
-      if (now.includes("Proof") || s.nudgeMoment === "checkin") parts.add("proof");
+      if (now.includes("Proof")) parts.add("proof");
     } else {
       // Any reply can bring a tweak, a switch or a request for more.
       parts.add("planChange").add("nextSteps");
@@ -341,7 +350,6 @@ export const MOMENTS = [
 export type Moment = (typeof MOMENTS)[number];
 
 const isDone = (row: CoachState["todayRow"]) => row?.status === "done" || row?.status === "done_reduced";
-const SLIP_NUDGES = ["after_miss", "one_a_day", "day_three"];
 
 /** #199: the moments that apply now, several at once; #200 will load sections by these. */
 export function moments(s: CoachState): Moment[] {
@@ -356,7 +364,7 @@ export function moments(s: CoachState): Moment[] {
     const started = !(plan.startDate && plan.startDate > s.today);
     if (started && isStepDay(plan, s.today, s.todayRow)) m.push("Today's step");
     if (isDone(s.todayRow) || s.proof.today > 0 || s.todayRow?.proofPendingAt || yesterdayUntold(s)) m.push("Proof");
-    if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2 || SLIP_NUDGES.includes(s.nudgeMoment ?? "")) m.push("When they start to slip");
+    if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2) m.push("When they start to slip");
     if (s.week) m.push("Sunday look-back");
     const carriesNext = !!s.carry && ("checkinGoal" in s.carry || "suggestionId" in s.carry);
     if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x)) || s.testerGoals.some((g) => g.role === "maintenance")) {
@@ -512,7 +520,8 @@ function themLines(s: CoachState, full: boolean): string[] {
   if (whose !== " (default)" || full) lines.push(`Quiet hours: ${q.start} to ${q.end}${whose}`);
   // V2 testers have style notes in Coaching entries instead of here.
   // #75: "something_else" is the hidden off-list route; "Not sure?" isn't a goal, it opens the get-to-know-you chat.
-  if (!locked) {
+  // #314: waiting for the call there's no goal to pick (the call sets it), so no list.
+  if (!locked && (t.phase !== "call" || full)) {
     const listed = s.goals.filter((g) => g.slug !== OFF_LIST_SLUG).map((g) => `• ${g.title}`);
     lines.push(`Goal list:\n${[...listed, `• ${NOT_SURE_LINE}`].join("\n")}`);
     lines.push(`Goal slugs for choose_goal: ${s.goals.map((g) => `${g.slug} = ${g.title} (${g.description})`).join("; ")}`);
@@ -645,7 +654,7 @@ function recentLines(s: CoachState, plan: Plan, full: boolean): string[] {
   // day): the days before it are the step history in memory. `full` (the console) keeps the week.
   const days = full ? s.recentDays.slice(0, 7) : s.recentDays.filter((d) => d.date === addDays(s.today, -1));
   const recent = days.map((d) => {
-    // #160: gaps, for a later step to take on; what they can now do stays off the sheet (the recap's "can do" is applied or recalled lessons only).
+    // #160: gaps, for a later step to take on; what they can now do stays off the sheet (the recap's "can do" is applied lessons only).
     const how = [d.note && `they said: ${d.note}`, d.proofSeen && `proof: ${d.proofSeen}`, d.reflection && `reflection: ${d.reflection}`, d.gaps && `gaps: ${d.gaps}`]
       .filter(Boolean)
       .join("; ");
@@ -663,7 +672,7 @@ function recentLines(s: CoachState, plan: Plan, full: boolean): string[] {
       const n = Math.round((Date.parse(s.today) - Date.parse(date)) / 86_400_000);
       return n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
     };
-    // #77: lessons from the last two weeks with their age, for a recall or a step that builds one in.
+    // #77: lessons from the last two weeks with their age, for a step that builds one in.
     lines.push(`Takeaways, newest first:\n${s.takeaways.map((k) => `- ${ago(k.day)} (${label(weekdayOf(k.day))}): "${k.text}" (${k.evidence})`).join("\n")}`);
   }
   return lines;
@@ -696,11 +705,11 @@ function weekLines(s: CoachState, plan: Plan): string[] {
   return lines;
 }
 
-/** #78: what a recap may call progress: understood (applied or recalled) vs. only explained, and the destination. */
+/** #78: what a recap may call progress: understood (applied) vs. only explained, and the destination. */
 function weekProgress(w: WeekLookback, plan: Plan, which: string): string[] {
   const { understood, explained } = w.learnings;
   const lines = [
-    `Understood ${which} (applied or recalled):\n${understood.map((l) => `- "${l.text}" (${evidenceText(l)})`).join("\n") || "- none yet"}`,
+    `Understood ${which} (applied):\n${understood.map((l) => `- "${l.text}" (${evidenceText(l)})`).join("\n") || "- none yet"}`,
     `Only explained so far (starting to click):\n${explained.map((l) => `- "${l.text}" (${evidenceText(l)})`).join("\n") || "- none"}`,
   ];
   if (plan.destination) lines.push(`Their destination: ${plan.destination}`);

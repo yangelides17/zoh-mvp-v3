@@ -113,7 +113,7 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
 export const MANAGE_SCHEDULE_TOOL: Anthropic.Tool = {
   name: "manage_schedule",
   description:
-    "Create, list, change, cancel reminders and rules on their schedule. Quiet-hours are checked before writing.",
+    "Create, list, change, cancel reminders and rules on their schedule: a reminder they ask for, or fewer or different texts when they ask (change or stop the rule or text behind them). Promise a time only once this confirms it. Quiet hours are checked before writing: on a quiet-hours refusal, offer another time or changing them (set_quiet_hours only after their yes).",
   input_schema: obj(
     {
       action: {

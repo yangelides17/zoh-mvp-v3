@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryForgotten,
-  messages, plans, scheduleEntries, schedulePointers,
+  messages, plans, ruleDefaults, rules, scheduleEntries, schedulePointers,
   testers, type Tester,
 } from "../src/db/schema.js";
-import { addEntry, changeEntry } from "../src/schedule/store.js";
-import { syncRuleDefaults } from "../src/schedule/seed.js";
+import { addEntry, addRule, changeEntry } from "../src/schedule/store.js";
+import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { writeBrief } from "../src/schedule/brief.js";
 import { newSincePlanned } from "../src/schedule/wakeup-context.js";
 import { BRIEF_LABEL, memoryBlock } from "../src/memory/context.js";
@@ -129,6 +129,39 @@ describe("wake-up writes through the coach's replier.startText", () => {
     expect(typeof requests[0]!.moment).toBe("string");
     // Turns are loaded from the conversation.
     expect(requests[0]!.turns.length).toBeGreaterThan(0);
+  });
+
+  // #314: every scheduled text gets an honest moment: a tester's own reminder isn't a founder's text.
+  it("names each scheduled text for who it's from: founder, the tester's own reminder, a planned text, a default rule", async () => {
+    const at = new Date(baseNow.getTime() - 2 * 60 * 60_000);
+    const due = new Date(baseNow.getTime() - 60_000);
+    const needDate = "2026-12-01";
+    const entry = async (createdBy: "founder" | "coach" | "planner", ruleId?: string) => {
+      const r = await addEntry(db, { testerId: tester.id, dueAt: due, purpose: "p", why: "w", createdBy, ruleId, ...(ruleId ? { needDate } : {}), reason: "test", now: at });
+      if (!("entry" in r)) throw new Error("no entry");
+      return r.entry;
+    };
+    const rule = async (by: "coach" | "planner") => {
+      const r = await addRule(db, { testerId: tester.id, title: "Journal at 9", guidance: "Remind them to journal", days: "every_day", window: { from: "21:00", to: "21:30" }, reason: "test", by, now: at });
+      if (!r.ok) throw new Error(r.error);
+      return r.ruleId;
+    };
+    await copyRulesForTester(db, tester.id);
+    const [kickoff] = await db.select({ id: rules.id }).from(rules).innerJoin(ruleDefaults, eq(rules.defaultId, ruleDefaults.id))
+      .where(and(eq(rules.testerId, tester.id), eq(ruleDefaults.title, "kickoff")));
+    const cases: [string, Awaited<ReturnType<typeof entry>>, string][] = [
+      ["a founder's text", await entry("founder"), "team"],
+      ["a one-off reminder they asked for", await entry("coach"), "reminder"],
+      ["a recurring reminder they asked for, planned overnight", await entry("planner", await rule("coach")), "reminder"],
+      ["a planner's own text", await entry("planner"), "planned"],
+      ["a planner's custom rule", await entry("planner", await rule("planner")), "planned"],
+      ["the kickoff rule", await entry("planner", kickoff!.id), "kickoff"],
+    ];
+    for (const [name, e, moment] of cases) {
+      const requests: StartTextRequest[] = [];
+      await runWakeUp({ db, log, replier: fakeReplier({ nudgeRequests: requests }) }, tester, [e], baseNow);
+      expect(requests[0]?.moment, name).toBe(moment);
+    }
   });
 
   it("coach decline (null return) → wake-up returns null with reason", async () => {

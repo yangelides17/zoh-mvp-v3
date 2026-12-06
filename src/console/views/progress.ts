@@ -100,12 +100,12 @@ function dotStrip(days: StepDayView[], tab: ProgressTab): string {
   return `<div class="card"><div class="row spread"><strong>Last ${shown.length} step day${shown.length === 1 ? "" : "s"}</strong><span class="muted">tap a day for detail</span></div><div class="dots">${dots}</div>${legend}</div>`;
 }
 
-/** Lessons (#78): understood (applied or recalled) with how they showed it, then the ones only explained so far. */
+/** Lessons (#78): understood (applied) with how they showed it, then the ones only explained so far. */
 function learningsHtml(tab: ProgressTab): string {
   const { understood, explained } = tab.learnings;
   if (!understood.length && !explained.length) return `<p class="empty">No lessons yet.</p>`;
   const item = (l: Learning) => `<div class="card">${esc(l.text)}<div class="muted">${esc(evidenceText(l))}</div></div>`;
-  return `<h3>Understood (applied or recalled)</h3>${understood.map(item).join("") || `<p class="empty">None yet.</p>`}
+  return `<h3>Understood (applied)</h3>${understood.map(item).join("") || `<p class="empty">None yet.</p>`}
 <h3>Explained only, starting to click</h3>${explained.map(item).join("") || `<p class="empty">None.</p>`}`;
 }
 
