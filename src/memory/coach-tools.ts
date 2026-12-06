@@ -73,7 +73,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_preference",
     description:
-      'Save something they say about how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos"; proof can change form, never be dropped) the moment they say it. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).',
+      'Save something they say about how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos"; proof can change form, never be dropped) the moment they say it. It changes your style at once: confirm in one short line and follow it from then on; saved style notes override everything about style, team guidance included. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).',
     input_schema: {
       type: "object",
       properties: {
@@ -86,7 +86,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "open_pages",
-    description: `Read memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.`,
+    description: `Read memory pages in full (p: refs from the tree map), for a full briefing on anything the tree routes; before saying you don't know something, look. history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.`,
     input_schema: {
       type: "object",
       properties: { pages: { type: "array", items: { type: "string" } }, history: { type: "boolean", description: "Include expired/done/dropped entries" } },
@@ -95,7 +95,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "search_memory",
-    description: `Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
+    description: `Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words), for anything the tree doesn't route; before saying you don't know something, look. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   },
   {
@@ -110,7 +110,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "forget",
     description:
-      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\".",
+      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". Confirm in one line and never bring it up again.",
     input_schema: {
       type: "object",
       properties: {
@@ -122,7 +122,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "add_item",
     description:
-      "Add a reminder or follow-up they asked for. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
+      "Add a reminder or follow-up they asked for (a real date). Close it with close_item when it's done or off. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
     input_schema: {
       type: "object",
       properties: {

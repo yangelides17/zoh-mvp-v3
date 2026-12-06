@@ -218,7 +218,10 @@ describe("what testers ask for (spec cases 4 to 6)", () => {
   it("a new goal on top waits for the team; asked again, nothing new is saved and no promise is made", async () => {
     const tester = await setup();
     const ask = { kind: "new_focus", asked_by: "tester", proposal: "Run 3x a week too", reasoning: "I also want to start running", new_goal: "exercise" };
-    expect(await tool(tester, "suggest_next_step", ask, at(MON, "20:00"))).toMatchObject({ ok: true, message: expect.stringContaining("Let me think on it") });
+    const first = await tool(tester, "suggest_next_step", ask, at(MON, "20:00"));
+    expect(first).toMatchObject({ ok: true, message: expect.stringContaining("think on it, and promise nothing") });
+    // #314: a tool result states what was saved, with no scripted line to copy.
+    expect(first).not.toMatchObject({ message: expect.stringContaining("Let me think on it") });
     expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "nutrition" }, at(MON, "20:01"))).toMatchObject({ ok: true });
     expect(await tool(tester, "suggest_next_step", ask, at(MON, "21:00"))).toMatchObject({ ok: true, message: expect.stringContaining("promise nothing") });
     expect((await allSuggestions()).map((s) => [s.kind, s.newGoalSlug, s.decision])).toEqual([

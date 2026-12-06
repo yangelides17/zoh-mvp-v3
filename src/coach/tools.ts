@@ -241,7 +241,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "set_time_zone",
-    description: "Only when the state says their time zone is possibly outside Eastern and they tell you their city: save it and its IANA time zone (e.g. America/Denver).",
+    description: "Only when the state says their time zone is possibly outside Eastern and they tell you their city: save it and its IANA time zone (e.g. America/Denver). It matters so texts reach them at the right hour: not asked during onboarding (it comes before their plan), asked before the plan is shown; if they won't say, the guess stands.",
     input_schema: {
       type: "object",
       properties: { city: { type: "string" }, time_zone: { type: "string" } },
@@ -265,13 +265,13 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "opt_out",
-    description: 'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. Stops them; the app sends the confirmation. Never push back on a stop: it\'s their call.',
+    description: 'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. Stops them; the app sends the confirmation. Thank them sincerely, and never push back on a stop: it\'s their call.',
     input_schema: { type: "object", properties: {} },
   },
   {
     name: "pause_texts",
     description:
-      "Pause every text you'd start (kickoffs, nudges), once they've given a real reason or insisted after your one push back. reason: why, in a few words. back_on: their local date they'll be back, only if they said.",
+      "A break from your texts, not quitting: first ask what's going on, like a friend. A real reason (sick, travel, family, a crunch week): agree in one line and pause. A weak one (\"just not feeling it\"): push back once, warmly, with a smaller step; if they still want it, accept gracefully and pause. Never a second push, never guilt. \"Can't do it today\" is a slip, not a pause. While paused, answer as usual. Pauses every text you'd start (kickoffs, nudges). reason: why, in a few words. back_on: their local date they'll be back, only if they said.",
     input_schema: {
       type: "object",
       properties: { reason: { type: "string" }, back_on: { type: "string", description: '"YYYY-MM-DD"' } },
@@ -285,7 +285,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "restart_coaching",
-    description: 'After a stop, only on a clear yes to starting again ("yes", "let\'s go", "I want to start again"); never on a hi, a maybe or a question. Your texts start again on the same plan.',
+    description: 'A stop is their call: while stopped (the state says so), a text from them gets an answer and no coaching (no step, proof or check-in asks). Ask once, warmly, if they want to pick their goal back up; once asked, just answer, with no new offer, invite or mention of their goal or step. Call this only on a clear yes to starting again ("yes", "let\'s go", "I want to start again"); never on a hi, a maybe or a question. Your texts start again on the same plan.',
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -295,7 +295,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "flag_back_off",
-    description: "For the founders: they asked for fewer texts or less pushing (not a pause, a miss or a new quiet-hours time). reason: what they asked, in a few words. Saved only; nobody is told.",
+    description: "For the founders, once per ask: they asked for fewer texts or less pushing (not a pause, a miss or a new quiet-hours time). Less pushing is a style request (save_preference). Fewer texts you can do: change or stop the texts and rules behind them with manage_schedule, and tell them what changed. reason: what they asked, in a few words. Saved only; nobody is told.",
     input_schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
   },
   {
@@ -384,7 +384,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "mark_step_done",
     description:
-      "The step is done and their photo, screenshot, voice note, video or document shows it: never on their word alone. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly dated yesterday (dated: the date you see on it). Your texts stop for today.",
+      "The step is done and their photo, screenshot, voice note, video or document shows it: never on their word alone. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly dated yesterday (dated: the date you see on it).",
     input_schema: {
       type: "object",
       properties: {
@@ -401,7 +401,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "proof_unclear",
     description:
-      "Their proof doesn't show the step yet: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else). seen: what it shows, in a line. Holds your check-ins while you sort it out.",
+      "Their proof doesn't show the step yet: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else). seen: what it shows, in a line.",
     input_schema: {
       type: "object",
       properties: { verdict: { type: "string", enum: ["unclear", "doesnt_match"] }, seen: { type: "string" } },
@@ -423,7 +423,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "mark_on_it",
     description:
-      'They are starting today\'s step now or within the hour ("heading to the gym now"). A yes or "still in" to today\'s step is mark_agreed, not this; nor is chatting or a question. Skips today\'s check-in.',
+      'They are starting today\'s step now or within the hour ("heading to the gym now"). A yes or "still in" to today\'s step is mark_agreed, not this; nor is chatting or a question.',
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -435,13 +435,13 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "move_today",
     description:
-      'They\'ll do today\'s step at another time, today only (also a one-off day-1 time right after lock_plan). Local 24-hour "HH:MM".',
+      'They\'ll do today\'s step at another time, today only (also a one-off day-1 time right after lock_plan), from their latest texts: a time from an earlier day was for that day. Local 24-hour "HH:MM".',
     input_schema: { type: "object", properties: { time: { type: "string" } }, required: ["time"] },
   },
   {
     name: "set_today_step",
     description:
-      "Save the day's step the first time you give it (usually the kickoff), fully defined, as you say it. minutes and proof only when they differ from the plan's. day next: the next step day's, proposed once today's reflection has landed (rest days skipped). agreed: they said yes to it. A set step holds for the day; replacing it needs asked: their words asking to change it, exactly. kind, vs. the step before (a multi-day piece too): same (same difficulty, incl. a new angle or a setup milestone), easier (smaller or lighter), harder (more, longer, or a new challenge).",
+      "Save the day's step once you give it, fully defined, as you say it. minutes and proof only when they differ from the plan's. day next: the next step day's, proposed once today's reflection has landed (rest days skipped). agreed: they said yes to it. A set step holds for the day; replacing it needs asked: their words asking to change it, exactly. kind, vs. the step before (a multi-day piece too): same (same difficulty, incl. a new angle or a setup milestone), easier (smaller or lighter), harder (more, longer, or a new challenge).",
     input_schema: {
       type: "object",
       properties: {
@@ -912,7 +912,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       }
       const say =
         asked_by === "tester"
-          ? 'Tell them warmly you\'ll think on it ("Love that. Let me think on it."), and promise nothing.'
+          ? "Tell them warmly you'll think on it, and promise nothing."
           : "Say nothing about it to them until the team approves it.";
       return saved(tester, `Saved for the team, waiting for their OK. ${say}`);
     }

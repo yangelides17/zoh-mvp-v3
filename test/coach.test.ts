@@ -20,7 +20,7 @@ import {
 import { loadVoiceDoc, RULE_KEYS, splitVoicePage, voiceForCoach, VOICE_DOC_PATH } from "../src/coach/voice.js";
 import { readFileSync } from "node:fs";
 import { loadCoachState, onboardingComplete } from "../src/coach/state.js";
-import { runTool } from "../src/coach/tools.js";
+import { runTool, TOOL_DEFINITIONS } from "../src/coach/tools.js";
 import type { Db } from "../src/db/client.js";
 import { flags, messages, planInputs, type Tester } from "../src/db/schema.js";
 import { FALLBACK_REPLY, SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
@@ -84,6 +84,8 @@ describe("first text", () => {
     expect(model.requests).toHaveLength(1);
     const req = model.requests[0]!;
     expect(req.system[0]).toMatchObject({ text: FIXED_INSTRUCTIONS, cache_control: { type: "ephemeral" } });
+    // #314: text onboarding reads the core voice (PR 2 deletes the onboarding prompt around it).
+    expect(req.system[0]!.text).toContain(CORE_VOICE);
     expect(req.system[0]!.text).toContain('they can text "stop" anytime');
     // The coaching-style line belongs in the intro, not dropped mid-conversation.
     expect(req.system[0]!.text).toContain('"stop" anytime, and they can change how you coach anytime');
@@ -169,9 +171,9 @@ describe("tools", () => {
   it("notes a possibly non-Eastern time zone without asking the city during onboarding", async () => {
     await text(WESTERN, "hey");
     const westernState = model.stateOf();
-    // #199: the sheet states the guess; not asking during onboarding is the tools section's, read in every phase.
+    // #199: the sheet states the guess; #314: not asking during onboarding is set_time_zone's own description.
     expect(westernState).toContain("Time zone: possibly outside Eastern (from their area code), best guess America/Denver; their city not known yet");
-    expect(TOOL_RULES).toContain("not asked during onboarding (it comes before their plan), saved with set_time_zone if they mention it");
+    expect(TOOL_DEFINITIONS.find((x) => x.name === "set_time_zone")!.description).toContain("not asked during onboarding (it comes before their plan)");
     expect(FIXED_INSTRUCTIONS).toContain(TOOL_RULES);
     expect(FIXED_INSTRUCTIONS).not.toMatch(/ask (their|what) city/);
     expect((await tester(WESTERN)).timeZoneStatus).toBe("needs_city");
@@ -728,7 +730,8 @@ describe("the voice page", () => {
     // #199: the purpose opens the page now.
     expect(voice).toContain("**What ZOH is for.**");
     expect(voice).not.toContain("Judgment over rules (#199)");
-    expect(voice).toContain("## Learns what works for each person");
+    // #314: nothing did what "Learns what works" described (#170 holds that work).
+    expect(voice).not.toContain("## Learns what works for each person");
     expect(voice).not.toContain("Not active yet: turns on with coach memory");
     expect(voice).not.toContain("Not active yet: turns on with the nudge scheduler");
     expect(voice).toContain('never reuse these lines or the name "Sam"');

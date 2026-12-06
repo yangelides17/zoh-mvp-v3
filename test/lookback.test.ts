@@ -364,11 +364,12 @@ describe("the state block on Sunday", () => {
     const recorded = await block(at(SUN2, "17:05"));
     expect(recorded).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: in this text.");
     expect(recorded).toContain("This text carries (not sent yet):\n- the week's recap (WEEK LOOK-BACK below; recorded)");
-    // Any later reply: it's done (#199: a fact; "never again" is WEEK LOOK-BACK's, and the tool refuses a second one).
+    // Any later reply: it's done (#199: a fact; #314: the tool refusing a second one is the whole guard, so the prompt no longer says it).
     const later = await block(at(SUN2, "17:10"));
     expect(later).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: given today (in conversation or its own text).");
     expect(later).not.toContain("the week's recap");
-    expect(WEEK_LOOKBACK).toContain("Once given, it isn't given again that week; their replies to it are the week talk.");
+    expect(WEEK_LOOKBACK).toContain("Their replies to the recap are the week talk.");
+    expect(WEEK_LOOKBACK).not.toContain("isn't given again that week");
   });
 
   it("after a Sunday step, the reflection's wrap-up turns to the week, and the next step waits for the week talk", async () => {

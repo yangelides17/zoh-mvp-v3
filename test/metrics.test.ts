@@ -369,7 +369,7 @@ describe("flag_back_off", () => {
   });
 
   it("is in the every-phase rules, and stopping is for good", () => {
-    expect(TOOL_RULES).toContain("flag_back_off");
+    expect(TOOL_DEFINITIONS.find((x) => x.name === "flag_back_off")!.description).toContain("manage_schedule");
     // #314: when to stop lives in opt_out's own description.
     expect(TOOL_DEFINITIONS.find((x) => x.name === "opt_out")!.description).toContain("stop texting them for good");
   });
