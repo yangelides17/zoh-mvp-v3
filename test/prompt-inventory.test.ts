@@ -56,6 +56,16 @@ describe("judgment over rules (#199)", () => {
     expect(lines.filter((e) => e.reason && !page.includes(e.reason)).map((e) => `${e.where}: ${e.reason}`)).toEqual([]);
   });
 
+  // #360: the same for the tool descriptions, the reason quoted from that tool's own words (its description or a field's).
+  it("gives every tool description line a reason found in its own tool's words, or marks it as not a rule", () => {
+    const lines = inventory.entries.filter((e) => e.kind === "tool description");
+    expect(lines.length).toBeGreaterThan(60);
+    const tool = (e: (typeof lines)[number]) => `${e.file} ${e.where.split(" > ")[1]}`;
+    const words = (e: (typeof lines)[number]) => lines.filter((x) => tool(x) === tool(e)).map((x) => x.text).join("\n");
+    expect(lines.filter((e) => !e.reason && e.rule !== false).map((e) => `${e.where}: ${e.text}`)).toEqual([]);
+    expect(lines.filter((e) => e.reason && !words(e).includes(e.reason)).map((e) => `${e.where}: ${e.reason}`)).toEqual([]);
+  });
+
   // #314: a tool result says what was recorded; what the scheduler does next isn't the tool's to promise (#354).
   it("never has a tool result promise what the scheduler will do", () => {
     const promises = /skipped|are held|is held|no more texts|still goes/i;

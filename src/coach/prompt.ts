@@ -80,7 +80,10 @@ export const PROMPT_BUDGET_CHARS = {
   // PR B: +1500 for plans: the plan-building guidance moved from plan, and a first-plan and a plan-change example.
   // Review (Yanni, Dec 5): the plan paragraph as two in full sentences, and the final check covering plans (+50).
   stepDesigner: 7550,
-} as const satisfies Record<RuleKey | "brief" | "core" | "onboarding" | "examples" | "voice", number>;
+  // #360: every tool description ZOH's replies read, field descriptions included (its own tools, the memory tools and
+  // watch_video): 13,395 when the rewrite began, its ceiling.
+  tools: 13_395,
+} as const satisfies Record<RuleKey | "brief" | "core" | "onboarding" | "examples" | "voice" | "tools", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
 const PAGE = splitVoicePage(loadVoiceDoc());

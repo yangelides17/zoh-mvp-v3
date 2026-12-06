@@ -20,6 +20,8 @@ import { loadVoiceDoc, RULE_KEYS, splitVoicePage, voiceForCoach, VOICE_DOC_PATH 
 import { readFileSync } from "node:fs";
 import { loadCoachState, onboardingComplete } from "../src/coach/state.js";
 import { runTool, TOOL_DEFINITIONS } from "../src/coach/tools.js";
+import { WATCH_VIDEO_TOOL } from "../src/coach/web.js";
+import { MEMORY_TOOL_DEFINITIONS } from "../src/memory/coach-tools.js";
 import type { Db } from "../src/db/client.js";
 import { flags, messages, planInputs, type Tester } from "../src/db/schema.js";
 import { FALLBACK_REPLY, SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
@@ -629,6 +631,12 @@ describe("instructions", () => {
     const page = splitVoicePage(loadVoiceDoc());
     expect(page.voice.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.voice);
     for (const key of RULE_KEYS) expect(page.rules[key].length, key).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS[key]);
+    // #360: the tools' descriptions and their fields' together.
+    const words = (v: unknown): number =>
+      Array.isArray(v) ? v.reduce((n: number, x) => n + words(x), 0)
+      : v && typeof v === "object" ? Object.entries(v).reduce((n, [k, x]) => n + (k === "description" && typeof x === "string" ? x.length : words(x)), 0)
+      : 0;
+    expect(words([...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL])).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.tools);
   });
 
   it("keep follow-ups, the commitment ask and the quiet-hours offer natural", () => {

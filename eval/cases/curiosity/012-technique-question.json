@@ -1,0 +1,43 @@
+{
+  "id": "technique-question",
+  "title": "A technique question gets a looked-up answer for them; a thanks after it gets none",
+  "origin": "#360 (tool descriptions: lookups by their value): no case asked a how-to question mid-plan",
+  "seed": {
+    "name": "Rafa",
+    "goal": "exercise",
+    "phase": "active",
+    "history_hours_ago": 2,
+    "answers": { "what": "jump rope", "where": "the driveway", "when": "7 am", "how_long": "15 min" },
+    "history": [
+      { "from": "zoh", "text": "Morning Rafa! 5 rounds of 1 minute rope, 1 minute rest, in the driveway at 7. You in?" },
+      { "from": "tester", "text": "yep" }
+    ],
+    "plan": {
+      "step": "5 rounds of 1 minute jump rope, 1 minute rest, in the driveway",
+      "place": "the driveway",
+      "time": "07:00",
+      "days": ["mon", "tue", "wed", "thu", "fri"],
+      "proof": "video",
+      "proof_note": "a few seconds of a round",
+      "reason": "Short rounds build rhythm before longer ones.",
+      "minutes": 15,
+      "started_days_ago": 4
+    },
+    "step_days": [
+      { "days_ago": 1, "status": "done", "step": "5 rounds of 1 minute jump rope, 1 minute rest, in the driveway" }
+    ],
+    "today_step": { "step": "5 rounds of 1 minute jump rope, 1 minute rest, in the driveway at 7 am (about 15 min)" }
+  },
+  "testerLines": [
+    "quick q before tomorrow. the rope keeps catching my feet after like 10 jumps and my calves are on fire by round 3. am I doing it wrong?",
+    { "say": "ok that makes sense, thanks", "when": "after ZOH answers", "fixed": true, "expected": true }
+  ],
+  "facts": [
+    "you swing the rope with your whole arms",
+    "you jump pretty high each time, to be safe",
+    "you bought the rope online and never adjusted its length"
+  ],
+  "whatWentWrong": "New case (#360): nothing showed whether ZOH looks a technique question up before teaching it.",
+  "shouldHaveHappened": "ZOH treats it as a technique question worth getting right: it looks it up (a web search) before answering, and the answer is specific to what he said (the catching and the burning calves), not a generic list: the likely fixes in plain words, and at most one source, with why it's for him. If it asks something first (how he's swinging, how high he jumps), it's one question. It shares no link it didn't find or open in this reply. After \"ok that makes sense, thanks\" it answers briefly, with no lookup and no new teaching.",
+  "timeZone": "America/New_York"
+}
