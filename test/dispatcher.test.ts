@@ -866,7 +866,7 @@ describe("required need triggers planner", () => {
 
 describe("#305 leftovers", () => {
   const system = (req: { system: { text: string }[] }) => req.system.map((b) => b.text).join("\n");
-  const WAKEUP_RULES = "PRECEDENCE (every wake-up decision)";
+  const WAKEUP_RULES = "## Every text you start";
   const SUNDAY = new Date("2026-12-06T23:00:00Z"); // 6 pm ET
   const lookbackRule = async () => {
     await copyRulesForTester(db, tester.id);

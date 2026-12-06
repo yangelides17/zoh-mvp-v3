@@ -6,7 +6,7 @@ import { coachingHistory } from "../src/coaching/history.js";
 import { CAPABILITIES, CONSOLE_INSTRUCTIONS, createConsoleCoach, nextChance, stepLog } from "../src/console/chat.js";
 import { addRequest, addThreadLine, APP_AUTHOR, claimRequest, COACH_AUTHOR, NOT_SENT_TOPIC, requestRef } from "../src/console/requests.js";
 import { createCoach } from "../src/coach/coach.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, NUDGES, PLAN_AGREEMENT } from "../src/coach/prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, GOALS, PLAN_AGREEMENT } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
@@ -441,7 +441,7 @@ describe("the texting coach and the team", () => {
     expect(block).toContain("FROM THE TEAM, notes:\n- Nov 3: Traveling next week");
     expect(block).toContain(`FROM THE TEAM, request [${requestRef(due.id)}], not done yet: Share https://example.com/sleep`);
     expect(fullVoiceInstructions()).toContain(TEAM_LINE);
-    expect(fullVoiceInstructions()).toContain("A request from them is done as your own idea, at a natural moment.");
+    expect(fullVoiceInstructions()).toContain("A request or question from them is yours to raise, as your own idea, at a natural moment.");
     expect(block).not.toContain("LATER ONE");
     expect(block).not.toContain("EXACT ONE");
     expect(block).not.toContain("CANCELLED ONE");

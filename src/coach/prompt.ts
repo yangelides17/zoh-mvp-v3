@@ -4,8 +4,9 @@ import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
 import { approvedKind, approvedProposal, awaitingAnswer, readyToRaise, suggestionRef } from "./next-steps.js";
-import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, PLAN_FIELDS, REFLECTION_LITTLE_BACK, REFLECTION_SAFETY_NET, type CoachState, type ReflectionClose } from "./state.js";
+import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, PLAN_FIELDS, TEXT_PROOF, textProved, type CoachState, type ReflectionClose } from "./state.js";
 import { describePlan } from "./tools.js";
+import type { StartMoment } from "../schedule/moments.js";
 import { loadVoiceDoc, splitVoicePage, voiceSections, type RuleKey } from "./voice.js";
 import { evidenceText, type WeekLookback } from "./week.js";
 
@@ -35,45 +36,42 @@ export const PROMPT_BUDGET_CHARS = {
   brief: 1100,
   core: 15_200,
   onboarding: 3700,
-  // #282: waiting for the onboarding call (its own prompt), and ZOH joining partway through the call.
-  callWaiting: 1100,
-  onboardingCall: 1700,
+  // #282: waiting for the onboarding call (its own prompt), and ZOH joining partway through the call. #314 PR 3: both
+  // rewritten as goals, the call's without its feedback and 1-to-10 lines.
+  callWaiting: 1200,
+  onboardingCall: 1200,
   // #314: the first-step text's own goal (it no longer reads the Nudges section or the wake-up's rules).
-  firstStep: 400,
+  firstStep: 300,
   examples: 800,
-  /** The voice page without its rule sections. #211: +150 for why ZOH reflects (Proof). #314 PR 2: the new core (-3,900). */
-  voice: 23_000,
-  // #163: +50 for the new proof kinds (document, a 1-2 min video) and writing's two ways in the plan's example.
-  // #200: plan, nudges and next steps split where they mix moments; each pair's budgets add up to the old one.
-  // #201 review: +160 for rest days where the step needs recovery (Yanni, Nov 16).
-  // #312 PR B: both rewritten (4 and 3 patches since #199). Building the plan (destination, days, proof, nutrition)
-  // moved to the step designer; plan keeps asking, showing (now by example), revisions, commitment and lock (-1120).
-  // planChange gains its reasons and the line that sends a lasting change of activity to the designer (+410).
-  plan: 3350,
-  planChange: 1000,
-  nudges: 1872,
-  nudgeReplies: 708,
-  // #211: the next step's lines left proof for their own section (loaded once a reflection lands); +560 between
-  // them for what to go deeper on, when it has landed and a rushed tester leaving with the next step; +10 each for
-  // the pointers that now name it.
-  // #312: how a step is chosen moved to the step designer's section; this keeps presenting, holding and teaching it,
-  // plus the line on which changes go back to the designer (-540). Review (Yanni, Dec 5): how much to teach moved to
-  // the designer, which now decides what goes in the text (-80).
-  todaysStep: 2260,
-  proof: 3600,
-  // #312: chosen by the designer now (-140).
-  nextStep: 510,
-  weekLookback: 2530,
-  // #196: +30 for two phrases merged in from the voice page's copy, which went.
-  nextSteps: 1250,
-  // #211: +10 for "once today's talk has landed".
-  nextStepsTeam: 800,
+  /** The voice page without its rule sections. #211: +150 for why ZOH reflects (Proof). #314 PR 2: the new core (-3,900). PR 3: the moments' voice sections rewritten. */
+  voice: 19_500,
+  // #314 PR 3: each moment's goal, about 1.2k (Yanni, Dec 5), a nudge, not a wall: a goal that adds value can go over
+  // with its reason. The reflection and proof are the two biggest moments and carry deeper guidance and more
+  // examples (Yanni, Dec 5); plan agreement and plan changes carry the judgment PR 1 handed over (revisions before the
+  // yes, quiet hours, switching goals, new goals and team-approved next steps). Proof is a voice section (see voice).
+  reflection: 3000,
+  nextStep: 500,
+  todaysStep: 1400,
+  plan: 1700,
+  planChange: 1700,
+  weekLookback: 1200,
   // #261: the planner's rules, read by the planner agent (not the reply coach).
   // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
   // #314: the code's copy (what the planner actually read) moved here unchanged in place of the stale page one (+1100).
   planner: 3800,
-  // #261 PR 2: the wake-up's rules, read by the wake-up agent (not the reply coach).
-  wakeup: 1200,
+  // Every text ZOH starts reads "Every text you start" and its own goal; the scheduled ones are also their rules'
+  // default guidance, which the planner reads.
+  wakeup: 950,
+  kickoff: 750,
+  checkin: 300,
+  followup: 300,
+  restDay: 300,
+  setupReminder: 300,
+  lookbackText: 300,
+  teamText: 300,
+  reminder: 300,
+  planned: 350,
+  stall: 300,
   // #312: the step designer's own section, read only by the designer (not the reply coach): its purpose, timing,
   // research, the step practices moved from todaysStep and nextStep, respecting dislikes, and its self-check.
   // Review (Yanni, Dec 5): +620 for deciding what goes in ZOH's text and how much to teach (moved from todaysStep).
@@ -87,10 +85,16 @@ export const PROMPT_BUDGET_CHARS = {
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
 const PAGE = splitVoicePage(loadVoiceDoc());
 
+/**
+ * #314 PR 3: a moment's goal as ZOH reads it, under its own heading: goals point to each other by heading ("The next
+ * step") and the sheet's "Moments now" names them, so the heading must be there to find.
+ */
+const goal = (key: RuleKey): string => `${PAGE.headings[key]}\n\n${PAGE.rules[key]}`;
+
 /** #314: the planner's rules, read by the planner (src/schedule/planner.ts), not by ZOH's replies. */
 export const PLANNER_RULES = PAGE.rules.planner;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
-export const PLAN_AGREEMENT = [PAGE.rules.plan, PAGE.rules.planChange].join("\n");
+export const PLAN_AGREEMENT = [goal("plan"), goal("planChange")].join("\n\n");
 /**
  * #312: the step designer's instructions: the four parts of the voice page that bind every step (what ZOH is for, the
  * priorities without their chat examples, what it helps with and its limits, the lines it holds), then its own
@@ -110,16 +114,14 @@ function designerVoice(voice: string): string {
   return [part(""), priorities.slice(0, cut), part("What ZOH helps with"), part("Lines it holds")].join("\n\n");
 }
 export const STEP_DESIGNER_INSTRUCTIONS = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
-/** Feature 6, nudges (spec: GitHub issue "Nudge scheduler"). In both prompts: stalled onboarding gets nudged too. */
-export const NUDGES = [PAGE.rules.nudges, PAGE.rules.nudgeReplies].join("\n");
+/** #314 PR 3: every moment's goal, by its rule key (tests and the planner's guidance read them by name). */
+export const GOALS: Readonly<Record<RuleKey, string>> = PAGE.rules;
 /** Each step day's own step (#76): the coach picks it. After onboarding only. */
 export const TODAYS_STEP = PAGE.rules.todaysStep;
-/** Feature 7, photo and voice verification (spec: GitHub issue "Photo and voice verification"). After onboarding only. */
-export const PROOF = PAGE.rules.proof;
+/** #314 PR 3: proof's voice section (it has no rule section: the whole moment is its goal and examples). */
+export const PROOF = voiceSections(PAGE.voice).find((v) => v.heading === "Proof")!.text;
 /** The Sunday look-back (#78): the week's progress, then the week talk. After onboarding only. */
 export const WEEK_LOOKBACK = PAGE.rules.weekLookback;
-/** Step log and next step (spec: GitHub issue "Step log and next step"). After onboarding only. */
-export const NEXT_STEPS = [PAGE.rules.nextSteps, PAGE.rules.nextStepsTeam].join("\n");
 
 // Dormant since #282 (onboarding is a call now): ONBOARDING and EXAMPLES are text onboarding's own prompt, kept
 // running on the core until it's rebuilt or removed.
@@ -181,7 +183,11 @@ function coreFor(voice: string): string {
  * it can apply somewhere in that reply. The core (the opening brief and the voice's other sections) is in every
  * reply and cached on its own, so it's shared by all of them.
  */
-export const PARTS = ["onboardingCall", "firstStep", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "wakeup"] as const;
+export const PARTS = [
+  "onboardingCall", "firstStep", "plan", "planChange", "todaysStep", "slip", "proof", "reflection", "nextStep", "weekLookback",
+  // #314 PR 3: a text ZOH starts reads "Every text you start" (startText adds it) and its own goal, one part each.
+  "wakeup", "kickoff", "checkin", "followup", "restDay", "setupReminder", "lookbackText", "teamText", "reminder", "planned", "stall",
+] as const;
 export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
@@ -190,25 +196,47 @@ const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   firstStep: { rule: "firstStep" },
   plan: { rule: "plan" },
   planChange: { rule: "planChange" },
-  nudges: { rule: "nudges" },
-  nudgeReplies: { rule: "nudgeReplies" },
   todaysStep: { rule: "todaysStep" },
   slip: { heading: "When they start to slip" },
-  proof: { heading: "Proof", rule: "proof" },
+  proof: { heading: "Proof" },
+  reflection: { rule: "reflection" },
   nextStep: { rule: "nextStep" },
   weekLookback: { heading: "Sunday look-back", rule: "weekLookback" },
-  nextSteps: { heading: "Next steps", rule: "nextSteps" },
-  nextStepsTeam: { rule: "nextStepsTeam" },
   // #305 leftover: a text the scheduler wakes ZOH for (never a reply, so partsFor never adds it; startText does).
   wakeup: { rule: "wakeup" },
+  kickoff: { rule: "kickoff" },
+  checkin: { rule: "checkin" },
+  followup: { rule: "followup" },
+  restDay: { rule: "restDay" },
+  setupReminder: { rule: "setupReminder" },
+  lookbackText: { rule: "lookbackText" },
+  teamText: { rule: "teamText" },
+  reminder: { rule: "reminder" },
+  planned: { rule: "planned" },
+  stall: { rule: "stall" },
+};
+
+/** #314 PR 3: the goal each text ZOH starts reads (call_first_step reads only its own; see partsFor). */
+const START_PART: Record<StartMoment, Part> = {
+  kickoff: "kickoff",
+  rest_day: "restDay",
+  checkin: "checkin",
+  followup: "followup",
+  stall: "stall",
+  lookback: "lookbackText",
+  team: "teamText",
+  reminder: "reminder",
+  planned: "planned",
+  setup_reminder: "setupReminder",
+  call_first_step: "firstStep",
 };
 const PART_HEADINGS = new Set(PARTS.flatMap((p) => PART_SOURCES[p].heading ?? []));
 
 /** The fixed part of the system prompt during (dormant) text onboarding; cached. #314 PR 2: on the core. */
-export const FIXED_INSTRUCTIONS = [coreFor(PAGE.voice), ONBOARDING, PLAN_AGREEMENT, NUDGES, EXAMPLES].join("\n\n");
+export const FIXED_INSTRUCTIONS = [coreFor(PAGE.voice), ONBOARDING, PLAN_AGREEMENT, goal("stall"), EXAMPLES].join("\n\n");
 
 /** #282: the whole prompt while they wait for their onboarding call: the core and the front desk's own section. */
-export const CALL_WAITING_INSTRUCTIONS = [coreFor(PAGE.voice), PAGE.rules.callWaiting].join("\n\n");
+export const CALL_WAITING_INSTRUCTIONS = [coreFor(PAGE.voice), goal("callWaiting")].join("\n\n");
 
 /** What the pipeline knows about a reply that the state doesn't. */
 export interface Reach {
@@ -226,39 +254,40 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
   if (s.nudgeMoment === "call_first_step") return ["firstStep"];
   const parts = new Set<Part>();
   const plan = s.tester.phase === "active" ? s.plan : undefined;
+  if (s.nudgeMoment) parts.add(START_PART[s.nudgeMoment]);
   if (s.tester.phase === "planning") {
     parts.add("plan").add("planChange");
-    if (s.nudgeMoment) parts.add("nudges");
   } else if (plan) {
     const now = moments(s);
     const started = !(plan.startDate && plan.startDate > s.today);
     const stepDay = started && isStepDay(plan, s.today, s.todayRow);
-    // #211: the reply celebrating proof just sent (not marked done yet, nor found unclear in this reply) and an open
-    // reflection hold back the next step: the reflection comes first. The celebration skips the "can't today" slip
-    // load too (a slip the state shows still loads; once today is done it no longer shows).
+    // #211: the reply celebrating proof just sent (not marked done yet, nor found unclear in this reply) holds back the
+    // next step: the reflection comes first. The celebration skips the "can't today" slip load too (a slip the state
+    // shows still loads; once today is done it no longer shows). #314 PR 3: an open reflection no longer holds it:
+    // ZOH decides when the reflection has landed and moves on to the next step itself.
     const celebrating = !s.nudgeMoment && !!reach.media && stepDay && !isDone(s.todayRow) && s.todayRow?.proofPendingAt?.getTime() !== s.now.getTime();
-    const held = celebrating || !!s.reflection?.open;
     if (s.nudgeMoment) {
-      parts.add("nudges");
       if (now.includes("Today's step")) parts.add("todaysStep");
       if (now.includes("Proof")) parts.add("proof");
     } else {
-      // Any reply can bring a tweak, a switch or a request for more.
-      parts.add("planChange").add("nextSteps");
-      // What a text carries is guided under Nudges, and a reply can carry things too (an owed recap or check-in).
-      if (carriesLines(s).length) parts.add("nudges");
-      if (started) parts.add("nudgeReplies").add("todaysStep");
+      // Any reply can bring a tweak, a switch, a request for more or a team-approved next step.
+      parts.add("planChange");
+      if (started) parts.add("todaysStep");
       if (stepDay || reach.media || now.includes("Proof")) parts.add("proof");
       // A first "can't today" is only in their text: until today's step is done, it can slip.
       if (stepDay && !isDone(s.todayRow) && !celebrating) parts.add("slip");
     }
     if (now.includes("When they start to slip")) parts.add("slip");
     if (now.includes("Sunday look-back")) parts.add("weekLookback");
-    // #211: the next step, wherever proof or the week talk can lead to it, once no reflection holds it back.
-    if ((parts.has("proof") || parts.has("weekLookback")) && !held) parts.add("nextStep");
-    if (now.includes("Next steps")) parts.add("nextStepsTeam");
-    // #282/#283: ZOH joined an onboarding call: the call's own rules, and plan agreement for the plan it ends on.
-    if (s.onboardingCall) parts.add("onboardingCall").add("plan");
+    if (now.includes("Changing the plan")) parts.add("planChange");
+    // #282/#283: ZOH joined an onboarding call: the call's own goal, its first step's proof and reflection as on any
+    // day, and plan agreement for the plan it ends on.
+    if (s.onboardingCall) parts.add("onboardingCall").add("plan").add("proof");
+    // #314 PR 3: the reflection comes with proof (proof points to it), and the week's recap with the look-back.
+    if (parts.has("proof")) parts.add("reflection");
+    if (parts.has("lookbackText")) parts.add("weekLookback");
+    // #211: the next step, wherever proof or the week talk can lead to it, unless this reply celebrates new proof.
+    if ((parts.has("proof") || parts.has("weekLookback")) && !celebrating && !s.nudgeMoment) parts.add("nextStep");
   }
   return PARTS.filter((p) => parts.has(p));
 }
@@ -272,7 +301,7 @@ export function instructionsFor(parts: readonly Part[], voice: string = PAGE.voi
   const core = coreFor(voice);
   const loaded = parts.flatMap((p) => {
     const { heading, rule } = PART_SOURCES[p];
-    return [...sections.filter((v) => heading && v.heading === heading).map((v) => v.text), ...(rule ? [PAGE.rules[rule]] : [])];
+    return [...sections.filter((v) => heading && v.heading === heading).map((v) => v.text), ...(rule ? [goal(rule)] : [])];
   });
   return { core, moments: loaded.join("\n\n") };
 }
@@ -297,12 +326,12 @@ export const MOMENTS = [
   "Onboarding",
   "Onboarding call",
   "Plan agreement",
-  "Nudges",
+  "Every text you start",
   "Today's step",
   "Proof",
   "When they start to slip",
   "Sunday look-back",
-  "Next steps",
+  "Changing the plan",
 ] as const;
 export type Moment = (typeof MOMENTS)[number];
 
@@ -315,7 +344,7 @@ export function moments(s: CoachState): Moment[] {
   if (t.phase === "onboarding") m.push("Onboarding");
   if (s.onboardingCall) m.push("Onboarding call");
   if (t.phase === "planning" || s.justFinished || s.onboardingCall) m.push("Plan agreement");
-  if (s.nudgeMoment) m.push("Nudges");
+  if (s.nudgeMoment) m.push("Every text you start");
   const plan = t.phase === "active" ? s.plan : undefined;
   if (plan) {
     const started = !(plan.startDate && plan.startDate > s.today);
@@ -324,7 +353,7 @@ export function moments(s: CoachState): Moment[] {
     if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2) m.push("When they start to slip");
     if (s.week) m.push("Sunday look-back");
     const carriesNext = !!s.carry && "suggestionId" in s.carry;
-    if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x))) m.push("Next steps");
+    if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x))) m.push("Changing the plan");
   }
   return m;
 }
@@ -332,7 +361,6 @@ export function moments(s: CoachState): Moment[] {
 const label = (d: Weekday) => d[0]!.toUpperCase() + d.slice(1);
 const dayName = (date: string) => `${label(weekdayOf(date))} ${date}`;
 const STATUS_LABELS: Record<StepDayStatus, string> = { done: "done", done_reduced: "done (reduced version)", missed: "missed" };
-const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`;
 /** #103, #199: the week's counts with their days, and the rest days between, so "in a row" can be checked against them. */
 const tally = (w: WeekLookback, plan: Plan) => {
   const short = (date: string) => label(weekdayOf(date)).slice(0, 3);
@@ -513,8 +541,8 @@ function todayLines(s: CoachState, plan: Plan): string[] {
   const set = nextRow?.step
     ? ` Its step is already set: "${nextRow.step}"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : ", not agreed yet"}.`
     : "";
-  // #211: while today's reflection is open, the next step isn't on the sheet: it comes out of the reflection.
-  if (next && !s.reflection?.open) lines.push(`Next step day: ${dayName(next)}.${set}`);
+  // #314 PR 3: the next step day shows during the reflection too: ZOH moves on to it once the reflection lands.
+  if (next) lines.push(`Next step day: ${dayName(next)}.${set}`);
   return lines;
 }
 
@@ -539,39 +567,33 @@ function todayStepLine(plan: Plan, row: CoachState["todayRow"]): string {
 /** What proof they've sent today and what you made of it. */
 function proofLine(s: CoachState): string {
   const row = s.todayRow;
-  const sent = s.proof.today === 0 ? "No photo, screenshot, voice note, video or document from them today." : `Proof sent today: ${s.proof.today}.`;
+  const sent = s.proof.today > 0 ? `Proof sent today: ${s.proof.today}.` : textProved(row) ? `Proof today: ${TEXT_PROOF}.` : "No photo, screenshot, voice note, video or document from them today.";
   const verdict = row?.proofVerdict ? ` Your read: ${row.proofVerdict.replace("_", " ")} (${row.proofSeen ?? ""}).` : "";
   const pending = row?.proofPendingAt && !row.status ? " Still sorting it out with them." : "";
   return `${sent}${verdict}${pending}`;
 }
 
-/** #77: how today went in their words, and where the reflection exchange is (its soft cap is about 5 of your texts). */
-export { REFLECTION_LITTLE_BACK, REFLECTION_SAFETY_NET } from "./state.js";
-
+/** #77: how today went in their words, and whether the reflection is still open (#314 PR 3: no count of texts). */
 function reflectionLine(s: CoachState): string {
   const row = s.todayRow;
   const done = isDone(row);
   if (!done && !row?.reflection) return yesterdayUntold(s) ? "Yesterday's step was done with no word yet on how it went." : "";
   const saved = row?.reflection ? `Today's reflection: "${row.reflection}".` : "Today's reflection: none yet.";
-  if (!done || s.nudgeMoment || s.proof.today === 0) return saved;
+  if (!done || s.nudgeMoment || (s.proof.today === 0 && !textProved(row))) return saved;
   const went = row?.howItWentSaid ? " They've said how it went for them." : " They haven't said how it went for them yet.";
-  const n = s.proof.zohTextsSince + 1;
-  const long = n >= REFLECTION_SAFETY_NET ? " That's a long talk, past the usual length of a reflection." : "";
-  return `${saved}${went} This reply is your ${ordinal(n)} text since their proof today.${long}${reflectionStatus(s)}`;
+  return `${saved}${went}${reflectionStatus(s)}`;
 }
 
-/** #211: whether today's reflection is still open, as a fact: the next step opens once it lands. */
+/** #211: whether today's reflection is still open, as a fact. */
 const CLOSED: Record<ReflectionClose, string> = {
   landed: " The reflection has landed.",
   quiet: " The reflection has closed: they went quiet for a while after your last text.",
   started: " The reflection has closed: you've texted them since.",
-  thin: " The reflection has closed: little has come back.",
-  long: "",
 };
 function reflectionStatus(s: CoachState): string {
   const r = s.reflection;
   if (!r) return "";
-  return r.open ? " The reflection is still open: the next step opens once it has landed." : CLOSED[r.closedBy!];
+  return r.open ? " The reflection is still open." : CLOSED[r.closedBy!];
 }
 
 /** #93: yesterday's step done with no word on how it went (only when nothing's been done today). */

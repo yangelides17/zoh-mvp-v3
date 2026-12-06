@@ -1,7 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { suggestionRef } from "../src/coach/next-steps.js";
-import { buildStateBlock, NEXT_STEPS, NUDGES } from "../src/coach/prompt.js";
+import { buildStateBlock, GOALS } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import {
@@ -245,7 +245,7 @@ describe("an approved next step", () => {
     const ref = suggestionRef(s.id);
     // #199: the sheet lists it; raising it as your own idea, then record_next_step delivered, is NEXT STEPS'.
     expect(await block(tester, at(MON, "10:00"))).toContain(`Next step the team approved, not raised yet [${ref}] (upgrade: 20 min of lifting).`);
-    expect(NEXT_STEPS).toContain("A next step the state lists as approved: raise it at a natural moment (once today's talk has landed, or when they talk about how it's going) as your own idea, specific to them, then record_next_step delivered.");
+    expect(GOALS.planChange).toContain("A next step the team approved (the state lists it): raise it at a natural moment, once today's talk has landed or when they talk about how it's going, as your own idea and specific to them.");
 
     expect(await tool(tester, "record_next_step", { suggestion: ref, outcome: "delivered" }, at(MON, "20:00"))).toMatchObject({ ok: true });
     const raised = await block(tester, at(MON, "20:01"));
@@ -330,9 +330,9 @@ describe("kickoffs carry an approved next step", () => {
     const tester = await setup();
     const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved" });
     const carried = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "kickoff", carry: { suggestionId: s.id } });
-    // #199: the sheet says this text carries it; "as your own idea" is NUDGES' and NEXT STEPS'.
+    // #199: the sheet says this text carries it; #314 PR 3: "as your own idea" is the wake-up's and the plan change's.
     expect(buildStateBlock(carried)).toContain(`- the next step the team approved [${suggestionRef(s.id)}] (deepen: 15 pages a night) (the app records it)`);
-    expect(NUDGES).toContain("What a text carries (state): in place of its usual question, as its only one, and as your own idea");
+    expect(GOALS.wakeup).toContain("anything it carries (the state says what) goes in as its one ask, as your own idea");
   });
 });
 

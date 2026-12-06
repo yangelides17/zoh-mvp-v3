@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCoach, NOT_SENT_NOTE } from "../src/coach/coach.js";
-import { buildStateBlock, NUDGES, partsFor, PROOF, TODAYS_STEP } from "../src/coach/prompt.js";
+import { buildStateBlock, GOALS, partsFor, PROOF, TODAYS_STEP } from "../src/coach/prompt.js";
 import { loadCoachState, loadDaySummary } from "../src/coach/state.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
 import { runTool } from "../src/coach/tools.js";
@@ -96,7 +96,7 @@ async function doneMonday() {
 
 const NEXT = "2 min jog, 1 min walk, 4 rounds on your block at 6:30 pm";
 /** #211: what the next step's own section opens with, to tell whether a reply read it. */
-const NEXT_STEP_GUIDANCE = "THE NEXT STEP (no reflection open";
+const NEXT_STEP_GUIDANCE = "Once the reflection has landed, the next step is where";
 
 /**
  * #131, #157: a reflection that's run its course in earlier replies, so a proposal after it isn't early: how it went
@@ -198,25 +198,21 @@ describe("reflection", () => {
     expect(await row(MON)).toMatchObject({ reflection: "Too tired, work ran late", status: null, inTheWay: "work ran late" });
   });
 
-  it("counts ZOH's texts since their proof today: no fixed wrap-up at the fifth, a safety net at the eighth (#93)", async () => {
+  // #314 PR 3: no count of ZOH's texts and no long-talk line: ZOH decides when the reflection has landed.
+  it("counts nothing and calls no talk long: a long reflection stays open until ZOH lands it", async () => {
     await setup();
     await say("outbound", at(MON, "18:50"), "Starts in 10, Sam!");
     await doneMonday();
-    expect(await block(at(MON, "19:30"))).toContain("This reply is your 1st text since their proof today.");
-    // They said how it went early, so the talk runs on its content, not a count.
     await tool("save_reflection", { summary: "Felt easy, slower pace helped", how_it_went: true, take: "Easy, wants more." }, at(MON, "19:30"));
-    const times = ["19:31", "19:33", "19:35", "19:37", "19:41", "19:43", "19:45"];
-    for (const [i, hhmm] of times.entries()) {
+    for (const [i, hhmm] of ["19:31", "19:33", "19:35", "19:37", "19:41", "19:43", "19:45"].entries()) {
       await say("outbound", at(MON, hhmm), `reply ${i}`);
       await say("inbound", at(MON, hhmm.replace(/.$/, "9")), "more");
-      if (i === 3) expect(await block(at(MON, "19:39"))).toContain("This reply is your 5th text since their proof today.");
     }
-    // #199: the sheet says it's long (a fact); wrapping up is PROOF's guidance, with its reason.
-    expect(await block(at(MON, "19:50"))).toContain("This reply is your 8th text since their proof today. That's a long talk, past the usual length of a reflection.");
-    expect(PROOF).toContain("A talk the state calls long is time to wrap up, since their time matters as much as the talk");
-    // A text ZOH starts isn't part of the exchange.
-    const nudge = buildStateBlock(await loadCoachState(t.db, await me(), { now: at(MON, "19:50"), isFirstText: false, nudgeMoment: "followup" }));
-    expect(nudge).not.toContain("since their proof");
+    const sheet = await block(at(MON, "19:50"));
+    expect(sheet).not.toContain("since their proof today");
+    expect(sheet).not.toContain("long talk");
+    expect(sheet).toContain("The reflection is still open.");
+    expect((await state(at(MON, "19:50"))).reflection).toEqual({ open: true });
   });
 });
 
@@ -238,7 +234,7 @@ describe("reflection probes thin answers and waits before the next step (#131)",
     expect(await tool("save_reflection", { summary: 'Said it felt "okay"', how_it_went: false, take: "Thin so far." }, at(MON, "19:32"))).toMatchObject({ ok: true });
     expect(await row(MON)).toMatchObject({ reflection: 'Said it felt "okay"', howItWentSaid: false });
     const thin = await block(at(MON, "19:32"));
-    expect(thin).toContain('Today\'s reflection: "Said it felt "okay"". They haven\'t said how it went for them yet. This reply is your 2nd text since their proof today.');
+    expect(thin).toContain('Today\'s reflection: "Said it felt "okay"". They haven\'t said how it went for them yet. The reflection is still open.');
     await tool("save_reflection", { summary: "Okay, but the hill in round 2 was brutal", how_it_went: true, take: "Hill was hard." }, at(MON, "19:33"));
     const real = (await block(at(MON, "19:33"))).split("\n").find((l) => l.includes("Today's reflection:"))!;
     expect(real).toContain("They've said how it went for them.");
@@ -345,9 +341,9 @@ describe("reflection that gets to know them (#93)", () => {
   it("yesterday's step done with no word on how it went: picked up in a line when they text, never in a text ZOH starts", async () => {
     await setup();
     await doneMonday();
-    // #199: the sheet states it; picking it up in a line, once, never chased, is PROOF's guidance.
+    // #199: the sheet states it; picking it up in a line, once, never chased, is the reflection's goal.
     expect(await block(at(TUE, "10:00"))).toContain("Yesterday's step was done with no word yet on how it went.");
-    expect(PROOF).toContain("Yesterday's step done with no word yet on how it went (state): you may pick it up in a line when they text, once (save_reflection day yesterday); never chase it");
+    expect(GOALS.reflection).toContain("Yesterday's step with no word yet on how it went: pick it up once, in a line, when they next text, because chasing it turns reflecting into homework.");
     const nudge = buildStateBlock(await loadCoachState(t.db, await me(), { now: at(TUE, "10:00"), isFirstText: false, nudgeMoment: "rest_day" }));
     expect(nudge).not.toContain("Yesterday's step was done");
     // Once they've said, or for a day from before it was recorded, nothing.
@@ -383,9 +379,9 @@ describe("the next step, agreed at the wrap-up", () => {
 
     const wed = await block(at(WED, "09:00"));
     expect(wed).toContain(`Today's step (set, holds for today): "${NEXT}"`);
-    // #199: the sheet states the yes came ahead; reminding and checking they're still in is the kickoff's guidance (NUDGES).
+    // #199: the sheet states the yes came ahead; #314 PR 3: the kickoff then reminds them, with no yes asked twice.
     expect(wed).toContain("They said yes to it ahead of time, on an earlier day (Mon 7:55 PM).");
-    expect(NUDGES).toContain("still in when they agreed ahead (state): then remind them of it, with any tip, and end by asking if they're still in, in words that show they already said yes, never a first-time \"you in?\"");
+    expect(GOALS.kickoff).toContain("when they already said yes, a reminder and some belief in them is enough");
     expect(wed).not.toContain("asks nothing");
 
     // The kickoff that morning writes with that state.
@@ -425,9 +421,9 @@ describe("the next step, agreed at the wrap-up", () => {
   it("a yes the same day is settled as before (#42)", async () => {
     await setup();
     await tool("set_today_step", { kind: "same", step: NEXT, agreed: true }, at(WED, "08:30"), "yes");
-    // #199: "settled" is the fact; not re-saying it is TODAY'S STEP's guidance.
+    // #199: "settled" is the fact; letting it rest is today's step's goal.
     expect(await block(at(WED, "08:31"))).toContain("They said yes to it today (Wed 8:30 AM): settled.");
-    expect(TODAYS_STEP).toContain("Once they've said yes (settled), don't re-say it or its proof, or ask if they're still on");
+    expect(TODAYS_STEP).toContain("Once they've said yes, it's settled: say it once and let it rest");
   });
 });
 
@@ -521,7 +517,7 @@ describe("#211: reflect before the next step", () => {
     await t.queue.idle();
   }
 
-  it("bug: in the reply to their first real answer, tomorrow's step isn't saved", async () => {
+  it("bug: in the reply to their first real answer, tomorrow's step isn't saved while the reflection is open", async () => {
     const model = await coachAt(at(MON, "19:33"));
     await setup();
     await doneMonday();
@@ -536,14 +532,10 @@ describe("#211: reflect before the next step", () => {
       "What happened on the hill?",
     );
     await text("harder than I thought, the hill in round 3 was rough");
+    // #314 PR 3: the next step's goal is there (it waits for the landing ZOH decides), but nothing is saved before it.
     expect(await row(WED)).toBeUndefined();
-    // Nothing in that reply pointed at tomorrow: no next-step guidance, no "Next step day" line.
-    for (const req of model.requests) {
-      expect(JSON.stringify(req)).not.toContain(NEXT_STEP_GUIDANCE);
-      expect(JSON.stringify(req)).not.toContain("Next step day:");
-    }
+    expect(JSON.stringify(model.requests[0])).toContain(NEXT_STEP_GUIDANCE);
   });
-
   /** Proof at 7:30, celebrated at 7:31, their first real answer at 7:32 (saved), ZOH's follow-up at 7:33. */
   async function answered() {
     await setup();
@@ -554,7 +546,7 @@ describe("#211: reflect before the next step", () => {
     await say("outbound", at(MON, "19:33"), "What happened on the hill?");
   }
 
-  it("once the follow-up is answered, landing it opens the next step in that same reply, with its reason saved", async () => {
+  it("landing it, then the next step, in that same reply, with its reason saved", async () => {
     const model = await coachAt(at(MON, "19:35"));
     await answered();
     model.script(
@@ -563,12 +555,32 @@ describe("#211: reflect before the next step", () => {
       `That's the whole thing. Wednesday: ${NEXT}. Work for you?`,
     );
     await text("I sprinted the start of it and ran out of gas halfway");
-    expect(JSON.stringify(model.requests[0])).not.toContain(NEXT_STEP_GUIDANCE);
     expect(JSON.stringify(model.requests[1])).toContain(NEXT_STEP_GUIDANCE);
     // #308: the reflection at medium effort; once it lands, the next step at high.
     expect(model.requests.map((r) => r.effort)).toEqual(["medium", "high", "high"]);
     expect(await row(WED)).toMatchObject({ step: NEXT });
     expect(await row(MON)).toMatchObject({ landedReason: "Pacing is the gap: they sprint the hill's start", landedBy: "understood", landedAt: at(MON, "19:35") });
+  });
+
+  // #314 PR 3: a text ZOH starts can look things up in memory (Yanni, Dec 5: memory only), with a reply's caps;
+  // never the web or a video, and never in the first-step text, which goes out as agreed.
+  it("a text ZOH starts can search memory, through the reply's handler; the first-step text can't", async () => {
+    const model = new FakeClaudeModel();
+    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const tester = await setup();
+    model.script({ tools: [{ name: "search_memory", input: { query: "hill" } }] }, "Morning Sam! Easy on the hill today.");
+    expect(await coach.startText!({ tester, turns: [], now: at(TUE, "08:00"), moment: "kickoff" })).toBe("Morning Sam! Easy on the hill today.");
+    const offered = model.requests[0]!.tools.map((x) => x.name);
+    for (const name of ["open_pages", "search_memory", "open_file"]) expect(offered).toContain(name);
+    for (const name of ["web_search", "web_fetch", "watch_video", "save_preference", "forget"]) expect(offered).not.toContain(name);
+    const result = JSON.stringify(model.requests[1]!.messages.at(-1));
+    expect(result).toContain("tool_result");
+    expect(result).not.toContain("while writing a text you start");
+    expect(result).not.toContain('"is_error":true');
+
+    model.script("Welcome, Sam! Here's your first step.");
+    await coach.startText!({ tester, turns: [], now: at(TUE, "09:00"), moment: "call_first_step" });
+    expect(model.requests.at(-1)!.tools.map((x) => x.name)).not.toContain("search_memory");
   });
 
   it("#308: the 6 pm Sunday recap text thinks at high effort, a kickoff at medium, and each call is reported", async () => {
@@ -599,23 +611,17 @@ describe("#211: reflect before the next step", () => {
     expect(await row(WED)).toMatchObject({ step: NEXT });
   });
 
-  it("landing before a follow-up is answered is refused, without naming what's missing; a redone reply can't skip it", async () => {
+  // #314 PR 3: no follow-up gate: ZOH decides when it has landed, even right after their first answer.
+  it("ZOH can land it after their first real answer, and the next step can follow", async () => {
     await setup();
     await doneMonday();
     await say("outbound", at(MON, "19:31"), "Nice! How did it feel?");
-    await say("inbound", at(MON, "19:32"), "harder than I thought, the hill in round 3 was rough");
-    const early = await tool("save_reflection", { summary: "Hill was hard", how_it_went: true, take: "Full step.", landed: "Hill was hard" }, at(MON, "19:32"));
-    expect(early).toMatchObject({ ok: true, message: expect.stringContaining("It stays open") });
-    if (early.ok) for (const field of ["how_it_went", "went_well", "in_the_way", "differently"]) expect(early.message).not.toContain(field);
-    expect(await row(MON)).toMatchObject({ landedAt: null, reflection: "Hill was hard" });
-    // They text again before that reply went out: the redone reply still comes before any follow-up was answered.
-    await say("inbound", at(MON, "19:33"), "like really rough");
-    expect(await tool("save_reflection", { summary: "Hill was really rough", how_it_went: true, take: "Full step.", landed: "Hill was hard" }, at(MON, "19:33"))).toMatchObject({
-      message: expect.stringContaining("It stays open"),
-    });
-    expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:33"))).toMatchObject({ ok: false });
+    await say("inbound", at(MON, "19:32"), "harder than I thought, the hill in round 3 was rough, I sprinted the start");
+    const landed = await tool("save_reflection", { summary: "Sprinted the hill's start", how_it_went: true, take: "Pacing.", landed: "Pacing the hill is the lesson" }, at(MON, "19:32"));
+    expect(landed).toMatchObject({ ok: true, message: expect.stringContaining("landed") });
+    expect(await row(MON)).toMatchObject({ landedBy: "understood", landedReason: "Pacing the hill is the lesson" });
+    expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:32"))).toMatchObject({ ok: true });
   });
-
   it("proof that already said how it went: the answer to the celebration's question can land it", async () => {
     await setup();
     await doneMonday();
@@ -627,19 +633,16 @@ describe("#211: reflect before the next step", () => {
     });
   });
 
-  it("their own words wanting to wrap up land it at once; a stray phrase or words they didn't say don't", async () => {
+  it("when they're rushed, their words wanting to wrap up land it, kept as the record of why", async () => {
     await setup();
     await doneMonday();
     await say("outbound", at(MON, "19:31"), "Nice! How did it feel?");
-    const save = (exit: string, said: string, hhmm: string) => tool("save_reflection", { summary: "Felt good", how_it_went: true, take: "Rushed.", exit }, at(MON, hhmm), said);
-    expect(await save("felt good", "felt good, a bit tired", "19:32")).toMatchObject({ message: expect.stringContaining("It stays open") });
-    expect(await save("let's move on", "felt good, a bit tired", "19:32")).toMatchObject({ message: expect.stringContaining("It stays open") });
     expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:32"))).toMatchObject({ ok: false });
-    expect(await save("gotta run, what's next", "felt good but gotta run, what's next?", "19:32")).toMatchObject({ message: expect.stringContaining("landed") });
+    const exit = await tool("save_reflection", { summary: "Felt good", how_it_went: true, take: "Rushed.", exit: "gotta run, what's next" }, at(MON, "19:32"), "felt good but gotta run, what's next?");
+    expect(exit).toMatchObject({ message: expect.stringContaining("landed") });
     expect(await row(MON)).toMatchObject({ landedBy: "exit", landedReason: "gotta run, what's next" });
     expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:32"))).toMatchObject({ ok: true });
   });
-
   it("a sign-off that is their whole text is an exit", async () => {
     await setup();
     await doneMonday();
@@ -649,32 +652,17 @@ describe("#211: reflect before the next step", () => {
     });
   });
 
-  it("thin answers close it at ZOH's 4th text, counted from done (an unclear-proof talk before doesn't count)", async () => {
+  // #314 PR 3: "thin" and "long" closes are gone; only ZOH's landing, their silence or a started text close it.
+  it("thin answers don't close it: it stays open until ZOH lands it", async () => {
     await setup();
-    await say("inbound", at(MON, "19:00"), "", true);
-    await tool("proof_unclear", { verdict: "unclear", seen: "a blurry screen" }, at(MON, "19:00"));
-    await say("outbound", at(MON, "19:01"), "Can't make that one out, another shot?");
-    await say("outbound", at(MON, "19:03"), "Still blurry, one more?");
     await doneMonday();
-    expect(await block(at(MON, "19:30"))).toContain("This reply is your 1st text since their proof today.");
-    for (const hhmm of ["19:31", "19:33"]) {
+    for (const hhmm of ["19:31", "19:33", "19:35", "19:37"]) {
       await say("outbound", at(MON, hhmm), "What made it okay?");
-      await say("inbound", at(MON, hhmm.replace(/.$/, "2")), "ok");
+      await say("inbound", at(MON, hhmm.replace(/.$/, "8")), "ok");
     }
-    // ZOH's 3rd text since done (the two before it don't count): still open.
-    expect((await state(at(MON, "19:34"))).reflection).toMatchObject({ open: true });
-    await say("outbound", at(MON, "19:35"), "What made it okay?");
-    await say("inbound", at(MON, "19:36"), "ok");
-    expect((await state(at(MON, "19:36"))).reflection).toMatchObject({ open: false, closedBy: "thin" });
-    expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:36"))).toMatchObject({ ok: true });
+    expect((await state(at(MON, "19:39"))).reflection).toEqual({ open: true });
+    expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:39"))).toMatchObject({ ok: false });
   });
-
-  it("the safety net closes it, however good the talk", async () => {
-    await answered();
-    for (const hhmm of ["19:35", "19:37", "19:39", "19:41", "19:43", "19:45"]) await say("outbound", at(MON, hhmm), "and then?");
-    expect((await state(at(MON, "19:47"))).reflection).toMatchObject({ open: false, closedBy: "long" });
-  });
-
   it("30 minutes of silence after ZOH's last text closes it: their next text is a normal conversation", async () => {
     await answered();
     expect((await state(at(MON, "20:02"))).reflection).toMatchObject({ open: true });
@@ -722,3 +710,37 @@ describe("#211: reflect before the next step", () => {
     expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(TUE, "19:32"))).toMatchObject({ ok: true });
   });
 });
+
+// #314 PR 3: when the words are the step (an email, a draft, a plan to write), their text is the proof. ZOH judges
+// that; code checks only that what it quotes is in their texts from the day, loosely matched.
+describe("their writing as proof (#314)", () => {
+  const OPENER = "For three years I've been the person my team calls when the numbers don't add up. I'd like to be that person for you.";
+
+  it("writing that is the step counts: a check mark, the quote saved, and a reflection opens on it", async () => {
+    await setup();
+    await say("inbound", at(MON, "19:20"), `ok here's the opener for my cover letter: "${OPENER}"`);
+    // Curly quotes and a "…" skipping words still match the one text it came from.
+    const seen = "“For three years I’ve been the person my team calls … I’d like to be that person for you.”";
+    expect(await tool("mark_step_done", { how: "full", proof: "plausible", seen, text_proof: true }, at(MON, "19:21"))).toMatchObject({ ok: true });
+    expect(await row(MON)).toMatchObject({ status: "done", proofVerdict: "clear", proofSeen: `their writing (text): "${seen}"` });
+    // No photo today, yet the reflection opens (the proof is in) and the sheet says what proved it.
+    expect((await state(at(MON, "19:22"))).reflection).toEqual({ open: true });
+    const sheet = await block(at(MON, "19:22"));
+    expect(sheet).toContain("Proof today: their writing (text).");
+    expect(sheet).toContain("The reflection is still open.");
+  });
+
+  it("refuses a quote that isn't in their texts from the day, and words about doing it without proof", async () => {
+    await setup();
+    await say("inbound", at("2026-11-01", "21:00"), `drafted it last night: "${OPENER}"`);
+    await say("inbound", at(MON, "19:20"), "wrote the cover letter opener, done!");
+    // The opener is only in a text from another day; "done!" is words about doing it.
+    expect(await tool("mark_step_done", { how: "full", proof: "clear", seen: "For three years I've been the person my team calls", text_proof: true }, at(MON, "19:21"))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("isn't in their texts from the day"),
+    });
+    expect(await tool("mark_step_done", { how: "full", proof: "clear", seen: "they said they wrote it" }, at(MON, "19:21"))).toMatchObject({ ok: false });
+    expect(await row(MON)).toBeUndefined();
+  });
+});
+

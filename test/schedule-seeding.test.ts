@@ -4,6 +4,7 @@ import type { Db } from "../src/db/client.js";
 import { ruleDefaults, rules, testers } from "../src/db/schema.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { RULE_DEFAULTS } from "../src/schedule/rule-defaults.js";
+import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
 import { and, eq, sql } from "drizzle-orm";
 
 let db: Db;
@@ -111,6 +112,21 @@ describe("schedule seeding", () => {
     expect(await ruleMoment(db, restDay)).toBe("rest_day");
     const lookback = copies.find((r) => defaults.find((d) => d.id === r.defaultId)?.title === "week_lookback")!;
     expect(await ruleMoment(db, lookback)).toBe("lookback");
+  });
+
+  // #314 PR 3: one copy of each scheduled text's goal: the voice page's, which the planner (through the rule) and the
+  // coach (through the moment's part) both read; the setup reminder has its own (it read as a kickoff before).
+  it("each scheduled default's guidance is its goal on the voice page, and the setup reminder is its own moment", async () => {
+    const page = splitVoicePage(loadVoiceDoc()).rules;
+    const goals: Record<string, string> = { kickoff: page.kickoff, checkin: page.checkin, followup: page.followup, rest_day: page.restDay, week_lookback: page.lookbackText, setup_reminder: page.setupReminder };
+    for (const [key, goal] of Object.entries(goals)) expect(RULE_DEFAULTS.find((d) => d.key === key)!.guidance, key).toBe(goal);
+    const id = await insertTester("+19085550100");
+    await syncRuleDefaults(db);
+    const [setup] = await db.select().from(ruleDefaults).where(eq(ruleDefaults.title, "setup_reminder"));
+    const [copy] = await db.select().from(rules).where(and(eq(rules.testerId, id), eq(rules.defaultId, setup!.id)));
+    expect(copy!.guidance).toBe(page.setupReminder);
+    const { ruleMoment } = await import("../src/schedule/moments.js");
+    expect(await ruleMoment(db, copy!)).toBe("setup_reminder");
   });
 
   it("a customized copy still in the old default wording gets the new wording and keeps its own times", async () => {

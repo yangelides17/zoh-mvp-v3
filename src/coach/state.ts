@@ -49,26 +49,22 @@ import { loadWeek, type WeekLookback } from "./week.js";
 import { startedTextsSince } from "../schedule/store.js";
 import { plannedTexts, unkeptTexts, type PlannedText, type UnkeptText } from "../schedule/planned.js";
 
-/** #93: past this many texts since their proof, wrap up even if they're still going (a safety net, not a target). */
-export const REFLECTION_SAFETY_NET = 8;
-/** #131: by this text, two follow-ups have got little back (nothing real on how it went): wrap up warmly. */
-export const REFLECTION_LITTLE_BACK = 4;
 /** #211: this long without a text from them after ZOH's last one, a reflection closes (one setting, to extend later). */
 export const REFLECTION_QUIET_MINUTES = 30;
 
-/** #211: why a reflection is no longer open. */
-export type ReflectionClose = "landed" | "quiet" | "started" | "thin" | "long";
+/** #211: why a reflection is no longer open. #314 PR 3: "thin" and "long" are gone: ZOH decides when it has landed. */
+export type ReflectionClose = "landed" | "quiet" | "started";
 
-/**
- * #211: today's reflection, in a reply after today's step was marked done with proof (a step day). While it's open,
- * the next step stays closed; ZOH lands it, or it closes on its own.
- */
+/** #211: today's reflection, in a reply after today's step was marked done with proof (a step day). */
 export interface ReflectionNow {
   open: boolean;
   closedBy?: ReflectionClose;
-  /** A real answer was saved before ZOH's last text went out: one follow-up has been answered. */
-  answered: boolean;
 }
+
+/** #314 PR 3: how a step day proved by their own writing records its proof (no media to count). */
+export const TEXT_PROOF = "their writing (text)";
+/** Whether a step day was proved by their writing in a text. */
+export const textProved = (row: Pick<StepDay, "proofSeen"> | undefined): boolean => !!row?.proofSeen?.startsWith(TEXT_PROOF);
 
 /** Plan input columns by question key. */
 export const PLAN_FIELDS = {
@@ -312,11 +308,6 @@ export async function loadCoachState(
   };
 }
 
-/** A text shows a plan when it carries it as a • list: two or more • lines (the plan format the prompt requires). */
-export function showsPlan(text: string | null): boolean {
-  return (text ?? "").split("\n").filter((line) => line.trim().startsWith("•")).length >= 2;
-}
-
 /**
  * #109: ZOH replied after their stop (the stop's own confirmation aside): the restart question was asked.
  * A failed send doesn't count: they never saw it, so the question is still to ask.
@@ -340,11 +331,13 @@ async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<bo
 
 /**
  * #37: whether ZOH sent a text showing the plan after the draft was last saved. Compared in the
- * database, where both sit on the same clock (`onTesterClock`); a failed send doesn't count.
+ * database, where both sit on the same clock (`onTesterClock`); a failed send doesn't count. #314 PR 3: the plan has
+ * no fixed format any more (no • list to spot), so the text that goes out after propose_plan saved it is the one that
+ * shows it.
  */
 export async function planSentSince(db: Db, tester: Tester, draftId: string): Promise<boolean> {
   const rows = await db
-    .select({ content: messages.content })
+    .select({ id: messages.id })
     .from(messages)
     .where(
       and(
@@ -354,10 +347,10 @@ export async function planSentSince(db: Db, tester: Tester, draftId: string): Pr
         // At or after: a reply is always sent after its own save (the test database's clock is millisecond-grained).
         sql`${messages.createdAt} >= (select ${plans.updatedAt} from ${plans} where ${plans.id} = ${draftId})`,
         sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`,
-        sql`${messages.content} like '%•%'`,
       ),
-    );
-  return rows.some((r) => showsPlan(r.content));
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 /** #93: ZOH's take on a day is for the founders only, so it never reaches the coach's state (or its texts). */
@@ -422,15 +415,14 @@ export interface ProofSeen {
 
 /**
  * #211: whether today's reflection is still open. It closes once ZOH lands it, when a text ZOH starts goes out after
- * the step was done, after REFLECTION_QUIET_MINUTES without a text from them, on a thin talk (no real answer by
- * ZOH's REFLECTION_LITTLE_BACK-th text) or at the safety net. Days marked done before #211 have no done time: no hold.
+ * the step was done, or after REFLECTION_QUIET_MINUTES without a text from them. #314 PR 3: no follow-up gate and no
+ * cap on its length: ZOH decides when it has landed. Proof is in from media today or their writing (a text proof).
+ * Days marked done before #211 have no done time.
  */
 async function loadReflection(db: Db, tester: Tester, plan: Plan, row: StepDay, proof: ProofSeen, now: Date): Promise<ReflectionNow | undefined> {
   const done = row.status === "done" || row.status === "done_reduced";
-  if (!done || !row.doneAt || proof.today === 0 || !isStepDay(plan, row.date, row)) return undefined;
+  if (!done || !row.doneAt || (proof.today === 0 && !textProved(row)) || !isStepDay(plan, row.date, row)) return undefined;
   const last = proof.lastZohAt;
-  const answered = !!row.answeredAt && !!last && row.answeredAt.getTime() < last.getTime();
-  const n = proof.zohTextsSince + 1;
   const quiet = proof.zohTextsSince > 0 && !!last && now.getTime() - last.getTime() >= REFLECTION_QUIET_MINUTES * 60_000;
   const closedBy: ReflectionClose | undefined = row.landedAt
     ? "landed"
@@ -438,12 +430,8 @@ async function loadReflection(db: Db, tester: Tester, plan: Plan, row: StepDay, 
       ? "started"
       : quiet
         ? "quiet"
-        : n >= REFLECTION_SAFETY_NET
-          ? "long"
-          : n >= REFLECTION_LITTLE_BACK && !row.answeredAt
-            ? "thin"
-            : undefined;
-  return closedBy ? { open: false, closedBy, answered } : { open: true, answered };
+        : undefined;
+  return closedBy ? { open: false, closedBy } : { open: true };
 }
 
 /** #211: a text ZOH started (a check-in, the Sunday recap) went out after `since`. */
@@ -482,8 +470,9 @@ export async function loadProof(db: Db, tester: Tester, today: string, now: Date
   const lastOutAt = outTimes[0];
   const todays = proof.filter((m) => serviceDate(messageTime(m), tester) === today);
   const firstAt = todays.length ? Math.min(...todays.map((m) => messageTime(m).getTime())) : undefined;
-  // #211: once done, from then: an unclear-proof talk or an earlier photo isn't part of the reflection.
-  const from = firstAt === undefined ? undefined : (doneAt?.getTime() ?? firstAt);
+  // #211: once done, from then: an unclear-proof talk or an earlier photo isn't part of the reflection. #314 PR 3: a
+  // day proved by their writing has no media, so its done time starts it.
+  const from = doneAt?.getTime() ?? firstAt;
   return {
     today: todays.length,
     latest: proof.filter((m) => lastOutAt === undefined || messageTime(m).getTime() > lastOutAt).length,
