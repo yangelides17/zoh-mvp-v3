@@ -362,7 +362,7 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
         delete testerData.id;
         delete testerData.phone;
         for (const [k, v] of Object.entries(testerData)) {
-          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) testerData[k] = new Date(v);
+          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}[T ]/.test(v)) testerData[k] = new Date(v);
         }
         await tx.update(schema.testers).set(testerData).where(eq(schema.testers.id, targetTesterId));
         continue;
@@ -399,7 +399,7 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
           if (JSONB_COLUMNS.has(`${tableName}.${c}`)) {
             return sql`${JSON.stringify(v)}::jsonb`;
           }
-          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
+          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}[T ]/.test(v)) {
             return sql`${new Date(v)}`;
           }
           return sql`${v}`;
