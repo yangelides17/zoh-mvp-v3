@@ -140,6 +140,9 @@ export function withoutToolNames(text: string, names: readonly string[]): string
 export const SKIP = "SKIP";
 
 /** #109: every text ZOH starts may be declined, in one word, never with an explanation the tester would get. */
+/** #314: the first-step text always goes out: they're on the call, waiting for it. */
+const MUST_SEND_NOTE = " This text goes out as you write it: they're waiting for it.";
+
 export const DECLINE_NOTE = ` The app already checked this text may go now (stops, breaks and quiet hours included). If it still shouldn't, answer only ${SKIP}: never explain.`;
 
 /**
@@ -624,7 +627,9 @@ export function createCoach(opts: CoachOptions): Replier {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
       // #261 PR 2: wake-up texts follow the wakeup rules: wrong_if means reshape, not skip.
-      const decline = wakeUp
+      const decline = moment === "call_first_step"
+        ? MUST_SEND_NOTE
+        : wakeUp
         ? ` The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.`
         : DECLINE_NOTE;
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;

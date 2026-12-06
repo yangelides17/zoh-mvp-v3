@@ -252,7 +252,9 @@ describe("recording 1", () => {
 
 describe("confirming the first step", () => {
   it("without waiting for the recording: their goal, a first plan with today's step, the hold, and ZOH texts the step", async () => {
-    await confirmed();
+    await text("hi, Yanni said to text this number");
+    const sentBeforeConfirm = sent().length;
+    await form("box", { ...BOX, confirm: "1" });
     const me = await tester();
     expect(me).toMatchObject({ phase: "active", goalSlug: "fun_skill" });
     const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, me.id));
@@ -272,6 +274,14 @@ describe("confirming the first step", () => {
     expect(msgText).toContain("Onboarding call: on");
     expect(msgText).toContain("Founder's note for you: Wants to show their nephew.");
     expect(msgText).toContain("Notes from the call: not in yet");
+    // #314: it reads only its own goal: no other moments, no wake-up rules, and no invitation to skip (it must go out).
+    const system = req.system.map((b) => b.text).join("\n");
+    expect(system).toContain("THE FIRST STEP, FROM THE CALL");
+    expect(system).not.toContain("NUDGES (texts you start");
+    expect(system).not.toContain("PRECEDENCE (every wake-up decision)");
+    expect(system).not.toContain("PLAN AGREEMENT (phases");
+    expect(msgText).not.toContain("SKIP");
+    expect(sent().slice(sentBeforeConfirm)).toHaveLength(1);
   });
 
   it("needs a goal and a step, and confirms once", async () => {

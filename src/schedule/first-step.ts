@@ -105,7 +105,6 @@ export async function runFirstStep(
         turns,
         now,
         moment: "call_first_step",
-        wakeUp: true,
       });
 
       const text = result === null || (typeof result === "object" && "held" in result)

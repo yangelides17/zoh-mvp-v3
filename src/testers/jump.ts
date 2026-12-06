@@ -183,15 +183,13 @@ function nextLocal(from: Date, hhmm: string, timeZone: string): Date {
 
 const LABELS: Record<string, string> = {
   kickoff: "kickoff",
-  kickoff_checkin: "kickoff + check-in",
   rest_day: "rest-day text",
   checkin: "check-in",
   followup: "follow-up",
   stall: "nudge",
-  after_miss: "after-miss kickoff",
-  one_a_day: "daily text",
-  day_three: "day-3 check-in",
   team: "team nudge",
+  reminder: "their reminder",
+  planned: "planned text",
   team_exact: "team text",
 };
 

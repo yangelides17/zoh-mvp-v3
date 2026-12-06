@@ -3,9 +3,9 @@
  * and day-keeper share. Moved from src/nudges/schedule.ts.
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { rules, ruleDefaults, type Plan, type Rule, type ScheduleEntry, type StepDay } from "../db/schema.js";
+import { rules, ruleDefaults, scheduleEvents, type Plan, type Rule, type ScheduleEntry, type StepDay } from "../db/schema.js";
 import { addDays, dayBounds, serviceDate, type QuietClock } from "../time.js";
 import { isStepDay } from "../tracker/plan.js";
 
@@ -20,8 +20,12 @@ const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
   setup_reminder: "kickoff",
 };
 
-/** The StartMoment a rule serves: its default's key (stored as the default's title), else its own title. */
-export async function ruleMoment(db: Db, rule: Pick<Rule, "defaultId" | "title">): Promise<StartMoment> {
+/**
+ * The StartMoment a rule serves: its default's key (stored as the default's title), else its own title; a custom rule
+ * is the tester's own reminder when ZOH made it at their ask, a founder's text when the team did, otherwise a
+ * planned text (#314: never "team" by default, which told ZOH a tester's reminder came from the founders).
+ */
+export async function ruleMoment(db: Db, rule: Pick<Rule, "id" | "defaultId" | "title">): Promise<StartMoment> {
   if (rule.defaultId) {
     const [def] = await db.select({ title: ruleDefaults.title }).from(ruleDefaults).where(eq(ruleDefaults.id, rule.defaultId)).limit(1);
     if (def) {
@@ -30,31 +34,41 @@ export async function ruleMoment(db: Db, rule: Pick<Rule, "defaultId" | "title">
     }
   }
   const title = rule.title.toLowerCase().replace(/[^a-z_]/g, "");
-  return RULE_KEY_TO_MOMENT[title] ?? "team";
+  if (title in RULE_KEY_TO_MOMENT) return RULE_KEY_TO_MOMENT[title]!;
+  const [made] = await db.select({ by: scheduleEvents.by }).from(scheduleEvents)
+    .where(and(eq(scheduleEvents.ruleId, rule.id), eq(scheduleEvents.kind, "created"))).limit(1);
+  return byWhom(made?.by);
 }
 
-/** Look up which StartMoment an entry maps to, via its ruleId → rule → default key ("team" without a rule). */
-export async function momentFor(db: Db, entry: Pick<ScheduleEntry, "ruleId">): Promise<StartMoment> {
-  if (!entry.ruleId) return "team";
-  const [rule] = await db.select({ defaultId: rules.defaultId, title: rules.title }).from(rules).where(eq(rules.id, entry.ruleId)).limit(1);
-  return rule ? ruleMoment(db, rule) : "team";
+/** Look up which StartMoment an entry maps to: its rule's, else who made the entry. */
+export async function momentFor(db: Db, entry: Pick<ScheduleEntry, "ruleId" | "createdBy">): Promise<StartMoment> {
+  if (entry.ruleId) {
+    const [rule] = await db.select({ id: rules.id, defaultId: rules.defaultId, title: rules.title }).from(rules).where(eq(rules.id, entry.ruleId)).limit(1);
+    if (rule) return ruleMoment(db, rule);
+  }
+  return byWhom(entry.createdBy);
+}
+
+/** ZOH makes texts and rules only when they ask (manage_schedule); the founders make their own; the rest is planned. */
+function byWhom(by: string | undefined): StartMoment {
+  return by === "founder" ? "team" : by === "coach" ? "reminder" : "planned";
 }
 
 /** What the coach is asked to write; the NUDGES block in the prompt defines each one. */
 export const START_MOMENTS = [
   "kickoff",
-  "kickoff_checkin",
   "rest_day",
   "checkin",
   "followup",
   "stall",
-  "after_miss",
-  "one_a_day",
-  "day_three",
   /** The Sunday recap, as its own text when they weren't talking (#78). */
   "lookback",
   /** A manual nudge: a text the founders asked ZOH to send on its own (spec #10). */
   "team",
+  /** #314: a reminder the tester asked for (one-off, or a rule ZOH made at their ask). */
+  "reminder",
+  /** #314: a text the planner added on its own, or from a custom rule it made. */
+  "planned",
   /** #282: ZOH joins the onboarding call with the first step (the voice page's "During the call" defines it). */
   "call_first_step",
 ] as const;

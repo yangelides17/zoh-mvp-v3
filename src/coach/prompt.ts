@@ -34,6 +34,8 @@ export const PROMPT_BUDGET_CHARS = {
   // #282: waiting for the onboarding call (its own prompt), and ZOH joining partway through the call.
   callWaiting: 1100,
   onboardingCall: 1700,
+  // #314: the first-step text's own goal (it no longer reads the Nudges section or the wake-up's rules).
+  firstStep: 400,
   examples: 800,
   /** The voice page without its rule sections. #211: +150 for why ZOH reflects (Proof). */
   voice: 26_900,
@@ -220,12 +222,13 @@ export const FULL_VOICE_INTRO = `You are ZOH, a texting coach (iMessage). Your v
  * it can apply somewhere in that reply. The core (the voice's other sections, saving and style, the team, and once
  * the plan is locked, memory) is in every reply and cached on its own, so it's shared by all of them.
  */
-export const PARTS = ["onboardingCall", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "wakeup"] as const;
+export const PARTS = ["onboardingCall", "firstStep", "plan", "planChange","nudges", "nudgeReplies", "todaysStep", "slip", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "wakeup"] as const;
 export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   onboardingCall: { heading: "Onboarding call", rule: "onboardingCall" },
+  firstStep: { rule: "firstStep" },
   plan: { rule: "plan" },
   planChange: { rule: "planChange" },
   nudges: { rule: "nudges" },
@@ -254,6 +257,8 @@ export interface Reach {
  * switch into a new plan), never drops one partway through. Onboarding keeps its own prompt.
  */
 export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
+  // #314: the first-step text reads only its own goal: it must go out, and other moments' rules reshape it.
+  if (s.nudgeMoment === "call_first_step") return ["firstStep"];
   const parts = new Set<Part>();
   const plan = s.tester.phase === "active" ? s.plan : undefined;
   if (s.tester.phase === "planning") {
@@ -341,7 +346,6 @@ export const MOMENTS = [
 export type Moment = (typeof MOMENTS)[number];
 
 const isDone = (row: CoachState["todayRow"]) => row?.status === "done" || row?.status === "done_reduced";
-const SLIP_NUDGES = ["after_miss", "one_a_day", "day_three"];
 
 /** #199: the moments that apply now, several at once; #200 will load sections by these. */
 export function moments(s: CoachState): Moment[] {
@@ -356,7 +360,7 @@ export function moments(s: CoachState): Moment[] {
     const started = !(plan.startDate && plan.startDate > s.today);
     if (started && isStepDay(plan, s.today, s.todayRow)) m.push("Today's step");
     if (isDone(s.todayRow) || s.proof.today > 0 || s.todayRow?.proofPendingAt || yesterdayUntold(s)) m.push("Proof");
-    if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2 || SLIP_NUDGES.includes(s.nudgeMoment ?? "")) m.push("When they start to slip");
+    if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2) m.push("When they start to slip");
     if (s.week) m.push("Sunday look-back");
     const carriesNext = !!s.carry && ("checkinGoal" in s.carry || "suggestionId" in s.carry);
     if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x)) || s.testerGoals.some((g) => g.role === "maintenance")) {

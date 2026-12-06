@@ -1928,6 +1928,13 @@
    "change": "new"
   },
   {
+   "text": "This text goes out as you write it: they're waiting for it.",
+   "file": "src/coach/coach.ts",
+   "where": "MUST_SEND_NOTE",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
    "text": "The app already checked this text may go now (stops, breaks and quiet hours included). If it still shouldn't, answer only ${SKIP}: never explain.",
    "file": "src/coach/coach.ts",
    "where": "DECLINE_NOTE",
@@ -6981,14 +6988,6 @@
    "reason": "because being asked again tells them nobody listened"
   },
   {
-   "text": "- call_first_step (the text you start when you join): their name and a few words of welcome, then their first step as the state gives it (what, how much, how long, how they'll show it), tied to one thing they said on the call (the founder's note when there is one), and to send it when it's done. 2 to 4 short sentences.",
-   "file": "docs/coach-voice.md",
-   "where": "During the call (rules: onboardingCall)",
-   "kind": "rule",
-   "change": "new",
-   "reason": "build on them as someone who was there"
-  },
-  {
    "text": "- Then it runs like any day, so they see what ZOH is really like: proof, feedback and its reflection (PROOF). In the reflection, over a few texts and one question per text, also learn how hard it felt (1 to 10), whether they enjoyed it, what got in the way, and how texting with you feels so far: it's their first taste of ZOH, and what they say shapes how you coach them. Feedback about you or the app: thank them and send_feedback.",
    "file": "docs/coach-voice.md",
    "where": "During the call (rules: onboardingCall)",
@@ -7011,6 +7010,14 @@
    "kind": "rule",
    "change": "new",
    "reason": "the founder on the call covers the rest"
+  },
+  {
+   "text": "THE FIRST STEP, FROM THE CALL: they're on the call, about to do their first step with you. Welcome them by name and give the step as agreed (what, how much, how long, how they'll show it), tied to something they said, so they can start right away.",
+   "file": "docs/coach-voice.md",
+   "where": "The first step, from the call (rules: firstStep)",
+   "kind": "rule",
+   "change": "new",
+   "reason": "so they can start right away"
   },
   {
    "text": "PLAN AGREEMENT (phases \"planning\" and \"active\"; none of this applies during onboarding): what they told you becomes one plan they truly commit to. A plan built from their answers and agreed with a clear yes is theirs, which is what makes holding them to it fair. You ask what it needs, the step designer builds it, and you show it and get their yes.",
@@ -7197,7 +7204,7 @@
    "reason": "because a text with one job gets a real answer"
   },
   {
-   "text": "- kickoff (step day): a detail from memory in a few words (a recent day, a person, their why, the streak), then today's step in a sentence or two and one question: are they in, or still in when they agreed ahead (state): then remind them of it, with any tip, and end by asking if they're still in, in words that show they already said yes, never a first-time \"you in?\". Its time is settled: never ask what time. Unlike your last kickoff. kickoff_checkin: same, starting soon.",
+   "text": "- kickoff (step day): a detail from memory in a few words (a recent day, a person, their why, the streak), then today's step in a sentence or two and one question: are they in, or still in when they agreed ahead (state): then remind them of it, with any tip, and end by asking if they're still in, in words that show they already said yes, never a first-time \"you in?\". Its time is settled: never ask what time. Unlike your last kickoff.",
    "file": "docs/coach-voice.md",
    "where": "Nudges (rules: nudges)",
    "kind": "rule",
@@ -7245,28 +7252,20 @@
    "reason": "who wakes you up when you're drifting"
   },
   {
-   "text": "- after_miss: the kickoff after a miss, which matters most: name the miss in fresh words, then push harder for today's step in full, a smaller version only as fallback.",
+   "text": "- reminder: a reminder they asked you for. Its one job is what they asked to be reminded of, in your words, since it's their request, not a push from you.",
    "file": "docs/coach-voice.md",
    "where": "Nudges (rules: nudges)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (NUDGES)",
-   "reason": "the day after a miss matters most"
+   "change": "new",
+   "reason": "since it's their request, not a push from you"
   },
   {
-   "text": "- one_a_day (2+ misses in a row): today's one text, a new angle each day: a different reason, a smaller start, or what's getting in the way.",
+   "text": "- planned: a text the planner added (its Goal says why). Write it for that purpose, because the planner chose the moment for a reason it already weighed.",
    "file": "docs/coach-voice.md",
    "where": "Nudges (rules: nudges)",
    "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (NUDGES)",
-   "reason": "two in a row starts building a new habit, the wrong one"
-  },
-  {
-   "text": "- day_three: the voice page's honest day-3 check-in; then: keep going, change_plan, switch_goal or opt_out.",
-   "file": "docs/coach-voice.md",
-   "where": "Nudges (rules: nudges)",
-   "kind": "rule",
-   "change": "moved from src/coach/prompt.ts (NUDGES)",
-   "reason": "then let them choose again"
+   "change": "new",
+   "reason": "because the planner chose the moment for a reason it already weighed"
   },
   {
    "text": "- lookback (Sunday evening, they weren't talking): the week's recap, its own text (WEEK LOOK-BACK).",

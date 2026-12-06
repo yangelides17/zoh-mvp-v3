@@ -18,7 +18,7 @@ const collapse = (text: string) => text.replace(/\n{3,}/g, "\n\n").trim();
 /** #196: the page's rule sections, each under a heading marked `<!-- rules: <key> -->`. */
 // #200: plan agreement, nudges and next steps split where they mix moments (planChange, nudgeReplies, nextStepsTeam).
 // #282: the onboarding call: waiting for it (its own prompt) and ZOH joining partway through.
-export const RULE_KEYS = ["tools", "callWaiting", "onboardingCall", "plan","planChange", "nudges", "nudgeReplies", "todaysStep", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "team", "memory", "planner", "wakeup", "stepDesigner"] as const;
+export const RULE_KEYS = ["tools", "callWaiting", "onboardingCall", "firstStep", "plan","planChange", "nudges", "nudgeReplies", "todaysStep", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "team", "memory", "planner", "wakeup", "stepDesigner"] as const;
 export type RuleKey = (typeof RULE_KEYS)[number];
 
 export interface VoiceSections {

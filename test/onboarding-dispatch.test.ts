@@ -277,7 +277,7 @@ describe("firstStep", () => {
     expect(sb.sent).toHaveLength(1);
     expect(requests).toHaveLength(1);
     expect(requests[0]!.moment).toBe("call_first_step");
-    expect(requests[0]!.wakeUp).toBe(true);
+    expect(requests[0]!.wakeUp).toBeUndefined();
   });
 
   it("hold blocks dispatcher even with pending entries", async () => {
