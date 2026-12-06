@@ -112,7 +112,6 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
     const stopped = (asked: boolean) => sheet({ stopped: { since: at("2026-11-08T15:00:00Z"), asked } });
     expect(stopped(false)).toContain("STOPPED: they texted stop on 2026-11-08. Nothing you'd start goes out. Not asked yet if they want to restart.");
     expect(stopped(true)).toContain("You've asked if they want to restart.");
-    expect(moments(state({ stopped: { since: at("2026-11-08T15:00:00Z"), asked: false } }))).toContain("Saving, style and requests");
   });
 
   it("a day 1 still ahead: nothing to do yet, and no step-day moments", () => {
@@ -134,8 +133,6 @@ const PHASES: Record<Moment, ("onboarding" | "planning" | "active")[]> = {
   "When they start to slip": ["active"],
   "Sunday look-back": ["active"],
   "Next steps": ["active"],
-  "The team": ["onboarding", "planning", "active"],
-  "Saving, style and requests": ["onboarding", "planning", "active"],
 };
 const INSTRUCTIONS = { onboarding: FIXED_INSTRUCTIONS, planning: fullVoiceInstructions(), active: fullVoiceInstructions() };
 const sees = (text: string, name: string) => text.toLowerCase().includes(name.toLowerCase());
@@ -162,8 +159,8 @@ describe("moments and their guidance (#199)", () => {
       teamNotes: [note("n1", "x")],
       plan: plan({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }),
     });
-    expect(moments(busy)).toEqual(["Today's step", "Proof", "Sunday look-back", "The team"]);
-    expect(buildStateBlock(busy)).toContain("Moments now: Today's step; Proof; Sunday look-back; The team");
+    expect(moments(busy)).toEqual(["Today's step", "Proof", "Sunday look-back"]);
+    expect(buildStateBlock(busy)).toContain("Moments now: Today's step; Proof; Sunday look-back\n");
   });
 });
 

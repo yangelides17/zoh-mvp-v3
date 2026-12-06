@@ -140,10 +140,10 @@ describe("#312: the next step comes from the step designer", () => {
     await text("glad I did it though");
     const req = designerModel.requests[0]!;
     const system = req.system[0]!.text;
-    // Dec 5 rewrite: what ZOH is for, the priorities, what it helps with and never does bind every step; how ZOH
-    // texts, asks and sounds (and the priorities' chat examples) is the reply's, which writes the text.
-    for (const part of ["VOICE PAGE\n", "**What ZOH is for.**", "## What comes first", "## What ZOH helps with", "## What it never does"]) expect(system).toContain(part);
-    for (const left of ["## How ZOH asks", "## How it texts", "## Sounds like", "Hard moments, in pairs"]) expect(system).not.toContain(left);
+    // Dec 5 rewrite: what ZOH is for, the priorities, what it helps with and the lines it holds bind every step; how
+    // ZOH talks and sounds (and the priorities' chat examples) is the reply's, which writes the text.
+    for (const part of ["VOICE PAGE\n", "**What ZOH is for.**", "## What comes first", "## What ZOH helps with", "## Lines it holds"]) expect(system).toContain(part);
+    for (const left of ["## How ZOH talks", "## Sounds like ZOH", "## Using what you know", "Hard moments, in pairs"]) expect(system).not.toContain(left);
     expect(system).toContain("You're ZOH's step designer.");
     expect(system).not.toContain("THE NEXT STEP (no reflection open");
     expect(req.system[1]!.text).toMatch(/^MEMORY \(/);
