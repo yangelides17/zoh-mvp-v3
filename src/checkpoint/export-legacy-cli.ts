@@ -312,7 +312,7 @@ async function main() {
     // Read migration index from live DB
     const migrationIdx = await readMigrationIdx(dbHandle.db);
     const now = new Date();
-    const at = testerNow({ clockOffsetMs: (tester.clockOffsetMs as number) ?? 0 }, now);
+    const at = testerNow({ clockOffsetMs: Number(tester.clockOffsetMs) || 0 }, now);
 
     // Console log entry (stdout only — no DB write)
     const operator = process.env.USER ?? "unknown";
