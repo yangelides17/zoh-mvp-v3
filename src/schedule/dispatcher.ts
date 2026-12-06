@@ -326,16 +326,6 @@ async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: Schedule
   if (last?.kind !== "blocked" || last.note !== check.reason) {
     await logEvent(db, entry.id, now, "blocked", "dispatcher", check.reason);
   }
-  // Goal limit: one alert per entry so founders know why it's waiting.
-  if (check.reason === "goal limit" && entry.createdBy === "founder") {
-    await raiseAlert(db, {
-      testerId: tester.id,
-      topic: "goal_limit",
-      key: `goal_limit:${entry.id}`,
-      body: `${tester.name ?? "They"} ${tester.name ? "is" : "are"} at their goal limit, so ZOH will ask once there's room`,
-      at: now,
-    });
-  }
   return false;
 }
 

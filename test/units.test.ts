@@ -6,7 +6,7 @@ import sharp from "sharp";
 import { prepareImageForClaude, sniffImageFormat } from "../src/media/images.js";
 import { createSendblueClient, SendblueError } from "../src/sendblue/client.js";
 import { createSpeachesTranscriber } from "../src/transcription/speaches.js";
-import type { CheckinAnswer, Weekday } from "../src/db/schema.js";
+import type { Weekday } from "../src/db/schema.js";
 import { addDays } from "../src/time.js";
 import { hitRate, streakRuns } from "../src/tracker/streak.js";
 import { makeApp } from "./helpers.js";

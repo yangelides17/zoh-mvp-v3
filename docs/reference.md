@@ -198,8 +198,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   version's needs review. Weekly summaries are written Sunday from 8 am Eastern, once per tester
   with a locked plan. The texting coach only ever sees approved or changed suggestions
   (`suggestionsForCoach`); a founder's own suggestion is saved as approved by them.
-- Goals (#9): `tester_goals` holds every goal with its role (focus, maintenance, dropped);
-  `testers.goal_slug` stays the focus. Each goal has its own streak from its own step days: a plan
+- Goals (#9): `tester_goals` holds every goal with its role (focus or dropped; `maintenance` rows and
+  `maintenance_checkins` from before #357 stay in the database, ignored); `testers.goal_slug` stays the focus. Each goal has its own streak from its own step days: a plan
   version's `change_kind` says deepen or other (streak goes on) or upgrade (a new streak starts).
 - Today's step (#76, Oct 30, reversing part of #9): each step day has its own step, picked by the
   coach and saved on that day's `step_days` row (`set_today_step`, also callable while a nudge is
@@ -226,10 +226,10 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   `suggestions` waiting for the founders and never reach the tester until approved; a deepen or
   upgrade the tester asks for is made once they've seen the new version and said yes (#157, Nov 14;
   was "right away"), and recorded too. An approved deepen or upgrade
-  rides on the next step-day kickoff (or a reply); a new focus is raised in a reply, within the goal
-  cap, and keeps the old focus as maintenance. Maintenance goals get a one-line check-in in the
-  kickoff twice a week; alerts cover milestones (focus only), a second miss, 2 quiet days, two
-  "stopped" answers, new-goal requests and the coach being unsure.
+  rides on the next step-day kickoff (or a reply); a new focus is raised in a reply and replaces the
+  goal: the old focus is dropped, its streak frozen (#357, Dec 6: maintenance goals, their check-ins
+  and the goal cap were removed). Alerts cover milestones (focus only), a second miss, 2 quiet days,
+  new-goal requests and the coach being unsure.
 - Plans start right away and get founder review in the background; if we'd change something, the
   coach texts "I'd suggest a couple of changes — yes or no?". Moving someone to a harder goal waits
   for our OK.

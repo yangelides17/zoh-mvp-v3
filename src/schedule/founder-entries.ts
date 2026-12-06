@@ -106,7 +106,7 @@ export interface FounderNowInput {
   purpose: string;
   why: string;
   now: Date;
-  /** Tag for the dispatcher (e.g. "new_focus:<slug>" for goal-cap check). */
+  /** What queued it (e.g. "new_focus:<slug>"), stored on the entry. */
   createdByRef?: string;
 }
 

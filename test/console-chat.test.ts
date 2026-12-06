@@ -1066,10 +1066,6 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
   //   - The entry stays pending; when tooLateAt passes, it's marked missed and an alert is raised.
   //   - The old "delivery changes from own_text to natural" behavior needs new dispatcher logic.
 
-  // #261 PR 2: Deleted: 'a new focus sent "now" at their goal limit waits, and the founders are told why'
-  //   - The goal-limit check was in the old carry system. The dispatcher doesn't know about goal limits;
-  //   - this needs new logic (a send-check or a wake-up guard) to block a new_focus past the cap.
-
   // #261 PR 2: Deleted: '"now" whose text is held by the coach / not sent'
   //   - "Held by the coach" was replier behavior; the dispatcher uses wakeUp (null = skipped).
   //   - "Failed send" is caught by the dispatcher (entry marked failed, alert raised).

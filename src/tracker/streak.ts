@@ -1,4 +1,4 @@
-import type { CheckinAnswer, Plan, StepDay } from "../db/schema.js";
+import type { Plan, StepDay } from "../db/schema.js";
 import { addDays } from "../time.js";
 import { isStepDay } from "./plan.js";
 
@@ -119,11 +119,6 @@ export function hitRate(days: DayRecord[], plans: Pick<Plan, "id" | "days" | "st
     return !plan || isStepDay(plan, d.date);
   });
   return { done: counted.filter((d) => d.status !== "missed").length, closed: counted.length };
-}
-
-export interface CheckinRecord {
-  date: string;
-  answer: CheckinAnswer | null;
 }
 
 function inARow(days: DayRecord[], status: DayRecord["status"]): number {
