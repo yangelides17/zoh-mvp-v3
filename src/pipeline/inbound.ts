@@ -926,14 +926,20 @@ export async function processEnvReply(deps: PipelineDeps, stored: Message): Prom
 }
 
 /** Sends a fixed reply (no typing bubble, no Claude) and records it.
- *  `skipReplyTo`: when true, don't set inReplyTo (the inbound was deleted, e.g. after a checkpoint load). */
+ *  `skipReplyTo`: when true, don't set inReplyTo (the inbound was deleted, e.g. after a checkpoint load).
+ *  Both the inbound and outbound messages are marked `timings.command = true` so the coach never sees them. */
 async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: string, tester: Tester, skipReplyTo?: boolean): Promise<void> {
   const { db, log } = deps;
   const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
+
+  // Mark the inbound as a command so the coach's context skips it
+  await mergeTimings(db, inbound.id, { command: 1 });
+
   if (!deps.sendblue) {
     log.warn(ctx, "Sendblue keys are not configured; cannot reply");
     return;
   }
+  const commandTimings = { command: 1 };
   try {
     const sent = await deps.sendblue.sendMessage({ number: inbound.contactNumber, content });
     await insertOutbound(db, {
@@ -946,6 +952,7 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
       sentAt: testerNow(tester, (deps.now ?? (() => new Date()))()),
       createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
       raw: sent.raw as object,
+      timings: commandTimings,
     });
     if (!skipReplyTo) await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
   } catch (err) {
@@ -958,6 +965,7 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
       error: errorMessage(err),
       inReplyTo: inbound.id,
       createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
+      timings: commandTimings,
     });
     await updateMessage(db, inbound.id, { status: "REPLIED_WITH_ERRORS", error: `send: ${errorMessage(err)}` });
   }

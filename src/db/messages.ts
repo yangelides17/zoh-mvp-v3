@@ -81,7 +81,8 @@ export async function updateStatusByHandle(
   return updated.length;
 }
 
-/** The latest messages with one contact, oldest first; none from before `since` (the tester's context start). */
+/** The latest messages with one contact, oldest first; none from before `since` (the tester's context start).
+ *  Command messages (stop, reset, checkpoint, env) are excluded so they don't appear in the coach's context. */
 export async function recentConversation(
   db: Db,
   contactNumber: string,
@@ -92,7 +93,11 @@ export async function recentConversation(
     .select()
     .from(messages)
     .where(
-      and(eq(messages.contactNumber, contactNumber), since ? gte(messages.createdAt, since) : undefined),
+      and(
+        eq(messages.contactNumber, contactNumber),
+        since ? gte(messages.createdAt, since) : undefined,
+        isNull(sql`${messages.timings}->>'command'`),
+      ),
     )
     .orderBy(desc(messages.createdAt), desc(messages.id))
     .limit(limit);
