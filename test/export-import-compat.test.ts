@@ -139,10 +139,16 @@ describe("legacy export → #345 import compatibility", () => {
       await prodPg.query(`INSERT INTO memory_entry_people (entry_id, page_id) VALUES ($1,$2)`, [entry1Id, areaPageId]);
       await prodPg.query(`INSERT INTO memory_links (from_page_id, to_page_id, kind) VALUES ($1,$2,$3)`, [areaPageId, projectPageId, "related"]);
 
-      // Rules
+      // Rule defaults (shared table — different UUIDs between production and staging)
+      const prodDefaultId = r(await prodPg.query(
+        `INSERT INTO rule_defaults (title, guidance, days, "window", required) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        ["Practice cubing", "One solve each morning", JSON.stringify("step_days"), JSON.stringify({ from: "09:00", to: "12:00" }), true],
+      ));
+
+      // Rules — with default_id referencing the production rule_default
       const ruleId = r(await prodPg.query(
-        `INSERT INTO rules (tester_id, title, guidance, days, "window", required) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-        [testerId, "Practice cubing", "One solve each morning", JSON.stringify("step_days"), JSON.stringify({ from: "09:00", to: "12:00" }), true],
+        `INSERT INTO rules (tester_id, title, guidance, days, "window", required, default_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [testerId, "Practice cubing", "One solve each morning", JSON.stringify("step_days"), JSON.stringify({ from: "09:00", to: "12:00" }), true, prodDefaultId],
       ));
 
       // Planner brief with p:/e:/m: refs
@@ -313,6 +319,22 @@ describe("legacy export → #345 import compatibility", () => {
           if (msg.in_reply_to) {
             expect(loadedMsgIds.has(msg.in_reply_to), `in_reply_to ${msg.in_reply_to} should exist`).toBe(true);
           }
+        }
+
+        // Rules: default_id remapped to staging's rule_default (not production's UUID)
+        const loadedRules = await devPg.query(
+          `SELECT * FROM rules WHERE tester_id = $1`,
+          [targetId],
+        );
+        expect(loadedRules.rows.length).toBe(1);
+        const loadedRule = loadedRules.rows[0] as { default_id: string | null };
+        // The production default_id should NOT be in the loaded rule (different UUID)
+        expect(loadedRule.default_id).not.toBe(prodDefaultId);
+        // It should either be remapped to a staging default or null (if no match)
+        if (loadedRule.default_id) {
+          // Verify it exists in staging's rule_defaults
+          const rdCheck = await devPg.query(`SELECT id FROM rule_defaults WHERE id = $1`, [loadedRule.default_id]);
+          expect(rdCheck.rows.length, "remapped default_id should exist in staging rule_defaults").toBe(1);
         }
 
         // Schedule entries

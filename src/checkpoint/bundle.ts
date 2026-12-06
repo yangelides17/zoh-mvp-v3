@@ -338,7 +338,31 @@ export async function importBundle(opts: ImportOptions): Promise<void> {
     rewrittenTables[tableName] = rows.map((row) => rewriteRow(tableName, row, idMap, keyMap, targetPhone, bundle.sourcePhone));
   }
 
-  // 5. Delete + insert in one transaction so a failure leaves the account unchanged.
+  // 5b. Remap references to shared tables (rule_defaults): UUIDs differ between envs,
+  // so match by title and null out any that don't exist on the target.
+  if (rewrittenTables.rules?.length) {
+    const targetDefaults = await db.select().from(schema.ruleDefaults);
+    const titleToId = new Map(targetDefaults.map((d) => [d.title, d.id]));
+    // Build source default_id → title from the bundle's rules + their original defaults.
+    // The bundle doesn't include rule_defaults, so look up each rule's default title from
+    // the bundle's rule title (they start as copies of the default's title).
+    for (const rule of rewrittenTables.rules) {
+      const did = (rule.defaultId ?? rule.default_id) as string | null;
+      if (!did) continue;
+      // The rule's title matches its default's title (rules are copies of defaults)
+      const ruleTitle = (rule.title ?? rule.title) as string;
+      const targetId = titleToId.get(ruleTitle);
+      const key = "defaultId" in rule ? "defaultId" : "default_id";
+      if (targetId) {
+        rule[key] = targetId;
+      } else {
+        // No matching default on target — null it out (onDelete: "set null" semantics)
+        rule[key] = null;
+      }
+    }
+  }
+
+  // 6. Delete + insert in one transaction so a failure leaves the account unchanged.
   // Self-referencing FKs need special handling so the referenced row exists at insert time:
   //   "defer": nullable — inserted as NULL, set in a second UPDATE pass.
   //   "sort":  has a NOT NULL constraint — rows are topologically sorted (parents first).

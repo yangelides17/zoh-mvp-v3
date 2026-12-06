@@ -63,8 +63,10 @@ export async function upgradeBundle(bundle: Bundle, migrationsFolder: string): P
       }
     }
 
-    // 2. Seed shared tables (goals, rule_defaults) — migrations insert them
-    // They're already in from the migrations above.
+    // 2. Shared tables (goals, rule_defaults) are seeded at app startup, not by migrations,
+    // so they're empty here. Disable FK checks for the data insert — this PGlite is temporary
+    // and only used to run data migrations forward; referential integrity is enforced at import.
+    await pg.exec("SET session_replication_role = 'replica'");
 
     // 2b. Discover jsonb columns so we can JSON.stringify scalar JSONB values (e.g. "step_days")
     const jsonbResult = await pg.query(
@@ -112,6 +114,9 @@ export async function upgradeBundle(bundle: Bundle, migrationsFolder: string): P
         }
       }
     }
+
+    // Re-enable FK checks before running migrations (they may need constraints)
+    await pg.exec("SET session_replication_role = 'origin'");
 
     // 4. Apply remaining migrations (the upgrade)
     const remaining = journal.entries.filter((e) => e.idx > bundle.migrationIdx);
