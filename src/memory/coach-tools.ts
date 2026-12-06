@@ -73,34 +73,34 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_preference",
     description:
-      'Save something they say about how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos"; proof can change form, never be dropped) the moment they say it. It changes your style at once: confirm in one short line and follow it from then on; saved style notes override everything about style, team guidance included. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).',
+      'Save how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because the check mark depends on it.',
     input_schema: {
       type: "object",
       properties: {
         preference: { type: "string" },
-        replaces: { type: "array", items: { type: "string" }, description: "e: refs" },
-        overrides_guidance: { type: "array", items: { type: "string" }, description: "g: refs" },
+        replaces: { type: "array", items: { type: "string" }, description: "e: refs of learned preferences it overrides" },
+        overrides_guidance: { type: "array", items: { type: "string" }, description: "g: refs of team guidance lines it goes against (they win; the team is told)" },
       },
       required: ["preference"],
     },
   },
   {
     name: "open_pages",
-    description: `Read memory pages in full (p: refs from the tree map), for a full briefing on anything the tree routes; before saying you don't know something, look. history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.`,
+    description: `Read memory pages in full (p: refs from the tree map) for the whole story on a person, a thread or a part of their life the tree routes: worth it whenever a detail would make your reply theirs. Up to ${MAX_LOOKUPS} lookups a reply.`,
     input_schema: {
       type: "object",
-      properties: { pages: { type: "array", items: { type: "string" } }, history: { type: "boolean", description: "Include expired/done/dropped entries" } },
+      properties: { pages: { type: "array", items: { type: "string" } }, history: { type: "boolean", description: "Include expired, done and dropped entries (what used to be true)" } },
       required: ["pages"],
     },
   },
   {
     name: "search_memory",
-    description: `Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words), for anything the tree doesn't route; before saying you don't know something, look. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
+    description: `Search everything they've shared (entries, page titles, daily summaries, and every older text, photo, voice note and document by its words) to connect what they say now with weeks ago, when it echoes something the tree doesn't route: a name, a place, an old struggle. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   },
   {
     name: "open_file",
-    description: `Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.`,
+    description: `Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. When they ask about one you can't see in the conversation, answer from the file itself, since its one-line summary leaves most of it out. Counts as a lookup.`,
     input_schema: {
       type: "object",
       properties: { ref: { type: "string" }, question: { type: "string", description: "For a video: what to look for (their question)" } },

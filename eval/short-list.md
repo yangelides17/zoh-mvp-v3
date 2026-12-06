@@ -46,6 +46,7 @@ the coach's words: avoid these until the real wake-up is wired into the eval.
 - `curiosity/story-three-texts`: a story told over three texts
 - `curiosity/emotional-kickoff-reply`: an emotional reply to the kickoff
 - `curiosity/idea-doesnt-fit`: their idea works against their goal
+- `curiosity/technique-question`: a how-to question mid-plan, looked up; then a thanks, not looked up
 
 ## Sunday
 - `lookback/sunday-flow`: proof, a short reflection, then the week

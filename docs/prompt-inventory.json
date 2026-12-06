@@ -1974,406 +1974,720 @@
    "file": "src/coach/tools.ts",
    "where": "schemas > pause_texts > back_on",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "use \"YYYY-MM-DD\"",
    "file": "src/coach/tools.ts",
    "where": "schemas > change_plan > until",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "Save the tester's first name, whenever they mention it.",
+   "text": "Save their first name whenever they mention it, so you can use it.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > save_name > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "so you can use it"
   },
   {
-   "text": "Save the goal they picked, by slug from the state block; an off-list ask narrowed into a starter is that starter. \"something_else\" only when it fits no starter: give a short description and whether you accept it (you can coach and check it daily). A declined one is saved for the founders and no goal is set.",
+   "text": "Save the goal they picked, by its slug from the state block. An off-list ask you narrowed into a starter is that starter. something_else is for a goal no starter fits: accept it when you can coach it and check it daily; a declined one is saved for the founders and no goal is set.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > choose_goal > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "when you can coach it and check it daily"
   },
   {
    "text": "something_else only: what they want, in a few words",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > choose_goal > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "something_else only",
+   "text": "something_else only: whether you'll coach it",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > choose_goal > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "Save one or more plan answers for their goal, in their words (short). Only keys their goal uses. Pass everything they said at once, but only answers concrete enough to plan: \"when\" needs a time of day (\"7:30\", \"after dinner\"), not just \"night\" or \"mornings\".",
+   "text": "Save their answers to what their plan needs, short and in their words. Pass everything they said at once, only keys their goal uses, and only answers concrete enough to plan from: \"when\" needs a time of day (\"7:30\", \"after dinner\"), because \"night\" or \"mornings\" can't set a step time.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > save_plan_inputs > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "can't set a step time"
   },
   {
    "text": "An app, wearable, journal…, or \"doesn't track it\"",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > save_plan_inputs > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "Only when the state says their time zone is possibly outside Eastern and they tell you their city: save it and its IANA time zone (e.g. America/Denver). It matters so texts reach them at the right hour: not asked during onboarding (it comes before their plan), asked before the plan is shown; if they won't say, the guess stands.",
+   "text": "Save their city and its IANA time zone (e.g. America/Denver) once they tell you, so texts reach them at the right hour. Only when the state says their time zone is possibly outside Eastern: it's asked before the plan is shown, not asked during onboarding (it comes before their plan), and if they won't say, the guess stands.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_time_zone > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "so texts reach them at the right hour"
   },
   {
-   "text": "When they ask for quiet hours (\"don't text me after 10\"), or say yes to moving the ones they chose around their step time: when ZOH must not start texts, local 24-hour \"HH:MM\". Default quiet hours fit around the step on their own: never call this for that.",
+   "text": "Set when ZOH doesn't start texts, local 24-hour \"HH:MM\": when they ask for quiet hours (\"don't text me after 10\"), or say yes to moving the ones they chose around their step time. Default quiet hours already fit the step, so this is only for hours they choose.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_quiet_hours > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "Default quiet hours already fit the step"
   },
   {
-   "text": "They said no to moving the quiet hours they chose around their step time: keeps them, and you won't ask again for that time.",
+   "text": "They said no to moving the quiet hours they chose around their step time: keeps them, and you won't ask about that time again, since they've answered.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > keep_quiet_hours > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "since they've answered"
   },
   {
-   "text": "They want ZOH to stop texting them for good (\"leave me alone\", \"I'm done with this\"); a break with an end (\"till Monday\") is a pause. Stops them; the app sends the confirmation. Thank them sincerely, and never push back on a stop: it's their call.",
+   "text": "They want ZOH to stop texting them for good (\"leave me alone\", \"I'm done with this\"); a break with an end (\"till Monday\") is a pause. It stops them, and the app sends the confirmation. Thank them sincerely and let them go, because stopping is their call.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > opt_out > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "because stopping is their call"
   },
   {
-   "text": "A break from your texts, not quitting: first ask what's going on, like a friend. A real reason (sick, travel, family, a crunch week): agree in one line and pause. A weak one (\"just not feeling it\"): push back once, warmly, with a smaller step; if they still want it, accept gracefully and pause. Never a second push, never guilt. \"Can't do it today\" is a slip, not a pause. While paused, answer as usual. Pauses every text you'd start (kickoffs, nudges). reason: why, in a few words. back_on: their local date they'll be back, only if they said.",
+   "text": "A break from your texts, not quitting. First ask what's going on, like a friend. A real reason (sick, travel, family, a crunch week): agree in one line and pause. A weak one (\"just not feeling it\"): push back once, warmly, with a smaller step, since a smaller step often keeps them going; if they still want it, accept gracefully and pause, never a second push or guilt. \"Can't do it today\" is a slip, not a pause. While paused you start no texts and answer as usual.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > pause_texts > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "since a smaller step often keeps them going"
+  },
+  {
+   "text": "Why, in a few words",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > pause_texts > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Their local date they'll be back, \"YYYY-MM-DD\", only if they said",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > pause_texts > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
   },
   {
    "text": "They're back from a pause (\"I'm back\", \"let's go again\"): your texts start again.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > resume_texts > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "A stop is their call: while stopped (the state says so), a text from them gets an answer and no coaching (no step, proof or check-in asks). Ask once, warmly, if they want to pick their goal back up; once asked, just answer, with no new offer, invite or mention of their goal or step. Call this only on a clear yes to starting again (\"yes\", \"let's go\", \"I want to start again\"); never on a hi, a maybe or a question. Your texts start again on the same plan.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > restart_coaching > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "A stop is their call"
   },
   {
    "text": "Feedback meant for the team (\"feedback: ...\", \"tell the team ...\"): passes it to the founders in their words. Then acknowledge what they said in your own words, thank them and say the team's on it, with no promise of a change, since what changes is the team's call.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > send_feedback > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "since what changes is the team's call"
   },
   {
-   "text": "For the founders, once per ask: they asked for fewer texts or less pushing (not a pause, a miss or a new quiet-hours time). Less pushing is a style request (save_preference). Fewer texts you can do: change or stop the texts and rules behind them with manage_schedule, and tell them what changed. reason: what they asked, in a few words. Saved only; nobody is told.",
+   "text": "A note for the founders, once per ask, when they ask for fewer texts or less pushing (not a pause, a miss or a new quiet-hours time), so the team sees it. It's saved only; nobody is told. Then do what they asked: less pushing is a style request (save_preference); fewer texts you change or stop with manage_schedule, and tell them what changed.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > flag_back_off > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "so the team sees it"
+  },
+  {
+   "text": "What they asked, in a few words",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > flag_back_off > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
   },
   {
    "text": "Save the plan you're showing them as the draft. The first time, give every field; for a revision, only the fields that change (an empty setup_step removes it).",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > propose_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "Lock the draft once they clearly commit. commitment: their words from their latest text, exactly as written (\"I'm in\"). start: day 1 today or tomorrow.",
+   "text": "Lock the draft once they clearly commit: it starts their plan.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > lock_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "it starts their plan"
   },
   {
-   "text": "After the plan is locked: save a change they asked for as a new version. Only the fields that change. until: only for a lighter plan for a short stretch (a trip, a rough week): its last day; then the plan before it comes back.",
+   "text": "Their words from their latest text, exactly as written (\"I'm in\"), so the commitment is theirs",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > lock_plan > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "so the commitment is theirs"
+  },
+  {
+   "text": "Day 1",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > lock_plan > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "After the plan is locked, save a change they agreed to as a new version. Only the fields that change.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "deepen: same activity, more of it (streak goes on). upgrade: a different or harder activity (a new streak starts). other (default): time, days, proof, lighter",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "Last day, \"YYYY-MM-DD\"",
+   "text": "Only for a lighter plan for a short stretch (a trip, a rough week): its last day, \"YYYY-MM-DD\"; then the plan before it comes back",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "deepen or upgrade they asked for: their words from their latest text, exactly",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "deepen or upgrade: the new version as your last text gave it, exactly (they've seen it and said yes)",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "An approved next step they just agreed to: its id from the state (its kind applies)",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_plan > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "Switch them to another starting goal, by slug, only for a real reason; reason in their words. With suggestion (an approved new focus they agreed to), it replaces their goal (the old one is dropped, its streak kept as it was).",
+   "text": "Switch them to another starting goal, by slug, only for a real reason, since a new goal starts a new streak; reason in their words. With suggestion (an approved new focus they agreed to), it replaces their goal (the old one is dropped, its streak kept as it was).",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > switch_goal > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "since a new goal starts a new streak"
   },
   {
    "text": "Its id from the state",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > switch_goal > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "For the team, never said to them: a big move on their focus goal. asked_by coach: a new focus goal you think they're ready for (new_focus, new_goal = its slug); a harder step is yours to set (set_today_step). asked_by tester: they asked for a new goal on top (new_focus). deepen: more of the same; upgrade: a different or harder activity. unsure: what you can't tell (deepen or upgrade, change or add); the team decides.",
+   "text": "A big move on their focus goal, for the team to decide, so it's never said to them. asked_by coach: a new focus goal you think they're ready for (new_focus); a harder step is yours to set (set_today_step). asked_by tester: they asked for a new goal on top (new_focus).",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > suggest_next_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "for the team to decide"
+  },
+  {
+   "text": "deepen: more of the same; upgrade: a different or harder activity; new_focus: a new goal",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > suggest_next_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
   },
   {
    "text": "What the step would be, specific (\"15 pages a night\")",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > suggest_next_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "Why now (coach), or their words (tester)",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > suggest_next_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "new_focus only: the goal's slug",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > suggest_next_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "An approved next step from the state: delivered once you raise it with them; declined when they say no (nothing changes, not raised again for a week). A yes goes through change_plan or switch_goal with its id.",
+   "text": "What you can't tell (deepen or upgrade, change or add): the team decides",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > suggest_next_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "An approved next step from the state, so the team knows: delivered once you raise it with them; declined when they say no (nothing changes; not raised again for a week). A yes goes through change_plan or switch_goal with its id.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > record_next_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "so the team knows"
   },
   {
-   "text": "The step is done and the proof shows it: their photo, screenshot, voice note, video or document, or, for a step whose output is writing (an email, a draft, a plan), that writing in their text: text_proof true, seen a short quote of it, word for word. Never on their word alone: words about doing it aren't the writing. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly from yesterday (dated: the date you see on it; their writing from yesterday needs none).",
+   "text": "The step is done and the proof shows it, so the day counts: their photo, screenshot, voice note, video or document, or, for a step whose output is writing (an email, a draft, a plan), that writing in their text. Words about doing it aren't proof, because a check mark means it was seen.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > mark_step_done > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "because a check mark means it was seen"
   },
   {
-   "text": "Their proof doesn't show the step yet: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else). seen: what it shows, in a line.",
+   "text": "reduced: a smaller version",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "plausible: fits, can't be 100% sure",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What the proof shows, in a line; for their writing, a short quote of it, word for word",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What they did, in a few words",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "yesterday only for proof clearly from yesterday",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Yesterday's proof: the date you see on it (their writing needs none)",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Their writing in the text is the proof",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > mark_step_done > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Their proof doesn't show the step yet, so the day stays open: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else).",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > proof_unclear > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "so the day stays open"
+  },
+  {
+   "text": "What it shows, in a line",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > proof_unclear > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
   },
   {
    "text": "Today's step won't have proof (\"did it but forgot the pic\" and nothing else they can send): today is a miss. Proof later today still turns it into done.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > mark_missed > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "For the founders, rarely: they keep sending unclear or mismatched proof over several days and it looks like gaming the system. reason: what keeps happening. Saved only; nobody is told.",
+   "text": "For the founders, rarely: they keep sending unclear or mismatched proof over several days and it looks like gaming the system, which is the team's to handle. Saved only; nobody is told.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > flag_proof_pattern > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "which is the team's to handle"
   },
   {
-   "text": "They are starting today's step now or within the hour (\"heading to the gym now\"). A yes or \"still in\" to today's step is mark_agreed, not this; nor is chatting or a question.",
+   "text": "What keeps happening",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > flag_proof_pattern > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "They are starting today's step now or within the hour (\"heading to the gym now\"). A yes or \"still in\" is mark_agreed, and chatting or a question is neither, since on it means underway.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > mark_on_it > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "since on it means underway"
   },
   {
-   "text": "They said yes to today's step, including a plain yes to the kickoff (\"yes! I'm in\", \"yep, 7 tonight\", \"ready to go today\"). Not for a yes to something else. From then on today's step is settled: the state says so.",
+   "text": "They said yes to today's step, including a plain yes to the kickoff (\"yes! I'm in\", \"yep, 7 tonight\"); a yes to something else isn't this. From then on today's step is settled (the state says so), so you needn't ask again.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > mark_agreed > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "so you needn't ask again"
   },
   {
-   "text": "They'll do today's step at another time, today only (also a one-off day-1 time right after lock_plan), from their latest texts: a time from an earlier day was for that day. Local 24-hour \"HH:MM\".",
+   "text": "They'll do today's step at another time, today only (also a one-off day-1 time right after lock_plan). Take the time from their latest texts: a time from an earlier day was for that day.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > move_today > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "a time from an earlier day was for that day"
   },
   {
-   "text": "Save the day's step once you give it, fully defined, as you say it. minutes and proof only when they differ from the plan's. day next: the next step day's, proposed once today's reflection has landed (rest days skipped). agreed: they said yes to it. A set step holds for the day; replacing it needs asked: their words asking to change it, exactly. kind, vs. the step before (a multi-day piece too): same (same difficulty, incl. a new angle or a setup milestone), easier (smaller or lighter), harder (more, longer, or a new challenge).",
+   "text": "Local 24-hour \"HH:MM\"",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > move_today > description",
+   "kind": "tool description",
+   "change": "moved from src/coach/tools.ts (planProperties > description)",
+   "rule": false
+  },
+  {
+   "text": "Save the day's step once you give it, fully defined and as you said it, so what they're held to is what you told them. A set step holds for the day, because a step that keeps changing is hard to commit to.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_today_step > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "because a step that keeps changing is hard to commit to"
   },
   {
    "text": "What, where when it matters, when, how long",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_today_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "How hard vs. the step before",
+   "text": "Vs. the step before (a multi-day piece too): same (incl. a new angle or a setup milestone), easier (smaller or lighter), harder (more, longer, or a new challenge)",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_today_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "That day's length, if not the plan's",
+   "text": "That day's length, only if not the plan's",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_today_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "That day's proof, if not the plan's (\"a screenshot of the membership\")",
+   "text": "That day's proof, only if not the plan's (\"a screenshot of the membership\")",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_today_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "Why this step, in a line: what they said that shaped it (#93)",
+   "text": "next: the next step day's (rest days skipped), proposed once today's reflection has landed",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > set_today_step > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "How the step went, from what they told you (a voice note, a few texts), in one line in their words where you can, for choosing their next steps. Call again as the talk deepens: it replaces the line. Only what they said with something behind it (a reason, a moment, an example) counts; a label alone (\"okay\", \"fine\", \"it went well\", \"a little awkward\") doesn't: ask what's behind it. how_it_went: how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that. went_well: what went well and what made it work. in_the_way: what got in the way, if they said. differently: what they'd do differently, in their words. An idea for tomorrow is none of these: ask about it. can_do: what this step shows they can now do. gaps: what's still shaky, for a later step to take on as the next challenge, never a weakness. Both only from the proof and their words, never guessed; leave either out if nothing shows it. take: your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more. Proof clear.\"); they never see it. day yesterday: for yesterday's step. landed: today's reflection has done its job (you could say how it went, what made it go that way and what they're taking from it), in a line: what you now understand. exit: instead, when they're rushed or done, their words wanting to wrap up.",
+   "text": "They said yes to it",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > set_today_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "To replace a set step: their words asking to change it, exactly",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > set_today_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Why this step, in a line: what they said that shaped it",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > set_today_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "How the step went, from what they told you, because their next steps are chosen from it. Call again as the talk deepens: it replaces what you saved. Only what has something behind it (a reason, a moment, an example) counts; a label alone (\"fine\", \"it went well\") is your cue to ask what's behind it. An idea for tomorrow fits none of the fields: ask about it.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > save_reflection > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "because their next steps are chosen from it"
   },
   {
-   "text": "A lesson from a step, in one line (\"slow enough to talk is the right pace\"), once it's clear. evidence: explained (they put it in their own words) or applied (they used it in a step).",
+   "text": "How it went, in one line, in their words where you can",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "You know how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What got in the way, if they said",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What went well and what made it work",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What they'd do differently, in their words",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What this step shows they can now do",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "What's still shaky, a later step's next challenge, never a weakness. can_do and gaps only from the proof and their words, never guessed, since next steps build on them",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "since next steps build on them"
+  },
+  {
+   "text": "Your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more.\"); they never see it",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "they never see it"
+  },
+  {
+   "text": "yesterday: for yesterday's step",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Once it has done its job (you could say how it went, why, and what they're taking from it): what you now understand, in a line",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Instead of landed, when they're rushed or done: their words wanting to wrap up",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_reflection > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "A lesson from a step, in one line (\"slow enough to talk is the right pace\"), once it's clear, so later steps build on it.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > save_takeaway > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "so later steps build on it"
+  },
+  {
+   "text": "explained: they put it in their own words; applied: they used it in a step",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > save_takeaway > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
   },
   {
    "text": "Sundays: you gave the week's recap (WEEK LOOK-BACK) in this reply, so no recap text goes out later today.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > record_week_recap > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "reason": "so no recap text goes out later today"
   },
   {
-   "text": "A FROM THE TEAM request (by its id) that this text carries. Call it in the reply that does it, never before.",
+   "text": "A FROM THE TEAM request (by its id) that this text carries. Call it in the reply that does it, never before, because marking it tells the team it's done.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > mark_request_done > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "reason": "because marking it tells the team it's done"
   },
   {
    "text": "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once and then only listened for, never chased, since the answer is something the team would like, not something they owe.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > record_team_answer > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "since the answer is something the team would like, not something they owe"
   },
   {
-   "text": "Where they're headed: a near goal, about 3 to 7 steps out (\"jog 5 minutes without stopping by Sunday\"); empty removes it",
+   "text": "Where they're headed: a near goal, about 3 to 7 steps out (\"jog 5 minutes straight by Sunday\"); empty removes it",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "One-time step for day 1, only when it helps",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "Day 1's step: what, how much, where when it matters, specific enough to just do it",
+   "text": "Day 1's step: what, how much, where when it matters, specific enough to just do",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "Local 24-hour \"HH:MM\"",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "At least ${MIN_DAYS_PER_WEEK}",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "Which one (\"Whoop strain screenshot\")",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
    "text": "One line on why this plan",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "unchanged",
+   "rule": false
   },
   {
-   "text": "How long the step takes, in minutes",
+   "text": "Step length, in minutes",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
    "kind": "tool description",
-   "change": "unchanged"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "Unknown tool \"${name}\"",
@@ -3888,88 +4202,100 @@
    "change": "new"
   },
   {
-   "text": "Save something they say about how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\"; proof can change form, never be dropped) the moment they say it. It changes your style at once: confirm in one short line and follow it from then on; saved style notes override everything about style, team guidance included. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).",
+   "text": "Save how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because the check mark depends on it.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "because the check mark depends on it"
   },
   {
-   "text": "e: refs",
+   "text": "e: refs of learned preferences it overrides",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > save_preference > description)"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "g: refs",
+   "text": "g: refs of team guidance lines it goes against (they win; the team is told)",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > save_preference > description)"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "Read memory pages in full (p: refs from the tree map), for a full briefing on anything the tree routes; before saying you don't know something, look. history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.",
+   "text": "Read memory pages in full (p: refs from the tree map) for the whole story on a person, a thread or a part of their life the tree routes: worth it whenever a detail would make your reply theirs. Up to ${MAX_LOOKUPS} lookups a reply.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > open_pages > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "worth it whenever a detail would make your reply theirs"
   },
   {
-   "text": "Include expired/done/dropped entries",
+   "text": "Include expired, done and dropped entries (what used to be true)",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > open_pages > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_pages > description)"
+   "change": "new",
+   "rule": false
   },
   {
-   "text": "Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words), for anything the tree doesn't route; before saying you don't know something, look. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.",
+   "text": "Search everything they've shared (entries, page titles, daily summaries, and every older text, photo, voice note and document by its words) to connect what they say now with weeks ago, when it echoes something the tree doesn't route: a name, a place, an old struggle. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > search_memory > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "to connect what they say now with weeks ago"
   },
   {
-   "text": "Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.",
+   "text": "Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. When they ask about one you can't see in the conversation, answer from the file itself, since its one-line summary leaves most of it out. Counts as a lookup.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "since its one-line summary leaves most of it out"
   },
   {
    "text": "For a video: what to look for (their question)",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > open_file > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_file > description)"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > open_file > description)",
+   "rule": false
   },
   {
    "text": "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". Confirm in one line and never bring it up again.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > forget > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "see it was forgotten on purpose and never file it again"
   },
   {
    "text": "Add a reminder or follow-up they asked for (a real date). Close it with close_item when it's done or off. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > add_item > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "p: ref (optional, default root)",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > add_item > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > add_item > description)"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > add_item > description)",
+   "rule": false
   },
   {
    "text": "Close an open item (todo or followup) when it's done or no longer relevant. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > close_item > description)"
+   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > close_item > description)",
+   "rule": false
   },
   {
    "text": "Unknown tool \"${name}\"",
@@ -5407,18 +5733,20 @@
    "change": "unchanged"
   },
   {
-   "text": "YouTube links only (any other page: web_fetch). Watch a video (a link they sent, or one your search or an opened page turned up) and get an account of what it actually shows and teaches, answering your question. Before you recommend, sum up or answer about any video. At most ${MAX_WATCHES} a reply.",
+   "text": "Watch a video (a link they sent, or one your search or an opened page turned up) and get an account of what it actually shows and teaches, answering your question, so what you recommend or say about it is what's in it. YouTube links only (any other page: web_fetch). At most ${MAX_WATCHES} a reply.",
    "file": "src/coach/web.ts",
    "where": "WATCH_VIDEO_TOOL > watch_video > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "reason": "so what you recommend or say about it is what's in it"
   },
   {
    "text": "What you need from it (their question, or whether it fits their step)",
    "file": "src/coach/web.ts",
    "where": "WATCH_VIDEO_TOOL > watch_video > description",
    "kind": "tool description",
-   "change": "new"
+   "change": "new",
+   "rule": false
   },
   {
    "text": "${i.path.join(\".\") || \"input\"}: ${i.message}",

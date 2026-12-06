@@ -205,19 +205,19 @@ export type ToolName = keyof typeof schemas;
 export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_name",
-    description: "Save the tester's first name, whenever they mention it.",
+    description: "Save their first name whenever they mention it, so you can use it.",
     input_schema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
   },
   {
     name: "choose_goal",
     description:
-      'Save the goal they picked, by slug from the state block; an off-list ask narrowed into a starter is that starter. "something_else" only when it fits no starter: give a short description and whether you accept it (you can coach and check it daily). A declined one is saved for the founders and no goal is set.',
+      "Save the goal they picked, by its slug from the state block. An off-list ask you narrowed into a starter is that starter. something_else is for a goal no starter fits: accept it when you can coach it and check it daily; a declined one is saved for the founders and no goal is set.",
     input_schema: {
       type: "object",
       properties: {
         slug: { type: "string" },
         description: { type: "string", description: "something_else only: what they want, in a few words" },
-        accepted: { type: "boolean", description: "something_else only" },
+        accepted: { type: "boolean", description: "something_else only: whether you'll coach it" },
       },
       required: ["slug"],
     },
@@ -225,7 +225,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_plan_inputs",
     description:
-      'Save one or more plan answers for their goal, in their words (short). Only keys their goal uses. Pass everything they said at once, but only answers concrete enough to plan: "when" needs a time of day ("7:30", "after dinner"), not just "night" or "mornings".',
+      'Save their answers to what their plan needs, short and in their words. Pass everything they said at once, only keys their goal uses, and only answers concrete enough to plan from: "when" needs a time of day ("7:30", "after dinner"), because "night" or "mornings" can\'t set a step time.',
     input_schema: {
       type: "object",
       properties: {
@@ -239,7 +239,8 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "set_time_zone",
-    description: "Only when the state says their time zone is possibly outside Eastern and they tell you their city: save it and its IANA time zone (e.g. America/Denver). It matters so texts reach them at the right hour: not asked during onboarding (it comes before their plan), asked before the plan is shown; if they won't say, the guess stands.",
+    description:
+      "Save their city and its IANA time zone (e.g. America/Denver) once they tell you, so texts reach them at the right hour. Only when the state says their time zone is possibly outside Eastern: it's asked before the plan is shown, not asked during onboarding (it comes before their plan), and if they won't say, the guess stands.",
     input_schema: {
       type: "object",
       properties: { city: { type: "string" }, time_zone: { type: "string" } },
@@ -249,7 +250,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "set_quiet_hours",
     description:
-      'When they ask for quiet hours ("don\'t text me after 10"), or say yes to moving the ones they chose around their step time: when ZOH must not start texts, local 24-hour "HH:MM". Default quiet hours fit around the step on their own: never call this for that.',
+      'Set when ZOH doesn\'t start texts, local 24-hour "HH:MM": when they ask for quiet hours ("don\'t text me after 10"), or say yes to moving the ones they chose around their step time. Default quiet hours already fit the step, so this is only for hours they choose.',
     input_schema: {
       type: "object",
       properties: { start: { type: "string" }, end: { type: "string" } },
@@ -258,21 +259,25 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "keep_quiet_hours",
-    description: "They said no to moving the quiet hours they chose around their step time: keeps them, and you won't ask again for that time.",
+    description: "They said no to moving the quiet hours they chose around their step time: keeps them, and you won't ask about that time again, since they've answered.",
     input_schema: { type: "object", properties: {} },
   },
   {
     name: "opt_out",
-    description: 'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. Stops them; the app sends the confirmation. Thank them sincerely, and never push back on a stop: it\'s their call.',
+    description:
+      'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. It stops them, and the app sends the confirmation. Thank them sincerely and let them go, because stopping is their call.',
     input_schema: { type: "object", properties: {} },
   },
   {
     name: "pause_texts",
     description:
-      "A break from your texts, not quitting: first ask what's going on, like a friend. A real reason (sick, travel, family, a crunch week): agree in one line and pause. A weak one (\"just not feeling it\"): push back once, warmly, with a smaller step; if they still want it, accept gracefully and pause. Never a second push, never guilt. \"Can't do it today\" is a slip, not a pause. While paused, answer as usual. Pauses every text you'd start (kickoffs, nudges). reason: why, in a few words. back_on: their local date they'll be back, only if they said.",
+      "A break from your texts, not quitting. First ask what's going on, like a friend. A real reason (sick, travel, family, a crunch week): agree in one line and pause. A weak one (\"just not feeling it\"): push back once, warmly, with a smaller step, since a smaller step often keeps them going; if they still want it, accept gracefully and pause, never a second push or guilt. \"Can't do it today\" is a slip, not a pause. While paused you start no texts and answer as usual.",
     input_schema: {
       type: "object",
-      properties: { reason: { type: "string" }, back_on: { type: "string", description: '"YYYY-MM-DD"' } },
+      properties: {
+        reason: { type: "string", description: "Why, in a few words" },
+        back_on: { type: "string", description: 'Their local date they\'ll be back, "YYYY-MM-DD", only if they said' },
+      },
       required: ["reason"],
     },
   },
@@ -283,18 +288,21 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "restart_coaching",
-    description: 'A stop is their call: while stopped (the state says so), a text from them gets an answer and no coaching (no step, proof or check-in asks). Ask once, warmly, if they want to pick their goal back up; once asked, just answer, with no new offer, invite or mention of their goal or step. Call this only on a clear yes to starting again ("yes", "let\'s go", "I want to start again"); never on a hi, a maybe or a question. Your texts start again on the same plan.',
+    description:
+      'A stop is their call: while stopped (the state says so), a text from them gets an answer and no coaching (no step, proof or check-in asks). Ask once, warmly, if they want to pick their goal back up; once asked, just answer, with no new offer, invite or mention of their goal or step. Call this only on a clear yes to starting again ("yes", "let\'s go", "I want to start again"); never on a hi, a maybe or a question. Your texts start again on the same plan.',
     input_schema: { type: "object", properties: {} },
   },
   {
     name: "send_feedback",
-    description: 'Feedback meant for the team ("feedback: ...", "tell the team ..."): passes it to the founders in their words. Then acknowledge what they said in your own words, thank them and say the team\'s on it, with no promise of a change, since what changes is the team\'s call.',
+    description:
+      'Feedback meant for the team ("feedback: ...", "tell the team ..."): passes it to the founders in their words. Then acknowledge what they said in your own words, thank them and say the team\'s on it, with no promise of a change, since what changes is the team\'s call.',
     input_schema: { type: "object", properties: { feedback: { type: "string" } }, required: ["feedback"] },
   },
   {
     name: "flag_back_off",
-    description: "For the founders, once per ask: they asked for fewer texts or less pushing (not a pause, a miss or a new quiet-hours time). Less pushing is a style request (save_preference). Fewer texts you can do: change or stop the texts and rules behind them with manage_schedule, and tell them what changed. reason: what they asked, in a few words. Saved only; nobody is told.",
-    input_schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+    description:
+      "A note for the founders, once per ask, when they ask for fewer texts or less pushing (not a pause, a miss or a new quiet-hours time), so the team sees it. It's saved only; nobody is told. Then do what they asked: less pushing is a style request (save_preference); fewer texts you change or stop with manage_schedule, and tell them what changed.",
+    input_schema: { type: "object", properties: { reason: { type: "string", description: "What they asked, in a few words" } }, required: ["reason"] },
   },
   {
     name: "propose_plan",
@@ -304,18 +312,20 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "lock_plan",
-    description:
-      'Lock the draft once they clearly commit. commitment: their words from their latest text, exactly as written ("I\'m in"). start: day 1 today or tomorrow.',
+    description: "Lock the draft once they clearly commit: it starts their plan.",
     input_schema: {
       type: "object",
-      properties: { commitment: { type: "string" }, start: { type: "string", enum: ["today", "tomorrow"] } },
+      properties: {
+        commitment: { type: "string", description: 'Their words from their latest text, exactly as written ("I\'m in"), so the commitment is theirs' },
+        start: { type: "string", enum: ["today", "tomorrow"], description: "Day 1" },
+      },
       required: ["commitment", "start"],
     },
   },
   {
     name: "change_plan",
     description:
-      "After the plan is locked: save a change they asked for as a new version. Only the fields that change. until: only for a lighter plan for a short stretch (a trip, a rough week): its last day; then the plan before it comes back.",
+      "After the plan is locked, save a change they agreed to as a new version. Only the fields that change.",
     input_schema: {
       type: "object",
       properties: {
@@ -325,7 +335,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
           enum: [...CHANGE_KINDS],
           description: "deepen: same activity, more of it (streak goes on). upgrade: a different or harder activity (a new streak starts). other (default): time, days, proof, lighter",
         },
-        until: { type: "string", description: 'Last day, "YYYY-MM-DD"' },
+        until: { type: "string", description: 'Only for a lighter plan for a short stretch (a trip, a rough week): its last day, "YYYY-MM-DD"; then the plan before it comes back' },
         asked: { type: "string", description: "deepen or upgrade they asked for: their words from their latest text, exactly" },
         shown: { type: "string", description: "deepen or upgrade: the new version as your last text gave it, exactly (they've seen it and said yes)" },
         suggestion: { type: "string", description: "An approved next step they just agreed to: its id from the state (its kind applies)" },
@@ -335,7 +345,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "switch_goal",
     description:
-      "Switch them to another starting goal, by slug, only for a real reason; reason in their words. With suggestion (an approved new focus they agreed to), it replaces their goal (the old one is dropped, its streak kept as it was).",
+      "Switch them to another starting goal, by slug, only for a real reason, since a new goal starts a new streak; reason in their words. With suggestion (an approved new focus they agreed to), it replaces their goal (the old one is dropped, its streak kept as it was).",
     input_schema: {
       type: "object",
       properties: { slug: { type: "string" }, reason: { type: "string" }, suggestion: { type: "string", description: "Its id from the state" } },
@@ -345,16 +355,16 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "suggest_next_step",
     description:
-      "For the team, never said to them: a big move on their focus goal. asked_by coach: a new focus goal you think they're ready for (new_focus, new_goal = its slug); a harder step is yours to set (set_today_step). asked_by tester: they asked for a new goal on top (new_focus). deepen: more of the same; upgrade: a different or harder activity. unsure: what you can't tell (deepen or upgrade, change or add); the team decides.",
+      "A big move on their focus goal, for the team to decide, so it's never said to them. asked_by coach: a new focus goal you think they're ready for (new_focus); a harder step is yours to set (set_today_step). asked_by tester: they asked for a new goal on top (new_focus).",
     input_schema: {
       type: "object",
       properties: {
-        kind: { type: "string", enum: [...SUGGESTION_KINDS] },
+        kind: { type: "string", enum: [...SUGGESTION_KINDS], description: "deepen: more of the same; upgrade: a different or harder activity; new_focus: a new goal" },
         asked_by: { type: "string", enum: ["coach", "tester"] },
         proposal: { type: "string", description: "What the step would be, specific (\"15 pages a night\")" },
         reasoning: { type: "string", description: "Why now (coach), or their words (tester)" },
         new_goal: { type: "string", description: "new_focus only: the goal's slug" },
-        unsure: { type: "string" },
+        unsure: { type: "string", description: "What you can't tell (deepen or upgrade, change or add): the team decides" },
       },
       required: ["kind", "asked_by", "proposal", "reasoning"],
     },
@@ -362,7 +372,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "record_next_step",
     description:
-      "An approved next step from the state: delivered once you raise it with them; declined when they say no (nothing changes, not raised again for a week). A yes goes through change_plan or switch_goal with its id.",
+      "An approved next step from the state, so the team knows: delivered once you raise it with them; declined when they say no (nothing changes; not raised again for a week). A yes goes through change_plan or switch_goal with its id.",
     input_schema: {
       type: "object",
       properties: { suggestion: { type: "string" }, outcome: { type: "string", enum: ["delivered", "declined"] } },
@@ -373,17 +383,17 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "mark_step_done",
     description:
-      "The step is done and the proof shows it: their photo, screenshot, voice note, video or document, or, for a step whose output is writing (an email, a draft, a plan), that writing in their text: text_proof true, seen a short quote of it, word for word. Never on their word alone: words about doing it aren't the writing. how: full, or reduced for a smaller version. proof: clear, or plausible (fits, can't be 100% sure). seen: what the proof shows, in a line. note: what they did, in a few words. day: yesterday only for proof clearly from yesterday (dated: the date you see on it; their writing from yesterday needs none).",
+      "The step is done and the proof shows it, so the day counts: their photo, screenshot, voice note, video or document, or, for a step whose output is writing (an email, a draft, a plan), that writing in their text. Words about doing it aren't proof, because a check mark means it was seen.",
     input_schema: {
       type: "object",
       properties: {
-        how: { type: "string", enum: ["full", "reduced"] },
-        proof: { type: "string", enum: ["clear", "plausible"] },
-        seen: { type: "string" },
-        note: { type: "string" },
-        day: { type: "string", enum: ["today", "yesterday"] },
-        dated: { type: "string" },
-        text_proof: { type: "boolean" },
+        how: { type: "string", enum: ["full", "reduced"], description: "reduced: a smaller version" },
+        proof: { type: "string", enum: ["clear", "plausible"], description: "plausible: fits, can't be 100% sure" },
+        seen: { type: "string", description: "What the proof shows, in a line; for their writing, a short quote of it, word for word" },
+        note: { type: "string", description: "What they did, in a few words" },
+        day: { type: "string", enum: ["today", "yesterday"], description: "yesterday only for proof clearly from yesterday" },
+        dated: { type: "string", description: "Yesterday's proof: the date you see on it (their writing needs none)" },
+        text_proof: { type: "boolean", description: "Their writing in the text is the proof" },
       },
       required: ["how", "proof", "seen"],
     },
@@ -391,10 +401,10 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "proof_unclear",
     description:
-      "Their proof doesn't show the step yet: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else). seen: what it shows, in a line.",
+      "Their proof doesn't show the step yet, so the day stays open: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else).",
     input_schema: {
       type: "object",
-      properties: { verdict: { type: "string", enum: ["unclear", "doesnt_match"] }, seen: { type: "string" } },
+      properties: { verdict: { type: "string", enum: ["unclear", "doesnt_match"] }, seen: { type: "string", description: "What it shows, in a line" } },
       required: ["verdict", "seen"],
     },
   },
@@ -407,42 +417,42 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "flag_proof_pattern",
     description:
-      "For the founders, rarely: they keep sending unclear or mismatched proof over several days and it looks like gaming the system. reason: what keeps happening. Saved only; nobody is told.",
-    input_schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+      "For the founders, rarely: they keep sending unclear or mismatched proof over several days and it looks like gaming the system, which is the team's to handle. Saved only; nobody is told.",
+    input_schema: { type: "object", properties: { reason: { type: "string", description: "What keeps happening" } }, required: ["reason"] },
   },
   {
     name: "mark_on_it",
     description:
-      'They are starting today\'s step now or within the hour ("heading to the gym now"). A yes or "still in" to today\'s step is mark_agreed, not this; nor is chatting or a question.',
+      'They are starting today\'s step now or within the hour ("heading to the gym now"). A yes or "still in" is mark_agreed, and chatting or a question is neither, since on it means underway.',
     input_schema: { type: "object", properties: {} },
   },
   {
     name: "mark_agreed",
     description:
-      'They said yes to today\'s step, including a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight", "ready to go today"). Not for a yes to something else. From then on today\'s step is settled: the state says so.',
+      'They said yes to today\'s step, including a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight"); a yes to something else isn\'t this. From then on today\'s step is settled (the state says so), so you needn\'t ask again.',
     input_schema: { type: "object", properties: {} },
   },
   {
     name: "move_today",
     description:
-      'They\'ll do today\'s step at another time, today only (also a one-off day-1 time right after lock_plan), from their latest texts: a time from an earlier day was for that day. Local 24-hour "HH:MM".',
-    input_schema: { type: "object", properties: { time: { type: "string" } }, required: ["time"] },
+      "They'll do today's step at another time, today only (also a one-off day-1 time right after lock_plan). Take the time from their latest texts: a time from an earlier day was for that day.",
+    input_schema: { type: "object", properties: { time: { type: "string", description: 'Local 24-hour "HH:MM"' } }, required: ["time"] },
   },
   {
     name: "set_today_step",
     description:
-      "Save the day's step once you give it, fully defined, as you say it. minutes and proof only when they differ from the plan's. day next: the next step day's, proposed once today's reflection has landed (rest days skipped). agreed: they said yes to it. A set step holds for the day; replacing it needs asked: their words asking to change it, exactly. kind, vs. the step before (a multi-day piece too): same (same difficulty, incl. a new angle or a setup milestone), easier (smaller or lighter), harder (more, longer, or a new challenge).",
+      "Save the day's step once you give it, fully defined and as you said it, so what they're held to is what you told them. A set step holds for the day, because a step that keeps changing is hard to commit to.",
     input_schema: {
       type: "object",
       properties: {
         step: { type: "string", description: "What, where when it matters, when, how long" },
-        kind: { type: "string", enum: ["same", "easier", "harder"], description: "How hard vs. the step before" },
-        minutes: { type: "integer", description: "That day's length, if not the plan's" },
-        proof: { type: "string", description: 'That day\'s proof, if not the plan\'s ("a screenshot of the membership")' },
-        day: { type: "string", enum: ["today", "next"] },
-        agreed: { type: "boolean" },
-        asked: { type: "string" },
-        reason: { type: "string", description: "Why this step, in a line: what they said that shaped it (#93)" },
+        kind: { type: "string", enum: ["same", "easier", "harder"], description: "Vs. the step before (a multi-day piece too): same (incl. a new angle or a setup milestone), easier (smaller or lighter), harder (more, longer, or a new challenge)" },
+        minutes: { type: "integer", description: "That day's length, only if not the plan's" },
+        proof: { type: "string", description: 'That day\'s proof, only if not the plan\'s ("a screenshot of the membership")' },
+        day: { type: "string", enum: ["today", "next"], description: "next: the next step day's (rest days skipped), proposed once today's reflection has landed" },
+        agreed: { type: "boolean", description: "They said yes to it" },
+        asked: { type: "string", description: "To replace a set step: their words asking to change it, exactly" },
+        reason: { type: "string", description: "Why this step, in a line: what they said that shaped it" },
       },
       required: ["step", "kind"],
     },
@@ -450,32 +460,34 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_reflection",
     description:
-      "How the step went, from what they told you (a voice note, a few texts), in one line in their words where you can, for choosing their next steps. Call again as the talk deepens: it replaces the line. Only what they said with something behind it (a reason, a moment, an example) counts; a label alone (\"okay\", \"fine\", \"it went well\", \"a little awkward\") doesn't: ask what's behind it. how_it_went: how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that. went_well: what went well and what made it work. in_the_way: what got in the way, if they said. differently: what they'd do differently, in their words. An idea for tomorrow is none of these: ask about it. can_do: what this step shows they can now do. gaps: what's still shaky, for a later step to take on as the next challenge, never a weakness. Both only from the proof and their words, never guessed; leave either out if nothing shows it. take: your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more. Proof clear.\"); they never see it. day yesterday: for yesterday's step. landed: today's reflection has done its job (you could say how it went, what made it go that way and what they're taking from it), in a line: what you now understand. exit: instead, when they're rushed or done, their words wanting to wrap up.",
+      "How the step went, from what they told you, because their next steps are chosen from it. Call again as the talk deepens: it replaces what you saved. Only what has something behind it (a reason, a moment, an example) counts; a label alone (\"fine\", \"it went well\") is your cue to ask what's behind it. An idea for tomorrow fits none of the fields: ask about it.",
     input_schema: {
       type: "object",
       properties: {
-        summary: { type: "string" },
-        how_it_went: { type: "boolean" },
-        in_the_way: { type: "string" },
-        went_well: { type: "string" },
-        differently: { type: "string" },
-        can_do: { type: "string" },
-        gaps: { type: "string" },
-        take: { type: "string" },
-        day: { type: "string", enum: ["today", "yesterday"] },
-        landed: { type: "string" },
-        exit: { type: "string" },
+        summary: { type: "string", description: "How it went, in one line, in their words where you can" },
+        how_it_went: { type: "boolean", description: "You know how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that" },
+        in_the_way: { type: "string", description: "What got in the way, if they said" },
+        went_well: { type: "string", description: "What went well and what made it work" },
+        differently: { type: "string", description: "What they'd do differently, in their words" },
+        can_do: { type: "string", description: "What this step shows they can now do" },
+        gaps: { type: "string", description: "What's still shaky, a later step's next challenge, never a weakness. can_do and gaps only from the proof and their words, never guessed, since next steps build on them" },
+        take: { type: "string", description: "Your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more.\"); they never see it" },
+        day: { type: "string", enum: ["today", "yesterday"], description: "yesterday: for yesterday's step" },
+        landed: { type: "string", description: "Once it has done its job (you could say how it went, why, and what they're taking from it): what you now understand, in a line" },
+        exit: { type: "string", description: "Instead of landed, when they're rushed or done: their words wanting to wrap up" },
       },
       required: ["summary", "how_it_went", "take"],
     },
   },
   {
     name: "save_takeaway",
-    description:
-      'A lesson from a step, in one line ("slow enough to talk is the right pace"), once it\'s clear. evidence: explained (they put it in their own words) or applied (they used it in a step).',
+    description: 'A lesson from a step, in one line ("slow enough to talk is the right pace"), once it\'s clear, so later steps build on it.',
     input_schema: {
       type: "object",
-      properties: { text: { type: "string" }, evidence: { type: "string", enum: [...SAVED_EVIDENCE] } },
+      properties: {
+        text: { type: "string" },
+        evidence: { type: "string", enum: [...SAVED_EVIDENCE], description: "explained: they put it in their own words; applied: they used it in a step" },
+      },
       required: ["text", "evidence"],
     },
   },
@@ -486,7 +498,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "mark_request_done",
-    description: "A FROM THE TEAM request (by its id) that this text carries. Call it in the reply that does it, never before.",
+    description: "A FROM THE TEAM request (by its id) that this text carries. Call it in the reply that does it, never before, because marking it tells the team it's done.",
     input_schema: { type: "object", properties: { request: { type: "string" } }, required: ["request"] },
   },
   {
@@ -503,16 +515,16 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
 
 export function planProperties(): Record<string, unknown> {
   return {
-    destination: { type: "string", description: 'Where they\'re headed: a near goal, about 3 to 7 steps out ("jog 5 minutes without stopping by Sunday"); empty removes it' },
+    destination: { type: "string", description: 'Where they\'re headed: a near goal, about 3 to 7 steps out ("jog 5 minutes straight by Sunday"); empty removes it' },
     setup_step: { type: "string", description: "One-time step for day 1, only when it helps" },
-    step: { type: "string", description: "Day 1's step: what, how much, where when it matters, specific enough to just do it" },
+    step: { type: "string", description: "Day 1's step: what, how much, where when it matters, specific enough to just do" },
     place: { type: "string" },
     time: { type: "string", description: 'Local 24-hour "HH:MM"' },
     days: { type: "array", items: { type: "string", enum: [...WEEKDAYS] }, description: `At least ${MIN_DAYS_PER_WEEK}` },
     proof: { type: "string", enum: [...PROOF_METHODS] },
     proof_note: { type: "string", description: 'Which one ("Whoop strain screenshot")' },
     reason: { type: "string", description: "One line on why this plan" },
-    minutes: { type: "integer", description: "How long the step takes, in minutes" },
+    minutes: { type: "integer", description: "Step length, in minutes" },
   };
 }
 
