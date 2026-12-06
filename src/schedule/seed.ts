@@ -19,36 +19,28 @@ export async function syncRuleDefaults(db: Db): Promise<RuleDefault[]> {
       .limit(1);
     if (existing.length > 0) {
       const row = existing[0]!;
-      if (row.version < def.version) {
+      // #314: a default changes when its wording does (or its version is raised by hand); the version counts up on
+      // its own. The stored title stays the key, so the next startup finds the row and every copy maps to its moment.
+      if (row.version < def.version || row.guidance !== def.guidance) {
+        const version = Math.max(def.version, row.version + 1);
+        const now = new Date();
         const [updated] = await db
           .update(ruleDefaults)
-          .set({
-            title: def.title,
-            guidance: def.guidance,
-            days: def.days,
-            window: def.window,
-            required: def.required,
-            phase: def.phase,
-            version: def.version,
-            updatedAt: new Date(),
-          })
+          .set({ guidance: def.guidance, days: def.days, window: def.window, required: def.required, phase: def.phase, version, updatedAt: now })
           .where(eq(ruleDefaults.id, row.id))
           .returning();
         saved.push(updated!);
-        // Update uncustomized copies to follow the new version.
+        // Uncustomized copies follow the new default entirely.
         await db
           .update(rules)
-          .set({
-            title: def.title,
-            guidance: def.guidance,
-            days: def.days,
-            window: def.window,
-            required: def.required,
-            phase: def.phase,
-            defaultVersion: def.version,
-            updatedAt: new Date(),
-          })
+          .set({ guidance: def.guidance, days: def.days, window: def.window, required: def.required, phase: def.phase, defaultVersion: version, updatedAt: now })
           .where(and(eq(rules.defaultId, row.id), eq(rules.customized, false)));
+        // A customized copy whose wording is still the old default's gets the new wording, keeping its own times,
+        // days and settings (Yanni, Dec 5); one whose wording was changed keeps it.
+        await db
+          .update(rules)
+          .set({ guidance: def.guidance, defaultVersion: version, updatedAt: now })
+          .where(and(eq(rules.defaultId, row.id), eq(rules.customized, true), eq(rules.guidance, row.guidance)));
       } else {
         saved.push(row);
       }
