@@ -246,7 +246,7 @@ describe("the person context (#311)", () => {
   });
 
   it("every reply's core has the one precedence line, newest texts first; a request uses at most 4 cache breakpoints", async () => {
-    expect(instructionsFor("active", []).core).toContain("Newer and more direct wins: their newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account");
+    expect(instructionsFor([]).core).toContain("Newer and more direct wins: their newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account");
     const model = new FakeClaudeModel("Hey!");
     await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
     const req = model.requests[0]!;
