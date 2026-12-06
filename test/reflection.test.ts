@@ -481,7 +481,7 @@ describe("#160: what each step shows they can now do, and gaps", () => {
     expect(await row(MON)).toMatchObject({ canDo: "Jog 1 min without stopping, 3 rounds", gaps: "Pacing on the hill" });
   });
 
-  it("gaps show on that day in ZOH's recent step days; can-do stays off the sheet (the recap's 'can do' is applied or recalled lessons only)", async () => {
+  it("gaps show on that day in ZOH's recent step days; can-do stays off the sheet (the recap's 'can do' is applied lessons only)", async () => {
     await setup();
     await doneMonday();
     await tool(

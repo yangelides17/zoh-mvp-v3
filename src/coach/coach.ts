@@ -140,10 +140,10 @@ export function withoutToolNames(text: string, names: readonly string[]): string
 /** The coach's whole answer when it skips a kickoff it was allowed to skip (#42), or declines any text it starts (#109). */
 export const SKIP = "SKIP";
 
-/** #109: every text ZOH starts may be declined, in one word, never with an explanation the tester would get. */
 /** #314: the first-step text always goes out: they're on the call, waiting for it. */
 const MUST_SEND_NOTE = " This text goes out as you write it: they're waiting for it.";
 
+/** #109: every text ZOH starts may be declined, in one word, never with an explanation the tester would get. */
 export const DECLINE_NOTE = ` The app already checked this text may go now (stops, breaks and quiet hours included). If it still shouldn't, answer only ${SKIP}: never explain.`;
 
 /**

@@ -671,7 +671,8 @@ export type TakeawayEvidence = (typeof TAKEAWAY_EVIDENCE)[number];
 
 /**
  * A lesson from a step (#77), one line, with what shows they have it: explained in their own words,
- * applied in a step, or recalled later. The coach brings recent ones back and builds them into steps.
+ * or applied in a step. The step designer builds them into steps; "recalled" stays only for rows saved before #314
+ * removed recall (they count as neither understood nor explained).
  */
 export const takeaways = pgTable(
   "takeaways",
