@@ -53,6 +53,13 @@ describe("judgment over rules (#199)", () => {
     expect(lines.filter((e) => e.reason && !page.includes(e.reason)).map((e) => `${e.where}: ${e.reason}`)).toEqual([]);
   });
 
+  // #314: a tool result says what was recorded; what the scheduler does next isn't the tool's to promise (#354).
+  it("never has a tool result promise what the scheduler will do", () => {
+    const promises = /skipped|are held|is held|no more texts|still goes/i;
+    const results = inventory.entries.filter((e) => e.kind === "tool result" && promises.test(e.text));
+    expect(results.map((e) => `${e.where}: ${e.text}`)).toEqual([]);
+  });
+
   it("carries a line's reason over while its words stay the same, and drops it once they change", () => {
     const line = (text: string) => ({ text, file: "docs/coach-voice.md", where: "How it texts" });
     const old = rebuild([line("- **Short.** One to three sentences.")], undefined);

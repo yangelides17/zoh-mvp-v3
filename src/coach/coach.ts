@@ -17,6 +17,7 @@ import {
   type CallRecord,
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
+import { plainText } from "./plain.js";
 import { MAX_CONTINUATIONS, MAX_PAGES, MAX_WEB_SEARCHES, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools, type WebBudget } from "./web.js";
 import type { Db } from "../db/client.js";
 import type { Goal, Tester } from "../db/schema.js";
@@ -524,6 +525,7 @@ export function createCoach(opts: CoachOptions): Replier {
             reply = withoutLinks(reply, unseen);
             onLookup?.(`removed a link it never saw: ${unseen.join(" ")}`);
           }
+          reply = plainText(reply);
           if (!reply) {
             throw new NoReplyTextError(`Claude returned no text (stop_reason: ${response.stopReason}; rounds: ${trail.join(" | ") || "none"})`);
           }
@@ -717,7 +719,7 @@ export function createCoach(opts: CoachOptions): Replier {
         // #109: SKIP or words about not sending → decline (held, never sent).
         if (skipped || readsAsSendDecision(text)) return { held: true, wrote: text } satisfies HeldText;
         // #108: a tool's name on its own line never reaches them.
-        const clean = withoutToolNames(text, ALL_TOOL_NAMES);
+        const clean = plainText(withoutToolNames(text, ALL_TOOL_NAMES));
         if (clean) return clean;
         if (retried) throw new NoReplyTextError(`Claude returned no text for the start-text call (stop_reason: ${response.stopReason})`);
         retried = true;

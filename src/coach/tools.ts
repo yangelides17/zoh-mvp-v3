@@ -998,7 +998,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       // #211: the reflection's texts count from the first time it's marked done.
       await saveDay(db, state, state.today, { ...values, doneAt: state.todayRow?.doneAt ?? at }, at);
       await alertMilestone(db, state, state.today, at);
-      return saved(tester, `Today (${state.today}) marked ${marked}. ${await streakNow(db, state)} No more texts from you today unless they write.`);
+      return saved(tester, `Today (${state.today}) marked ${marked}. ${await streakNow(db, state)}`);
     }
 
     case "proof_unclear": {
@@ -1006,7 +1006,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       if (tester.phase !== "active" || !state.plan) return { ok: false, error: "No locked plan yet." };
       if (state.todayRow?.status && state.todayRow.status !== "missed") return { ok: false, error: `Today is already ${state.todayRow.status}.` };
       await saveDay(db, state, state.today, { proofVerdict: verdict, proofSeen: seen, proofPendingAt: at }, at);
-      return saved(tester, "Noted. Today's check-ins are held while you sort out the proof.");
+      return saved(tester, "Noted: their proof is being sorted out.");
     }
 
     case "mark_missed": {
@@ -1043,11 +1043,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         const stepAt = stepInstant(state.today, state.todayRow?.movedTime ?? plan.stepTime, clock);
         if (!onItCounts(at, stepAt)) {
           if (!state.todayRow?.agreedAt) await saveToday(db, state, { agreedAt: at }, at);
-          return saved(tester, "More than an hour before the step, so it's saved as a yes to today's step, not on it: today's reminder still goes. It's settled: don't re-say it.");
+          return saved(tester, "More than an hour before the step, so it's saved as a yes to today's step, not on it. It's settled: don't re-say it.");
         }
       }
       await saveToday(db, state, { onItAt: at }, at);
-      return saved(tester, "Noted they're on it: today's check-in is skipped.");
+      return saved(tester, "Noted they're on it.");
     }
 
     case "mark_agreed": {

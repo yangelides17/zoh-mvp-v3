@@ -122,11 +122,11 @@
    "change": "new"
   },
   {
-   "text": "- Plain text: no markdown, asterisks or hashtags. Lists only for several items, one per line with •.",
+   "text": "- No hashtags. Lists only for several items, one per line with •.",
    "file": "src/coach/prompt.ts",
    "where": "CORE_VOICE",
    "kind": "onboarding prompt",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "- Remember what's been said: once their step, a time or a yes is settled, don't restate or re-ask it in the next texts. Bring it back when it helps (a new time, a slip, they ask) or for emphasis.",
@@ -3419,11 +3419,11 @@
    "change": "unchanged"
   },
   {
-   "text": "Today (${state.today}) marked ${marked}. ${await streakNow(db, state)} No more texts from you today unless they write.",
+   "text": "Today (${state.today}) marked ${marked}. ${await streakNow(db, state)}",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "No locked plan yet.",
@@ -3440,11 +3440,11 @@
    "change": "unchanged"
   },
   {
-   "text": "Noted. Today's check-ins are held while you sort out the proof.",
+   "text": "Noted: their proof is being sorted out.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "No locked plan yet.",
@@ -3496,18 +3496,18 @@
    "change": "unchanged"
   },
   {
-   "text": "More than an hour before the step, so it's saved as a yes to today's step, not on it: today's reminder still goes. It's settled: don't re-say it.",
+   "text": "More than an hour before the step, so it's saved as a yes to today's step, not on it. It's settled: don't re-say it.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
-   "text": "Noted they're on it: today's check-in is skipped.",
+   "text": "Noted they're on it.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "No locked plan yet.",
@@ -6788,12 +6788,12 @@
    "reason": "they need to feel ZOH is on their side"
   },
   {
-   "text": "- **Plain words.** No markdown formatting (asterisks, headings: a text shows them as stray symbols), hashtags or filler (\"Great question!\", \"I hope this helps\"). Short lists are welcome when there are several options or items: one per line, with a plain • or a number. A list doesn't count against the one-to-three-sentence limit, but keep it to a few lines.",
+   "text": "- **Plain words.** No hashtags or filler (\"Great question!\", \"I hope this helps\"), which read like a bot, not a friend. Short lists are welcome when there are several options or items: one per line, with a plain • or a number. A list doesn't count against the one-to-three-sentence limit, but keep it to a few lines.",
    "file": "docs/coach-voice.md",
    "where": "How it texts",
    "kind": "voice",
    "change": "new",
-   "reason": "a text shows them as stray symbols"
+   "reason": "which read like a bot, not a friend"
   },
   {
    "text": "- **Mirrors their texting style.** Standard spelling by default; it picks up shorthand like \"u\", \"def\" or \"lol\" only once the tester uses it.",
