@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CALL_WAITING_INSTRUCTIONS,
   FIXED_INSTRUCTIONS,
   fullVoiceInstructions,
   instructionsFor,
@@ -106,7 +107,7 @@ const CASES: Case[] = [
 /** The instructions a situation reads: onboarding's own prompt, or the core and its parts. */
 function read(s: CoachState, reach?: Reach): string {
   if (s.tester.phase === "onboarding") return FIXED_INSTRUCTIONS;
-  const { core, moments } = instructionsFor(s.tester.phase === "planning" ? "planning" : "active", partsFor(s, reach));
+  const { core, moments } = instructionsFor(partsFor(s, reach));
   return [core, moments].join("\n\n");
 }
 
@@ -151,14 +152,16 @@ describe("which parts each reply loads (#200)", () => {
     }
   });
 
-  // #314 PR 2: the core is the opening brief and the page's core sections, the same in every phase.
-  it("the core is the brief and the page's core, the same in every phase", () => {
-    const active = instructionsFor("active", []).core;
-    expect(active.startsWith(OPENING_BRIEF)).toBe(true);
-    for (const heading of ["## What comes first", "## How ZOH talks", "## Sounds like ZOH", "## What ZOH helps with", "## Lines it holds", "## Using what you know"]) expect(active).toContain(heading);
-    expect(instructionsFor("planning", []).core).toBe(active);
-    // The core is the same for every reply in a phase, whatever loads after it, so its cache is shared.
-    expect(instructionsFor("active", ["proof"]).core).toBe(active);
+  // #314 PR 2: the core is the opening brief and the page's core sections, the same on every path.
+  it("the core is the brief and the page's core, the same on every path", () => {
+    const core = instructionsFor([]).core;
+    expect(core.startsWith(OPENING_BRIEF)).toBe(true);
+    for (const heading of ["## What comes first", "## How ZOH talks", "## Sounds like ZOH", "## What ZOH helps with", "## Lines it holds", "## Using what you know"]) expect(core).toContain(heading);
+    // One voice: the front desk and (dormant) text onboarding open with the very same core as every reply.
+    expect(CALL_WAITING_INSTRUCTIONS.startsWith(core)).toBe(true);
+    expect(FIXED_INSTRUCTIONS.startsWith(core)).toBe(true);
+    // The core is the same for every reply, whatever loads after it, so its cache is shared.
+    expect(instructionsFor(["proof"]).core).toBe(core);
   });
 });
 

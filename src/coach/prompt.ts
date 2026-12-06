@@ -267,7 +267,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
  * #200: the instructions after onboarding, as two cached blocks: the core (#314 PR 2: the same in every phase), then
  * the parts this reply loads, each with its voice section first.
  */
-export function instructionsFor(phase: "planning" | "active", parts: readonly Part[], voice: string = PAGE.voice): { core: string; moments: string } {
+export function instructionsFor(parts: readonly Part[], voice: string = PAGE.voice): { core: string; moments: string } {
   const sections = voiceSections(voice);
   const core = coreFor(voice);
   const loaded = parts.flatMap((p) => {
@@ -279,7 +279,7 @@ export function instructionsFor(phase: "planning" | "active", parts: readonly Pa
 
 /** Everything after onboarding, as a reply with every part loaded would read it: the reference no reply exceeds. */
 export function fullVoiceInstructions(voice: string = PAGE.voice): string {
-  const { core, moments } = instructionsFor("active", PARTS, voice);
+  const { core, moments } = instructionsFor(PARTS, voice);
   return [core, moments].join("\n\n");
 }
 

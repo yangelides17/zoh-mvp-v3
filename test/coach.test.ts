@@ -622,7 +622,7 @@ describe("instructions", () => {
   it("stay within their length budget", () => {
     // #314 PR 2: the brief, and the page's core (every section that isn't a moment's), each within its own.
     expect(OPENING_BRIEF.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.brief);
-    const core = instructionsFor("active", []).core;
+    const core = instructionsFor([]).core;
     expect(core.length - OPENING_BRIEF.length - "\n\nVOICE PAGE\n".length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.core);
     expect(ONBOARDING.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.onboarding);
     expect(EXAMPLES.length).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.examples);
@@ -786,7 +786,7 @@ describe("the voice page", () => {
     await text(ME, "when's my plan coming?");
     // #200: the core, cached on its own, then the parts a planning reply loads (plan agreement), cached too.
     const [core, parts] = model.requests.at(-1)!.system;
-    const planning = instructionsFor("planning", ["plan", "planChange"]);
+    const planning = instructionsFor(["plan", "planChange"]);
     expect(core).toMatchObject({ text: planning.core, cache_control: { type: "ephemeral" } });
     expect(parts).toMatchObject({ text: planning.moments, cache_control: { type: "ephemeral" } });
     expect(core!.text.startsWith(OPENING_BRIEF)).toBe(true);

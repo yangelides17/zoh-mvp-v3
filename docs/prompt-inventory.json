@@ -2327,7 +2327,7 @@
    "change": "unchanged"
   },
   {
-   "text": "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it).",
+   "text": "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once and then only listened for, never chased, since the answer is something the team would like, not something they owe.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > record_team_answer > description",
    "kind": "tool description",
