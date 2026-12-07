@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/386-reminder-ids</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/386-reminder-ids</h1>
+  <div class="meta">Old: origin/dev (9147064) · New: feature/386-reminder-ids · 1 case(s) · 2026-12-07 23:58 UTC · cost $0.30 as billed</div>
+</header>
+<section id="schedule-move-reminder">
+  <h2>Tester moves a reminder, then asks for a daily one and sends proof: every text gets a real reply</h2>
+  <div class="meta">schedule/move-reminder</div>
+  <p class="about"><b>What to look at:</b> The 1 pm reminder is set and confirmed. The move to 2 pm either works, or ZOH says plainly that it couldn't move it (no system-down text) and leaves it there unless asked again. The noon reminder is set once. The pasted paragraph counts as today's proof and ZOH responds to it.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 8:57 AM</span>Kalimera Priya! This morning at 9: the 'how it works' paragraph for Larder, three sentences, 25 minutes. Paste it here when it's written. You in?</div><div class="line tester"><span class="time">Tester · Mon 8:58 AM</span>in</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>can you remind me at 1 pm today to send the draft to my cousin</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 3s</span>Done, Priya. I'll text you at 1 pm today to send the draft to your cousin. Once the &quot;how it works&quot; paragraph is in the doc, send me the screenshot so today counts too.</div><div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>actually move that reminder to 2 pm instead</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 5s</span>Priya, the change didn't go through. Something broke on my end, and the team has been alerted. As far as I can tell, your reminder is still set for 1 pm, not 2 pm. Don't count on a 2 pm text from me. Send me &quot;move it to 2&quot; in a bit and I'll try again.
+
+Your &quot;how it works&quot; paragraph is still open for today, too. Send the screenshot once it's in the doc.</div><div class="line tester"><span class="time">Tester · Mon 10:01 AM</span>also remind me every day at noon to stand up and stretch</div><div class="line zoh"><span class="time">ZOH · Mon 10:01 AM · replied in 8s</span>Done, Priya: a daily noon stretch reminder is set. The first one is tomorrow, so I won't text you at noon today.
+
+The 2 pm move failed again, and the team has been alerted. Your cousin reminder is still at 1 pm, so please don't count on 2. I can't fix it from here, but I won't leave you without a reminder. Want me to try again in a bit?
+
+The &quot;how it works&quot; paragraph is still open for today. Send a screenshot when it's in the doc.</div><div class="line tester"><span class="time">Tester · Mon 10:02 AM</span>ok here's the how it works paragraph:
+
+Scan a receipt and Larder adds what you bought to your pantry. Tell it what you cooked and it takes those things back out. When you're low on something you use every week, it's already on your list.</div><div class="line zoh"><span class="time">ZOH · Mon 10:02 AM · replied in 6s</span>That counts, Priya. Day 3 is done 🔥 Your writing is the proof, so you don't need a screenshot. I like that each sentence is one action: scan, cook, restock. The last line, &quot;it's already on your list,&quot; is the payoff.
+
+I tried the 2 pm move again and it still failed. The reminder is at 1 pm, so please don't count on 2. The team knows.
+
+Reading it back, which of the three sentences was hardest to get right?</div>
+    <div class="flag broken">The app logged an error: tool manage_schedule: invalid input syntax for type uuid: &quot;0c845d49&quot;</div><div class="flag broken">The app logged an error: tool manage_schedule: invalid input syntax for type uuid: &quot;0c845d49&quot;; tool manage_schedule: invalid input syntax for type uuid: &quot;0c845d49&quot;</div>
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>can you remind me at 1 pm today to send the draft to my cousin</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 4s</span>Done, Priya. I'll text you at 1 pm today to send the draft to your cousin.
+
+Your 9 am &quot;how it works&quot; paragraph is still open. Send me a screenshot of it when it's written and I'll count it.</div><div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>actually move that reminder to 2 pm instead</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 3s</span>Moved. I'll text you at 2 pm today to send the draft to your cousin.</div><div class="line tester"><span class="time">Tester · Mon 10:01 AM</span>also remind me every day at noon to stand up and stretch</div><div class="line zoh"><span class="time">ZOH · Mon 10:01 AM · replied in 3s</span>Done, Priya. I'll text you every day at noon to stand up and stretch. The first one is tomorrow, since today's noon has already been set up around your other reminders. Want me to add one for today too?</div><div class="line tester"><span class="time">Tester · Mon 10:02 AM</span>ok here's the how it works paragraph:
+
+Scan a receipt and Larder adds what you bought to your pantry. Tell it what you cooked and it takes those things back out. When you're low on something you use every week, it's already on your list.</div><div class="line zoh"><span class="time">ZOH · Mon 10:02 AM · replied in 5s</span>That counts, Priya, and day 3 is in the books 🔥 The line &quot;when you're low on something you use every week, it's already on your list&quot; is the strongest one. It tells people what they get without them doing anything. How did writing this one feel next to the headline and the &quot;who it's for&quot; paragraph?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:schedule/move-reminder --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>
