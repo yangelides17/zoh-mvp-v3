@@ -679,7 +679,7 @@ describe("instructions", () => {
     expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("keep it the same or easier, because a shaky jump breaks their run of wins");
     // #370: whether to ask before designing is the designer's call; ZOH weaves its question in.
     expect(TODAYS_STEP).not.toContain("ask before designing");
-    expect(TODAYS_STEP).toContain("When the designer comes back with a question, work it into the conversation");
+    expect(TODAYS_STEP).toContain("A question from the designer gets the same care: woven in, with a word on why you ask.");
     expect(GOALS.planChange).toContain("A new goal, whether they ask for one or you think they're ready, goes to the team first (suggest_next_step)");
     expect(loadVoiceDoc()).not.toContain("Raises a level-up, a harder step");
     expect(fullVoiceInstructions("v")).toContain(TODAYS_STEP);
