@@ -128,6 +128,30 @@ img.proof { max-width: 220px; max-height: 220px; border-radius: 14px; display: b
 a.media-download { display: block; font-size: 13px; margin-top: 2px; }
 video { display: block; max-width: 100%; max-height: 260px; border-radius: 14px; }
 .media-item { display: grid; gap: 6px; margin: 0; align-content: start; } .media-item audio { width: 100%; }
+/* #301: turn panel — split layout and panel styling */
+section#texts.split { display: flex; gap: 12px; }
+section#texts.split .scroller { flex: 1; min-width: 380px; }
+section#texts.split #turn-panel { flex: none; width: 480px; position: sticky; top: 60px; align-self: flex-start; max-height: calc(100vh - 80px); overflow-y: auto; }
+#turn-panel { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; box-shadow: var(--shadow); }
+#turn-panel h2 { font-size: 17px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+#turn-panel h3 { font-size: 14px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+#turn-panel .turn-close { font-size: 13px; padding: 2px 10px; }
+.turn-tool { margin: 4px 0; padding: 6px 10px; background: var(--soft); border-radius: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.turn-tool b { color: var(--accent); }
+.turn-thinking { font-size: 13px; max-height: 200px; overflow-y: auto; background: var(--soft); padding: 8px 10px; border-radius: 10px; }
+.turn-sheet { font-size: 12px; background: var(--soft); padding: 8px 10px; border-radius: 10px; max-height: 300px; overflow-y: auto; }
+.turn-trigger { font-size: 14px; margin-bottom: 4px; }
+.turn-cost { font-size: 12px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+.turn-call { font-size: 13px; margin: 2px 0; }
+.turn-back { display: none; }
+.msg.me.selected .bubble { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 900px) {
+  section#texts.split { display: block; }
+  section#texts.split .scroller { display: none; }
+  section#texts.split .texts-footer { display: none; }
+  section#texts.split #turn-panel { width: 100%; position: static; max-height: none; }
+  .turn-back { display: inline; }
+}
 .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 .artifacts .art-search { width: 100%; border-radius: 999px; padding: 10px 16px; margin: 6px 0 10px; }
@@ -157,6 +181,9 @@ ul.facts { margin: 8px 0; padding-left: 20px; } ul.facts li { margin: 4px 0; }
 .day-row { scroll-margin-top: 64px; } .day-row:target { outline: 2px solid var(--accent); }
 .day-log { margin-top: 6px; font-size: .9em; display: grid; gap: 2px; }
 `;
+
+/** #301: exported for tests only. */
+export const STYLE_FOR_TEST = STYLE;
 
 /**
  * Tabs remember themselves per device; threads open at the newest message, load older ones on

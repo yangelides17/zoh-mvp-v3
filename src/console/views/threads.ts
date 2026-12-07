@@ -261,16 +261,30 @@ export function textsTabHtml(texts: Message[], tester: Tester, now: Date, chunk:
   const after = newest(texts.map((m) => m.createdAt), tester.createdAt);
   const missing = opts.missing ? `<p class="muted warn" style="margin:8px 4px">Couldn't find that text in the chat.</p>` : "";
   // #301: click a ZOH text to open the turn panel (what happened when ZOH wrote it).
-  const turnScript = `<script>document.getElementById('texts')?.addEventListener('click',function(e){
-var el=e.target.closest('.msg.me');if(!el)return;var mid=el.dataset.id;if(!mid)return;
-var id=location.pathname.split('/')[3];if(!id)return;
-fetch('/console/testers/'+id+'/turn/'+mid).then(r=>r.ok?r.text():null).then(h=>{
-if(!h)return;
-var old=document.getElementById('turn-panel');if(old)old.remove();
-var host=document.querySelector('.tester-main')||document.body;
-host.insertAdjacentHTML('beforeend',h);});})</script>`;
+  const turnScript = `<script>
+function closePanel(){var s=document.getElementById('texts'),p=document.getElementById('turn-panel'),sel=s&&s.querySelector('.msg.me.selected');if(p)p.remove();if(s)s.classList.remove('split');if(sel)sel.classList.remove('selected')}
+document.getElementById('texts').addEventListener('click',function(e){
+  if(e.target.closest('.turn-close')){closePanel();return}
+  if(e.target.closest('.turn-back')){closePanel();return}
+  var el=e.target.closest('.msg.me');if(!el)return;
+  var mid=el.dataset.id;if(!mid)return;
+  var sec=document.getElementById('texts');
+  var id=location.pathname.split('/')[3];if(!id)return;
+  var prev=sec.querySelector('.msg.me.selected');if(prev)prev.classList.remove('selected');
+  el.classList.add('selected');
+  var scr=sec.querySelector('.scroller'),st=scr?scr.scrollTop:0;
+  var p=document.getElementById('turn-panel');
+  if(!p){sec.classList.add('split');sec.insertAdjacentHTML('beforeend','<div id="turn-panel"><p class="muted">Loading\\u2026</p></div>');p=document.getElementById('turn-panel')}
+  else{p.innerHTML='<p class="muted">Loading\\u2026</p>'}
+  if(scr)scr.scrollTop=st;
+  fetch('/console/testers/'+id+'/turn/'+mid).then(function(r){return r.ok?r.text():Promise.reject(r.status)})
+    .then(function(h){p.outerHTML=h;if(scr)scr.scrollTop=st})
+    .catch(function(s){p.innerHTML='<p class="warn">Couldn\\u2019t load this turn: '+s+'</p>'})
+});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closePanel()});
+</script>`;
   return `<section id="texts">${missing}${scroller("texts", textItemsHtml(texts, now, opts.target, opts.designs), { before, after, empty: "No texts yet." })}
-<p class="muted" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p>${turnScript}</section>`;
+<p class="muted texts-footer" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p>${turnScript}</section>`;
 }
 
 /** #168: the words a draft card can edit in place: a word-for-word text, or what ZOH brings up. */

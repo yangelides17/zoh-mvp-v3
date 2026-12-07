@@ -82,8 +82,9 @@ export function turnPanelHtml(outbound: Message, turnMessage: Message, inbounds:
   if (tid) cost.push(`turn ${esc(tid)}`);
   if (cost.length) sections.push(`<div class="turn-cost muted">${esc(cost.join(" · "))}</div>`);
 
-  const closeBtn = `<button class="small turn-close" onclick="document.getElementById('turn-panel').remove(); document.getElementById('side')?.removeAttribute('hidden')">✕ Close</button>`;
-  return `<div id="turn-panel">${closeBtn}<h2>Turn details</h2>${sections.join("\n")}</div>`;
+  const closeBtn = `<button class="small turn-close">✕ Close</button>`;
+  const backBtn = `<button class="small turn-back">← Back</button>`;
+  return `<div id="turn-panel"><h2>${backBtn}Turn details ${closeBtn}</h2>${sections.join("\n")}</div>`;
 }
 
 function parseTrigger(t: Record<string, unknown>): string {

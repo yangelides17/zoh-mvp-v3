@@ -7,8 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { messages, plans, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
 import type { ToolCallRecord } from "../src/claude/replier.js";
-import { textItemsHtml } from "../src/console/views/threads.js";
+import { textItemsHtml, textsTabHtml } from "../src/console/views/threads.js";
 import { turnPanelHtml } from "../src/console/views/turn-panel.js";
+import { STYLE_FOR_TEST } from "../src/console/views/layout.js";
 import { createDispatcher, type DispatcherDeps, type WakeUpFn } from "../src/schedule/dispatcher.js";
 import { addEntry } from "../src/schedule/store.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
@@ -180,6 +181,25 @@ describe("command rendering", () => {
     const html = textItemsHtml([msg], new Date());
     expect(html).toContain('class="msg me');
     expect(html).not.toContain('class="event"');
+  });
+});
+
+describe("texts tab split layout", () => {
+  it("textsTabHtml includes section#texts and the click handler script", () => {
+    const tester = {
+      id: "t1", phone: "+1234567890", name: "Alex", timeZone: "America/New_York",
+      createdAt: new Date(), contextStartedAt: new Date(),
+    };
+    const html = textsTabHtml([], tester as any, new Date(), 50);
+    expect(html).toContain('id="texts"');
+    expect(html).toContain("closePanel");
+    expect(html).toContain("/turn/");
+  });
+
+  it("layout CSS includes split and panel rules", () => {
+    expect(STYLE_FOR_TEST).toContain("#turn-panel");
+    expect(STYLE_FOR_TEST).toContain("section#texts.split");
+    expect(STYLE_FOR_TEST).toContain(".msg.me.selected");
   });
 });
 
