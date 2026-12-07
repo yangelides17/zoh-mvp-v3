@@ -162,7 +162,8 @@ export function textItemsHtml(texts: Message[], now: Date, target?: string, desi
 export function designLine(d: StepDesign): string {
   const took = d.durationMs === null ? "" : ` · ${Math.round(d.durationMs / 1000)}s`;
   const cost = d.costUsd ? ` · ~${Math.max(1, Math.round(Number(d.costUsd) * 100))}¢` : "";
-  const what = d.result ? `${d.result.step} (${d.result.why})` : (d.error ?? "");
+  // #370: a question it asked in place of a design.
+  const what = d.status === "asked" && d.result?.ask ? `asked: ${d.result.ask} (${d.result.why})` : d.result ? `${d.result.step} (${d.result.why})` : (d.error ?? "");
   return `<div class="meta muted">🧭 step design for ${esc(d.targetDate)} (${esc(d.purpose)}, ${esc(d.status)}${took}${cost}): ${esc(what)}</div>`;
 }
 

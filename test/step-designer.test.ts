@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { createStepDesigner, designForCoach, DESIGNER_LIMITS, type StepDesigner } from "../src/coach/designer.js";
 import { DESIGN_QUESTIONS_PER_DAY, DESIGNS_PER_DAY, designsFor } from "../src/coach/designs.js";
-import { textItemsHtml } from "../src/console/views/threads.js";
+import { designLine, textItemsHtml } from "../src/console/views/threads.js";
 import { designOvernight } from "../src/coach/overnight.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { Db } from "../src/db/client.js";
@@ -656,6 +656,8 @@ describe("#370: the designer can ask one question instead of designing", () => {
     expect(await row(WED)).toBeUndefined();
     expect(await designs()).toMatchObject([{ purpose: "next_step", status: "asked", result: { ask: ASK.ask, why: ASK.why }, savedAs: null }]);
     expect(sends()).toEqual(["Before I line up Wednesday: what are the runs for, a race or just feeling fitter?"]);
+    // The console shows the question under the text it answered.
+    expect(designLine((await designs())[0]!)).toContain("asked: What are the runs for");
 
     now = at(MON, "19:45");
     designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });

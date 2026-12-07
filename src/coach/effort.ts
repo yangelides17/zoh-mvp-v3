@@ -8,7 +8,8 @@ import type { CoachState } from "./state.js";
  * lands the reflection proposes the next step at high effort.
  * #312: with the step designer, the next step is decided in its own call at its own effort, so the reply presenting it
  * stays at medium; without one (tests, old code in the side-by-side), as before. PR B: the plan is the designer's too,
- * so planning drops to medium with it; an onboarding call has no designer (the founder sets the plan), so stays high.
+ * so planning drops to medium with it. #370: on an onboarding call the designer builds the plan too, but the reply stays
+ * high: it's their first reflection and their first taste of ZOH, with a founder watching.
  */
 export function effortFor(s: CoachState, designer = false): Effort {
   // Agreeing the plan: ZOH on an onboarding call (it ends on a plan), and the planning phase when ZOH builds the plan.

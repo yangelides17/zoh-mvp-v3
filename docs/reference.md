@@ -95,7 +95,14 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   plan" on the Onboarding tab (the schedule runs from then, the hold lifts, no plan review); during the call ZOH's
   state calls it the plan they started on, not a locked plan. Each text keeps the tools its reply called, a refused
   one with why (`timings.tools`). Text onboarding stays in the code, unused for new numbers; eval cases with no seed
-  still start there (`startsOn`).
+  still start there (`startsOn`). #370 (Dec 6) reverses #312 PR B's "never on an onboarding call, where the founder
+  sets it": the Confirm's plan is a placeholder (every day at the minute of confirming), so until a plan is shown ZOH
+  and the designer read its days and time as not chosen, and the step designer builds the real plan on the call once
+  the first step's reflection lands, with the next step as its first day; one yes locks the plan and agrees the step.
+- The step designer can ask (#370, Dec 6): in place of a design it may return one question with its why (status
+  `asked` in `step_designs`); ZOH asks it and their answer goes back with the conversation on the next `design_step`,
+  with nothing stored between the two. Questions don't count toward the day's six designs; three a day at most, and
+  none overnight, after which it designs on its best guesses.
 - After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
   card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
   memory pass files the call from both raw transcripts, piece by piece, with the card winning where they differ,
