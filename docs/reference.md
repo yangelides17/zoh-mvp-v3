@@ -98,7 +98,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   still start there (`startsOn`). #370 (Dec 6) reverses #312 PR B's "never on an onboarding call, where the founder
   sets it": the Confirm's plan is a placeholder (every day at the minute of confirming), so until a plan is shown ZOH
   and the designer read its days and time as not chosen, and the step designer builds the real plan on the call once
-  the first step's reflection lands, with the next step as its first day; one yes locks the plan and agrees the step.
+  the first step's reflection lands, with the next step as its first day; one yes (theirs, or a founder's lock) locks
+  the plan and agrees the step, for the plan's first day after the call's.
 - The step designer can ask (#370, Dec 6): in place of a design it may return one question with its why (status
   `asked` in `step_designs`); ZOH asks it and their answer goes back with the conversation on the next `design_step`,
   with nothing stored between the two. Questions don't count toward the day's six designs; three a day at most, and

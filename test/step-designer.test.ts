@@ -9,6 +9,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import type { Db } from "../src/db/client.js";
 import { buildPortrait } from "../src/schedule/portrait.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
+import { founderLock } from "../src/onboarding/call.js";
 import { runForgetHook } from "../src/schedule/hooks.js";
 import { consoleMessages, messages, onboardingCalls, planInputs, plans, stepDays, stepDesigns, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
@@ -26,6 +27,7 @@ const SUN = "2026-11-01";
 const MON = "2026-11-02";
 const TUE = "2026-11-03";
 const WED = "2026-11-04";
+const THU = "2026-11-05";
 const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
 
 const NEXT = "20 min loop at 7 am, the first 5 at an easy jog on purpose";
@@ -99,8 +101,9 @@ async function build(
   return { coach, designerModel, tester };
 }
 
-async function text(content: string): Promise<void> {
-  await postWebhook(t!, inboundEvent({ content, from_number: ME, number: ME }));
+/** Their text. `sentAt` stamps it on the test's clock, for a test that ticks the schedule afterwards (a text stamped now reads as a reply in progress). */
+async function text(content: string, sentAt?: Date): Promise<void> {
+  await postWebhook(t!, inboundEvent({ content, from_number: ME, number: ME, ...(sentAt ? { date_sent: sentAt.toISOString() } : {}) }));
   await t!.queue.idle();
 }
 
@@ -780,7 +783,7 @@ describe("#370: on the onboarding call the designer builds the plan, with the ne
     const { coach, designerModel } = await build(() => now, { who: onCall });
     designerModel.script({ tools: [{ name: "return_design", input: CALL_PLAN }] });
     coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: PROPOSED }] }, "Here's your plan and tomorrow's step… Are you in?");
-    await text("yeah let's see the plan");
+    await text("yeah let's see the plan", now);
     expect(await designs()).toMatchObject([{ purpose: "plan", status: "ok", result: { step: CORNER, plan: { time: "20:00" } } }]);
     const handed = JSON.stringify(coach.requests[1]!.messages);
     expect(handed).toContain("one text");
@@ -794,19 +797,65 @@ describe("#370: on the onboarding call the designer builds the plan, with the ne
     await syncRuleDefaults(t!.db);
     const scheduler = createDispatcher({ db: t!.db, log: silent, sendblue: t!.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
     const me = async () => (await getTester(t!.db, (await t!.db.select().from(testers))[0]!.id))!;
-    for (let ms = at(TUE, "08:00").getTime(); ms <= at(TUE, "21:00").getTime(); ms += 30 * 60_000) {
-      await fakePlannerTick(t!.db, await me(), new Date(ms));
-      await scheduler.tick(new Date(ms));
-    }
+    const tuesday = async () => {
+      for (let ms = at(TUE, "08:00").getTime(); ms <= at(TUE, "21:00").getTime(); ms += 30 * 60_000) {
+        await fakePlannerTick(t!.db, await me(), new Date(ms));
+        await scheduler.tick(new Date(ms));
+      }
+    };
+    await tuesday();
     expect(sends()).toHaveLength(1);
 
     now = at(MON, "18:27");
     coach.script({ tools: [{ name: "lock_plan", input: { commitment: "I'm in", start: "today" } }] }, "LFG Maya! Tomorrow at 8.");
-    await text("I'm in");
+    await text("I'm in", now);
     expect((await callRow()).planLockedAt).toEqual(at(MON, "18:27"));
     expect(await planRow()).toMatchObject({ commitment: "I'm in" });
     expect(await row(TUE)).toMatchObject({ step: CORNER, agreedAt: at(MON, "18:27") });
+    expect(JSON.stringify(coach.requests.at(-1)!.messages)).toContain(`Their next step is set for ${TUE}, agreed.`);
     expect(sends()).toHaveLength(2);
     expect(designerModel.requests).toHaveLength(1);
+    // The same Tuesday once they've said yes: the kickoff goes, so the hold was what kept it back above.
+    await tuesday();
+    expect(sends()).toEqual([expect.any(String), expect.any(String), "Yo, kickoff (fake planner)"]);
+  });
+
+  it("a yes the next morning agrees the step for that day, the plan's first, not the one after", async () => {
+    let now = at(MON, "18:25");
+    const { coach, designerModel } = await build(() => now, { who: onCall });
+    designerModel.script({ tools: [{ name: "return_design", input: CALL_PLAN }] });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: PROPOSED }] }, "Here's your plan and tomorrow's step… Are you in?");
+    await text("yeah let's see the plan");
+    now = at(TUE, "09:00");
+    coach.script({ tools: [{ name: "lock_plan", input: { commitment: "I'm in", start: "today" } }] }, "LFG Maya! Tonight at 8.");
+    await text("ok I'm in");
+    expect(await row(TUE)).toMatchObject({ step: CORNER, agreedAt: at(TUE, "09:00") });
+    expect(await row(THU)).toBeUndefined();
+    expect(sends()).toHaveLength(2);
+  });
+
+  it("a founder's lock agrees the step they were shown, as their own yes does", async () => {
+    const now = at(MON, "18:25");
+    const { coach, designerModel, tester } = await build(() => now, { who: onCall });
+    designerModel.script({ tools: [{ name: "return_design", input: CALL_PLAN }] });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: PROPOSED }] }, "Here's your plan and tomorrow's step… Are you in?");
+    await text("yeah let's see the plan");
+    expect(await founderLock(t!.db, tester, at(MON, "18:30"))).toBeUndefined();
+    expect(await row(TUE)).toMatchObject({ step: CORNER, agreedAt: at(MON, "18:30") });
+  });
+
+  it("a plan saved without its step: the yes still locks it, and ZOH is told no next step is set", async () => {
+    let now = at(MON, "18:25");
+    const { coach, designerModel } = await build(() => now, { who: onCall });
+    designerModel.script({ tools: [{ name: "return_design", input: CALL_PLAN }] });
+    const { step: _step, ...noStep } = PROPOSED;
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: noStep }] }, "Here's your plan… Are you in?");
+    await text("yeah let's see the plan");
+    now = at(MON, "18:27");
+    coach.script({ tools: [{ name: "lock_plan", input: { commitment: "I'm in", start: "today" } }] }, "LFG Maya!");
+    await text("I'm in");
+    expect((await callRow()).planLockedAt).toEqual(at(MON, "18:27"));
+    expect(await row(TUE)).toBeUndefined();
+    expect(JSON.stringify(coach.requests.at(-1)!.messages)).toContain("No next step is set yet.");
   });
 });

@@ -2991,7 +2991,21 @@
    "change": "unchanged"
   },
   {
-   "text": "Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here.",
+   "text": "Their next step is set for ${next}, agreed.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > nextNote",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "No next step is set yet.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > nextNote",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here. ${nextNote}",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",

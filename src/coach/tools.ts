@@ -32,7 +32,7 @@ import { endPause, startPause } from "../testers/pauses.js";
 import { claimRequest, findRequest, recordAnswer } from "../console/requests.js";
 import { alertAnswer } from "../console/suggestions.js";
 import { optOut } from "../testers/commands.js";
-import { endHold } from "../onboarding/call.js";
+import { agreeNextStep, endHold } from "../onboarding/call.js";
 import { goalMetrics, setFocusGoal } from "../testers/goals.js";
 import {
   approvedKind,
@@ -693,22 +693,16 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           return { ok: false, error: "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly." };
         }
         await db.update(plans).set({ commitment, needsReview: true, lockedAt: at, updatedAt: at }).where(eq(plans.id, state.plan.id));
-        // #370: their yes is to the plan and its first day together. When the plan shown carries their next step (not
-        // the call's first step again), that step is saved for the next step day, agreed, as day 1 is when a plan locks by text.
-        const next = nextStepDay(state.plan, state.today);
-        if (next && state.plan.step !== state.todayRow?.step) {
-          const first = { step: state.plan.step, planId: state.plan.id, agreedAt: at, updatedAt: at };
-          await db
-            .insert(stepDays)
-            .values({ testerId: tester.id, date: next, ...first })
-            .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set: first });
-          await noteSaved(db, tester.id, state.today, state.plan.step);
-        }
+        // #370: their yes is to the plan and its first day together, as day 1 is when a plan locks by text.
+        const next = await agreeNextStep(db, state.plan, state.today, at);
+        if (next) await noteSaved(db, tester.id, state.today, state.plan.step);
         await alertPlanReview(db, tester, state.plan.id, state.plan.version ?? 1, at);
         await endHold(db, tester.id, at);
         // #334: queue a planner review for plan-pointed entries.
         await ctx?.onPlanChange?.(db, tester.id, at);
-        return saved(tester, `Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here.`);
+        // The plan may have been saved without a step of its own: said here, so ZOH never promises a step nobody saved.
+        const nextNote = next ? `Their next step is set for ${next}, agreed.` : "No next step is set yet.";
+        return saved(tester, `Locked (version ${state.plan.version ?? 1}). Day 1 was today's step on the call; the plan's schedule runs from here. ${nextNote}`);
       }
       if (tester.phase !== "planning") return { ok: false, error: "Only a plan being agreed can be locked." };
       const draft = state.draft;
