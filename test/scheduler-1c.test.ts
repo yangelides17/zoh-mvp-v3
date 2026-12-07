@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import { makeDb, noopDayKeeper, echoWakeUp } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  messages, plans, testers,
+  messages, plans, scheduleEntries, testers,
   type Tester,
 } from "../src/db/schema.js";
 import { addEntry, addRule, pendingEntries, activeRules, type AddEntryInput } from "../src/schedule/store.js";
@@ -248,6 +248,134 @@ describe("manage_schedule", () => {
     const result = await runTool(db, s, "manage_schedule", { action: "list" }, baseNow);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.message).toContain("Reminder");
+  });
+});
+
+// ---- #386: the ids ZOH is shown ----
+
+describe("manage_schedule: an id ZOH is shown works when it hands it back (#386)", () => {
+  const tool = (input: Record<string, unknown>, who: Tester = tester) =>
+    runTool(db, makeState({ tester: who, today: "2026-12-01", now: baseNow }), "manage_schedule", input, baseNow);
+  /** The id as ZOH sees it: read from the tool's own words, never from the database. */
+  const shown = (r: ToolResult, pattern: RegExp): string => {
+    if (!r.ok) throw new Error(r.error);
+    const id = pattern.exec(r.message)?.[1];
+    if (!id) throw new Error(`no id in: ${r.message}`);
+    return id;
+  };
+  const LISTED = /^- (?!rule )(\S+) \|/m;
+  const LISTED_RULE = /^- rule (\S+) \|/m;
+  const CREATED = /\((\S+)\)/;
+  /** How many texts a tick at this moment sends. */
+  const sentAt = async (when: string) => {
+    const sb = new FakeSendblue();
+    await createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: echoWakeUp })).tickTester(tester, new Date(when));
+    return sb.sent.length;
+  };
+  /** A reminder they asked for, at 11 am ET. */
+  const elevenAm = async (who: Tester = tester) => {
+    const added = await addEntry(db, entryInput({ testerId: who.id, dueAt: new Date("2026-12-01T16:00:00Z"), tooLateAt: new Date("2026-12-01T22:00:00Z"), testerAsked: true }));
+    if (!("entry" in added)) throw new Error("the reminder wasn't saved");
+    return added.entry;
+  };
+  const entryNow = async (id: string) => (await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, id)))[0]!;
+  const toNoon = (id: string) => tool({ action: "change", entry_id: id, new_due_at: "2026-12-01T12:00", reason: "moved to noon" });
+
+  it("moves a reminder with the id from the list: nothing at the old time, one text at the new", async () => {
+    await elevenAm();
+    const id = shown(await tool({ action: "list" }), LISTED);
+    expect(await toNoon(id)).toMatchObject({ ok: true });
+    expect(await sentAt("2026-12-01T16:00:00Z")).toBe(0);
+    expect(await sentAt("2026-12-01T17:00:00Z")).toBe(1);
+  });
+
+  it("moves a reminder with the id from the line that created it", async () => {
+    const id = shown(await tool({ action: "create_reminder", due_at: "2026-12-01T11:00", purpose: "Call the dentist", why: "they asked", reason: "tester asked" }), CREATED);
+    expect(await toNoon(id)).toMatchObject({ ok: true });
+    expect(await sentAt("2026-12-01T16:00:00Z")).toBe(0);
+    expect(await sentAt("2026-12-01T17:00:00Z")).toBe(1);
+  });
+
+  it("cancels a reminder with the id from the list: nothing is sent", async () => {
+    await elevenAm();
+    const id = shown(await tool({ action: "list" }), LISTED);
+    expect(await tool({ action: "cancel", entry_id: id, reason: "changed mind" })).toMatchObject({ ok: true });
+    expect(await sentAt("2026-12-01T16:00:00Z")).toBe(0);
+  });
+
+  const noonStretch = () => tool({ action: "create_rule", title: "Noon stretch", guidance: "Remind them to stretch", days: "every_day", window: { from: "12:00", to: "12:30" }, reason: "tester asked" });
+
+  it("a repeating text's new time, with the id from the list: the next one comes at the new time", async () => {
+    expect(await noonStretch()).toMatchObject({ ok: true });
+    const id = shown(await tool({ action: "list" }), LISTED_RULE);
+    expect(await tool({ action: "change", rule_id: id, window: { from: "13:00", to: "13:30" }, reason: "they asked" })).toMatchObject({ ok: true });
+    expect((await activeRules(db, tester.id)).find((r) => r.title === "Noon stretch")!.window).toEqual({ from: "13:00", to: "13:30" });
+    // Tomorrow's was already planned for noon: it moves with the rule.
+    expect(await sentAt("2026-12-02T17:00:00Z")).toBe(0);
+    expect(await sentAt("2026-12-02T18:00:00Z")).toBe(1);
+  });
+
+  it("stops a repeating text with the id from the list: none after the stop", async () => {
+    expect(await noonStretch()).toMatchObject({ ok: true });
+    const id = shown(await tool({ action: "list" }), LISTED_RULE);
+    expect(await tool({ action: "stop_rule", rule_id: id, reason: "they asked" })).toMatchObject({ ok: true });
+    expect((await activeRules(db, tester.id)).some((r) => r.title === "Noon stretch")).toBe(false);
+    expect(await sentAt("2026-12-02T17:00:00Z")).toBe(0);
+  });
+
+  it("an id that matches nothing is refused and nothing changes (the shortened id from staging)", async () => {
+    const entry = await elevenAm();
+    await noonStretch();
+    const short = entry.id.slice(0, 8);
+    for (const input of [
+      { action: "change", entry_id: short, new_due_at: "2026-12-01T12:00", reason: "moved" },
+      { action: "cancel", entry_id: short, reason: "changed mind" },
+    ]) {
+      const r = await tool(input);
+      expect(r).toMatchObject({ ok: false });
+      if (!r.ok) expect(r.error).toContain("No pending reminder with that id");
+    }
+    for (const input of [
+      { action: "change", rule_id: short, window: { from: "13:00", to: "13:30" }, reason: "moved" },
+      { action: "stop_rule", rule_id: short, reason: "they asked" },
+    ]) {
+      const r = await tool(input);
+      expect(r).toMatchObject({ ok: false });
+      if (!r.ok) expect(r.error).toContain("No repeating text with that id");
+    }
+    expect(await entryNow(entry.id)).toMatchObject({ status: "pending", dueAt: new Date("2026-12-01T16:00:00Z") });
+    expect((await activeRules(db, tester.id)).find((r) => r.title === "Noon stretch")!.window).toEqual({ from: "12:00", to: "12:30" });
+  });
+
+  it("a reminder that already went out can't be moved or cancelled", async () => {
+    const entry = await elevenAm();
+    await db.update(scheduleEntries).set({ status: "sent" }).where(eq(scheduleEntries.id, entry.id));
+    expect(await toNoon(entry.id)).toMatchObject({ ok: false });
+    expect(await tool({ action: "cancel", entry_id: entry.id, reason: "changed mind" })).toMatchObject({ ok: false });
+    expect(await entryNow(entry.id)).toMatchObject({ status: "sent", dueAt: new Date("2026-12-01T16:00:00Z") });
+  });
+
+  it("another tester's reminder and repeating text are not found, and stay as they were", async () => {
+    const other = await insertTester({ phone: "+19085550102" });
+    const theirs = await elevenAm(other);
+    await tool({ action: "create_rule", title: "Their evening", guidance: "Ask about the day", days: "every_day", window: { from: "20:00", to: "20:30" }, reason: "tester asked" }, other);
+    const theirRule = shown(await tool({ action: "list" }, other), LISTED_RULE);
+
+    expect(await toNoon(theirs.id)).toMatchObject({ ok: false });
+    expect(await tool({ action: "cancel", entry_id: theirs.id, reason: "changed mind" })).toMatchObject({ ok: false });
+    expect(await tool({ action: "change", rule_id: theirRule, window: { from: "13:00", to: "13:30" }, reason: "moved" })).toMatchObject({ ok: false });
+    expect(await tool({ action: "stop_rule", rule_id: theirRule, reason: "they asked" })).toMatchObject({ ok: false });
+
+    expect(await entryNow(theirs.id)).toMatchObject({ status: "pending", dueAt: new Date("2026-12-01T16:00:00Z") });
+    expect((await activeRules(db, other.id)).find((r) => r.title === "Their evening")!.window).toEqual({ from: "20:00", to: "20:30" });
+  });
+
+  it("a move into quiet hours is refused like setting one there, and the reminder stays where it was", async () => {
+    const entry = await elevenAm();
+    const r = await tool({ action: "change", entry_id: entry.id, new_due_at: "2026-12-01T23:00", reason: "moved" });
+    expect(r).toMatchObject({ ok: false });
+    if (!r.ok) expect(r.error).toContain("quiet hours");
+    expect((await entryNow(entry.id)).dueAt).toEqual(new Date("2026-12-01T16:00:00Z"));
   });
 });
 

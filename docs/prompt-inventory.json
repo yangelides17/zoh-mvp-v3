@@ -3838,13 +3838,6 @@
    "change": "new"
   },
   {
-   "text": "That time (${fmtTime}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > error",
-   "kind": "tool error",
-   "change": "new"
-  },
-  {
    "text": "tester asked",
    "file": "src/coach/tools.ts",
    "where": "runTool > result > why",
@@ -3859,7 +3852,7 @@
    "change": "new"
   },
   {
-   "text": "Reminder created${entry ? ` (${entry.id.slice(0, 8)})` : \"\"} for ${due_at}.",
+   "text": "Reminder created${entry ? ` (${entry.id})` : \"\"} for ${due_at}.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -3915,7 +3908,7 @@
    "change": "new"
   },
   {
-   "text": "Rule \"${title}\" created (${ruleResult.ruleId.slice(0, 8)}), first entry seeded for ${tomorrow}.",
+   "text": "Rule \"${title}\" created (${ruleResult.ruleId}), first entry seeded for ${tomorrow}.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -3929,14 +3922,14 @@
    "change": "new"
   },
   {
-   "text": "- ${e.id.slice(0, 8)} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}",
+   "text": "- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
    "change": "new"
   },
   {
-   "text": "- rule ${r.id.slice(0, 8)} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"active\" : \"stopped\"}",
+   "text": "- rule ${r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"active\" : \"stopped\"}",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -3957,7 +3950,7 @@
    "change": "new"
   },
   {
-   "text": "Entry ${entry_id.slice(0, 8)} changed.",
+   "text": "Entry ${entry_id} changed.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -3971,7 +3964,14 @@
    "change": "new"
   },
   {
-   "text": "Rule ${rule_id.slice(0, 8)} changed.",
+   "text": "its rule's time changed",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Rule ${rule_id} changed.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -3999,7 +3999,7 @@
    "change": "new"
   },
   {
-   "text": "Entry ${entry_id.slice(0, 8)} cancelled.",
+   "text": "Entry ${entry_id} cancelled.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -4027,7 +4027,7 @@
    "change": "new"
   },
   {
-   "text": "Rule ${rule_id.slice(0, 8)} stopped and its pending entries cancelled.",
+   "text": "Rule ${rule_id} stopped and its pending entries cancelled.",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
@@ -4172,6 +4172,27 @@
    "where": "quietNote",
    "kind": "tool result",
    "change": "unchanged"
+  },
+  {
+   "text": "No pending reminder with that id: it may have already gone out or been cancelled. \"list\" shows what's pending.",
+   "file": "src/coach/tools.ts",
+   "where": "NO_REMINDER",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "No repeating text with that id: it may have been stopped already. \"list\" shows what's set.",
+   "file": "src/coach/tools.ts",
+   "where": "NO_RULE",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.",
+   "file": "src/coach/tools.ts",
+   "where": "quietRefusal",
+   "kind": "tool error",
+   "change": "new"
   },
   {
    "text": "Kept quietly (never mention saving it): ${what}. Your text still needs to answer them.",

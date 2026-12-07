@@ -238,7 +238,7 @@ export function kindOf(f: Found): string {
       if (/^alert/.test(top)) return "not read by ZOH";
       if (/DEFINITIONS$|^planProperties$|^schemas$/.test(top)) return "tool description";
       // Refusals built in helpers and returned as the tool's error.
-      if (last === "error" || ["clock", "mergePlan"].includes(top)) return "tool error";
+      if (last === "error" || ["clock", "mergePlan", "quietRefusal", "NO_REMINDER", "NO_RULE"].includes(top)) return "tool error";
       return "tool result";
     case "src/memory/context.ts":
     case "src/memory/render.ts":
