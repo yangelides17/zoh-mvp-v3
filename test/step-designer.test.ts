@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { createStepDesigner, designForCoach, DESIGNER_LIMITS, type StepDesigner } from "../src/coach/designer.js";
-import { DESIGNS_PER_DAY, designsFor } from "../src/coach/designs.js";
+import { DESIGN_QUESTIONS_PER_DAY, DESIGNS_PER_DAY, designsFor } from "../src/coach/designs.js";
 import { textItemsHtml } from "../src/console/views/threads.js";
 import { designOvernight } from "../src/coach/overnight.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -10,10 +10,14 @@ import type { Db } from "../src/db/client.js";
 import { buildPortrait } from "../src/schedule/portrait.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
 import { runForgetHook } from "../src/schedule/hooks.js";
-import { consoleMessages, messages, planInputs, plans, stepDays, stepDesigns, testers, type Tester } from "../src/db/schema.js";
+import { consoleMessages, messages, onboardingCalls, planInputs, plans, stepDays, stepDesigns, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
 import { setFocusGoal } from "../src/testers/goals.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { buildStateBlock } from "../src/coach/prompt.js";
+import { loadCoachState } from "../src/coach/state.js";
+import { createDispatcher } from "../src/schedule/dispatcher.js";
+import { syncRuleDefaults } from "../src/schedule/seed.js";
+import { FakeClaudeModel, LINE, ME, echoWakeUp, fakePlannerTick, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type TestApp } from "./helpers.js";
 
 /** #312: the step designer, through the real coach and the real pipeline, on scripted models. */
 
@@ -632,5 +636,168 @@ describe("#312 PR B: plans come from the step designer", () => {
     await text("let's make the plan");
     expect(JSON.stringify(coach.requests[1]!.messages)).toContain("Ask these first: when");
     expect(designerModel.requests).toHaveLength(0);
+  });
+});
+
+describe("#370: the designer can ask one question instead of designing", () => {
+  const ASK = { ask: "What are the runs for: a race, or just feeling fitter?", why: "A race date changes how fast the loop should grow." };
+
+  it("a question and no step: ZOH gets it with its why, nothing is saved, and their answer goes back to the designer, which then designs", async () => {
+    let now = at(MON, "19:40");
+    const { coach, designerModel, tester } = await build(() => now);
+    await landedMonday(t!.db, tester);
+    designerModel.script({ tools: [{ name: "return_design", input: ASK }] });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, "Before I line up Wednesday: what are the runs for, a race or just feeling fitter?");
+    await text("glad I did it though");
+    const handed = JSON.stringify(coach.requests[1]!.messages);
+    expect(handed).toContain(ASK.ask);
+    expect(handed).toContain(ASK.why);
+    expect(handed).not.toContain("PUT IN YOUR TEXT");
+    expect(await row(WED)).toBeUndefined();
+    expect(await designs()).toMatchObject([{ purpose: "next_step", status: "asked", result: { ask: ASK.ask, why: ASK.why }, savedAs: null }]);
+    expect(sends()).toEqual(["Before I line up Wednesday: what are the runs for, a race or just feeling fitter?"]);
+
+    now = at(MON, "19:45");
+    designerModel.script({ tools: [{ name: "return_design", input: DESIGN_INPUT }] });
+    coach.script(
+      { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
+      { tools: [{ name: "set_today_step", input: { step: NEXT, kind: "same", day: "next", reason: DESIGN.why } }] },
+      `A 5K in March, love it. Wednesday: ${NEXT}. Work for you?`,
+    );
+    await text("there's a 5K in March I want to run");
+    // Their answer reaches the designer with the conversation: no list of open questions is kept anywhere.
+    expect(JSON.stringify(designerModel.requests[1]!.messages)).toContain("there's a 5K in March I want to run");
+    expect(await row(WED)).toMatchObject({ step: NEXT, agreedAt: null });
+    expect(sends()).toHaveLength(2);
+  });
+
+  it("questions don't use up the day's designs, and after three in a day the designer has to design", async () => {
+    const now = at(MON, "19:40");
+    const { coach, designerModel, tester } = await build(() => now);
+    await landedMonday(t!.db, tester);
+    const earlier = { testerId: tester.id, at: at(MON, "10:00"), day: MON, targetDate: WED, purpose: "next_step" as const };
+    for (let i = 0; i < DESIGNS_PER_DAY - 1; i++) await t!.db.insert(stepDesigns).values({ ...earlier, status: "ok" });
+    for (let i = 0; i < DESIGN_QUESTIONS_PER_DAY; i++) await t!.db.insert(stepDesigns).values({ ...earlier, status: "asked" });
+    // It tries a fourth question: turned back, and it designs.
+    designerModel.script({ tools: [{ name: "return_design", input: ASK }] }, { tools: [{ name: "return_design", input: DESIGN_INPUT }] });
+    coach.script(
+      { tools: [{ name: "design_step", input: { purpose: "next_step" } }] },
+      { tools: [{ name: "set_today_step", input: { step: NEXT, kind: "same", day: "next", reason: DESIGN.why } }] },
+      `Wednesday: ${NEXT}. Work for you?`,
+    );
+    await text("glad I did it though");
+    expect(JSON.stringify(designerModel.requests[0]!.messages)).toContain(`You've asked them ${DESIGN_QUESTIONS_PER_DAY} questions today`);
+    expect(JSON.stringify(designerModel.requests[1]!.messages)).toContain("design now on your best guesses");
+    expect((await designs()).filter((d) => d.status === "capped")).toHaveLength(0);
+    expect(await row(WED)).toMatchObject({ step: NEXT });
+    expect(sends()).toEqual([`Wednesday: ${NEXT}. Work for you?`]);
+  });
+
+  it("overnight there's nobody to ask: a question is turned back and the kickoff still gets its step", async () => {
+    // Sam, who texted Monday night, as in the overnight tests above.
+    const { db } = await makeDb();
+    const tester = await setup(db);
+    await db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "done!", createdAt: at(MON, "19:30"), sentAt: at(MON, "19:30") });
+    const model = new FakeClaudeModel();
+    model.script({ tools: [{ name: "return_design", input: ASK }] }, { tools: [{ name: "return_design", input: DESIGN_INPUT }] });
+    const designer = createStepDesigner({ db, model, modelName: "claude-sonnet-5-5", effort: "high" });
+    await designOvernight({ db, designer, log: { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger }, tester, at(WED, "03:30"));
+    expect(JSON.stringify(model.requests[1]!.messages)).toContain("nobody to ask");
+    expect((await db.select().from(stepDays).where(eq(stepDays.date, WED)))[0]).toMatchObject({ step: NEXT });
+    expect((await db.select().from(stepDesigns)).map((d) => d.status)).toEqual(["ok"]);
+  });
+});
+
+describe("#370: on the onboarding call the designer builds the plan, with the next step as its first day", () => {
+  const FIRST = "Solve the white cross, 10 minutes";
+  const CORNER = "Tue at 8 pm, 15 min: place one white corner, one move at a time from your sticky note";
+  const CALL_PLAN = {
+    step: CORNER,
+    why: "Evenings after dinner on her days off, tiny on shift days, the way she said she learns.",
+    plan: { time: "20:00", days: ["tue", "thu", "sat", "sun"], minutes: 15, proof: "video", destination: "the whole white layer by Sunday" },
+    in_text: ["why"],
+  };
+  const PROPOSED = { step: CORNER, ...CALL_PLAN.plan, reason: CALL_PLAN.why };
+  const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
+
+  /** Maya, confirmed on the call Monday at 6 pm: the placeholder plan (every day at the Confirm minute), the first step done and its reflection landed. */
+  async function onCall(db: TestApp["db"]): Promise<Tester> {
+    const confirmed = at(MON, "18:00");
+    const [tester] = await db
+      .insert(testers)
+      .values({ phone: ME, name: "Maya", goalSlug: "fun_skill", phase: "active", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: confirmed, contextStartedAt: confirmed })
+      .returning();
+    const [plan] = await db
+      .insert(plans)
+      .values({ testerId: tester!.id, goalSlug: "fun_skill", status: "locked", version: 1, step: FIRST, stepTime: "18:00", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "video", reason: "Agreed on the onboarding call", minutes: 10, startDate: MON, lockedAt: confirmed, createdAt: confirmed, updatedAt: confirmed })
+      .returning();
+    await setFocusGoal(db, tester!.id, "fun_skill", confirmed, "remove");
+    await db.insert(onboardingCalls).values({ testerId: tester!.id, notes: "Their week: off Tue, Thu and weekends; free around 8 pm.", box: { step: FIRST }, confirmedAt: confirmed, confirmedBy: "Yanni" });
+    await db.insert(stepDays).values({ testerId: tester!.id, date: MON, planId: plan!.id, step: FIRST, stepKind: "first", agreedAt: confirmed, status: "done", proofSeen: "the cross, on video", reflection: "The last edge kept flipping", howItWentSaid: true, landedAt: at(MON, "18:20"), landedReason: "Stuck pieces need a new angle", landedBy: "understood" });
+    return tester!;
+  }
+  const callRow = async () => (await t!.db.select().from(onboardingCalls))[0]!;
+  const planRow = async () => (await t!.db.select().from(plans))[0]!;
+
+  it("the sheet and the designer see the placeholder's days and time as not chosen yet", async () => {
+    const now = at(MON, "18:25");
+    const { coach, designerModel, tester } = await build(() => now, { who: onCall });
+    const sheet = buildStateBlock(await loadCoachState(t!.db, tester, { now, isFirstText: false }));
+    expect(sheet).toContain("days and time: not chosen yet");
+    expect(sheet).not.toContain("at 18:00, every day");
+    designerModel.script({ tools: [{ name: "return_design", input: CALL_PLAN }] });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: PROPOSED }] }, "Here's your plan…");
+    await text("yeah let's see the plan");
+    const asked = JSON.stringify(designerModel.requests[0]!.messages);
+    expect(asked).toContain("days and time: not chosen yet");
+    expect(asked).toContain("on their onboarding call");
+    // Once a plan has been shown, it's the one being agreed, days and time included.
+    expect(buildStateBlock(await loadCoachState(t!.db, tester, { now, isFirstText: false }))).toContain("at 20:00, ");
+  });
+
+  it("a lone next step isn't designed on the call, and the placeholder can't be shown as their plan: both point to the plan design", async () => {
+    const now = at(MON, "18:25");
+    const { coach, designerModel } = await build(() => now, { who: onCall });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "next_step" } }] }, { tools: [{ name: "propose_plan", input: { time: "18:00" } }] }, "One sec on the plan…");
+    await text("what's next?");
+    expect(designerModel.requests).toHaveLength(0);
+    expect(JSON.stringify(coach.requests[1]!.messages)).toContain("the next step comes with their plan");
+    expect(JSON.stringify(coach.requests[2]!.messages)).toContain("their plan comes from design_step (plan)");
+    expect(await planRow()).toMatchObject({ stepTime: "18:00", step: FIRST });
+  });
+
+  it("the designed plan and next step come back as one design; nothing sends or locks before their yes; one yes locks the plan and agrees the step", async () => {
+    let now = at(MON, "18:25");
+    const { coach, designerModel } = await build(() => now, { who: onCall });
+    designerModel.script({ tools: [{ name: "return_design", input: CALL_PLAN }] });
+    coach.script({ tools: [{ name: "design_step", input: { purpose: "plan" } }] }, { tools: [{ name: "propose_plan", input: PROPOSED }] }, "Here's your plan and tomorrow's step… Are you in?");
+    await text("yeah let's see the plan");
+    expect(await designs()).toMatchObject([{ purpose: "plan", status: "ok", result: { step: CORNER, plan: { time: "20:00" } } }]);
+    const handed = JSON.stringify(coach.requests[1]!.messages);
+    expect(handed).toContain("one text");
+    expect(handed).toContain(CORNER);
+    expect(await planRow()).toMatchObject({ step: CORNER, stepTime: "20:00", days: ["tue", "thu", "sat", "sun"], commitment: null });
+    expect((await callRow()).planLockedAt).toBeNull();
+    expect(await row(TUE)).toBeUndefined();
+    expect(sends()).toEqual(["Here's your plan and tomorrow's step… Are you in?"]);
+
+    // Before their yes, the call's hold keeps every scheduled text back, through tomorrow's step time.
+    await syncRuleDefaults(t!.db);
+    const scheduler = createDispatcher({ db: t!.db, log: silent, sendblue: t!.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
+    const me = async () => (await getTester(t!.db, (await t!.db.select().from(testers))[0]!.id))!;
+    for (let ms = at(TUE, "08:00").getTime(); ms <= at(TUE, "21:00").getTime(); ms += 30 * 60_000) {
+      await fakePlannerTick(t!.db, await me(), new Date(ms));
+      await scheduler.tick(new Date(ms));
+    }
+    expect(sends()).toHaveLength(1);
+
+    now = at(MON, "18:27");
+    coach.script({ tools: [{ name: "lock_plan", input: { commitment: "I'm in", start: "today" } }] }, "LFG Maya! Tomorrow at 8.");
+    await text("I'm in");
+    expect((await callRow()).planLockedAt).toEqual(at(MON, "18:27"));
+    expect(await planRow()).toMatchObject({ commitment: "I'm in" });
+    expect(await row(TUE)).toMatchObject({ step: CORNER, agreedAt: at(MON, "18:27") });
+    expect(sends()).toHaveLength(2);
+    expect(designerModel.requests).toHaveLength(1);
   });
 });

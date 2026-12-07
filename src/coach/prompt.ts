@@ -5,7 +5,7 @@ import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
 import { approvedKind, approvedProposal, awaitingAnswer, readyToRaise, suggestionRef } from "./next-steps.js";
 import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, PLAN_FIELDS, TEXT_PROOF, textProved, type CoachState, type ReflectionClose } from "./state.js";
-import { describePlan } from "./tools.js";
+import { callPlaceholder, describePlan } from "./tools.js";
 import type { StartMoment } from "../schedule/moments.js";
 import { loadVoiceDoc, splitVoicePage, voiceSections, type RuleKey } from "./voice.js";
 import { evidenceText, type WeekLookback } from "./week.js";
@@ -502,7 +502,8 @@ function planLines(s: CoachState): string[] {
     // #300: on the call the plan isn't theirs until their yes locks it; "Locked plan" here let ZOH say so without lock_plan.
     lines.push(
       s.onboardingCall
-        ? `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}`
+        ? // #370: until a plan is shown, the days and time are the Confirm's placeholder, so they read as not chosen.
+          `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan, { when: !callPlaceholder(s.plan) })}`
         : // #311: compact: why the plan is what it is lives on the goal page in memory.
           `Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan, { reason: false })}`,
     );

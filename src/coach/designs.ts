@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { messages, stepDays, stepDesigns, type StepDesign, type Tester } from "../db/schema.js";
 
@@ -10,6 +10,8 @@ import { messages, stepDays, stepDesigns, type StepDesign, type Tester } from ".
 
 /** Designs a tester can have in a day; past it ZOH offers the plan's usual step (spec: a guard against a loop's bill). */
 export const DESIGNS_PER_DAY = 6;
+/** #370: questions the designer can ask them in a day, apart from the designs; past it, it designs on its best guesses. */
+export const DESIGN_QUESTIONS_PER_DAY = 3;
 /** How far back a design shows the designer what it offered before and what became of it. */
 export const DESIGNS_SHOWN_DAYS = 14;
 const DESIGNS_SHOWN = 10;
@@ -25,24 +27,30 @@ export async function designsFor(db: Db, messageIds: string[]): Promise<Map<stri
   return byText;
 }
 
-/** Designs they've had today (their local day), any status, for the daily cap. */
+/** Designs they've had today (their local day), any status but a question (#370: asking never uses up the day's designs), for the daily cap. */
 export async function designsToday(db: Db, testerId: string, day: string): Promise<number> {
-  const [row] = await db.select({ n: count() }).from(stepDesigns).where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.day, day)));
+  const [row] = await db.select({ n: count() }).from(stepDesigns).where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.day, day), ne(stepDesigns.status, "asked")));
   return row?.n ?? 0;
 }
 
-/** Whether the designer was asked for this day's step at all (a failed or capped try counts: then ZOH's fallback goes). */
+/** #370: the questions the designer has asked them today (their local day). */
+export async function questionsToday(db: Db, testerId: string, day: string): Promise<number> {
+  const [row] = await db.select({ n: count() }).from(stepDesigns).where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.day, day), eq(stepDesigns.status, "asked")));
+  return row?.n ?? 0;
+}
+
+/** Whether the designer was asked for this day's step at all (a failed or capped try counts: then ZOH's fallback goes; #370: a question it asked doesn't). */
 export async function hasDesignFor(db: Db, testerId: string, targetDate: string): Promise<boolean> {
-  const [row] = await db.select({ id: stepDesigns.id }).from(stepDesigns).where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.targetDate, targetDate))).limit(1);
+  const [row] = await db.select({ id: stepDesigns.id }).from(stepDesigns).where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.targetDate, targetDate), ne(stepDesigns.status, "asked"))).limit(1);
   return !!row;
 }
 
-/** PR B: whether the designer was asked for their plan today (their local day; a failed or capped try counts). */
+/** PR B: whether the designer was asked for their plan today (their local day; a failed or capped try counts; #370: a question it asked doesn't). */
 export async function hasPlanDesignOn(db: Db, testerId: string, day: string): Promise<boolean> {
   const [row] = await db
     .select({ id: stepDesigns.id })
     .from(stepDesigns)
-    .where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.purpose, "plan"), eq(stepDesigns.day, day)))
+    .where(and(eq(stepDesigns.testerId, testerId), eq(stepDesigns.purpose, "plan"), eq(stepDesigns.day, day), ne(stepDesigns.status, "asked")))
     .limit(1);
   return !!row;
 }

@@ -651,6 +651,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     case "propose_plan": {
       // #283: on the onboarding call, the plan they started on (day 1 was the call's step) is the one being agreed.
       if (state.onboardingCall && state.plan) {
+        // #370: what a founder's Confirm made is a placeholder (every day at that minute), never theirs to be shown:
+        // with the step designer, the plan they're shown is its design (a failed or capped try counts, as for a first plan).
+        if (ctx?.designer && callPlaceholder(state.plan) && !(await hasPlanDesignOn(db, tester.id, state.today))) {
+          return { ok: false, error: "Not saved: on the call their plan comes from design_step (plan). Call it, then show what it returns." };
+        }
         const merged = mergePlan(state.plan, input as PlanFieldsInput);
         if (typeof merged === "string") return { ok: false, error: merged };
         await db.update(plans).set({ ...merged, updatedAt: at }).where(eq(plans.id, state.plan.id));
@@ -688,6 +693,17 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           return { ok: false, error: "That isn't in their latest text. Lock only on a clear yes from them, quoting their words exactly." };
         }
         await db.update(plans).set({ commitment, needsReview: true, lockedAt: at, updatedAt: at }).where(eq(plans.id, state.plan.id));
+        // #370: their yes is to the plan and its first day together. When the plan shown carries their next step (not
+        // the call's first step again), that step is saved for the next step day, agreed, as day 1 is when a plan locks by text.
+        const next = nextStepDay(state.plan, state.today);
+        if (next && state.plan.step !== state.todayRow?.step) {
+          const first = { step: state.plan.step, planId: state.plan.id, agreedAt: at, updatedAt: at };
+          await db
+            .insert(stepDays)
+            .values({ testerId: tester.id, date: next, ...first })
+            .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set: first });
+          await noteSaved(db, tester.id, state.today, state.plan.step);
+        }
         await alertPlanReview(db, tester, state.plan.id, state.plan.version ?? 1, at);
         await endHold(db, tester.id, at);
         // #334: queue a planner review for plan-pointed entries.
@@ -1442,14 +1458,20 @@ function mergePlan(base: Plan | undefined, input: PlanFieldsInput): PlanValues |
   return merged as PlanValues;
 }
 
-/** One line for tool results and the state block. */
-export function describePlan(p: PlanValues, opts: { reason?: boolean } = {}): string {
+/**
+ * #370: the plan a founder's Confirm creates on an onboarding call is a placeholder: its days and time are every day
+ * at the minute of confirming, which nobody chose. It stays one until a plan is saved over it (propose_plan).
+ */
+export const callPlaceholder = (p: Pick<Plan, "createdAt" | "updatedAt">): boolean => p.createdAt.getTime() === p.updatedAt.getTime();
+
+/** One line for tool results and the state block. `when: false` (#370) leaves the days and time out, as not chosen yet. */
+export function describePlan(p: PlanValues, opts: { reason?: boolean; when?: boolean } = {}): string {
   return [
     p.destination && `headed for: ${p.destination}`,
     p.setupStep && `setup: ${p.setupStep}`,
     `step: ${p.step}`,
     p.place && `where: ${p.place}`,
-    `at ${p.stepTime}, ${describeDays(p.days)}`,
+    opts.when === false ? "days and time: not chosen yet" : `at ${p.stepTime}, ${describeDays(p.days)}`,
     p.minutes != null && `takes ${p.minutes} min`,
     `proof: ${p.proof}${p.proofNote ? ` (${p.proofNote})` : ""}`,
     opts.reason !== false && `reason: ${p.reason}`,

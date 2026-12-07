@@ -8,7 +8,7 @@ import type { MediaStore } from "../media/storage.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { memoryBlock } from "../memory/context.js";
 import type { VideoWatcher } from "../video/gemini.js";
-import { designHistory, designsToday, DESIGNS_PER_DAY } from "./designs.js";
+import { DESIGN_QUESTIONS_PER_DAY, designHistory, designsToday, DESIGNS_PER_DAY, questionsToday } from "./designs.js";
 import { addSeen, allowance } from "./links.js";
 import { STEP_DESIGNER_INSTRUCTIONS } from "./prompt.js";
 import { localDate } from "./state.js";
@@ -54,10 +54,14 @@ export interface DesignRequest {
   now: Date;
   /** The text being answered (none overnight). */
   messageId?: string;
+  /** #370: a plan asked for on their onboarding call: the first step is done, so the design's step is their next one. */
+  onCall?: boolean;
 }
 
+/** `ok` means a design came back. #370: `asked` is the designer's one question in place of a design, for ZOH to ask. */
 export type DesignOutcome =
   | { ok: true; id: string; status: Extract<DesignStatus, "ok" | "cut_off">; result: DesignResult; found: string[]; watched: string[] }
+  | { ok: false; id: string; status: "asked"; ask: string; why: string }
   | { ok: false; id: string; status: Extract<DesignStatus, "failed" | "capped">; error: string };
 
 export interface StepDesigner {
@@ -86,7 +90,7 @@ const { step: _step, reason: _reason, ...PLAN_FIELD_PROPERTIES } = planPropertie
 export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
   name: "return_design",
   description:
-    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text, in its voice). step: what, where when it matters, when, how long, and its breakdown in parts when it has them; for a plan, day 1's step. kind (a step only) vs. the step before: same, easier or harder. why: why it fits them, in a line. plan (a plan or plan change only): the plan's fields, for a change only those that change. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (only when there's a real choice), ask (only when no good step exists without their answer; a fair guess is designed on and named in why). in_text: which of why, toward, if_then, fallback, resource and alternatives ZOH puts in its text (the step always goes in); the rest it keeps for if they ask.",
+    "Return the step you designed, in plain words for ZOH to present (ZOH writes the text, in its voice). step: what, where when it matters, when, how long, and its breakdown in parts when it has them; for a plan, day 1's step. kind (a step only) vs. the step before: same, easier or harder. why: why it fits them, in a line. plan (a plan or plan change only): the plan's fields, for a change only those that change. The rest only where they help: toward (how it moves them toward their destination), if_then (for what might get in the way), fallback (a smaller version for a rough day), resource (one you found and checked, with its link and why it's for them), alternatives (two or three, when there's a real choice for them to make). in_text: which of why, toward, if_then, fallback, resource and alternatives ZOH puts in its text (the step always goes in); the rest it keeps for if they ask. Or, in place of a step: ask, the one question only they can answer, with why it matters in why, and nothing else.",
   input_schema: {
     type: "object",
     properties: {
@@ -102,7 +106,7 @@ export const RETURN_DESIGN_TOOL: Anthropic.Tool = {
       ask: { type: "string" },
       in_text: { type: "array", items: { type: "string", enum: [...DESIGN_SLOTS] } },
     },
-    required: ["step", "why", "in_text"],
+    required: ["why"],
   },
 };
 
@@ -121,7 +125,7 @@ const designPlan = z
   .partial();
 
 const designInput = z.object({
-  step: z.string().trim().min(1).max(1000),
+  step: z.string().trim().max(1000).optional(),
   kind: z.enum(["same", "easier", "harder"]).optional(),
   why: z.string().trim().min(1).max(600),
   plan: designPlan.optional(),
@@ -131,7 +135,7 @@ const designInput = z.object({
   resource: z.string().trim().max(600).optional(),
   alternatives: z.array(z.string().trim().min(1).max(400)).max(3).optional(),
   ask: z.string().trim().max(300).optional(),
-  in_text: z.array(z.enum(DESIGN_SLOTS)),
+  in_text: z.array(z.enum(DESIGN_SLOTS)).optional(),
 });
 
 /** The memory tools it can use: looking up, never saving or forgetting (that's the reply's, on their word). */
@@ -146,7 +150,16 @@ const WHY: Record<DesignPurpose, string> = {
   plan_change: "They asked for a change to their locked plan that's more than its time or length: design the changed plan, answering what they said. ZOH shows it to them for a yes.",
 };
 
+/** #370: a plan on their onboarding call: the founder's first step is done, so the plan starts from the next one. */
+const WHY_ON_CALL =
+  "They're on their onboarding call: the first step, agreed with a founder, is done and its reflection has landed. Design their plan from the call notes and today, with their next step, the plan's first day, in step. ZOH shows both in one text for a yes.";
+
 const TIME_UP = "Time's up: return_design now with the best step you have.";
+/** #370: why a question can't be taken: nobody to ask overnight, or the day's questions are used up. */
+const NO_ASK: Record<"overnight" | "used", string> = {
+  overnight: "ask: they aren't talking now, so there's nobody to ask. Design on your best guesses and say what you assumed in why.",
+  used: `ask: you've asked them ${DESIGN_QUESTIONS_PER_DAY} questions today, so design now on your best guesses and say what you assumed in why.`,
+};
 
 export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
   const { db, model } = opts;
@@ -187,6 +200,9 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
         return { ok: false, id, status: "capped", error: `${DESIGNS_PER_DAY} designs already today` };
       }
 
+      // #370: it can ask one question in place of a design, a few times a day, and never overnight.
+      const noAsk = req.purpose === "overnight" ? "overnight" : (await questionsToday(db, tester.id, day)) >= DESIGN_QUESTIONS_PER_DAY ? "used" : undefined;
+
       const usage: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
       const lookups: string[] = [];
       const found: string[] = [];
@@ -203,7 +219,7 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
           { type: "text", text: STEP_DESIGNER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
           { type: "text", text: memory, cache_control: { type: "ephemeral" } },
         ];
-        const messages: Anthropic.MessageParam[] = [{ role: "user", content: [{ type: "text", text: requestText(req, history) }] }];
+        const messages: Anthropic.MessageParam[] = [{ role: "user", content: [{ type: "text", text: requestText(req, history, noAsk === "used") }] }];
         let cutOff = false;
         let askedToReturn = false;
 
@@ -239,7 +255,12 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
           const calls = response.content.filter((b) => b.type === "tool_use");
           const returned = calls.find((c) => c.name === RETURN_DESIGN_TOOL.name);
           if (returned) {
-            const parsed = parseDesign(returned.input, req.purpose);
+            const parsed = parseDesign(returned.input, req.purpose, noAsk);
+            if (parsed.success && parsed.data.ask) {
+              const { ask, why } = parsed.data;
+              const id = await log("asked", { result: { step: "", why, ask }, lookups: lookups.join("\n").slice(0, 4000) || null, costUsd: cost(opts.modelName, usage) });
+              return { ok: false, id, status: "asked", ask, why };
+            }
             if (parsed.success) {
               const result = toResult(parsed.data);
               const status = cutOff ? "cut_off" : "ok";
@@ -253,7 +274,7 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
           const results: Anthropic.ToolResultBlockParam[] = [];
           for (const call of calls) {
             if (call.name === RETURN_DESIGN_TOOL.name) {
-              const parsed = parseDesign(call.input, req.purpose);
+              const parsed = parseDesign(call.input, req.purpose, noAsk);
               results.push({ type: "tool_result", tool_use_id: call.id, is_error: true, content: parsed.success ? "Not taken." : parsed.error });
             } else if (call.name === WATCH_VIDEO_TOOL.name && opts.watcher) {
               const w = await runWatchVideo(opts.watcher, call.input, { budget: web, allowed });
@@ -292,10 +313,12 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
 }
 
 /** The request: why it's asked, their words, the live facts, their recent texts and what it designed before. */
-function requestText(req: DesignRequest, history: string[]): string {
+function requestText(req: DesignRequest, history: string[], questionsUsed = false): string {
   const texts = req.turns.map((t) => `${t.role === "user" ? "Them" : "ZOH"}: ${t.text}`).join("\n");
+  const why = req.onCall && req.purpose === "plan" ? WHY_ON_CALL : WHY[req.purpose];
   return [
-    `WHY YOU'RE ASKED: ${WHY[req.purpose]} ${PLAN_PURPOSES.includes(req.purpose) ? `Today is ${req.targetDate}.` : `The step is for ${req.targetDate}.`}`,
+    `WHY YOU'RE ASKED: ${why} ${PLAN_PURPOSES.includes(req.purpose) ? `Today is ${req.targetDate}.` : `The step is for ${req.targetDate}.`}`,
+    ...(questionsUsed ? [`You've asked them ${DESIGN_QUESTIONS_PER_DAY} questions today, and more would wear on them: design now on your best guesses and say what you assumed in why.`] : []),
     ...(req.said ? [`THEIR WORDS: "${req.said}"`] : []),
     `THE STATUS SHEET (live facts; they win over anything older)\n${req.sheet}`,
     ...(texts ? [`THEIR RECENT TEXTS (oldest first)\n${texts}`] : []),
@@ -308,9 +331,12 @@ function requestText(req: DesignRequest, history: string[]): string {
 export const PLAN_PURPOSES: readonly DesignPurpose[] = ["plan", "plan_change"];
 
 /** The design as given, plus what its purpose needs: a step's kind, a first plan's fields. */
-function parseDesign(input: unknown, purpose: DesignPurpose): { success: true; data: z.infer<typeof designInput> } | { success: false; error: string } {
+function parseDesign(input: unknown, purpose: DesignPurpose, noAsk?: keyof typeof NO_ASK): { success: true; data: z.infer<typeof designInput> } | { success: false; error: string } {
   const parsed = designInput.safeParse(input ?? {});
   if (!parsed.success) return { success: false, error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") };
+  // #370: a question stands in place of a design, so nothing else about it is checked.
+  if (parsed.data.ask) return noAsk ? { success: false, error: NO_ASK[noAsk] } : { success: true, data: parsed.data };
+  if (!parsed.data.step) return { success: false, error: "step: a design needs its step (or, in its place, ask with why)" };
   if (!PLAN_PURPOSES.includes(purpose) && !parsed.data.kind) return { success: false, error: "kind: a step needs its kind (same, easier or harder)" };
   const plan = parsed.data.plan;
   if (purpose === "plan" && !(plan?.time && plan.days?.length && plan.proof)) return { success: false, error: "plan: a first plan needs its fields (time, days, minutes, proof, and the rest that fit)" };
@@ -319,7 +345,7 @@ function parseDesign(input: unknown, purpose: DesignPurpose): { success: true; d
 
 function toResult(d: z.infer<typeof designInput>): DesignResult {
   return {
-    step: d.step,
+    step: d.step ?? "",
     ...(d.kind ? { kind: d.kind } : {}),
     why: d.why,
     ...(d.plan && Object.keys(d.plan).length ? { plan: d.plan } : {}),
@@ -328,9 +354,8 @@ function toResult(d: z.infer<typeof designInput>): DesignResult {
     ...(d.fallback ? { fallback: d.fallback } : {}),
     ...(d.resource ? { resource: d.resource } : {}),
     ...(d.alternatives?.length ? { alternatives: d.alternatives } : {}),
-    ...(d.ask ? { ask: d.ask } : {}),
     // Only parts it actually gave: a marked part left empty has nothing to say.
-    inText: [...new Set(d.in_text)].filter((slot) => given(d, slot)),
+    inText: [...new Set(d.in_text ?? [])].filter((slot) => given(d, slot)),
   };
 }
 
@@ -409,27 +434,41 @@ export function designForCoach(result: DesignResult, day: "today" | "next", date
     `Step: ${result.step}`,
     ...shown,
     ...(kept.length ? ["ONLY IF THEY ASK", ...kept] : []),
-    ...(result.ask ? [`Ask them first: ${result.ask}`] : []),
-    result.ask ? "Ask that first; once they've answered, set it with set_today_step." : `Then set_today_step day ${day}, kind ${result.kind ?? "same"}, with the why as its reason.`,
+    `Then set_today_step day ${day}, kind ${result.kind ?? "same"}, with the why as its reason.`,
   ];
   return lines.join("\n");
+}
+
+/**
+ * #370: what the reply reads when the designer returned a question in place of a design: the question and what it's
+ * for. How it's asked is ZOH's (the voice page's "Today's step" says why a bare question lands badly); their answer
+ * reaches the designer with the conversation on the next design_step, so nothing is kept between the two.
+ */
+export function questionForCoach(ask: string, why: string, what: "step" | "plan"): string {
+  return [
+    `No ${what} yet: the step designer needs one thing only they can tell it before it can build a ${what} that's really for them.`,
+    `Its question: ${ask}`,
+    `Why it matters: ${why}`,
+    "Ask it in your own words, as part of the conversation. Once they've answered, call design_step again the same way: their answer reaches the designer with the conversation.",
+  ].join("\n");
 }
 
 /**
  * PR B: what the reply reads back for a plan, shown as in PLAN AGREEMENT or CHANGING THE PLAN in its own words. The
  * fields go to the save call as they are, so nothing the designer decided is lost in the retelling.
  */
-export function planForCoach(result: DesignResult, purpose: "plan" | "plan_change"): string {
+export function planForCoach(result: DesignResult, purpose: "plan" | "plan_change", onCall = false): string {
   const { shown, kept } = designParts(result);
   return [
-    purpose === "plan"
+    purpose === "plan" && onCall
+      ? "The step designer's plan, as in PLAN AGREEMENT, with their next step (its step) as the plan's first day: show the plan and that step together in one text, in your own words and voice (never these labels), with what's under PUT IN YOUR TEXT, and save it with propose_plan in the same reply, with these fields as they are. Their one clear yes (lock_plan) then locks the plan and agrees the step:"
+      : purpose === "plan"
       ? "The step designer's plan, as in PLAN AGREEMENT: show it in your own words and voice (never these labels), with what's under PUT IN YOUR TEXT, and save it with propose_plan in the same reply, with these fields as they are:"
       : "The step designer's changed plan, as in CHANGING THE PLAN: show what changes and ask if it works, in your own words and voice (never these labels), with what's under PUT IN YOUR TEXT. On their yes, change_plan with these fields as they are (kind other):",
     JSON.stringify({ step: result.step, ...result.plan, reason: result.why }),
     "PUT IN YOUR TEXT",
     ...shown,
     ...(kept.length ? ["ONLY IF THEY ASK", ...kept] : []),
-    ...(result.ask ? [`Ask them first: ${result.ask}`] : []),
   ].join("\n");
 }
 

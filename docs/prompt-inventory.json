@@ -787,7 +787,7 @@
    "change": "moved from src/coach/prompt.ts (buildStateBlock)"
   },
   {
-   "text": "Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}",
+   "text": "Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan, { when: !callPlaceholder(s.plan) })}",
    "file": "src/coach/prompt.ts",
    "where": "planLines",
    "kind": "status sheet",
@@ -1662,6 +1662,13 @@
    "change": "moved from src/coach/tools.ts (runTool > error)"
   },
   {
+   "text": "On the onboarding call the next step comes with their plan, as one design: design_step (plan).",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > designStep > text",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
    "text": "Today's reflection is still open: the next step comes once it has landed (save_reflection landed first).",
    "file": "src/coach/coach.ts",
    "where": "createCoach > reply > replyLoop > designStep > text",
@@ -1697,14 +1704,14 @@
    "change": "new"
   },
   {
-   "text": "Their plan is locked: a change to it is plan_change, with their words.",
+   "text": "Today's reflection is still open: their plan comes once it has landed (save_reflection landed first).",
    "file": "src/coach/coach.ts",
    "where": "createCoach > reply > replyLoop > designPlan > text",
    "kind": "coach note",
    "change": "new"
   },
   {
-   "text": "On the onboarding call the plan comes from the call: show the one they started on (propose_plan updates it).",
+   "text": "Their plan is locked: a change to it is plan_change, with their words.",
    "file": "src/coach/coach.ts",
    "where": "createCoach > reply > replyLoop > designPlan > text",
    "kind": "coach note",
@@ -1749,6 +1756,13 @@
    "text": "the plan change",
    "file": "src/coach/coach.ts",
    "where": "createCoach > reply > replyLoop > designPlan > out",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "the designer asked before designing ${what} (design ${out.id}): ${out.ask.slice(0, ACTION_RESULT_CHARS)}",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > reply > replyLoop > runDesign",
    "kind": "coach note",
    "change": "new"
   },
@@ -2914,6 +2928,13 @@
    "change": "unchanged"
   },
   {
+   "text": "Not saved: on the call their plan comes from design_step (plan). Call it, then show what it returns.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
    "text": "Kept (they haven't seen it yet; never just say it's saved): ${describePlan(merged)}. Show it in your text now.${quietNote(tester, merged.stepTime, merged.minutes)}",
    "file": "src/coach/tools.ts",
    "where": "runTool",
@@ -4067,6 +4088,13 @@
    "where": "describePlan",
    "kind": "tool result",
    "change": "unchanged"
+  },
+  {
+   "text": "days and time: not chosen yet",
+   "file": "src/coach/tools.ts",
+   "where": "describePlan",
+   "kind": "tool result",
+   "change": "new"
   },
   {
    "text": "at ${p.stepTime}, ${describeDays(p.days)}",

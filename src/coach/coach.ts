@@ -41,7 +41,7 @@ import { dayStep, loadCoachState, localTime, onboardingComplete, type CoachState
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
 import { nextStepDay } from "../tracker/plan.js";
-import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, planFallbackForCoach, planForCoach, RETURN_DESIGN_TOOL, type DesignOutcome, type DesignRequest, type StepDesigner } from "./designer.js";
+import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, planFallbackForCoach, planForCoach, questionForCoach, RETURN_DESIGN_TOOL, type DesignOutcome, type DesignRequest, type StepDesigner } from "./designer.js";
 
 /**
  * Claude calls per reply. The last one can't use tools, so it always ends in text. Five, so a
@@ -385,6 +385,10 @@ export function createCoach(opts: CoachOptions): Replier {
         if (purpose === "plan" || purpose === "plan_change") return designPlan(designer, purpose, said);
         const plan = state.plan;
         if (state.tester.phase !== "active" || !plan) return { text: "No locked plan yet.", error: true };
+        // #370: on the call the next step is the first day of their plan, so the two are one design and one yes.
+        if (state.onboardingCall && purpose === "next_step") {
+          return { text: "On the onboarding call the next step comes with their plan, as one design: design_step (plan).", error: true };
+        }
         const day = purpose === "step_change" ? (parsed.data.day ?? "today") : "next";
         if (day === "next" && state.reflection?.open) {
           return { text: "Today's reflection is still open: the next step comes once it has landed (save_reflection landed first).", error: true };
@@ -394,6 +398,7 @@ export function createCoach(opts: CoachOptions): Replier {
         const asked = { tester, purpose, targetDate: date, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
         const out = await runDesign(designer, asked, `the step for ${date}`);
         if (out.ok) return { text: designForCoach(out.result, day, date) };
+        if (out.status === "asked") return { text: questionForCoach(out.ask, out.why, "step") };
         const usual = dayStep(plan);
         const doneStep = state.todayRow && isDoneRow(state.todayRow) ? state.todayRow.step : null;
         const again = doneStep && doneStep !== usual.step ? doneStep : undefined;
@@ -401,22 +406,26 @@ export function createCoach(opts: CoachOptions): Replier {
       }
 
       /**
-       * PR B: a plan from the designer: their first one once every answer it needs is in (never on an onboarding call,
-       * where the founder sets it), or a change to a locked plan beyond its time or length, with their words.
+       * PR B: a plan from the designer: their first one once every answer it needs is in, or a change to a locked plan
+       * beyond its time or length, with their words. #370: on an onboarding call too, once the first step's reflection
+       * has landed: the founder's Confirm only set a placeholder, and the designer asks for what it's missing.
        */
       async function designPlan(designer: StepDesigner, purpose: "plan" | "plan_change", said: string | undefined): Promise<{ text: string; error?: true }> {
-        if (purpose === "plan") {
+        const onCall = purpose === "plan" && !!state.onboardingCall && !!state.plan;
+        if (onCall) {
+          if (state.reflection?.open) return { text: "Today's reflection is still open: their plan comes once it has landed (save_reflection landed first).", error: true };
+        } else if (purpose === "plan") {
           if (state.tester.phase === "active") return { text: "Their plan is locked: a change to it is plan_change, with their words.", error: true };
-          if (state.onboardingCall) return { text: "On the onboarding call the plan comes from the call: show the one they started on (propose_plan updates it).", error: true };
           if (state.tester.phase !== "planning" || !state.goal) return { text: "Finish the onboarding questions first.", error: true };
           if (state.openRequired.length) return { text: `Ask these first: ${state.openRequired.map((q) => q.key).join(", ")}`, error: true };
         } else {
           if (state.tester.phase !== "active" || !state.plan) return { text: "No locked plan yet: a plan before lock is purpose plan.", error: true };
           if (!said) return { text: "plan_change needs said: their words asking for the change, exactly.", error: true };
         }
-        const asked = { tester: state.tester, purpose, targetDate: state.today, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
+        const asked = { tester: state.tester, purpose, targetDate: state.today, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}), ...(onCall ? { onCall } : {}) };
         const out = await runDesign(designer, asked, purpose === "plan" ? "their plan" : "the plan change");
-        if (out.ok) return { text: planForCoach(out.result, purpose) };
+        if (out.ok) return { text: planForCoach(out.result, purpose, onCall) };
+        if (out.status === "asked") return { text: questionForCoach(out.ask, out.why, "plan") };
         return { text: planFallbackForCoach(noDesignWhy(out), purpose) };
       }
 
@@ -432,7 +441,7 @@ export function createCoach(opts: CoachOptions): Replier {
           clearInterval(typing);
         }
         if (!out.ok) {
-          onLookup?.(`no design for ${what} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
+          onLookup?.(out.status === "asked" ? `the designer asked before designing ${what} (design ${out.id}): ${out.ask.slice(0, ACTION_RESULT_CHARS)}` : `no design for ${what} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
           return out;
         }
         for (const link of out.found) {
