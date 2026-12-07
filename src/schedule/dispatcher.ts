@@ -325,6 +325,8 @@ async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: Schedule
     .limit(1);
   if (last?.kind !== "blocked" || last.note !== check.reason) {
     await logEvent(db, entry.id, now, "blocked", "dispatcher", check.reason);
+    // #301: structured log on first block or reason change.
+    deps.log.info({ event: "schedule.blocked", contact: maskNumber(tester.phone), entry_id: entry.id, reason: check.reason }, "schedule.blocked");
   }
   return false;
 }
