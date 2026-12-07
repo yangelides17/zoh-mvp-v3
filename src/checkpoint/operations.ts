@@ -80,14 +80,18 @@ export async function loadCheckpoint(
   deps?: Pick<PipelineDeps, "lines">,
 ): Promise<LoadResult> {
   // "load home" resolves to the founder's per-phone home checkpoint
-  if (name === "home") name = homeNameFor(tester.phone);
+  const isLoadHome = name === "home";
+  if (isLoadHome) name = homeNameFor(tester.phone);
 
   // Find the checkpoint
   const [ckpt] = await db.select().from(checkpoints).where(eq(checkpoints.name, name));
   if (!ckpt) throw new Error(`Checkpoint "${name}" not found`);
 
-  // Auto-save first
-  await autoSave(db, media, tester);
+  // Auto-save only when the founder is running as themselves (not on a loaded checkpoint).
+  // Test data from someone else's checkpoint is disposable — don't save it.
+  if (!tester.loadedCheckpoint) {
+    await autoSave(db, media, tester);
+  }
 
   // Load inside the loading lock
   let result!: LoadResult;
@@ -121,8 +125,10 @@ export async function loadCheckpoint(
     const clockOffsetMs = ckpt.takenAt.getTime() - now.getTime();
     await updateTester(db, tester.id, {
       clockOffsetMs,
-      loadedCheckpoint: name,
-      loadedAt: now,
+      // Loading home means the founder is back to their own account — clear loadedCheckpoint.
+      // Loading anything else marks them as on that checkpoint.
+      loadedCheckpoint: isLoadHome ? null : name,
+      loadedAt: isLoadHome ? null : now,
       route: "staging",
     });
 
