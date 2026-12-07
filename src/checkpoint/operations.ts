@@ -115,13 +115,15 @@ export async function loadCheckpoint(
       checkpointName: name,
     });
 
-    // Set the clock to the checkpoint's moment
+    // Set the clock to the checkpoint's moment and force route to staging
+    // (the loaded tester may have route = "production", but checkpoints only run on staging)
     const now = new Date();
     const clockOffsetMs = ckpt.takenAt.getTime() - now.getTime();
     await updateTester(db, tester.id, {
       clockOffsetMs,
       loadedCheckpoint: name,
       loadedAt: now,
+      route: "staging",
     });
 
     result = { checkpointName: name, takenAt: ckpt.takenAt, clockOffsetMs };
