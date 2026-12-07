@@ -15,7 +15,8 @@ import { alertFailure } from "../console/alerts.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
 import type { SendblueClient } from "../sendblue/client.js";
-import type { Replier } from "../claude/replier.js";
+import { THINKING_TOTAL_CHARS, type Replier, type ToolCallRecord } from "../claude/replier.js";
+import { turnId } from "../pipeline/inbound.js";
 import { coachHistory } from "../memory/context.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import { toTurns } from "../pipeline/inbound.js";
@@ -92,6 +93,26 @@ export async function runFirstStep(
   }
 
   // 3. Write through the coach's replier (call_first_step moment).
+  // #301: collect timings from the coach call for the turn panel.
+  const tid = turnId();
+  const timings: Record<string, string | number> = {
+    turn_id: tid,
+    trigger: JSON.stringify({ kind: "first_step" }),
+  };
+  const collectCall = (c: import("../claude/replier.js").CallRecord) => {
+    timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
+    timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+    if (c.thinking) {
+      const prev = String(timings.thinking ?? "");
+      const sep = prev ? "---\n" : "";
+      timings.thinking = (prev + sep + c.thinking).slice(0, THINKING_TOTAL_CHARS);
+    }
+  };
+  const collectToolCall = (tc: ToolCallRecord) => {
+    const arr: ToolCallRecord[] = timings.tool_calls ? JSON.parse(String(timings.tool_calls)) as ToolCallRecord[] : [];
+    arr.push(tc);
+    timings.tool_calls = JSON.stringify(arr);
+  };
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     await db.insert(scheduleEvents).values({
       entryId: entry!.id, at: now, kind: "woke", by: "firstStep", note: `attempt ${attempt}`,
@@ -105,6 +126,19 @@ export async function runFirstStep(
         turns,
         now,
         moment: "call_first_step",
+        onCall: collectCall,
+        onToolCall: collectToolCall,
+        onStateSheet: (sheet, changed) => {
+          timings.state_sheet = sheet;
+          if (changed) timings.state_sheet_changed = 1;
+        },
+        onUsage: (u) => {
+          timings.claude_input_tokens = Number(timings.claude_input_tokens ?? 0) + u.input;
+          timings.claude_cache_read_tokens = Number(timings.claude_cache_read_tokens ?? 0) + u.cacheRead;
+          timings.claude_cache_write_tokens = Number(timings.claude_cache_write_tokens ?? 0) + u.cacheWrite;
+          timings.claude_output_tokens = Number(timings.claude_output_tokens ?? 0) + u.output;
+        },
+        onSections: (s) => { timings.coach_sections = s.join(","); },
       });
 
       const text = result === null || (typeof result === "object" && "held" in result)
@@ -138,6 +172,7 @@ export async function runFirstStep(
           sentAt: now,
           createdAt: onTesterClock(tester, now),
           raw: sent.raw as object,
+          timings,
         });
         await db.update(scheduleEntries).set({ messageId: message.id }).where(eq(scheduleEntries.id, entry!.id));
         await db.insert(scheduleEvents).values({

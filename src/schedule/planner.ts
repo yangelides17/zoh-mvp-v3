@@ -192,6 +192,7 @@ export async function runPlanner(
   }
 
   const rounds = Math.floor(claudeMessages.length / 2);
+  log.info({ event: "planner.run", tester: tester.id, trigger: trigger ?? "nightly", rounds, entries_created: entriesCreated, entries_changed: entriesChanged, cost_usd: totalCost.toFixed(4), rejected: rejected.length }, "planner.run");
   log.info({ tester: tester.id, runId, rounds, entriesCreated, entriesChanged, costUsd: totalCost.toFixed(4), rejected: rejected.length }, "Planner run complete");
 
   return { briefText, briefWritten, entriesCreated, entriesChanged, rounds, costUsd: totalCost, rejected };

@@ -21,7 +21,7 @@ import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { isAllowed } from "../config.js";
 import { isJumping, isLoading, onTesterClock, testerNow } from "../testers/clock.js";
 import { getTester } from "../testers/testers.js";
-import { maskNumber, type Logger } from "../pipeline/inbound.js";
+import { maskNumber, turnId, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
 import { quietNow, serviceDate } from "../time.js";
 import { activePause } from "../testers/pauses.js";
@@ -67,7 +67,7 @@ export type SendCheck =
   | { blocked: true; reason: string };
 
 /** One text for the whole group, a move of the first entry (it's pending again at its new time), or null to skip. */
-export type WakeUpOutcome = { text: string; reasoning?: string } | { moved: string } | null;
+export type WakeUpOutcome = { text: string; reasoning?: string; timings?: Record<string, string | number> } | { moved: string; timings?: Record<string, string | number> } | null;
 
 export interface WakeUpFn {
   (db: Db, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<WakeUpOutcome>;
@@ -208,6 +208,7 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!tester.reviewQueuedAt || !deps.runPlanner) return;
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
+  deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone) }, "review_queue");
   try {
     await deps.runPlanner(tester, now, "review");
     // Clear only after success — the planner guard's daily attempt limit prevents loops.
@@ -325,6 +326,8 @@ async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: Schedule
     .limit(1);
   if (last?.kind !== "blocked" || last.note !== check.reason) {
     await logEvent(db, entry.id, now, "blocked", "dispatcher", check.reason);
+    // #301: structured log on first block or reason change.
+    deps.log.info({ event: "schedule.blocked", contact: maskNumber(tester.phone), entry_id: entry.id, reason: check.reason }, "schedule.blocked");
   }
   return false;
 }
@@ -360,7 +363,7 @@ async function deliver(
   tester: Tester,
   entries: ScheduleEntry[],
   text: string,
-  record: { outcome: string | null; by: string; note: string },
+  record: { outcome: string | null; by: string; note: string; timings?: Record<string, string | number> },
   now: Date,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { db, log } = deps;
@@ -383,6 +386,7 @@ async function deliver(
       sentAt: now,
       createdAt: onTesterClock(tester, now),
       raw: sent.raw as object,
+      ...(record.timings ? { timings: record.timings } : {}),
     });
     await db.update(scheduleEntries).set({ messageId: message.id }).where(inArray(scheduleEntries.id, ids));
     for (const entry of entries) {
@@ -395,6 +399,8 @@ async function deliver(
   } catch (err) {
     log.error({ contact: maskNumber(tester.phone), entryIds: ids, err: safeError(err) }, "Text sent, but recording it failed");
   }
+  // #301: structured log for every scheduled text that goes out.
+  log.info({ event: "schedule.sent", contact: maskNumber(tester.phone), entry_ids: ids, by: record.by, turn_id: String(record.timings?.turn_id ?? "") }, "schedule.sent");
   return { ok: true };
 }
 
@@ -422,7 +428,13 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
     await markFailed(db, entry.id, "no sendblue or exact text", now, log);
     return;
   }
-  const result = await deliver(deps, tester, [entry], entry.exactText, { outcome: null, by: "dispatcher", note: "exact text sent" }, now);
+  // #301: turn ID and trigger for the outbound message.
+  const tid = turnId();
+  const timings: Record<string, string | number> = {
+    turn_id: tid,
+    trigger: JSON.stringify({ kind: "founder_request", entryId: entry.id }),
+  };
+  const result = await deliver(deps, tester, [entry], entry.exactText, { outcome: null, by: "dispatcher", note: "exact text sent", timings }, now);
   if (!result.ok) {
     await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now);
     return;
@@ -472,7 +484,9 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
       // Founder entries: tell the founders why in the console thread.
       if (entry.createdBy === "founder") await notifyFounderSkip(db, tester.id, entry, reason, now);
     }
-    log.info({ contact: maskNumber(tester.phone), entryId: lead.id }, "Wake-up skipped entry");
+    // #301: structured logs.
+    log.info({ event: "schedule.skipped", contact: maskNumber(tester.phone), entry_id: lead.id, reason }, "schedule.skipped");
+    log.info({ event: "wakeup.declined", contact: maskNumber(tester.phone), entry_id: lead.id, reason }, "wakeup.declined");
     return;
   }
 
@@ -483,7 +497,14 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
     return;
   }
 
-  const sent = await deliver(deps, tester, entries, result.text, { outcome: result.reasoning ?? null, by: "wakeup", note: result.reasoning ?? "sent" }, now);
+  // #301: turn ID, trigger and coach timings on the outbound message.
+  const tid = turnId();
+  const timings: Record<string, string | number> = {
+    ...(result.timings ?? {}),
+    turn_id: tid,
+    trigger: JSON.stringify({ kind: "schedule", entryId: lead.id, rule: lead.ruleId ?? "", purpose: lead.purpose, dueAt: lead.dueAt.toISOString(), createdBy: lead.createdBy }),
+  };
+  const sent = await deliver(deps, tester, entries, result.text, { outcome: result.reasoning ?? null, by: "wakeup", note: result.reasoning ?? "sent", timings }, now);
   if (!sent.ok) {
     await failEntries(deps, tester, entries, `send failed: ${sent.error}`, "A scheduled text didn't send", now);
     return;
@@ -542,7 +563,7 @@ async function markMissedEntries(db: Db, testerId: string, now: Date, log: Logge
       await alertFailure(db, entry.testerId, `A scheduled text was missed: ${entry.purpose.slice(0, 100)} (${reason})`, now);
       await cancelLinkedRequest(db, entry.testerId, entry, now);
     }
-    log.info({ entryId: entry.id, reason }, "Entry missed");
+    log.info({ event: "schedule.missed", entry_id: entry.id, reason }, "schedule.missed");
   }
 }
 

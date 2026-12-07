@@ -1886,6 +1886,20 @@
    "change": "new"
   },
   {
+   "text": "error: ${found.error}",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > nudgeLoop > brief",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "${call.name}(${JSON.stringify(call.input).slice(0, 100)}) → ${brief}",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > nudgeLoop",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
    "text": "Only ${START_TEXT_TOOLS.join(\", \")}${wakeUp ? \", move_this_text\" : \"\"} while writing a text you start.",
    "file": "src/coach/coach.ts",
    "where": "createCoach > startText > nudgeLoop > result > error",

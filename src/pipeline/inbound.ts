@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { and, eq, lte, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
-import { DraftDroppedError, NoReplyTextError, type DroppedDraft, type Turn, type Replier, type WebActivity } from "../claude/replier.js";
+import { DraftDroppedError, NoReplyTextError, THINKING_TOTAL_CHARS, type DroppedDraft, type Turn, type Replier, type ToolCallRecord, type WebActivity } from "../claude/replier.js";
 import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from "./conversation.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
@@ -28,6 +29,9 @@ import { getOrCreateTester, getTester, resetTester, updateTester } from "../test
 import { envReply, ownsNumber, type AppEnv, type BuildInfo, type Routing } from "../testers/env.js";
 
 export type Logger = Pick<FastifyBaseLogger, "info" | "warn" | "error" | "debug">;
+
+/** #301: 8-char hex ID for linking a reply's message, panel and log lines. */
+export const turnId = () => randomBytes(4).toString("hex");
 
 /** Sent when Claude has nothing to say even after a retry, or isn't configured. */
 export const FALLBACK_REPLY = "Got it";
@@ -155,9 +159,10 @@ export async function processInbound(deps: PipelineDeps, stored: Message): Promi
   const now = deps.now ?? (() => new Date());
   let inbound = stored;
   const { db, log } = deps;
-  const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
+  const tid = turnId();
+  const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber), turn_id: tid };
   const started = now();
-  const timings: Record<string, string | number> = { processing_started_at: started.toISOString() };
+  const timings: Record<string, string | number> = { processing_started_at: started.toISOString(), turn_id: tid };
   const errors: string[] = [];
 
   if (!isAllowed(deps.allowedNumbers, inbound.contactNumber)) {
@@ -177,6 +182,8 @@ export async function processInbound(deps: PipelineDeps, stored: Message): Promi
   if (commands.handled) return;
   const tester = commands.tester;
   inbound = commands.inbound;
+  // #301: structured log.
+  log.info({ event: "reply.received", turn_id: tid, contact: maskNumber(inbound.contactNumber), inbound_id: inbound.id }, "reply.received");
 
   if (!deps.sendblue) {
     log.warn(ctx, "Sendblue keys are not configured; cannot reply");
@@ -305,6 +312,8 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     }
     if (draftsDropped) latest.timings.drafts_dropped = draftsDropped;
     if (batch.length > 1) latest.timings.texts_answered = batch.length;
+    // #301: trigger — which inbound text(s) this reply answers.
+    latest.timings.trigger = JSON.stringify({ kind: "reply", inboundIds: batch.map((p) => p.inbound.id) });
     const reply = await sendReply(deps, tester, sendblue, batch, media, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
     if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, tester);
@@ -466,6 +475,12 @@ async function draftReply(
         onCall: (c) => {
           timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
           timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+          // #301: thinking, 2K per call, 8K total.
+          if (c.thinking) {
+            const prev = String(timings.thinking ?? "");
+            const sep = prev ? "---\n" : "";
+            timings.thinking = (prev + sep + c.thinking).slice(0, THINKING_TOTAL_CHARS);
+          }
           // #309: earlier reasoning the API found the conversation changed under: should stay at none.
           if (c.mismatches?.length) {
             timings.binding_mismatches = Number(timings.binding_mismatches ?? 0) + c.mismatches.length;
@@ -474,11 +489,28 @@ async function draftReply(
           // #309: an app note the API turned down: this call was redone the old way ("not supported": until restart).
           if (c.notesRefused) log.warn({ ...ctx, notesRefused: c.notesRefused }, "Coach call: app note refused; redone the old way");
         },
+        // #301: structured tool calls for the turn panel.
+        onToolCall: (tc) => {
+          const arr: ToolCallRecord[] = timings.tool_calls ? JSON.parse(String(timings.tool_calls)) as ToolCallRecord[] : [];
+          arr.push(tc);
+          timings.tool_calls = JSON.stringify(arr);
+        },
+        // #301: the first round's state sheet and whether it changed.
+        onStateSheet: (sheet, changed) => {
+          timings.state_sheet = sheet;
+          if (changed) timings.state_sheet_changed = 1;
+        },
         onActivity,
         // #162: what it searched, opened and watched, kept with their text (the eval's grader reads it too).
         onLookup: (l) => {
           const lines = timings.lookups ? `${timings.lookups}\n${l}` : l;
           timings.lookups = lines.slice(0, LOOKUPS_MAX_CHARS);
+          // #301: memory pages opened, for the turn panel.
+          if (l.startsWith("open_pages(") || l.startsWith("opened ")) {
+            const prev = String(timings.memory_pages ?? "");
+            const title = l.split("→")[0]?.trim() ?? l.slice(0, 60);
+            timings.memory_pages = prev ? `${prev},${title}` : title;
+          }
         },
         onUsage: (u) => {
           timings.claude_input_tokens = Number(timings.claude_input_tokens ?? 0) + u.input;
@@ -650,7 +682,7 @@ async function sendReply(
         inReplyTo: inbound.id,
         sentAt,
         createdAt: onTesterClock(tester, sentAt),
-        ...(Object.keys(lookups).length ? { timings: lookups } : {}),
+        ...(Object.keys(lookups).length || deps.build?.commit ? { timings: { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}) } } : {}),
         raw: sent.raw as object,
       });
     } catch (err) {
@@ -688,6 +720,21 @@ async function sendReply(
       error: p.errors.length ? p.errors.join("; ") : null,
     });
   }
+  // #301: structured log line for the turn.
+  log.info({
+    event: "reply.finished",
+    turn_id: String(latest.timings.turn_id ?? ""),
+    contact: maskNumber(inbound.contactNumber),
+    latency_ms: Number(latest.timings.processing_ms ?? 0),
+    sections: String(latest.timings.coach_sections ?? ""),
+    tool_names: latest.timings.tool_calls ? (JSON.parse(String(latest.timings.tool_calls)) as { name: string }[]).map((t) => t.name) : [],
+    tokens: {
+      in: Number(latest.timings.claude_input_tokens ?? 0),
+      cache_r: Number(latest.timings.claude_cache_read_tokens ?? 0),
+      cache_w: Number(latest.timings.claude_cache_write_tokens ?? 0),
+      out: Number(latest.timings.claude_output_tokens ?? 0),
+    },
+  }, "reply.finished");
   log.info({ ...ctx, timings, errors, texts: batch.length }, "Inbound message handled");
   return result;
 }
@@ -790,7 +837,7 @@ async function runCommands(
     tester = await resetTester(db, tester, at);
     // Back on real time: this text moved back with the rest of their history.
     if (moved) inbound = (await db.select().from(messages).where(eq(messages.id, inbound.id)))[0] ?? inbound;
-    log.info(ctx, "Dev account reset; starting fresh");
+    log.info({ ...ctx, event: "command", kind: "reset" }, "Dev account reset; starting fresh");
   } else if (tester.stoppedAt) {
     // #109: a text gets a reply, never a restart: ZOH starts nothing until they say yes (restart_coaching).
     log.info(ctx, "Opted-out tester texted again; replying, still stopped");
@@ -864,25 +911,29 @@ async function tryCheckpointCommand(deps: PipelineDeps, tester: Tester, inbound:
     switch (cmd.kind) {
       case "save": {
         const result = await saveCheckpoint(db, media, tester, cmd.name);
-        log.info({ ...ctx, checkpoint: cmd.name }, "Checkpoint saved");
+        log.info({ ...ctx, event: "command", kind: "save" }, "Checkpoint saved");
         await sendCommandReply(deps, inbound, `Saved checkpoint ${cmd.name}.`, tester);
         return true;
       }
       case "load": {
         await sendCommandReply(deps, inbound, `Loading ${cmd.name}, one moment.`, tester);
         const result = await loadCheckpoint(db, media, tester, cmd.name, deps);
+        // #301: re-read the tester so the confirmation is stamped on the new clock.
+        const freshAfterLoad = await getTester(db, tester.id) ?? tester;
         // After a load the inbound message was deleted (the import replaced all messages),
         // so the confirmation and any error reply must skip inReplyTo.
         const dayStr = result.takenAt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
         const clockDesc = result.clockOffsetMs < 0 ? `${aheadBy(-result.clockOffsetMs)} behind real time` : result.clockOffsetMs > 0 ? `${aheadBy(result.clockOffsetMs)} ahead` : "real time";
-        await sendCommandReply(deps, inbound, `Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.`, tester, true);
-        log.info({ ...ctx, checkpoint: cmd.name }, "Checkpoint loaded");
+        await sendCommandReply(deps, inbound, `Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.`, freshAfterLoad, true);
+        log.info({ ...ctx, event: "command", kind: "load" }, "Checkpoint loaded");
         return true;
       }
       case "clock_real": {
         await clockReal(db, tester.id);
-        log.info(ctx, "Clock set to real time");
-        await sendCommandReply(deps, inbound, "Clock set to real time. Data stays as loaded.", tester);
+        // #301: re-read the tester so the confirmation is stamped on the new clock.
+        const freshAfterClock = await getTester(db, tester.id) ?? tester;
+        log.info({ ...ctx, event: "command", kind: "clock_real" }, "Clock set to real time");
+        await sendCommandReply(deps, inbound, "Clock set to real time. Data stays as loaded.", freshAfterClock);
         return true;
       }
       case "checkpoint": {
@@ -922,6 +973,7 @@ export function routingOf(deps: Pick<PipelineDeps, "appEnv" | "devNumbers">): Ro
 /** "env" from a dev number, stored in this app (#82): answers with which app this is and its version. */
 export async function processEnvReply(deps: PipelineDeps, stored: Message): Promise<void> {
   const tester = await getOrCreateTester(deps.db, stored.contactNumber, { firstTextAt: stored.createdAt, isTestUser: true });
+  deps.log.info({ event: "command", kind: "env", contact: maskNumber(stored.contactNumber) }, "command.env");
   await sendCommandReply(deps, stored, envReply(deps.appEnv ?? "production", deps.build), tester);
 }
 

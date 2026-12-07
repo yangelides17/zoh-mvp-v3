@@ -148,6 +148,11 @@ export function textItemsHtml(texts: Message[], now: Date, target?: string, desi
     messageTime,
     (m) => {
       const who = m.direction === "inbound" ? "them" : "me";
+      // #301: command replies render as system/event lines, not ZOH bubbles.
+      const t = (m.timings ?? {}) as Record<string, unknown>;
+      if (who === "me" && t.command) {
+        return `<div class="event" data-id="${esc(m.id)}">${esc(m.content ?? "")} · ${esc(clock(messageTime(m)))}</div>`;
+      }
       const body = m.mediaUrl ? proofHtml(m) : esc(m.content ?? "");
       const status = m.status && who === "me" ? ` · ${esc(m.status.toLowerCase())}` : "";
       const lookups = who === "me" ? lookupLine(m.timings) : "";

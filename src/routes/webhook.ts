@@ -122,7 +122,7 @@ export async function webhookRoutes(app: FastifyInstance, opts: WebhookRouteOpti
       const jump = await opts.jumper.start({ contact, text: event.content!.trim(), handle: event.message_handle });
       if (!jump) return reply.code(200).send({ ok: true, duplicate: true });
       opts.queue.run(() => jump.done);
-      request.log.info({ contact: maskNumber(contact) }, "Jump started");
+      request.log.info({ event: "command", kind: "jump", contact: maskNumber(contact) }, "command.jump");
       return reply.code(200).send({ ok: true, jump: true });
     }
 

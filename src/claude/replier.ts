@@ -52,8 +52,20 @@ export interface ReplyInput {
   onActivity?: (kind: WebActivity) => void;
   /** #162: told each search, page and video as it finishes (a line on what it asked and found), for the record. */
   onLookup?: (line: string) => void;
+  /** #301: told each tool call with its input, result and any error, for the turn panel. */
+  onToolCall?: (call: ToolCallRecord) => void;
+  /** #301: told the first round's state sheet, for the turn panel. Plus whether it changed during the reply. */
+  onStateSheet?: (sheet: string, changed: boolean) => void;
   /** #169: team requests earlier drafts of this reply claimed (dropped before sending): this text still carries them. */
   carrying?: readonly string[];
+}
+
+/** #301: one tool call, for the turn panel: what was asked, what came back. */
+export interface ToolCallRecord {
+  name: string;
+  input: string;
+  result?: string;
+  error?: string;
 }
 
 /** #162: what ZOH is doing that takes a while: searching, reading a page, watching a video; #312: a step design still running. */
@@ -114,6 +126,14 @@ export interface StartTextRequest {
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
   onCall?: (call: CallRecord) => void;
+  /** #301: told each tool call with its input, result and any error, for the turn panel. */
+  onToolCall?: (call: ToolCallRecord) => void;
+  /** #301: told the first round's state sheet, for the turn panel. Plus whether it changed during the reply. */
+  onStateSheet?: (sheet: string, changed: boolean) => void;
+  /** #301: told the token usage of each Claude call. */
+  onUsage?: (usage: TokenUsage) => void;
+  /** #301: told each lookup (search, page open, video watch) for the record. */
+  onLookup?: (line: string) => void;
 }
 
 /** #308: one Claude call, for the record: how hard it thought, and why it stopped (`max_tokens` is a cut-off). */
@@ -124,7 +144,14 @@ export interface CallRecord {
   mismatches?: string[];
   /** #309: the API turned an app note down (its words): this call was made again the old way. */
   notesRefused?: string;
+  /** #301: the model's thinking text, trimmed to THINKING_PER_CALL_CHARS. */
+  thinking?: string;
 }
+
+/** #301: max chars of thinking stored per Claude call. */
+export const THINKING_PER_CALL_CHARS = 2_000;
+/** #301: max chars of thinking stored across all calls in one turn. */
+export const THINKING_TOTAL_CHARS = 8_000;
 
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
 export interface HeldText {
