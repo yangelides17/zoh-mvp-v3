@@ -377,9 +377,11 @@ describe("the state block on Sunday", () => {
     await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "", mediaUrl: "https://cdn.example/p.jpg", mediaContentType: "image/jpeg", createdAt: at(SUN2, "19:25"), sentAt: at(SUN2, "19:25") });
     expect(await tool("mark_step_done", { how: "full", proof: "clear", seen: "Dune open at page 120" }, at(SUN2, "19:26"))).toMatchObject({ ok: true });
     const first = await block(at(SUN2, "19:27"));
-    // #199: the sheet gives the facts (recap not given, the Sunday moment); when the week comes is the look-back's goal.
+    // #199: the sheet gives the facts (recap not given); when the week comes is the look-back's goal. #370: the Sunday
+    // moment itself waits for the reflection to land, and the reflection's line says the week opens then.
     expect(first).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: not given yet.");
-    expect(first).toMatch(/Moments now: .*Sunday look-back/);
+    expect(first).not.toMatch(/Moments now: .*Sunday look-back/);
+    expect(first).toContain("The reflection is still open; the week's look-back opens once it lands.");
     expect(WEEK_LOOKBACK).toContain('Talking on Sunday after a step: once today\'s reflection has landed ("After proof: reflecting with them"), turn to the week in place of the next step');
     // The text that celebrates their proof can't record the recap; the next one can.
     expect(await tool("record_week_recap", {}, at(SUN2, "19:27"))).toMatchObject({ ok: false, error: expect.stringContaining("today's reflection first") });
@@ -395,6 +397,7 @@ describe("the state block on Sunday", () => {
     await say(sam, "outbound", at(SUN2, "19:32"), "Love that. What made it fly by?");
     await say(sam, "inbound", at(SUN2, "19:33"), "the plot finally kicked in, I couldn't stop");
     await tool("save_reflection", { summary: "Felt great once the plot kicked in", how_it_went: true, take: "Full step.", landed: "The plot kicking in made reading easy" }, at(SUN2, "19:34"));
+    expect(await block(at(SUN2, "19:35"))).toMatch(/Moments now: .*Sunday look-back/);
     expect(await tool("record_week_recap", {}, at(SUN2, "19:35"))).toMatchObject({ ok: true });
     // Saturday: the usual wrap-up, the next step.
     expect(await block(at(SAT, "19:27"))).not.toContain("WEEK LOOK-BACK");

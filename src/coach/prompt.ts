@@ -266,8 +266,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
     const stepDay = started && isStepDay(plan, s.today, s.todayRow);
     // #211: the reply celebrating proof just sent (not marked done yet, nor found unclear in this reply) holds back the
     // next step: the reflection comes first. The celebration skips the "can't today" slip load too (a slip the state
-    // shows still loads; once today is done it no longer shows). #314 PR 3: an open reflection no longer holds it:
-    // ZOH decides when the reflection has landed and moves on to the next step itself.
+    // shows still loads; once today is done it no longer shows).
     const celebrating = !s.nudgeMoment && !!reach.media && stepDay && !isDone(s.todayRow) && s.todayRow?.proofPendingAt?.getTime() !== s.now.getTime();
     if (s.nudgeMoment) {
       if (now.includes("Today's step")) parts.add("todaysStep");
@@ -281,6 +280,10 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
       if (stepDay && !isDone(s.todayRow) && !celebrating) parts.add("slip");
     }
     if (now.includes("When they start to slip")) parts.add("slip");
+    // #370: an open reflection holds back what comes after it (the next step; on Sunday, the week: see `moments`),
+    // so nothing ZOH reads pulls it ahead of the person. ZOH still decides when it has landed, and landing it
+    // (save_reflection) brings them in within the same reply. This reverses #314 PR 3, which loaded them during it.
+    const reflecting = !!s.reflection?.open;
     if (now.includes("Sunday look-back")) parts.add("weekLookback");
     if (now.includes("Changing the plan")) parts.add("planChange");
     // #282/#283: ZOH joined an onboarding call: the call's own goal, its first step's proof and reflection as on any
@@ -290,7 +293,7 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
     if (parts.has("proof")) parts.add("reflection");
     if (parts.has("lookbackText")) parts.add("weekLookback");
     // #211: the next step, wherever proof or the week talk can lead to it, unless this reply celebrates new proof.
-    if ((parts.has("proof") || parts.has("weekLookback")) && !celebrating && !s.nudgeMoment) parts.add("nextStep");
+    if ((parts.has("proof") || parts.has("weekLookback")) && !celebrating && !s.nudgeMoment && !reflecting) parts.add("nextStep");
   }
   return PARTS.filter((p) => parts.has(p));
 }
@@ -354,7 +357,8 @@ export function moments(s: CoachState): Moment[] {
     if (started && isStepDay(plan, s.today, s.todayRow)) m.push("Today's step");
     if (isDone(s.todayRow) || s.proof.today > 0 || s.todayRow?.proofPendingAt || yesterdayUntold(s)) m.push("Proof");
     if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2) m.push("When they start to slip");
-    if (s.week) m.push("Sunday look-back");
+    // #370: the week waits for today's reflection to land, like the next step.
+    if (s.week && !s.reflection?.open) m.push("Sunday look-back");
     const carriesNext = !!s.carry && "suggestionId" in s.carry;
     if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x))) m.push("Changing the plan");
   }
@@ -544,8 +548,8 @@ function todayLines(s: CoachState, plan: Plan): string[] {
   const set = nextRow?.step
     ? ` Its step is already set: "${nextRow.step}"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : ", not agreed yet"}.`
     : "";
-  // #314 PR 3: the next step day shows during the reflection too: ZOH moves on to it once the reflection lands.
-  if (next) lines.push(`Next step day: ${dayName(next)}.${set}`);
+  // #370: not while the reflection is open (its own line says what opens once it lands).
+  if (next && !s.reflection?.open) lines.push(`Next step day: ${dayName(next)}.${set}`);
   return lines;
 }
 
@@ -596,7 +600,8 @@ const CLOSED: Record<ReflectionClose, string> = {
 function reflectionStatus(s: CoachState): string {
   const r = s.reflection;
   if (!r) return "";
-  return r.open ? " The reflection is still open." : CLOSED[r.closedBy!];
+  // #370: what follows is held back until it lands, so the sheet says what that is, as a fact.
+  return r.open ? ` The reflection is still open; ${s.week && !s.week.recapped ? "the week's look-back" : "the next step"} opens once it lands.` : CLOSED[r.closedBy!];
 }
 
 /** #93: yesterday's step done with no word on how it went (only when nothing's been done today). */

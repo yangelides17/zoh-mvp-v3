@@ -211,7 +211,7 @@ describe("reflection", () => {
     const sheet = await block(at(MON, "19:50"));
     expect(sheet).not.toContain("since their proof today");
     expect(sheet).not.toContain("long talk");
-    expect(sheet).toContain("The reflection is still open.");
+    expect(sheet).toContain("The reflection is still open;");
     expect((await state(at(MON, "19:50"))).reflection).toEqual({ open: true });
   });
 });
@@ -234,7 +234,7 @@ describe("reflection probes thin answers and waits before the next step (#131)",
     expect(await tool("save_reflection", { summary: 'Said it felt "okay"', how_it_went: false, take: "Thin so far." }, at(MON, "19:32"))).toMatchObject({ ok: true });
     expect(await row(MON)).toMatchObject({ reflection: 'Said it felt "okay"', howItWentSaid: false });
     const thin = await block(at(MON, "19:32"));
-    expect(thin).toContain('Today\'s reflection: "Said it felt "okay"". They haven\'t said how it went for them yet. The reflection is still open.');
+    expect(thin).toContain('Today\'s reflection: "Said it felt "okay"". They haven\'t said how it went for them yet. The reflection is still open; the next step opens once it lands.');
     await tool("save_reflection", { summary: "Okay, but the hill in round 2 was brutal", how_it_went: true, take: "Hill was hard." }, at(MON, "19:33"));
     const real = (await block(at(MON, "19:33"))).split("\n").find((l) => l.includes("Today's reflection:"))!;
     expect(real).toContain("They've said how it went for them.");
@@ -532,9 +532,9 @@ describe("#211: reflect before the next step", () => {
       "What happened on the hill?",
     );
     await text("harder than I thought, the hill in round 3 was rough");
-    // #314 PR 3: the next step's goal is there (it waits for the landing ZOH decides), but nothing is saved before it.
+    // #370: with the reflection open the next step's goal isn't in front of ZOH at all, and nothing is saved.
     expect(await row(WED)).toBeUndefined();
-    expect(JSON.stringify(model.requests[0])).toContain(NEXT_STEP_GUIDANCE);
+    expect(JSON.stringify(model.requests[0])).not.toContain(NEXT_STEP_GUIDANCE);
   });
   /** Proof at 7:30, celebrated at 7:31, their first real answer at 7:32 (saved), ZOH's follow-up at 7:33. */
   async function answered() {
@@ -555,11 +555,24 @@ describe("#211: reflect before the next step", () => {
       `That's the whole thing. Wednesday: ${NEXT}. Work for you?`,
     );
     await text("I sprinted the start of it and ran out of gas halfway");
+    // #370: the next step's goal is held back while the reflection is open, and arrives in the same reply once it
+    // lands, so they still get the step in one text.
+    expect(JSON.stringify(model.requests[0])).not.toContain(NEXT_STEP_GUIDANCE);
     expect(JSON.stringify(model.requests[1])).toContain(NEXT_STEP_GUIDANCE);
+    expect(t.sendblue.sends.map((m) => m.content)).toEqual([`That's the whole thing. Wednesday: ${NEXT}. Work for you?`]);
     // #308: the reflection at medium effort; once it lands, the next step at high.
     expect(model.requests.map((r) => r.effort)).toEqual(["medium", "high", "high"]);
     expect(await row(WED)).toMatchObject({ step: NEXT });
     expect(await row(MON)).toMatchObject({ landedReason: "Pacing is the gap: they sprint the hill's start", landedBy: "understood", landedAt: at(MON, "19:35") });
+  });
+
+  it("#370: while the reflection is open the sheet leaves the next step day out and says landing opens it", async () => {
+    await answered();
+    const open = await block(at(MON, "19:34"));
+    expect(open).toContain("The reflection is still open; the next step opens once it lands.");
+    expect(open).not.toContain("Next step day:");
+    await tool("save_reflection", { summary: "Sprinted the hill's start and gassed", how_it_went: true, take: "Pacing.", landed: "Pacing is the gap" }, at(MON, "19:35"));
+    expect(await block(at(MON, "19:36"))).toContain(`Next step day: Wed ${WED}.`);
   });
 
   // #314 PR 3: a text ZOH starts can look things up in memory (Yanni, Dec 5: memory only), with a reply's caps;
@@ -727,7 +740,7 @@ describe("their writing as proof (#314)", () => {
     expect((await state(at(MON, "19:22"))).reflection).toEqual({ open: true });
     const sheet = await block(at(MON, "19:22"));
     expect(sheet).toContain("Proof today: their writing (text).");
-    expect(sheet).toContain("The reflection is still open.");
+    expect(sheet).toContain("The reflection is still open;");
   });
 
   it("refuses a quote that isn't in their texts from the day, and words about doing it without proof", async () => {

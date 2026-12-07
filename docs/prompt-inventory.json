@@ -1060,7 +1060,21 @@
    "change": "new"
   },
   {
-   "text": "The reflection is still open.",
+   "text": "The reflection is still open; ${s.week && !s.week.recapped ? \"the week's look-back\" : \"the next step\"} opens once it lands.",
+   "file": "src/coach/prompt.ts",
+   "where": "reflectionStatus",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "the week's look-back",
+   "file": "src/coach/prompt.ts",
+   "where": "reflectionStatus",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "the next step",
    "file": "src/coach/prompt.ts",
    "where": "reflectionStatus",
    "kind": "status sheet",

@@ -346,6 +346,11 @@ export function createCoach(opts: CoachOptions): Replier {
       const ownTools = [...toolsFor(initial, state.goals, !!opts.designer), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
       const replyTools = initial.phase === "call" ? ownTools : [...ownTools, ...webTools(webBudget())];
+      // #370 gate (temporary): design_step stays out while today's reflection is open and comes in once it lands, the
+      // one change to a reply's tools (it only ever adds). GATE_370_TOOL=visible keeps it in throughout, for the
+      // gate's "instructions only" column.
+      let designHeld = !!state.reflection?.open && process.env.GATE_370_TOOL !== "visible";
+      const offered = <T extends { name: string }>(tools: T[]): T[] => (designHeld ? tools.filter((t) => t.name !== DESIGN_STEP_TOOL.name) : tools);
       const withdrawn = new Set<string>();
       // Onboarding keeps its condensed prompt so its rules stay sharp; afterwards, the core and what this moment needs.
       const reach = { media: !!media };
@@ -361,9 +366,9 @@ export function createCoach(opts: CoachOptions): Replier {
           ? {
               system: systemBlocks(instructions(initial.phase, parts), memory),
               messages: inlineView(messages, state, true),
-              tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
+              tools: initial.phase === "call" ? ownTools : [...offered(ownTools), ...webTools(web)],
             }
-          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory), messages, tools: replyTools, cacheLast: true };
+          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory), messages, tools: offered(replyTools), cacheLast: true };
       /** Tool names and outcomes per round (never their inputs), for the error if no text comes back. */
       const trail: string[] = [];
       let retried = false;
@@ -586,6 +591,7 @@ export function createCoach(opts: CoachOptions): Replier {
               state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
             }
             parts = grown(parts, partsFor(state, reach));
+            if (!state.reflection?.open) designHeld = false;
           } else {
             onRefusal?.(`${call.name}: ${result.error.slice(0, ACTION_RESULT_CHARS)}`);
           }

@@ -46,12 +46,19 @@ const CASES: Case[] = [
     loads: ["proof", "reflection", "slip"],
     not: ["nextStep"],
   },
-  // #314 PR 3: an open reflection no longer holds the next step back: ZOH moves on to it once it has landed.
-  { name: "an open reflection the day after a miss", state: state({ ...DONE_WITH_PROOF, reflection: { open: true } }), loads: ["proof", "reflection", "nextStep"], not: ["slip"] },
+  // #370: an open reflection holds the next step back (reversing #314 PR 3), so nothing ZOH reads pulls it ahead of
+  // the person; landing it brings the next step in.
+  { name: "an open reflection the day after a miss", state: state({ ...DONE_WITH_PROOF, reflection: { open: true } }), loads: ["proof", "reflection"], not: ["slip", "nextStep"] },
   { name: "a reflection that has landed", state: state({ ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "landed" } }), loads: ["proof", "reflection", "nextStep"] },
   {
-    name: "Sunday, the reflection still open: the week and the next step both load",
+    name: "Sunday, the reflection still open: the week and the next step both wait for it to land",
     state: state({ ...SUNDAY, ...DONE_WITH_PROOF, week: week(), reflection: { open: true } }),
+    loads: ["proof", "reflection"],
+    not: ["weekLookback", "nextStep"],
+  },
+  {
+    name: "Sunday, the reflection landed: the week and the next step load",
+    state: state({ ...SUNDAY, ...DONE_WITH_PROOF, week: week(), reflection: { open: false, closedBy: "landed" } }),
     loads: ["proof", "reflection", "weekLookback", "nextStep"],
   },
   { name: "a first \"can't today\" (nothing in the state yet)", state: state({ lastTesterText: "can't today, slammed" }), loads: ["slip", "todaysStep"] },
