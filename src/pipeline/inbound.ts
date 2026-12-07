@@ -466,6 +466,14 @@ async function draftReply(
           logTool(a);
         },
         onRefusal: (r) => logTool(`refused ${r}`),
+        // #386: a tool that broke: kept with their text and the founders hear; they still get the coach's reply.
+        onToolFailure: async (tool, err) => {
+          // The cause only: a database error's own message holds the query's values (their words, among them).
+          const why = safeError(err);
+          errors.push(`tool ${tool}: ${why.message}`);
+          log.error({ ...ctx, tool, err: why }, "A tool broke mid-reply; the coach was told and the reply goes on");
+          await alertFailure(db, tester.id, `A tool broke mid-reply (${tool}); they still got ZOH's reply (${why.message.slice(0, 120)})`, now());
+        },
         ...(handedOn ? { dropped: handedOn } : {}),
         // #200: media loads the proof rules; the parts it loaded are kept with the message, so a wrong pick can be traced.
         media: batch.some((p) => p.inbound.mediaUrl),

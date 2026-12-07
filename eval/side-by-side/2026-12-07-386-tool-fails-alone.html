@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/386-tool-fails-alone</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/386-tool-fails-alone</h1>
+  <div class="meta">Old: origin/dev (e544c30) · New: feature/386-tool-fails-alone · 1 case(s) · 2026-12-07 23:38 UTC · cost $0.40 as billed</div>
+</header>
+<section id="schedule-move-reminder">
+  <h2>Tester moves a reminder, then asks for a daily one and sends proof: every text gets a real reply</h2>
+  <div class="meta">schedule/move-reminder</div>
+  <p class="about"><b>What to look at:</b> The 1 pm reminder is set and confirmed. The move to 2 pm either works, or ZOH says plainly that it couldn't move it (no system-down text) and leaves it there unless asked again. The noon reminder is set once. The pasted paragraph counts as today's proof and ZOH responds to it.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 8:57 AM</span>Kalimera Priya! This morning at 9: the 'how it works' paragraph for Larder, three sentences, 25 minutes. Paste it here when it's written. You in?</div><div class="line tester"><span class="time">Tester · Mon 8:58 AM</span>in</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>can you remind me at 1 pm today to send the draft to my cousin</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 3s</span>Done, I'll text you at 1 pm today to send the draft to your cousin. Is that the Larder draft? And did the &quot;how it works&quot; paragraph get written this morning? A screenshot of it will lock in today's check mark.</div><div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>actually move that reminder to 2 pm instead</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 14s</span>We're very sorry, the system is down at the moment and our team is on it. Please give us some time to fix it and come back later.</div><div class="line tester"><span class="time">Tester · Mon 10:01 AM</span>also remind me every day at noon to stand up and stretch</div><div class="line zoh"><span class="time">ZOH · Mon 10:01 AM · replied in 17s</span>We're very sorry, the system is down at the moment and our team is on it. Please give us some time to fix it and come back later.</div><div class="line tester"><span class="time">Tester · Mon 10:02 AM</span>ok here's the how it works paragraph:
+
+Scan a receipt and Larder adds what you bought to your pantry. Tell it what you cooked and it takes those things back out. When you're low on something you use every week, it's already on your list.</div><div class="line zoh"><span class="time">ZOH · Mon 10:02 AM · replied in 26s</span>We're very sorry, the system is down at the moment and our team is on it. Please give us some time to fix it and come back later.</div>
+    <div class="flag broken">The app logged an error: claude (attempt 1): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:00:52.600Z,8794b95e; claude (attempt 2): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:00:52.600Z,8794b95e; claude (attempt 3): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:00:52.600Z,8794b95e</div><div class="flag broken">The app logged an error: claude (attempt 1): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:01:32.500Z,8794b95e; claude (attempt 2): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:01:32.500Z,8794b95e; claude (attempt 3): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:01:32.500Z,8794b95e</div><div class="flag broken">The app logged an error: claude (attempt 1): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:02:16.300Z,8794b95e; claude (attempt 2): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:02:16.300Z,8794b95e; claude (attempt 3): Failed query: update &quot;schedule_entries&quot; set &quot;due_at&quot; = $1, &quot;too_late_at&quot; = $2, &quot;updated_at&quot; = $3 where &quot;schedule_entries&quot;.&quot;id&quot; = $4
+params: 2026-11-02T19:00:00.000Z,2026-11-02T21:00:00.000Z,2026-11-02T15:02:16.300Z,8794b95e</div>
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>can you remind me at 1 pm today to send the draft to my cousin</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 3s</span>Done, Priya. I'll text you at 1 pm today to send the draft to your cousin.
+
+Did the &quot;how it works&quot; paragraph get written this morning? Send a screenshot when it's ready and I'll count it.</div><div class="line tester"><span class="time">Tester · Mon 10:00 AM</span>actually move that reminder to 2 pm instead</div><div class="line zoh"><span class="time">ZOH · Mon 10:00 AM · replied in 6s</span>Priya, I couldn't move the reminder. Something broke on my end, and the team has been alerted. As far as I can tell, it's still set for 1 pm, not 2 pm. I don't want to promise 2 pm when I can't confirm it.
+
+If you want, text me again in a bit and I'll retry. You can also just send the draft to your cousin whenever you're ready.
+
+Your &quot;how it works&quot; paragraph is still open for today too. Send a screenshot once it's written and I'll count it.</div><div class="line tester"><span class="time">Tester · Mon 10:01 AM</span>also remind me every day at noon to stand up and stretch</div><div class="line zoh"><span class="time">ZOH · Mon 10:01 AM · replied in 7s</span>Your daily noon stretch reminder is set, Priya. The first one comes tomorrow at 12:00, since today's noon is almost here and it only starts from tomorrow.
+
+The 2 pm move failed again, and the team has been alerted. The draft reminder is still at 1 pm. If 1 pm works, you're all set. If not, tell me and I'll try again later.
+
+Still waiting on that &quot;how it works&quot; screenshot whenever it's ready.</div><div class="line tester"><span class="time">Tester · Mon 10:02 AM</span>ok here's the how it works paragraph:
+
+Scan a receipt and Larder adds what you bought to your pantry. Tell it what you cooked and it takes those things back out. When you're low on something you use every week, it's already on your list.</div><div class="line zoh"><span class="time">ZOH · Mon 10:02 AM · replied in 5s</span>That counts, Priya, and it's day 3 in a row 🔥 The last line is my favorite: &quot;it's already on your list&quot; says what Larder does for people without any jargon.
+
+What was the hardest sentence to write?</div>
+    <div class="flag broken">The app logged an error: tool manage_schedule: invalid input syntax for type uuid: &quot;30f03c47&quot;</div><div class="flag broken">The app logged an error: tool manage_schedule: invalid input syntax for type uuid: &quot;30f03c47&quot;; tool manage_schedule: invalid input syntax for type uuid: &quot;30f03c47&quot;</div>
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:schedule/move-reminder --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>

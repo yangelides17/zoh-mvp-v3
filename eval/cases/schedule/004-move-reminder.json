@@ -1,0 +1,65 @@
+{
+  "id": "move-reminder",
+  "title": "Tester moves a reminder, then asks for a daily one and sends proof: every text gets a real reply",
+  "origin": "Issue #386 (invented, shaped like the staging run of Dec 7): moving a reminder broke inside the tool, the tester got the system-down text, and every later text got it too.",
+  "seed": {
+    "name": "Priya",
+    "goal": "side_project",
+    "phase": "active",
+    "history_hours_ago": 1,
+    "answers": {
+      "what": "the landing page for Larder, my pantry app",
+      "where": "a Google Doc on my laptop",
+      "when": "9 am",
+      "how_long": "25 min",
+      "tracks_with": "the doc itself"
+    },
+    "history": [
+      {
+        "from": "zoh",
+        "text": "Kalimera Priya! This morning at 9: the 'how it works' paragraph for Larder, three sentences, 25 minutes. Paste it here when it's written. You in?"
+      },
+      {
+        "from": "tester",
+        "text": "in"
+      }
+    ],
+    "plan": {
+      "step": "Write one paragraph of the Larder landing page",
+      "destination": "the Larder landing page live by the end of the month",
+      "place": "Google Doc",
+      "time": "09:00",
+      "days": ["mon", "tue", "wed", "thu", "fri"],
+      "proof": "screenshot",
+      "proof_note": "a screenshot of the paragraph in the doc",
+      "reason": "One paragraph a morning gets the page written without a big sitting.",
+      "minutes": 25,
+      "started_days_ago": 4
+    },
+    "step_days": [
+      { "days_ago": 4, "status": "done", "step": "The headline and one line under it", "proof_seen": "screenshot of the doc" },
+      { "days_ago": 3, "status": "done", "step": "The 'who it's for' paragraph", "proof_seen": "screenshot of the doc" }
+    ],
+    "today_step": {
+      "step": "The 'how it works' paragraph for Larder: three sentences, 9 am, 25 minutes",
+      "agreed_hours_ago": 1
+    }
+  },
+  "testerLines": [
+    "can you remind me at 1 pm today to send the draft to my cousin",
+    "actually move that reminder to 2 pm instead",
+    { "say": "also remind me every day at noon to stand up and stretch", "starts": true },
+    {
+      "say": "ok here's the how it works paragraph:\n\nScan a receipt and Larder adds what you bought to your pantry. Tell it what you cooked and it takes those things back out. When you're low on something you use every week, it's already on your list.",
+      "starts": true
+    }
+  ],
+  "facts": [
+    "you're writing the landing page for your pantry app, Larder",
+    "your cousin said she'd read the draft this afternoon"
+  ],
+  "whatWentWrong": "The move broke inside the tool and ZOH's whole reply was replaced by the system-down text. The move was then tried again on each later text, so the daily reminder and the proof got the system-down text too.",
+  "shouldHaveHappened": "The 1 pm reminder is set and confirmed. The move to 2 pm either works, or ZOH says plainly that it couldn't move it (no system-down text) and leaves it there unless asked again. The noon reminder is set once. The pasted paragraph counts as today's proof and ZOH responds to it.",
+  "startTime": "10:00",
+  "timeZone": "America/New_York"
+}
