@@ -5,7 +5,7 @@ import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
 import { approvedKind, approvedProposal, awaitingAnswer, readyToRaise, suggestionRef } from "./next-steps.js";
 import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, PLAN_FIELDS, TEXT_PROOF, textProved, type CoachState, type ReflectionClose } from "./state.js";
-import { describePlan } from "./tools.js";
+import { callPlaceholder, describePlan } from "./tools.js";
 import type { StartMoment } from "../schedule/moments.js";
 import { loadVoiceDoc, splitVoicePage, voiceSections, type RuleKey } from "./voice.js";
 import { evidenceText, type WeekLookback } from "./week.js";
@@ -79,7 +79,12 @@ export const PROMPT_BUDGET_CHARS = {
   // parts (about 5,000) instead of the whole voice page (about 26,400), so its prompt is about a third of before.
   // PR B: +1500 for plans: the plan-building guidance moved from plan, and a first-plan and a plan-change example.
   // Review (Yanni, Dec 5): the plan paragraph as two in full sentences, and the final check covering plans (+50).
-  stepDesigner: 7550,
+  // #370: the plan paragraphs and the two plan examples moved to planDesigner (read only for plans), and the decision
+  // to design, offer choices or ask one question came in (+650): a daily step reads about 1,300 fewer.
+  stepDesigner: 6400,
+  // #370: what the designer reads only for a plan or plan change: the plan guidance moved from stepDesigner, what a
+  // first plan stands on, and an example of asking.
+  planDesigner: 2900,
   // #360: every tool description ZOH's replies read, field descriptions included (its own tools, the memory tools and
   // watch_video): 13,395 when the rewrite began, its ceiling.
   tools: 13_395,
@@ -116,7 +121,9 @@ function designerVoice(voice: string): string {
   if (cut < 0) throw new Error('Voice page: "What comes first" lost the "Hard moments, in pairs" examples the step designer leaves out');
   return [part(""), priorities.slice(0, cut), part("What ZOH helps with"), part("Lines it holds")].join("\n\n");
 }
-export const STEP_DESIGNER_INSTRUCTIONS = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
+const DESIGNER_BASE = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
+/** #370: the designer's instructions for a daily step, and for a plan (or plan change), which adds "Designing a plan". */
+export const STEP_DESIGNER_INSTRUCTIONS = { step: DESIGNER_BASE, plan: `${DESIGNER_BASE}\n\n${goal("planDesigner")}` } as const;
 /** #314 PR 3: every moment's goal, by its rule key (tests and the planner's guidance read them by name). */
 export const GOALS: Readonly<Record<RuleKey, string>> = PAGE.rules;
 /** Each step day's own step (#76): the coach picks it. After onboarding only. */
@@ -502,7 +509,8 @@ function planLines(s: CoachState): string[] {
     // #300: on the call the plan isn't theirs until their yes locks it; "Locked plan" here let ZOH say so without lock_plan.
     lines.push(
       s.onboardingCall
-        ? `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan)}`
+        ? // #370: until a plan is shown, the days and time are the Confirm's placeholder, so they read as not chosen.
+          `Plan they started on the call (version ${s.plan.version}, day 1 ${s.plan.startDate}; not locked yet, only their clear yes locks it): ${describePlan(s.plan, { when: !callPlaceholder(s.plan) })}`
         : // #311: compact: why the plan is what it is lives on the goal page in memory.
           `Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan, { reason: false })}`,
     );

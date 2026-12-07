@@ -677,7 +677,9 @@ describe("instructions", () => {
   it("let the coach pick each day's step, and send only a new goal to the team (#76)", () => {
     // #312: how a step is chosen is the step designer's section now.
     expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("keep it the same or easier, because a shaky jump breaks their run of wins");
-    expect(TODAYS_STEP).toContain("If the step hinges on a detail only they know, ask before designing.");
+    // #370: whether to ask before designing is the designer's call; ZOH weaves its question in.
+    expect(TODAYS_STEP).not.toContain("ask before designing");
+    expect(TODAYS_STEP).toContain("A question from the designer gets the same care: woven in, with a word on why you ask.");
     expect(GOALS.planChange).toContain("A new goal, whether they ask for one or you think they're ready, goes to the team first (suggest_next_step)");
     expect(loadVoiceDoc()).not.toContain("Raises a level-up, a harder step");
     expect(fullVoiceInstructions("v")).toContain(TODAYS_STEP);
@@ -703,10 +705,11 @@ describe("instructions", () => {
 
   it("make the destination a near goal built on what they've shared, renewed each week (#165)", () => {
     // #312 PR B: the step designer builds the plan, destination included; plan agreement asks for one once.
-    const { stepDesigner } = splitVoicePage(loadVoiceDoc()).rules;
-    expect(stepDesigner).toContain("about 3 to 7 steps out (a week fits best)");
-    expect(stepDesigner).toContain("built only on what they've shared");
-    expect(stepDesigner).toContain("so each step builds toward something");
+    // #370: the plan guidance is the designer's own part, read only when it designs a plan.
+    const { stepDesigner, planDesigner } = splitVoicePage(loadVoiceDoc()).rules;
+    expect(planDesigner).toContain("about 3 to 7 steps out (a week fits best)");
+    expect(planDesigner).toContain("built only on what they've shared");
+    expect(planDesigner).toContain("so each step builds toward something");
     // #314 PR 3: "No destination yet" is the step designer's (since #351), cut from plan agreement.
     expect(PLAN_AGREEMENT).not.toContain("No destination yet");
     expect(PLAN_AGREEMENT).not.toContain("about 3 to 7 steps");

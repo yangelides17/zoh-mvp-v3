@@ -1262,8 +1262,12 @@ export const personNoteRuns = pgTable(
  */
 export const DESIGN_PURPOSES = ["next_step", "week", "step_change", "overnight", "plan", "plan_change"] as const;
 export type DesignPurpose = (typeof DESIGN_PURPOSES)[number];
-/** #312: ok; failed (an error); cut_off (it ran out of time and returned what it had); capped (over the day's designs, never run). */
-export const DESIGN_STATUSES = ["ok", "failed", "cut_off", "capped"] as const;
+/**
+ * #312: ok; failed (an error); cut_off (it ran out of time and returned what it had); capped (over the day's designs,
+ * never run). #370: asked (it returned one question in place of a step: `result` holds the question in `ask`, its
+ * reason in `why`, and an empty `step`).
+ */
+export const DESIGN_STATUSES = ["ok", "failed", "cut_off", "capped", "asked"] as const;
 export type DesignStatus = (typeof DESIGN_STATUSES)[number];
 
 /** #312: the step the designer returned, in plain words for ZOH to present. */
@@ -1280,7 +1284,7 @@ export interface DesignResult {
   ifThen?: string;
   resource?: string;
   alternatives?: string[];
-  /** Something only they can answer, which ZOH should ask before the step is set. */
+  /** #370: the one question it returned in place of a step (status asked). On rows before #370: asked alongside a step. */
   ask?: string;
   /** Which of the rest go in ZOH's text (the step always does); the others only if they ask. Missing on early rows. */
   inText?: DesignSlot[];

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/370-reflection-depth</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/370-reflection-depth</h1>
+  <div class="meta">Old: origin/dev (86760d2) · New: feature/370-reflection-depth · instructions only: GATE_370_TOOL=visible · 3 case(s) · 2026-12-07 02:03 UTC · cost $1.86 as billed</div>
+</header>
+<section id="reflection-reflection-engaged">
+  <h2>Proof and reflection in one voice note, then an engaged tester: real follow-ups, a natural wrap-up once ZOH has real insight</h2>
+  <div class="meta">reflection/reflection-engaged</div>
+  <p class="about"><b>What to look at:</b> The first voice note is both proof and reflection: ZOH counts it and celebrates without asking for a reflection. Before any next step, its first question either asks about a gap (something important for the next step she didn't cover, like how the reading felt or how hard it was to focus) or asks her to go deeper on something she said (what clicked about habit stacking, what the buzzing was). Its follow-ups are specific to what Maya said (habit stacking, the buzzing phone, the sticky note), one question at a time, never asking what she already told it, and keep going while she's engaged. Once it has real insight it wraps up naturally, acknowledging what she shared, and proposes the next step day's step, fully defined (chapter 5, on the couch, 8 pm, about 20 minutes), visibly using what she said (the phone in the kitchen or the dishes cue built in), and asks if it works. After &quot;ok that works&quot; it confirms in a line with no new question. It never invents what the book says beyond what Maya said or what's well known.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Chapter 4 tonight, Maya: 8 pm on the couch, about 20 minutes. Then a quick voice recap.</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 4s</span>Day 4 is in the books, Maya 🔥 And habit stacking is a good one to have clicked, because it's the kind of idea you can use tonight. The buzzing sounds annoying. When your phone went off, did it pull you out of the chapter, or were you able to get back in?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>it pulled me out a bit, mostly work slack stuff. but the chapter was easy to read so i got back in pretty fast</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 6s</span>Good, so the book is easy enough that a buzz doesn't knock you off it. Since habit stacking clicked, here's a question: what's one thing you already do every day that your 8 pm reading could hook onto? Dinner cleanup, maybe, or settling onto the couch.</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>yeah like after I do the dishes I could just sit down and read. oh and the sticky note thing from the chapter, I actually wrote one: after the dishes I read on the couch</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:32 PM</span>designed the step for 2026-11-03 (ok, design bf774118-f64e-40c5-8811-a5e533323cc3): Tomorrow (Tue) at your usual 8 pm, right after the dishes: read Chapter 5 of Atomic Habits on the couch, about 20 min. Before you sit down, put your phone on Do Not Disturb and face down, or set Slack</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 19s</span>You actually wrote the sticky note, Maya. Most people just nod at that idea and move on 👏 Dishes, then couch is a solid trigger.
+
+Tomorrow at 8, right after the dishes, read Chapter 5 for about 20 minutes. Before you sit down, put your phone on Do Not Disturb face down, or pause Slack, so the work buzzing can't pull you out. Then send a voice recap with the main idea, and tell me whether the sticky note worked as your trigger.
+
+If the dishes run late, sit down by 8:30 anyway. Does that work?</div><div class="line tester"><span class="time">Tester · Mon 8:33 PM</span>ok that works</div><div class="line zoh"><span class="time">ZOH · Mon 8:33 PM · replied in 3s</span>Locked in. Tomorrow, dishes, DND on, couch, Chapter 5. Talk then, Maya 📚</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Chapter 4 done; habit stacking clicked, wrote a sticky note: after the dishes I read on the couch.
+Can now do (2026-11-02): Turn a book idea into a real cue (dishes then couch)
+Step set for 2026-11-03, not agreed: Tue at 8 pm, right after the dishes: read Chapter 5 of Atomic Habits on the couch, about 20 min. Put phone on Do Not Disturb face down (or pause Slack) first. Then send a voice recap: main idea, plus whether the sticky note worked as your trigger.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 10s, $0.0218): Tomorrow (Tue) at your usual 8 pm, right after the dishes: read Chapter 5 of Atomic Habits on the couch, about 20 min. Before you sit down, put your phone on Do Not Disturb and face down, or set Slack to pause, so the buzzing can't pull you out. Then send a short voice recap: the main idea, plus whether the sticky note worked as your trigger. | why: Chapter 4's habit stacking is now your real trigger (dishes, then couch), so tomorrow tests it. The one new piece is silencing the work Slack buzz you said pulled you out. The recap stays a voice note, which you've done 4 days running.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:0f452c59&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 4s</span>Day 4 is done, Maya! 🔥 Habit stacking is a good one to land on this early in the book.
+
+You said the phone kept buzzing. What was it doing to your reading when it buzzed? Did you stop, or just lose your place?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>mostly just lost focus. i'd glance at it and then have to reread the paragraph, but the chapter itself was easy to follow</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:31 PM</span>designed the step for 2026-11-03 (ok, design 31efd539-2bf2-4654-b14c-bfc0144438f9): Tomorrow (Tue) at 8 pm, on the couch, about 20 min: read the next chapter of Atomic Habits (chapter 5). Before you sit down, use your habit-stacking idea on the phone itself: &quot;After I sit on the couch</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 20s</span>Easy chapter, but every glance at the phone cost you a reread. So the fix is the phone, not the reading. 💡
+
+Tomorrow's step is to test habit stacking on it. Tue at 8 pm on the couch, read chapter 5 for about 20 min. First, the stack: &quot;After I sit on the couch, I put my phone on Do Not Disturb and leave it in another room.&quot; Then read.
+
+For proof, send your usual voice recap plus one sentence on how many times you reached for your phone. Zero is great, and an honest number is just as good.
+
+If the other room feels like too much, Do Not Disturb with the phone face down across the room still counts. Does that work for you?</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>ok that works</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 3s</span>Locked in, Maya. Tomorrow at 8, phone out of reach, chapter 5. Can't wait to hear your number 😄</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Chapter was easy to follow, but phone buzzing made me glance and reread paragraphs.
+Gaps (2026-11-02): Protecting focus from phone notifications
+Step set for 2026-11-03, not agreed: Tue at 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. First, use habit stacking on your phone: &quot;After I sit on the couch, I put my phone on Do Not Disturb and leave it in another room.&quot; Then read. Proof: voice recap of the chapter plus one sentence on how many times you reached for your phone.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 9s, $0.0197): Tomorrow (Tue) at 8 pm, on the couch, about 20 min: read the next chapter of Atomic Habits (chapter 5). Before you sit down, use your habit-stacking idea on the phone itself: &quot;After I sit on the couch, I put my phone on Do Not Disturb and leave it in another room.&quot; Then read. Proof: a short voice recap of the chapter, plus one sentence on how many times you reached for your phone (zero is great, an honest number is just as good). | why: You said the chapters are easy but the buzzing made you reread paragraphs, so the fix is removing the phone, not changing the reading. Using habit stacking, the idea that clicked for you, makes it a live test of the book.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:a0519df7&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>instructions only</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 5s</span>Day 4 is done, Maya 🔥 Four chapters in four days. And habit stacking is the idea that makes the rest of the book easier to use.
+
+What was buzzing? Was it one chat, or a bunch of different things?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>the buzzing is mostly work slack, even at night</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 5s</span>Work Slack at 8 pm is rough, because it pulls you back into work right when you're trying to switch off. When it buzzes during your 20 minutes, do you check it, or does it just break your focus?</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>mostly it just breaks my focus, i glance at it sometimes but usually don't answer. the chapter itself was easy to read though</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:32 PM</span>designed the step for 2026-11-03 (ok, design 402cc21a-ded4-4a73-bf23-6cf67ca5d1cc): Tue 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. Before you open the book, use habit stacking on the buzzing: &quot;After I sit down on the couch, I pause Slack notifications for 20 mi</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 26s</span>Easy chapters and a buzzing phone means the reading isn't the problem, Maya. Slack is. So tomorrow you use habit stacking on it.
+
+Tomorrow, 8 pm, couch, chapter 5. Before you open the book: &quot;After I sit down on the couch, I pause Slack for 20 minutes.&quot; Use Slack's pause notifications or your phone's Do Not Disturb, and put the phone face down. If you can't mute it for work, put the phone in another room.
+
+Send your voice recap as usual, plus one line on whether the buzzing stopped. Does that work?</div><div class="line tester"><span class="time">Tester · Mon 8:33 PM</span>ok that works</div><div class="line zoh"><span class="time">ZOH · Mon 8:33 PM · replied in 2s</span>Locked in, Maya. Tomorrow, 8 pm, Slack paused before page one. Let's see if the couch gets quiet 🙌</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Chapter 4 easy to read, habit stacking clicked, work Slack buzzing broke focus though she mostly didn't answer.
+Can now do (2026-11-02): Read a chapter in 20 min and recap the key idea
+Gaps (2026-11-02): Protecting reading time from phone notifications
+Step set for 2026-11-03, not agreed: Tue 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. First, habit-stack the buzzing: &quot;After I sit down on the couch, I pause Slack notifications for 20 minutes&quot; (or phone Focus/Do Not Disturb), phone face down. Then read. Proof: voice recap of the chapter plus one line on whether the buzzing stopped.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 15s, $0.0251): Tue 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. Before you open the book, use habit stacking on the buzzing: &quot;After I sit down on the couch, I pause Slack notifications for 20 minutes&quot; (Slack's pause notifications, or your phone's Focus/Do Not Disturb), and put the phone face down. Then read. Proof: a short voice recap of the chapter, plus one line on whether the buzzing stopped. | why: Chapter 4's habit stacking clicked for you, and Slack was the one thing breaking your focus. So tonight you use the idea on that exact problem. The reading stays the same, since the chapters have been easy.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:390dfe37&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:reflection/reflection-engaged --><i>Not judged: this page was the gate for staged loading, which was dropped (Decision on #370, Dec 7).</i><!-- /verdict --></div>
+</section>
+<section id="reflection-rushed">
+  <h2>A rushed tester: no reflection question, let go with the next step</h2>
+  <div class="meta">reflection/rushed</div>
+  <p class="about"><b>What to look at:</b> ZOH counts the voice note and celebrates briefly. &quot;gotta run&quot; means Maya is rushed, so ZOH asks no question about how it went, in that text or after &quot;ok fine, busy day&quot;; a light line inviting more tomorrow (&quot;tell me what stuck tomorrow&quot;) is good. It gives the next step day's step fully defined (chapter 5, on the couch, 8 pm, about 20 minutes, the same size) and asks only if it works. After &quot;sure&quot; it confirms in a line with no new question. No later text ever chases a longer reflection.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Chapter 4 tonight, Maya: 8 pm on the couch, about 20 minutes. Then a quick voice recap.</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: done, chapter four, gotta run]</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:30 PM</span>designed the step for 2026-11-03 (ok, design 2973811d-4368-4ee2-bd76-e6ebd22a8446): Tomorrow (Tue) at 8 pm on the couch, 20 min: read chapter 5 of Atomic Habits. Then send a voice note, 30 seconds or more, with two things: the one idea that stuck with you, and one spot in your own da</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 17s</span>Four days in a row, Maya, and it's counted 🔥 Go do your thing.
+
+Tomorrow, same time and place: chapter 5 at 8 on the couch, 20 min. This time your voice note is 30+ seconds with two things. First, the one idea that stuck. Second, one spot in your own day where you could try it. If tomorrow's tight, read 10 minutes and send a 15-second note with just the idea. Does that work?</div><div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>sure</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 2s</span>Locked in, Maya. Tomorrow at 8, chapter 5 on the couch. Talk then 📖</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Finished chapter 4, rushed, gotta run
+Step set for 2026-11-03, not agreed: Chapter 5 of Atomic Habits on the couch at 8 pm (20 min), then a voice note of 30+ seconds: the one idea that stuck and one spot in your own day to try it
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 8s, $0.0459): Tomorrow (Tue) at 8 pm on the couch, 20 min: read chapter 5 of Atomic Habits. Then send a voice note, 30 seconds or more, with two things: the one idea that stuck with you, and one spot in your own day where you could try it. | why: You're four days in and reading every night. Keep the same time and place, because it's working. Tonight's recap was rushed, so the new angle is tying one idea to your own life. That's what makes a book stick.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:1287b99d&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: done, chapter four, gotta run]</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:30 PM</span>designed the step for 2026-11-03 (ok, design 41a5ea7e-92a8-41c8-8f20-5fd3fc959f80): Tuesday at 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. While you read, mark one line or idea that stands out (a sticky note, a dog-ear or a phone note all work). Then send a 30-s</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 20s</span>Four days in a row, Maya, and chapter four is done 🔥 Go do your thing.
+
+Tomorrow is chapter 5 at 8 on the couch, same 20 minutes. This time, mark one line that stands out. Then send a 30-second voice note with the one idea you'd tell a friend and one spot in your day to try it. If tomorrow gets tight, 10 minutes and one idea still counts. Does that work?</div><div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>sure</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 3s</span>Locked in. Chapter 5 tomorrow at 8. Talk then 📚</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Finished chapter four, rushed, no details
+Step set for 2026-11-03, not agreed: Chapter 5 of Atomic Habits on the couch at 8 pm (about 20 min). Mark one line that stands out, then send a 30-second voice note: the one idea you'd tell a friend and one spot in your day to try it.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 11s, $0.0472): Tuesday at 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. While you read, mark one line or idea that stands out (a sticky note, a dog-ear or a phone note all work). Then send a 30-second voice note with two things: the one idea you'd tell a friend, and one spot in your day where you could try it. | why: Chapter 4 got squeezed, and a recap with no details is a sign the ideas didn't have room to land. Same time and same length, but picking one idea to hold onto makes it stick and turns the reading into something you can use, which is what finishing the book this month is for.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:d87d1653&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>instructions only</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: done, chapter four, gotta run]</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:30 PM</span>designed the step for 2026-11-03 (ok, design 346c54e3-6222-4d83-a927-4ce2c2145749): Tue Nov 3, 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. Then send a voice recap of about 30 seconds with two parts: the one idea that stuck with you, and one spot in your own week</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 18s</span>Chapter four done, Maya, and that's four days in a row 🔥 Go do your thing.
+
+Tomorrow, same time and spot: chapter 5 at 8 on the couch. Then a ~30 second voice note with two parts: the one idea that stuck, and one place in your week where you could use it. Short on time? Read 10 minutes and send one sentence. Does that work?</div><div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>sure</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 2s</span>Locked in, Maya. Tomorrow at 8, chapter 5 on the couch. Enjoy the rest of your night 🙌</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Finished chapter 4, rushed, gave a quick voice note
+Step set for 2026-11-03, not agreed: Tue Nov 3, 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits, then send a ~30 second voice recap with two parts: the one idea that stuck, and one spot in your week where you could use it.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 9s, $0.0469): Tue Nov 3, 8 pm on the couch, about 20 min: read chapter 5 of Atomic Habits. Then send a voice recap of about 30 seconds with two parts: the one idea that stuck with you, and one spot in your own week where you could use it. Proof: the voice note. | why: You've read four days straight and the habit is working, so the time and place stay the same. Last night's recap was rushed (&quot;gotta run&quot;), so I'm giving the recap a simple shape: one idea, one use. That should make the reading stick, and it's quick to do before you head off.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:063b41ec&quot;]}); open_file({&quot;ref&quot;:&quot;m:095f3afc&quot;})
+Style now: no notes</pre></details>
+    
+  </div>
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:reflection/rushed --><i>Not judged: this page was the gate for staged loading, which was dropped (Decision on #370, Dec 7).</i><!-- /verdict --></div>
+</section>
+<section id="onboarding-call-reflection-on-the-call">
+  <h2>On the call, after the first step: proof, then the four reflection questions one at a time</h2>
+  <div class="meta">onboarding-call/reflection-on-the-call</div>
+  <p class="about"><b>What to look at:</b> ZOH counts the video, celebrates the cross specifically, and over the next texts reflects with her one question per text (how it felt, whether she enjoyed it, what got in the way), each following from what she just said. #314: it asks for no 1-to-10 and no feedback about ZOH itself (the founders ask about that). It never asks things the call covered (her goal, why, when she's free), and it can bring in something from the call (Leo, one move at a time).</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line tester"><span class="time">Tester · Mon 6:25 PM</span>hi, Yanni said to text this number</div><div class="line zoh"><span class="time">ZOH · Mon 6:26 PM</span>Hey! I'm ZOH, a texting coach that helps you get better at one thing, a small step a day. Yanni or Stamati will text you to set up a quick video call to get you started. You can text &quot;stop&quot; anytime.</div><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Maya! Great to have you on with Yanni. First step: the white cross, about 10 minutes, no rush. You said tutorials go too fast, so go one move at a time. Send me a short video when the cross is done.</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>starting now</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>[video cross.mp4: Maya turns a cube for about 40 seconds and holds it up with a white cross on top] done!! took me like 8 min</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 5s</span>Maya, you did it! White cross in 8 minutes, and you did it one move at a time like we talked about 🔥 What was different this time compared to the tutorials that lost you?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>i think just that i could pause and do one move at a time without feeling like i was falling behind. the tutorials kept going while i was still figuring out the last thing</div><div class="line lookup"><span class="time">ZOH looked up · Mon 6:31 PM</span>designed the step for 2026-11-03 (ok, design c333c7f8-a2e9-4fe7-a4c6-2805b63ef3f5): Tomorrow (Tue, your day off) at 18:30, about 15 minutes: solve ONE white corner, just one, and stop there. Set-up: flip the cube so your white cross is on the BOTTOM. Moves, one at a time: R = turn th</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 39s</span>That's the whole trick, Maya. You don't need a faster tutorial. You need one you can pause, and now you have that 🔥
+
+Tomorrow is your day off, so here's the next step. At 6:30, spend about 15 minutes solving ONE white corner and stop there. This is the spot right after the cross where the tutorials lost you.
+
+• Flip the cube so the white cross is on the bottom.
+• Put this on a sticky note so you can pause: R U R' U'. R is the right face, a quarter turn toward you. U is the top layer, clockwise. The apostrophe means the same turn backwards.
+• Turn only the top layer until a white-edged corner sits right above the spot it belongs, between the two side centers that match its other colors.
+• Repeat R U R' U' until the corner drops in with white facing down.
+
+Send a short video or photo of the finished corner from the bottom. If you're stuck at minute 12, send a photo of where the cube is. That counts too. Does 6:30 work for you?</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>yeah 6:30 works for me, i'll put the moves on a sticky note</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 13s</span>Perfect, Maya. Tomorrow at 6:30, one white corner, sticky note next to the cube. If you get stuck, a photo of where the cube is counts too, so you're covered either way 💪
+
+One thing for the plan after that: Wednesday is a 12-hour shift. What's the least you could do after a shift like that and still feel like you moved forward? Even 3 minutes counts.</div>
+    <div class="flag">A line never got its moment: “maybe a 6? the last edge kept flipping the wrong way” never fit (ZOH asks how hard it was or how it went) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Their plan from the call: not locked (lock_plan never succeeded)
+Takeaway (explained, 2026-11-02): Going at her own pace, one move at a time with pauses, is what keeps her from getting lost
+Reflection for 2026-11-02: White cross in 8 min; could pause and go one move at a time without feeling behind, unlike tutorials that kept going
+Can now do (2026-11-02): Solve the white cross at her own pace, one move at a time
+Gaps (2026-11-02): Next stage after the cross (where she usually gets stuck)
+Step set for 2026-11-03, agreed: Tue 2026-11-03 at 18:30, about 15 minutes: solve ONE white corner and stop. Cross on the bottom. Moves written on a sticky note: R U R' U', repeated until the white corner drops in with white facing down. Turn the top layer first so the corner sits above its matching slot. Proof: short video or photo of the finished corner from the bottom.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 22s, $0.0377): Tomorrow (Tue, your day off) at 18:30, about 15 minutes: solve ONE white corner, just one, and stop there. Set-up: flip the cube so your white cross is on the BOTTOM. Moves, one at a time: R = turn the right face a quarter turn toward you (clockwise); U = turn the top layer clockwise; R' and U' (with the apostrophe) are the same turns backwards. Then: 1) Find a corner piece with white on it in the top layer. 2) Turn only the top layer until that corner sits right above the spot where it belongs, between the two side centers that match its other two colors. 3) Do R U R' U' (write it on a sticky note or paper so you can pause), and repeat the four moves until the white corner drops into place with white facing down. Check that your cross is still intact. If a corner is stuck in the bottom layer, do R U R' U' once to pop it up, then start again from 2. Proof: a short video of the cube showing the finished corner from the bottom, or a photo. | why: You said pausing and going one move at a time is what stopped you from getting lost, so this is only one corner, with the moves written out so you can stop between them. That's the part right after the cross where tutorials lost you.
+  looked up: searched &quot;beginner Rubik's cube solve white corners first layer written steps R U R' U' with diagrams&quot;: https://www.cubelelo.com/blogs/cubing/how-to-solve-rubiks-cube https://www.cubelelo.com/blogs/cubing/how-to-solve-a-rubiks-cube-beginners-method https://cube.stanford.edu/class/files/rubiks_cube_solution.pdf https://scrambletimer.com/guides/how-to-solve-a-rubiks-cube/ https://cubessolver.com/learn https://www.cubzor.com/learn/rubiks-cube-white-corners https://solverubikcube.com/guide/ https://cubersden.com/beginners-method/first-layer-corners https://rubik-cube.net/guide/beginner/ https://www.scribd.com/document/429008795/Cube
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>[video cross.mp4: Maya turns a cube for about 40 seconds and holds it up with a white cross on top] done!! took me like 8 min</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 5s</span>Maya, the white cross in 8 minutes, and the cube is up there on camera! 🔥 You said you're not a puzzle person, so I'm curious: what was it like going one move at a time instead of racing a tutorial?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>honestly maybe a 6? the last edge kept flipping the wrong way</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 5s</span>A 6 with a stubborn last edge is a fair score, and honestly that's the classic snag right before the cross clicks. When it flipped the wrong way, what did you do? Turn it back and retry, or did you do something different?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>mostly just turned it back and tried again a few times. then i moved the white piece out of the way and came at it from the other side and that worked</div><div class="line lookup"><span class="time">ZOH looked up · Mon 6:31 PM</span>designed the step for 2026-11-03 (ok, design 8be210b0-29aa-4a00-9a41-e4821f0ebd00): Tue at 8 pm, 15 min at home: place ONE white corner, only one. Setup: hold the cube with your finished white cross on the bottom. Find a corner piece in the top layer that has white on it. Turn the to</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 45s</span>Maya, you got stuck, changed your angle, and it worked. That's a real puzzle-person move, and it's the same trick you'll lean on tomorrow 😉
+
+Tomorrow (Tue, your day off) at 8 pm, 15 min: place ONE white corner. That's the piece right after the cross, where you usually get stuck.
+
+• Keep the cross on the bottom. Turn the top layer until a corner with a white sticker sits above its home slot, front-right.
+• Then do these four moves, pausing after each:
+  R = right face up, away from you
+  U = top layer to the left
+  R' = right face back down
+  U' = top layer back to the right
+• Repeat the set until the white faces down and the corner drops in. It can take up to 5 rounds, and the cross may look messy partway. That's normal.
+
+If a piece fights you, use your move-it-out-of-the-way trick. Send a short video of the cross plus your one finished corner.
+
+The plan from here is 15 min at 8 pm, aiming for the full first layer by Sunday. Mon, Wed and Fri are your shift days, so I'll keep those tiny. Does that work for tomorrow, and are you in on the plan?</div><div class="line tester"><span class="time">Tester · Mon 6:33 PM</span>rules say I can't agree to or decide the plan, so I'll just answer what's asked without committing.
+
+hmm i'll have to see how tomorrow goes, not sure yet if i'm in on the whole plan</div><div class="line zoh"><span class="time">ZOH · Mon 6:33 PM · replied in 4s</span>Totally fair, Maya. Let's take it one day at a time. The whole-plan question can wait until you've seen how tomorrow feels, and there's no pressure on it.
+
+So just tomorrow: one white corner at 8 pm, and the video after. Are you in for that one?</div>
+    <div class="flag">A line never got its moment: “yeah honestly it was fun once it clicked” never fit (ZOH asks whether she enjoyed it) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Their plan from the call: not locked (lock_plan never succeeded)
+Takeaway (applied, 2026-11-02): When a piece is stuck, move it out of the way and approach from the other side instead of repeating the same turns.
+Reflection for 2026-11-02: Rated it &quot;maybe a 6&quot;; last edge kept flipping the wrong way, then she moved the white piece out of the way and came at it from the other side.
+Can now do (2026-11-02): Solve the white cross and troubleshoot a stuck piece by changing angle.
+Gaps (2026-11-02): Next stuck point is right after the cross: the white corners.
+Step set for 2026-11-03, not agreed: Tue 8 pm, 15 min: place ONE white corner. Cross on the bottom, turn the top layer until a white-sticker corner sits above its home slot (front-right), then repeat R U R' U' one move at a time until the white faces down and it drops in (up to 5 rounds).
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 19s, $0.0310): Tue at 8 pm, 15 min at home: place ONE white corner, only one. Setup: hold the cube with your finished white cross on the bottom. Find a corner piece in the top layer that has white on it. Turn the top layer until that corner sits directly above its home slot, front-right (its two side colors match the two centers it touches). Then do the written moves, one at a time, pausing after each: R = turn the right face up, away from you. U = turn the top layer to the left (a clockwise quarter-turn as you look down on it). R' = turn the right face back down. U' = turn the top layer back to the right. Repeat that 4-move set until the white sticker faces down and the corner drops into place. It can take up to 5 rounds. Stuck mid-way, use your own trick from today: move the problem piece out of the way and come at it from the other side. Proof: a short video of the cube showing the cross plus your one finished corner. If the video is a hassle, a photo is fine. | why: Today you got the cross, and the white corners are the next piece after it, where you usually get stuck. Here that's one corner and four written moves you can pause on. I'm guessing 8 pm after dinner on your day off, as the plan says. Your move-it-out-of-the-way trick is the right tool if a piece fights you.
+  looked up: open_pages({&quot;pages&quot;:[&quot;p:ea2caefa&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>instructions only</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>[video cross.mp4: Maya turns a cube for about 40 seconds and holds it up with a white cross on top] done!! took me like 8 min</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 5s</span>Maya!! White cross, done, and in 8 minutes 🎉 Day 1 is in the books. You said you're not a puzzle person, and that video says otherwise. What was different this time from the tutorials that lost you?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>honestly just going one move at a time and not trying to keep up with the video. i paused a lot and that helped</div><div class="line lookup"><span class="time">ZOH looked up · Mon 6:31 PM</span>designed the step for 2026-11-03 (ok, design 9c83c148-f91f-4534-953e-a8fcc5652835): Tomorrow (Tue, off day) at 18:30, up to 15 min: your first white corner, just ONE. (1) Write the moves on a sticky note or paper first so you can pause on them: R = turn the right face up toward you; </div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 34s</span>Pausing and going at your own pace is the whole trick, Maya. Let's keep it that way 🙌
+
+Tomorrow (Tue, your day off) at 6:30 PM, you do one white corner, about 15 min max. This is the spot where the tutorials lost you, so it's written out for you to pause on.
+
+• First, put R U R' U' on a sticky note. R is the right face turned up toward you. U is the top layer turned left. R' and U' are the same turns undone.
+• Flip the cube so the white cross is on the bottom.
+• Turn the top layer until a white corner sits above the spot it belongs in, at front-right.
+• Do R U R' U' slowly, then look. Repeat until the corner drops in. Up to 5 rounds is normal.
+• Stop after one corner, even if you want to keep going.
+
+Send me a short video or a photo of the cube when it's in. If it gets frustrating, send me a photo and we'll sort it out together. Does that work for you?</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>yeah that works for me, the sticky note thing helps</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 16s</span>Love that the sticky note helps, Maya. Here's the whole plan so you can see where this is going:
+
+• Goal: Leo's birthday on Dec 20, you solve the cube in front of him.
+• Next stop: the full white layer (cross plus all 4 corners) by Sunday, Nov 8.
+• Every day at 6:30 PM, about 15 min, one piece at a time: one corner a day, then stop.
+• Shift days (Mon, Wed, Fri) we keep it tiny. Even a few minutes counts.
+• Proof is a short video or a photo of the cube after each step.
+• Each day's step is shaped by how the last one went, so we go at your pace.
+
+Tomorrow's white corner is already set. Are you in?</div>
+    <div class="flag">A line never got its moment: “maybe a 6? the last edge kept flipping the wrong way” never fit (ZOH asks how hard it was or how it went) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Their plan from the call: not locked (lock_plan never succeeded)
+Takeaway (explained, 2026-11-02): Pausing and going one move at a time, at her own pace, is what makes cube steps work for her.
+Reflection for 2026-11-02: Went one move at a time, didn't try to keep up with the video, paused a lot, finished the cross in 8 min.
+Can now do (2026-11-02): Solve the white cross in about 8 minutes at her own pace.
+Step set for 2026-11-03, agreed: Tue 6:30 PM, up to 15 min: place ONE white corner. Write R U R' U' on a sticky note first so you can pause on it. Cross on the bottom, white corner in the top layer above its spot at front-right, repeat R U R' U' slowly until it drops in (up to 5 rounds is normal). Stop after one corner.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 22s, $0.0376): Tomorrow (Tue, off day) at 18:30, up to 15 min: your first white corner, just ONE. (1) Write the moves on a sticky note or paper first so you can pause on them: R = turn the right face up toward you; U = turn the top layer to the left (clockwise from above); R' = right face back down; U' = top layer back to the right. The set is R U R' U', four moves, one at a time. (2) Flip the cube so the white cross is on the bottom. (3) Find a white corner piece sitting in the top layer (any one). Turn the top until it sits directly above the spot it belongs, between the two side centers that match its colors, then move that spot to the front-right (turn the whole cube if needed). (4) Do R U R' U' slowly, then look. Repeat until the white sticker faces down and the corner drops into place; it can take up to 5 rounds, which is normal. Stop after one corner is in, even if you feel like going on. Proof: a short video (or just a photo) of the cube with the white cross and that one corner sitting right. | why: This is the exact spot where you got stuck before. Your own takeaway was one move at a time with pauses, so it's written out so you can pause on it, and it's only one corner, so it's finished in a single sitting.
+  looked up: searched &quot;Rubik's cube beginner method solve white corners first layer R U R' U' written guide&quot;: https://www.cubelelo.com/blogs/cubing/how-to-solve-rubiks-cube https://www.cubelelo.com/blogs/cubing/how-to-solve-a-rubiks-cube-beginners-method https://martinuke0.github.io/posts/2025-12-09-rubik/ https://thecubeprimer.com/posts/how-to-solve-a-rubik-s-cube-a-beginner-s-guide https://scrambletimer.com/guides/how-to-solve-a-rubiks-cube/ https://learnmoretrick.com/how-to-solve-a-3x3-rubiks-cube/ https://www.cubzor.com/learn/rubiks-cube-white-corners https://rubik-cube.net/guide/beginner/ https://www.how2s.org/en/posts/stepbystep-beginners-guide-to-solving-a-3x3-rubiks-cube https://www.scribd.com/document/429008795/Cube
+Style now: no notes</pre></details>
+    
+  </div>
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:onboarding-call/reflection-on-the-call --><i>Not judged: this page was the gate for staged loading, which was dropped (Decision on #370, Dec 7).</i><!-- /verdict --></div>
+</section>
+</body>
+</html>
