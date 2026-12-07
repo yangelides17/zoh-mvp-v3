@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { FakeClaudeModel, makeDb } from "./helpers.js";
 import { runPlanner } from "../src/schedule/planner.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
+import type { ModelRequest, ModelResponse } from "../src/claude/replier.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { Db } from "../src/db/client.js";
 import { consoleMessages, memoryForgotten, memoryForgetTopics, messages, plannerBriefs, plannerRuns, plans, scheduleEntries, testers, testerGoals } from "../src/db/schema.js";
@@ -373,5 +374,34 @@ describe("the planner's instructions", () => {
     expect(model.requests[0]!.system[0]!.text).toBe(rules);
     expect(rules).toContain("YOUR PROCEDURE");
     expect(rules).not.toContain("Not active yet");
+  });
+});
+
+/** As the API does: a user message with nothing in it is a 400. */
+class RefusesEmpty extends FakeClaudeModel {
+  override async create(req: ModelRequest): Promise<ModelResponse> {
+    if (!String(req.messages[0]!.content)) throw new Error("400 messages.0: user messages must have non-empty content");
+    return super.create(req);
+  }
+}
+
+// A nightly run on staging died here (Dec 7): the planner's call left the check nothing to read.
+describe("a planner tool call with no text to check", () => {
+  it("gets an error back and the run goes on: the corrected calls save the brief and the entry", async () => {
+    await syncRuleDefaults(db);
+    const [tester] = await db.select().from(testers).where(eq(testers.id, testerId));
+    const log = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
+    const brief = "Reading most nights; one light check-in this evening.";
+    const entry = { due_at: "2026-11-10T18:00", purpose: "Evening check-in on the reading", why: "They asked for one", reason: "daily" };
+    const model = new FakeClaudeModel("Done.").script(
+      // A brief with no words, and the batch under the wrong key (decline_need's `items`).
+      { tools: [{ name: "write_brief", input: { brief: "", refs: {} } }, { name: "add_wakeup", input: { items: [entry] } }] },
+      { tools: [{ name: "write_brief", input: { brief, refs: {} } }, { name: "add_wakeup", input: { entries: [entry] } }] },
+    );
+    const result = await runPlanner({ db, log, model, checker: new RefusesEmpty("SAFE"), now: new Date("2026-11-10T13:00:00Z") }, tester!);
+    const back = model.requests[1]!.messages.at(-1)!.content as { content: string }[];
+    expect(back.map((r) => r.content.slice(0, 6))).toEqual(["Error:", "Error:"]);
+    expect((await currentBrief(db, testerId))?.brief).toBe(brief);
+    expect(result.entriesCreated).toBe(1);
   });
 });

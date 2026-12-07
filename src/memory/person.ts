@@ -301,7 +301,8 @@ export async function writeNotes(db: Db, model: ClaudeModel, checker: ClaudeMode
   const conversation: Anthropic.MessageParam[] = [{ role: "user", content: await notesMaterial(db, tester, now, { rebuild }) }];
   let cost = 0;
   for (let round = 1; round <= NOTE_CHECK_ROUNDS; round++) {
-    const response = await model.create({ system, messages: conversation, tools: [SAVE_NOTES_TOOL], toolChoice: { type: "tool", name: "save_notes" } });
+    // Asked for in the instructions, never forced: Claude Sonnet 5.5 answers a forced tool with a 400.
+    const response = await model.create({ system, messages: conversation, tools: [SAVE_NOTES_TOOL], toolChoice: "auto" });
     if (response.usage) cost += plannerCost(response.usage);
     const call = response.content.find((b) => b.type === "tool_use");
     if (!call || call.type !== "tool_use") throw new Error("The notes writer saved nothing");

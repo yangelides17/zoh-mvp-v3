@@ -139,6 +139,14 @@ describe("the nightly person notes (#311 PR B)", () => {
     expect(run!.durationMs).not.toBeNull();
   });
 
+  // Claude Sonnet 5.5 answers a forced tool with a 400, which left every card blank on staging (Dec 7).
+  it("asks for save_notes without forcing the tool", async () => {
+    const writer = new FakeClaudeModel().script(saves());
+    await night(writer, new WordChecker(), at(THU, "03:05"));
+    expect(writer.requests[0]!.toolChoice).toBe("auto");
+    expect((await currentNotes(db, tester.id)).card?.text).toBe(CARD);
+  });
+
   it("runs once per tester-day, never before the memory-run hour, before memory reaches yesterday, or for a tester gone quiet", async () => {
     const writer = new FakeClaudeModel().script(saves(), saves());
     // The step itself, as the keeper calls it (the `night` helper would move memory along).

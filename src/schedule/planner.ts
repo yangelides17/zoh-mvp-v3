@@ -257,6 +257,8 @@ async function handlePlannerTool(
     case "write_brief": {
       const brief = input.brief as string;
       const refs = (input.refs as Record<string, string>) ?? {};
+      // The check can't read nothing (the API answers an empty message with a 400, which ended the whole run).
+      if (typeof brief !== "string" || !brief.trim()) return "Error: the brief is empty. Call write_brief again with the brief's text.";
       // Sensitive check with forget topics
       const rejection = await sensitiveCheck(checker, brief, forgetTopics);
       if (rejection) return `Brief rejected by sensitive check: ${rejection}. Rewrite without sensitive details.`;
@@ -282,9 +284,12 @@ async function handlePlannerTool(
     }
     case "add_wakeup": {
       type WakeupInput = Record<string, unknown>;
-      const items: WakeupInput[] = (input.entries as WakeupInput[]) ?? [input];
+      const items: WakeupInput[] = Array.isArray(input.entries) ? (input.entries as WakeupInput[]) : [input];
       const out: string[] = [];
       for (const item of items) {
+        // A batch in a shape this doesn't read (another key, a JSON string) leaves the check nothing to read, and the
+        // API answers an empty message with a 400 that ended the whole run: say so, and the planner sends it again.
+        if (!item.purpose || !item.why) { out.push("Error: an entry needs a purpose and a why. Pass one entry's fields at the top level, or an `entries` array of entry objects."); continue; }
         // Sensitive check on purpose/why/wrong_if before saving
         const entryText = [item.purpose, item.why, item.wrong_if].filter(Boolean).join(" ");
         const entryRejection = await sensitiveCheck(checker, entryText, forgetTopics);
