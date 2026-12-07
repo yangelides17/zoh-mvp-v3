@@ -216,7 +216,7 @@ export function createStepDesigner(opts: StepDesignerOptions): StepDesigner {
         const web = webBudget({ searches: DESIGNER_LIMITS.webSearches, pages: DESIGNER_LIMITS.pages, watches: DESIGNER_LIMITS.watches });
         const own = [...MEMORY_TOOL_DEFINITIONS.filter((t) => LOOKUP_TOOLS.includes(t.name)), ...(opts.watcher ? [WATCH_VIDEO_TOOL] : []), RETURN_DESIGN_TOOL];
         const system: Anthropic.TextBlockParam[] = [
-          { type: "text", text: STEP_DESIGNER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+          { type: "text", text: STEP_DESIGNER_INSTRUCTIONS[PLAN_PURPOSES.includes(req.purpose) ? "plan" : "step"], cache_control: { type: "ephemeral" } },
           { type: "text", text: memory, cache_control: { type: "ephemeral" } },
         ];
         const messages: Anthropic.MessageParam[] = [{ role: "user", content: [{ type: "text", text: requestText(req, history, noAsk === "used") }] }];

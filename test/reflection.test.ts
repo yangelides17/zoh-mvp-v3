@@ -96,7 +96,7 @@ async function doneMonday() {
 
 const NEXT = "2 min jog, 1 min walk, 4 rounds on your block at 6:30 pm";
 /** #211: what the next step's own section opens with, to tell whether a reply read it. */
-const NEXT_STEP_GUIDANCE = "Once the reflection has landed, the next step is where";
+const NEXT_STEP_GUIDANCE = "Once the reflection has landed and they're ready to move on, the next step is where";
 
 /**
  * #131, #157: a reflection that's run its course in earlier replies, so a proposal after it isn't early: how it went

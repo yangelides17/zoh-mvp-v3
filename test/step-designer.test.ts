@@ -653,6 +653,11 @@ describe("#370: the designer can ask one question instead of designing", () => {
     expect(handed).toContain(ASK.ask);
     expect(handed).toContain(ASK.why);
     expect(handed).not.toContain("PUT IN YOUR TEXT");
+    // A daily step never carries the plan part; it does carry the decision to design, offer choices or ask.
+    const read = JSON.stringify(designerModel.requests[0]!.system);
+    expect(read).not.toContain("A first plan stands on three things");
+    expect(read).not.toContain("A plan is the same job, bigger");
+    expect(read).toContain("Ask only when you can't design something meaningful for this person");
     expect(await row(WED)).toBeUndefined();
     expect(await designs()).toMatchObject([{ purpose: "next_step", status: "asked", result: { ask: ASK.ask, why: ASK.why }, savedAs: null }]);
     expect(sends()).toEqual(["Before I line up Wednesday: what are the runs for, a race or just feeling fitter?"]);
@@ -753,6 +758,8 @@ describe("#370: on the onboarding call the designer builds the plan, with the ne
     const asked = JSON.stringify(designerModel.requests[0]!.messages);
     expect(asked).toContain("days and time: not chosen yet");
     expect(asked).toContain("on their onboarding call");
+    // Designing a plan, it also reads the plan part: what a first plan stands on.
+    expect(JSON.stringify(designerModel.requests[0]!.system)).toContain("A first plan stands on three things");
     // Once a plan has been shown, it's the one being agreed, days and time included.
     expect(buildStateBlock(await loadCoachState(t!.db, tester, { now, isFirstText: false }))).toContain("at 20:00, ");
   });

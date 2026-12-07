@@ -79,7 +79,12 @@ export const PROMPT_BUDGET_CHARS = {
   // parts (about 5,000) instead of the whole voice page (about 26,400), so its prompt is about a third of before.
   // PR B: +1500 for plans: the plan-building guidance moved from plan, and a first-plan and a plan-change example.
   // Review (Yanni, Dec 5): the plan paragraph as two in full sentences, and the final check covering plans (+50).
-  stepDesigner: 7550,
+  // #370: the plan paragraphs and the two plan examples moved to planDesigner (read only for plans), and the decision
+  // to design, offer choices or ask one question came in (+650): a daily step reads about 1,300 fewer.
+  stepDesigner: 6400,
+  // #370: what the designer reads only for a plan or plan change: the plan guidance moved from stepDesigner, what a
+  // first plan stands on, and an example of asking.
+  planDesigner: 2900,
   // #360: every tool description ZOH's replies read, field descriptions included (its own tools, the memory tools and
   // watch_video): 13,395 when the rewrite began, its ceiling.
   tools: 13_395,
@@ -116,7 +121,9 @@ function designerVoice(voice: string): string {
   if (cut < 0) throw new Error('Voice page: "What comes first" lost the "Hard moments, in pairs" examples the step designer leaves out');
   return [part(""), priorities.slice(0, cut), part("What ZOH helps with"), part("Lines it holds")].join("\n\n");
 }
-export const STEP_DESIGNER_INSTRUCTIONS = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
+const DESIGNER_BASE = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
+/** #370: the designer's instructions for a daily step, and for a plan (or plan change), which adds "Designing a plan". */
+export const STEP_DESIGNER_INSTRUCTIONS = { step: DESIGNER_BASE, plan: `${DESIGNER_BASE}\n\n${goal("planDesigner")}` } as const;
 /** #314 PR 3: every moment's goal, by its rule key (tests and the planner's guidance read them by name). */
 export const GOALS: Readonly<Record<RuleKey, string>> = PAGE.rules;
 /** Each step day's own step (#76): the coach picks it. After onboarding only. */
