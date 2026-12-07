@@ -265,9 +265,10 @@ export function textsTabHtml(texts: Message[], tester: Tester, now: Date, chunk:
 var el=e.target.closest('.msg.me');if(!el)return;var mid=el.dataset.id;if(!mid)return;
 var id=location.pathname.split('/')[3];if(!id)return;
 fetch('/console/testers/'+id+'/turn/'+mid).then(r=>r.ok?r.text():null).then(h=>{
-if(!h)return;var side=document.getElementById('side');if(side)side.hidden=true;
+if(!h)return;
 var old=document.getElementById('turn-panel');if(old)old.remove();
-side?.parentElement?.insertAdjacentHTML('beforeend',h);});})</script>`;
+var host=document.querySelector('.tester-main')||document.body;
+host.insertAdjacentHTML('beforeend',h);});})</script>`;
   return `<section id="texts">${missing}${scroller("texts", textItemsHtml(texts, now, opts.target, opts.designs), { before, after, empty: "No texts yet." })}
 <p class="muted" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p>${turnScript}</section>`;
 }
