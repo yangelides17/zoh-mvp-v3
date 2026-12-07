@@ -334,14 +334,24 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   app.get("/console/testers/:id/turn/:mid", page(async (request, reply, _name) => {
     const { id, mid } = request.params as { id: string; mid: string };
     if (!isUuid(id) || !isUuid(mid)) return reply.code(400).send("bad request");
+    // Verify the message belongs to this tester.
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id)).limit(1);
+    if (!tester) return reply.code(404).send("not found");
     const [outbound] = await opts.db.select().from(messages).where(eq(messages.id, mid)).limit(1);
     if (!outbound || outbound.direction !== "outbound") return reply.code(404).send("not found");
-    // For a reply, the turn data lives on the inbound; for a scheduled text, on the outbound.
+    if (outbound.contactNumber !== tester.phone) return reply.code(404).send("not found");
+    // For a reply, the turn data lives on the inbound (timings saved there by processInbound);
+    // for a scheduled text, the timings are on the outbound itself.
     let turnMessage = outbound;
     const inbounds: Message[] = [];
     if (outbound.inReplyTo) {
       const [inb] = await opts.db.select().from(messages).where(eq(messages.id, outbound.inReplyTo)).limit(1);
-      if (inb) { turnMessage = inb; inbounds.push(inb); }
+      if (inb) {
+        // Use whichever message has the turn data: inbound for replies, outbound for scheduled.
+        const inbTimings = (inb.timings ?? {}) as Record<string, unknown>;
+        turnMessage = inbTimings.turn_id ? inb : outbound;
+        inbounds.push(inb);
+      }
     }
     return reply.type("text/html").send(turnPanelHtml(outbound, turnMessage, inbounds));
   }));

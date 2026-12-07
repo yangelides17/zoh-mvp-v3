@@ -126,6 +126,14 @@ export interface StartTextRequest {
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
   onCall?: (call: CallRecord) => void;
+  /** #301: told each tool call with its input, result and any error, for the turn panel. */
+  onToolCall?: (call: ToolCallRecord) => void;
+  /** #301: told the first round's state sheet, for the turn panel. Plus whether it changed during the reply. */
+  onStateSheet?: (sheet: string, changed: boolean) => void;
+  /** #301: told the token usage of each Claude call. */
+  onUsage?: (usage: TokenUsage) => void;
+  /** #301: told each lookup (search, page open, video watch) for the record. */
+  onLookup?: (line: string) => void;
 }
 
 /** #308: one Claude call, for the record: how hard it thought, and why it stopped (`max_tokens` is a cut-off). */

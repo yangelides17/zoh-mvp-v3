@@ -837,7 +837,7 @@ async function runCommands(
     tester = await resetTester(db, tester, at);
     // Back on real time: this text moved back with the rest of their history.
     if (moved) inbound = (await db.select().from(messages).where(eq(messages.id, inbound.id)))[0] ?? inbound;
-    log.info(ctx, "Dev account reset; starting fresh");
+    log.info({ ...ctx, event: "command", kind: "reset" }, "Dev account reset; starting fresh");
   } else if (tester.stoppedAt) {
     // #109: a text gets a reply, never a restart: ZOH starts nothing until they say yes (restart_coaching).
     log.info(ctx, "Opted-out tester texted again; replying, still stopped");
@@ -911,7 +911,7 @@ async function tryCheckpointCommand(deps: PipelineDeps, tester: Tester, inbound:
     switch (cmd.kind) {
       case "save": {
         const result = await saveCheckpoint(db, media, tester, cmd.name);
-        log.info({ ...ctx, checkpoint: cmd.name }, "Checkpoint saved");
+        log.info({ ...ctx, event: "command", kind: "save" }, "Checkpoint saved");
         await sendCommandReply(deps, inbound, `Saved checkpoint ${cmd.name}.`, tester);
         return true;
       }
@@ -973,6 +973,7 @@ export function routingOf(deps: Pick<PipelineDeps, "appEnv" | "devNumbers">): Ro
 /** "env" from a dev number, stored in this app (#82): answers with which app this is and its version. */
 export async function processEnvReply(deps: PipelineDeps, stored: Message): Promise<void> {
   const tester = await getOrCreateTester(deps.db, stored.contactNumber, { firstTextAt: stored.createdAt, isTestUser: true });
+  deps.log.info({ event: "command", kind: "env", contact: maskNumber(stored.contactNumber) }, "command.env");
   await sendCommandReply(deps, stored, envReply(deps.appEnv ?? "production", deps.build), tester);
 }
 

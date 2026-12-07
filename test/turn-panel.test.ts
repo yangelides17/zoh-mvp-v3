@@ -5,11 +5,15 @@ import { Writable } from "node:stream";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
-import { messages } from "../src/db/schema.js";
+import { messages, plans, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
 import type { ToolCallRecord } from "../src/claude/replier.js";
 import { textItemsHtml } from "../src/console/views/threads.js";
 import { turnPanelHtml } from "../src/console/views/turn-panel.js";
-import { FakeClaudeModel, LINE, ME, DEV, WESTERN, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
+import { createDispatcher, type DispatcherDeps, type WakeUpFn } from "../src/schedule/dispatcher.js";
+import { addEntry } from "../src/schedule/store.js";
+import type { SendblueClient } from "../src/sendblue/client.js";
+import type { Logger } from "../src/pipeline/inbound.js";
+import { FakeClaudeModel, LINE, ME, DEV, WESTERN, inboundEvent, makeApp, makeDb, noopDayKeeper, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
 
 let t: TestApp;
 afterEach(async () => {
@@ -176,5 +180,154 @@ describe("command rendering", () => {
     const html = textItemsHtml([msg], new Date());
     expect(html).toContain('class="msg me');
     expect(html).not.toContain('class="event"');
+  });
+});
+
+// ---- Scheduled text tracing ----
+
+const baseNow = new Date("2026-12-01T14:00:00Z"); // 9 am ET
+const noop = () => {};
+const noopLog: Logger = { info: noop, warn: noop, error: noop, debug: noop } as unknown as Logger;
+
+class FakeSendblue {
+  sent: { number: string; content: string }[] = [];
+  async sendMessage(msg: { number: string; content: string }) {
+    this.sent.push(msg);
+    return { messageHandle: `handle-${this.sent.length}`, status: "QUEUED", raw: {} };
+  }
+}
+
+async function insertScheduleTester(db: import("../src/db/client.js").Db): Promise<Tester> {
+  const phone = "+19085550100";
+  const [row] = await db.insert(testers).values({
+    phone,
+    name: "Alex",
+    timeZone: "America/New_York",
+    timeZoneStatus: "confirmed",
+    phase: "active" as any,  // eslint-disable-line @typescript-eslint/no-explicit-any -- test helper
+    goalSlug: "reading",
+    consentAt: new Date("2026-11-01T12:00:00Z"),
+    contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+  }).returning();
+  await db.insert(plans).values({
+    testerId: row!.id, goalSlug: "reading", status: "locked", version: 1,
+    step: "Read 10 pages", stepTime: "14:00", days: ["mon", "tue", "wed", "thu", "fri"],
+    proof: "photo", reason: "agreed",
+  });
+  await db.insert(messages).values({
+    direction: "inbound", contactNumber: phone,
+    content: "hi", createdAt: new Date("2026-11-30T20:00:00Z"),
+  });
+  return row!;
+}
+
+function dispatcherDeps(db: import("../src/db/client.js").Db, overrides: Partial<DispatcherDeps> = {}): DispatcherDeps {
+  return {
+    db,
+    log: noopLog,
+    sendblue: new FakeSendblue() as unknown as SendblueClient,
+    allowedNumbers: ["*"],
+    dayKeeper: noopDayKeeper,
+    ...overrides,
+  };
+}
+
+describe("scheduled text tracing", () => {
+  it("a wake-up entry's outbound stores turn_id, trigger and tool_calls", async () => {
+    const { db } = await makeDb();
+    const tester = await insertScheduleTester(db);
+    const sb = new FakeSendblue();
+    // A wake-up that returns text with tool calls in timings.
+    const wakeUp: WakeUpFn = async () => ({
+      text: "Good morning! Time to read.",
+      reasoning: "Morning kickoff",
+      timings: {
+        claude_effort: "low",
+        tool_calls: JSON.stringify([{ name: "set_today_step", input: "Read 10 pages", result: "ok" }]),
+      },
+    });
+    await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
+      purpose: "Morning kickoff",
+      why: "It's a step day",
+      createdBy: "planner",
+      reason: "Nightly run",
+      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+
+    const d = createDispatcher(dispatcherDeps(db, { sendblue: sb as unknown as SendblueClient, wakeUp }));
+    await d.tickTester(tester, baseNow);
+
+    expect(sb.sent).toHaveLength(1);
+    // The outbound message should have timings with turn_id, trigger and tool_calls.
+    const [outbound] = await db.select().from(messages).where(eq(messages.direction, "outbound"));
+    expect(outbound).toBeDefined();
+    const timings = outbound!.timings as Record<string, unknown>;
+    expect(timings.turn_id).toBeDefined();
+    expect(typeof timings.turn_id).toBe("string");
+    expect((timings.turn_id as string).length).toBe(8);
+    // Trigger is a schedule entry.
+    expect(timings.trigger).toBeDefined();
+    const trigger = JSON.parse(String(timings.trigger)) as { kind: string; entryId: string };
+    expect(trigger.kind).toBe("schedule");
+    expect(trigger.entryId).toBeDefined();
+    // Tool calls passed through from the wake-up.
+    expect(timings.tool_calls).toBeDefined();
+    const toolCalls = JSON.parse(String(timings.tool_calls)) as { name: string }[];
+    expect(toolCalls.some((tc) => tc.name === "set_today_step")).toBe(true);
+    // Panel renders correctly.
+    const html = turnPanelHtml(outbound!, outbound!, []);
+    expect(html).toContain("Scheduled:");
+    expect(html).toContain("set_today_step");
+  });
+});
+
+describe("schedule.skipped log", () => {
+  it("a skipped entry emits schedule.skipped with the reason", async () => {
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, cb) {
+        lines.push(chunk.toString());
+        cb();
+      },
+    });
+    const { db } = await makeDb();
+    const tester = await insertScheduleTester(db);
+    const sb = new FakeSendblue();
+    const skipWakeUp: WakeUpFn = async () => null;
+
+    await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
+      purpose: "Morning kickoff",
+      why: "It's a step day",
+      createdBy: "planner",
+      reason: "Nightly run",
+      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+
+    // A simple logger that writes JSON lines (matching what structured logs produce).
+    const jsonLog = (...args: unknown[]) => {
+      const obj = typeof args[0] === "object" ? args[0] as Record<string, unknown> : {};
+      const msg = typeof args[1] === "string" ? args[1] : typeof args[0] === "string" ? args[0] : "";
+      stream.write(JSON.stringify({ ...obj, msg }) + "\n");
+    };
+    const testLog: Logger = { info: jsonLog, warn: jsonLog, error: jsonLog, debug: jsonLog } as unknown as Logger;
+    const d = createDispatcher(dispatcherDeps(db, {
+      sendblue: sb as unknown as SendblueClient,
+      wakeUp: skipWakeUp,
+      log: testLog,
+    }));
+    await d.tickTester(tester, baseNow);
+
+    expect(sb.sent).toHaveLength(0);
+    const skipped = lines.find((l) => l.includes("schedule.skipped"));
+    expect(skipped).toBeDefined();
+    const parsed = JSON.parse(skipped!) as Record<string, unknown>;
+    expect(parsed.event).toBe("schedule.skipped");
+    expect(parsed.reason).toBe("wake-up skipped");
   });
 });

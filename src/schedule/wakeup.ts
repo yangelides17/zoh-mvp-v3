@@ -8,7 +8,7 @@
 
 import type { Db } from "../db/client.js";
 import type { ScheduleEntry, Tester } from "../db/schema.js";
-import type { HeldText, MovedText, Replier } from "../claude/replier.js";
+import { THINKING_TOTAL_CHARS, type HeldText, type MovedText, type Replier, type ToolCallRecord } from "../claude/replier.js";
 import type { Logger } from "../pipeline/inbound.js";
 import { LOOKBACK_KIND, momentFor, type StartMoment } from "./moments.js";
 import { recapGiven } from "../coach/week.js";
@@ -37,6 +37,8 @@ export interface WakeUpResult {
   reasoning?: string;
   /** If the coach called move_this_text, the new time and reason. */
   movedTo?: { time: string; reason: string };
+  /** #301: timings collected from the coach call, to store on the outbound message. */
+  timings?: Record<string, string | number>;
 }
 
 /** Moments the coach can't decline (the scheduler already decided to send). */
@@ -81,6 +83,22 @@ export async function runWakeUp(
   const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
   const turns = toTurns(history, new Map());
 
+  // #301: collect timings from the coach call for the turn panel.
+  const timings: Record<string, string | number> = {};
+  const collectCall = (c: import("../claude/replier.js").CallRecord) => {
+    timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
+    timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+    if (c.thinking) {
+      const prev = String(timings.thinking ?? "");
+      const sep = prev ? "---\n" : "";
+      timings.thinking = (prev + sep + c.thinking).slice(0, THINKING_TOTAL_CHARS);
+    }
+  };
+  const collectToolCall = (tc: ToolCallRecord) => {
+    const arr: ToolCallRecord[] = timings.tool_calls ? JSON.parse(String(timings.tool_calls)) as ToolCallRecord[] : [];
+    arr.push(tc);
+    timings.tool_calls = JSON.stringify(arr);
+  };
   try {
     const result = await replier.startText({
       tester,
@@ -89,14 +107,31 @@ export async function runWakeUp(
       moment,
       goal,
       wakeUp: true,
+      onCall: collectCall,
+      onToolCall: collectToolCall,
+      onStateSheet: (sheet, changed) => {
+        timings.state_sheet = sheet;
+        if (changed) timings.state_sheet_changed = 1;
+      },
+      onUsage: (u) => {
+        timings.claude_input_tokens = Number(timings.claude_input_tokens ?? 0) + u.input;
+        timings.claude_cache_read_tokens = Number(timings.claude_cache_read_tokens ?? 0) + u.cacheRead;
+        timings.claude_cache_write_tokens = Number(timings.claude_cache_write_tokens ?? 0) + u.cacheWrite;
+        timings.claude_output_tokens = Number(timings.claude_output_tokens ?? 0) + u.output;
+      },
+      onSections: (s) => { timings.coach_sections = s.join(","); },
+      onLookup: (l) => {
+        const lines = timings.lookups ? `${timings.lookups}\n${l}` : l;
+        timings.lookups = String(lines).slice(0, 10_000);
+      },
     });
 
     // Coach declined.
     if (result === null) {
-      return { text: null, reasoning: "coach declined (conversation already covered it)" };
+      return { text: null, reasoning: "coach declined (conversation already covered it)", timings };
     }
     if (typeof result === "object" && "held" in result) {
-      return { text: null, reasoning: `coach declined: ${(result as HeldText).wrote.slice(0, 100)}` };
+      return { text: null, reasoning: `coach declined: ${(result as HeldText).wrote.slice(0, 100)}`, timings };
     }
 
     // Coach called move_this_text → execute the move through the store.
@@ -107,7 +142,7 @@ export async function runWakeUp(
       const newTooLate = new Date(entry.tooLateAt.getTime() + shift);
       if (Number.isNaN(newDue.getTime())) {
         log.warn({ entryId: entry.id, time: moved.time }, "Wake-up move had no valid time; skipped instead");
-        return { text: null, reasoning: `move failed (no valid time): ${moved.reason}` };
+        return { text: null, reasoning: `move failed (no valid time): ${moved.reason}`, timings };
       }
       // Back to pending at the new time, so the dispatcher sends it then.
       const storeResult = await changeEntry(db, {
@@ -121,12 +156,12 @@ export async function runWakeUp(
       });
       if (!storeResult.ok) {
         log.warn({ entryId: entry.id, error: storeResult.error }, "Wake-up move failed; skipped instead");
-        return { text: null, reasoning: `move failed: ${storeResult.error}` };
+        return { text: null, reasoning: `move failed: ${storeResult.error}`, timings };
       }
-      return { text: null, reasoning: `moved: ${moved.reason}`, movedTo: { time: moved.time, reason: moved.reason } };
+      return { text: null, reasoning: `moved: ${moved.reason}`, movedTo: { time: moved.time, reason: moved.reason }, timings };
     }
 
-    return { text: result as string, reasoning: `${entry.purpose}` };
+    return { text: result as string, reasoning: `${entry.purpose}`, timings };
   } catch (err) {
     log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.startText failed");
     throw err;
@@ -139,8 +174,8 @@ export async function runWakeUp(
 export function createWakeUpFn(deps: WakeUpDeps): import("./dispatcher.js").WakeUpFn {
   return async (db, tester, entries, now) => {
     const result = await runWakeUp({ ...deps, db }, tester, entries, now);
-    if (result.movedTo) return { moved: result.reasoning ?? "moved" };
+    if (result.movedTo) return { moved: result.reasoning ?? "moved", timings: result.timings };
     if (!result.text) return null;
-    return { text: result.text, reasoning: result.reasoning };
+    return { text: result.text, reasoning: result.reasoning, timings: result.timings };
   };
 }

@@ -650,7 +650,7 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall }: StartTextRequest) {
+    async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
       // #261 PR 2: wake-up texts follow the wakeup rules: wrong_if means reshape, not skip.
@@ -678,15 +678,21 @@ export function createCoach(opts: CoachOptions): Replier {
       const fixedParts = parts;
       let shownParts = parts;
       let lastSheet = buildStateBlock(state);
+      /** #301: track state sheet for the turn panel. */
+      const firstSheet = lastSheet;
+      let stateSheetChanged = false;
       messages.push(appNote([lastSheet]));
       const build = (): Pick<ModelRequest, "system" | "messages" | "cacheLast"> =>
         inline
           ? { system: systemBlocks(instructions(tester.phase, parts), memory), messages: inlineView(messages, state, false) }
           : { system: systemBlocks(instructions(tester.phase, fixedParts), memory), messages, cacheLast: true };
+      /** #301: cap a string for the tool call record. */
+      const cap = (s: string, n = 500) => s.slice(0, n);
       try {
         return await nudgeLoop();
       } finally {
         onSections?.(loadedNames(tester.phase, parts));
+        onStateSheet?.(firstSheet, stateSheetChanged);
       }
 
       async function nudgeLoop() {
@@ -707,6 +713,7 @@ export function createCoach(opts: CoachOptions): Replier {
           response = await once();
         }
         onCall?.(record(effort, response));
+        if (response.usage) onUsage?.(response.usage);
         const calls = last ? [] : response.content.filter((b) => b.type === "tool_use");
         if (calls.length) {
           const results: Anthropic.ToolResultBlockParam[] = [];
@@ -715,6 +722,10 @@ export function createCoach(opts: CoachOptions): Replier {
               const found = await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, media: opts.media });
               // #163: open_file hands back the file itself (a photo, a PDF) after its words.
               const files = found.ok ? (found.blocks ?? []) : [];
+              // #301: record the lookup line and tool call for tracing.
+              const brief = found.ok ? found.message.split("\n").slice(0, 3).join(" | ").slice(0, 300) : `error: ${found.error}`;
+              onLookup?.(`${call.name}(${JSON.stringify(call.input).slice(0, 100)}) → ${brief}`);
+              onToolCall?.({ name: call.name, input: cap(JSON.stringify(call.input)), ...(found.ok ? { result: cap(found.message) } : { error: cap(found.error) }) });
               results.push({
                 type: "tool_result",
                 tool_use_id: call.id,
@@ -725,6 +736,7 @@ export function createCoach(opts: CoachOptions): Replier {
             // #261 PR 2: move_this_text → return a move result to the wake-up.
             if (call.name === "move_this_text" && wakeUp) {
               const input = call.input as Record<string, unknown>;
+              onToolCall?.({ name: call.name, input: cap(JSON.stringify(input)), result: "moved" });
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
             const result = [...START_TEXT_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
@@ -734,6 +746,7 @@ export function createCoach(opts: CoachOptions): Replier {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment });
               parts = grown(parts, partsFor(state));
             }
+            onToolCall?.({ name: call.name, input: cap(JSON.stringify(call.input)), ...(result.ok ? { result: cap(result.message) } : { error: cap(result.error) }) });
             results.push({ type: "tool_result", tool_use_id: call.id, ...(result.ok ? { content: result.message } : { content: result.error, is_error: true }) });
           }
           messages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
@@ -743,7 +756,7 @@ export function createCoach(opts: CoachOptions): Replier {
           shownParts = parts;
           if (rules) words.push(rules);
           const sheet = buildStateBlock(state);
-          if (sheet !== lastSheet) words.push((lastSheet = sheet));
+          if (sheet !== lastSheet) { stateSheetChanged = true; words.push((lastSheet = sheet)); }
           if (response.content.some((b) => b.type === "text" && b.text.trim())) words.push(NOT_SENT_NOTE);
           if (words.length) messages.push(appNote(words));
           round++;

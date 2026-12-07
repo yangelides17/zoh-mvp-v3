@@ -176,6 +176,10 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         deps.log.error({ ...ctx, err: safeError(err) }, "Overnight step design failed");
       }
     }
+    // #301: structured log for the memory pass.
+    if (written.length || failed) {
+      deps.log.info({ event: "memory.pass", contact: maskNumber(tester.phone), days_written: written.length, failed }, "memory.pass");
+    }
     // #267: the nightly planner runs once per local day after 3 am, once the memory pass
     // has tried (filed, nothing due, or failed).
     if (deps.afterMemoryPass) {
