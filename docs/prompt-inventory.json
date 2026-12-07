@@ -1543,6 +1543,13 @@
    "change": "new"
   },
   {
+   "text": "Something broke on our side, so this didn't finish. The team has been alerted.",
+   "file": "src/coach/coach.ts",
+   "where": "TOOL_BROKE",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
    "text": "[Your text can't be only a save confirmation: they never hear about saves. Write the whole text to them now, answering their last text and then its next move if it needs one (the next question, the plan or the proposal). Don't mention saving or this note.]",
    "file": "src/coach/coach.ts",
    "where": "SAVE_ONLY_NOTE",
@@ -5162,6 +5169,20 @@
    "text": "refused ${r}",
    "file": "src/pipeline/inbound.ts",
    "where": "draftReply > attempts > onRefusal",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "tool ${tool}: ${why.message}",
+   "file": "src/pipeline/inbound.ts",
+   "where": "draftReply > attempts > onToolFailure",
+   "kind": "not read by ZOH",
+   "change": "new"
+  },
+  {
+   "text": "A tool broke mid-reply (${tool}); they still got ZOH's reply (${why.message.slice(0, 120)})",
+   "file": "src/pipeline/inbound.ts",
+   "where": "draftReply > attempts > onToolFailure",
    "kind": "not read by ZOH",
    "change": "new"
   },

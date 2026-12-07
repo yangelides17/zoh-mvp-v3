@@ -38,6 +38,8 @@ export interface ReplyInput {
   onAction?: (action: string) => void;
   /** #300: told each tool call that was refused (the tool and why), so a step that didn't happen can be read later. */
   onRefusal?: (line: string) => void;
+  /** #386: told when a tool call broke (an error, not a refusal); the coach is told too and the reply goes on. */
+  onToolFailure?: (tool: string, err: unknown) => Promise<void>;
   /** What earlier drafts of this reply did before they were dropped: the coach is told, so it doesn't redo it. */
   dropped?: DroppedDraft;
   /** #200: a photo, voice note, video or file is among the texts being answered (its proof rules load). */

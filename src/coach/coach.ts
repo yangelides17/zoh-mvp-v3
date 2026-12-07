@@ -36,7 +36,7 @@ import {
 import { memoryBlock, usesMemory } from "../memory/context.js";
 import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
-import { updateTester } from "../testers/testers.js";
+import { getTester, updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { effortFor } from "./effort.js";
 import { dayStep, loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
@@ -72,6 +72,12 @@ export const START_TEXT_TOOLS: readonly string[] = ["set_today_step", "record_we
  * a reply's caps, through the same handler a reply uses. Not for the first-step text, which must go out as agreed.
  */
 export const START_TEXT_LOOKUPS: readonly MemoryToolName[] = ["open_pages", "search_memory", "open_file"];
+/**
+ * #386: what a tool call that broke (a database error, not a refusal) comes back as. The reply goes on: one broken
+ * action used to end the whole reply in the system-down text, and every later reply that tried it again.
+ */
+export const TOOL_BROKE = "Something broke on our side, so this didn't finish. The team has been alerted.";
+
 /** #37: what the coach is told when its whole reply after a save was only a save confirmation. */
 export const SAVE_ONLY_NOTE =
   "[Your text can't be only a save confirmation: they never hear about saves. Write the whole text to them now, answering their last text and then its next move if it needs one (the next question, the plan or the proposal). Don't mention saving or this note.]";
@@ -246,7 +252,7 @@ export function createCoach(opts: CoachOptions): Replier {
     return `${NEW_PARTS_HEADER}\n${instructionsFor(added, opts.voice).moments}`;
   };
   return {
-    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onSections, onCall, onActivity, onLookup, onMemory, onToolCall, onStateSheet, interrupted, signal, dropped, media, carrying }: ReplyInput) {
+    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onToolFailure, onSections, onCall, onActivity, onLookup, onMemory, onToolCall, onStateSheet, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
       // #16: the reply that replaces dropped drafts hears what they did and wrote (#309: in the opening app note).
@@ -583,9 +589,22 @@ export function createCoach(opts: CoachOptions): Replier {
             continue;
           }
           const isMem = isMemoryTool(call.name);
-          const result = isMem
-            ? await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
-            : await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer });
+          const run = () =>
+            isMem
+              ? runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
+              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer });
+          let result: Awaited<ReturnType<typeof run>>;
+          try {
+            result = await run();
+          } catch (err) {
+            if (err instanceof DraftDroppedError) throw err;
+            // #386: a tool that breaks fails alone: the coach is told, and the rest of the reply goes on.
+            await onToolFailure?.(call.name, err);
+            result = { ok: false, error: TOOL_BROKE };
+            // It may have saved part of its work before breaking: the sheet shows what's really there.
+            tester = (await getTester(db, tester.id)) ?? tester;
+            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
+          }
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
           if (isMem) {

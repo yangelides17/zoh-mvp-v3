@@ -227,7 +227,8 @@ export function kindOf(f: Found): string {
       return "status sheet";
     case "src/coach/coach.ts":
       // The trail of tool outcomes goes into an error message if no text comes back.
-      if (last === "error") return "tool error";
+      // #386: what a tool call that broke comes back as.
+      if (last === "error" || top === "TOOL_BROKE") return "tool error";
       return f.text.includes("no blocks") ? "not read by ZOH" : "coach note";
     case "src/coach/web.ts":
       if (top === "WATCH_VIDEO_TOOL") return "tool description";
