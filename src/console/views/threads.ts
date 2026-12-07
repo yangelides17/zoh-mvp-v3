@@ -260,8 +260,16 @@ export function textsTabHtml(texts: Message[], tester: Tester, now: Date, chunk:
   const before = texts.length >= chunk || (opts.target && texts.length) ? texts[0]!.createdAt : undefined;
   const after = newest(texts.map((m) => m.createdAt), tester.createdAt);
   const missing = opts.missing ? `<p class="muted warn" style="margin:8px 4px">Couldn't find that text in the chat.</p>` : "";
+  // #301: click a ZOH text to open the turn panel (what happened when ZOH wrote it).
+  const turnScript = `<script>document.getElementById('texts')?.addEventListener('click',function(e){
+var el=e.target.closest('.msg.me');if(!el)return;var mid=el.dataset.id;if(!mid)return;
+var id=location.pathname.split('/')[3];if(!id)return;
+fetch('/console/testers/'+id+'/turn/'+mid).then(r=>r.ok?r.text():null).then(h=>{
+if(!h)return;var side=document.getElementById('side');if(side)side.hidden=true;
+var old=document.getElementById('turn-panel');if(old)old.remove();
+side?.parentElement?.insertAdjacentHTML('beforeend',h);});})</script>`;
   return `<section id="texts">${missing}${scroller("texts", textItemsHtml(texts, now, opts.target, opts.designs), { before, after, empty: "No texts yet." })}
-<p class="muted" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p></section>`;
+<p class="muted" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p>${turnScript}</section>`;
 }
 
 /** #168: the words a draft card can edit in place: a word-for-word text, or what ZOH brings up. */
