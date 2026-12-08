@@ -21,7 +21,7 @@ import type { Db } from "../db/client.js";
 import { plannerBriefs, plannerRuns, type Tester } from "../db/schema.js";
 import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, formatNeeds, forgottenMessageIds } from "./portrait.js";
 import { SCHEDULE_TOOLS } from "./tools.js";
-import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
+import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, rulesWithKeys, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
 import { writeBrief } from "./brief.js";
 import { sensitiveCheck } from "../memory/writer.js";
 import type { Logger } from "../pipeline/inbound.js";
@@ -113,6 +113,13 @@ export async function runPlanner(
     ? `\nRULE GUIDANCE (use when writing entries for each rule):\n${testerRules.map((r) => `${r.id} "${r.title}":\n${r.guidance}`).join("\n\n")}`
     : "";
 
+  // #366: what they turned off, as a fact, so a text of the planner's own never stands in for one they stopped.
+  const off = [
+    ...(await rulesWithKeys(db, tester.id)).filter((r) => !r.active && r.phase === tester.phase).map((r) => r.title),
+    ...(tester.plannerExtras ? [] : ["extra texts of your own (only texts that meet a rule)"]),
+  ];
+  const offText = off.length ? `\nTURNED OFF BY THEM (their choice; it stands until they ask for it back): ${off.join("; ")}\n` : "";
+
   // Build the system prompt with caching on the portrait
   const system: Anthropic.TextBlockParam[] = [
     { type: "text", text: PLANNER_RULES, cache_control: { type: "ephemeral" } },
@@ -120,7 +127,7 @@ export async function runPlanner(
   ];
 
   const claudeMessages: Anthropic.MessageParam[] = [
-    { role: "user", content: `Today is ${weekdayOf(date)} ${date}. Plan the schedule for ${tester.name ?? "this person"}.\n\n${needsText}\n${guidanceText}\n\nFollow your 7-step procedure. Use tools to read more context, write the situation brief (use write_brief), then create schedule entries with add_wakeup. For each required need, include rule_id and need_date. For optional needs you skip, use decline_need.` },
+    { role: "user", content: `Today is ${weekdayOf(date)} ${date}. Plan the schedule for ${tester.name ?? "this person"}.\n\n${needsText}\n${guidanceText}\n${offText}\nFollow your 7-step procedure. Use tools to read more context, write the situation brief (use write_brief), then create schedule entries with add_wakeup. For each required need, include rule_id and need_date. For optional needs you skip, use decline_need.` },
   ];
 
   // Collect tools: schedule tools + discovery tools + decline_need + write_brief
@@ -268,8 +275,11 @@ async function handlePlannerTool(
     case "decline_need": {
       const items = (input.items as { rule_id: string; date: string; reason: string }[]) ?? [{ rule_id: input.rule_id as string, date: input.date as string, reason: input.reason as string }];
       const out: string[] = [];
+      const mustGo = new Set((await activeRules(db, tester.id)).filter((r) => r.required).map((r) => r.id));
       for (const item of items) {
         if (!item.reason?.trim()) { out.push(`Error: a reason is required for ${item.date}`); continue; }
+        // #366: a required text (the kickoff, or the one text around the step they kept) is met, never declined.
+        if (mustGo.has(item.rule_id)) { out.push(`Error: ${item.date} is a required need: meet it with add_wakeup (rule_id and need_date)`); continue; }
         await declineNeed(db, item.rule_id, tester.id, item.date, item.reason);
         out.push(`Declined ${item.date}: ${item.reason}`);
       }
@@ -355,6 +365,7 @@ async function handlePlannerTool(
       }).join("\n");
     }
     case "add_rule": {
+      if (!tester.plannerExtras) return `Error: they turned off extra texts, so no new rules of your own.`;
       const result = await addRule(db, {
         testerId: tester.id,
         title: input.title as string,
@@ -378,7 +389,6 @@ async function handlePlannerTool(
         days: input.days as string | string[] | undefined,
         window: input.window as { from: string; to: string } | undefined,
         required: input.required as boolean | undefined,
-        active: input.active as boolean | undefined,
         reason: input.reason as string,
         by: "planner",
         now,
@@ -387,6 +397,9 @@ async function handlePlannerTool(
       return "Rule changed.";
     }
     case "stop_rule": {
+      // #366: a built-in text is on or off because they said so; the planner's own call is one day at a time.
+      const builtIn = (await rulesWithKeys(db, tester.id)).find((r) => r.id === input.rule_id)?.key;
+      if (builtIn) return `Error: "${builtIn}" is a built-in text, theirs to turn off. For a day it shouldn't go, use decline_need.`;
       const result = await stopRule(db, input.rule_id as string, input.reason as string, "planner", now);
       if (!result.ok) return `Error: ${result.error}`;
       return "Rule stopped.";

@@ -5,6 +5,7 @@
 
 import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
 import { localClock, quietNow, serviceDate, weekdayOf } from "../time.js";
+import { validWindow } from "./needs.js";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -19,6 +20,8 @@ import {
   scheduleEvents,
   scheduleNeeds,
   rules,
+  ruleDefaults,
+  testers,
   SCHEDULE_POINTER_KINDS,
   type ScheduleEntry,
   type ScheduleEntryStatus,
@@ -206,6 +209,14 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   if (input.ruleId && !input.needDate) {
     return { ok: false, error: `rule_id requires need_date (the local date this entry meets)` };
   }
+  // #366: a text they turned off stays off, whoever tries to add one (a planner run that started before the stop).
+  if (input.ruleId) {
+    const [rule] = await db.select({ active: rules.active, title: rules.title }).from(rules).where(eq(rules.id, input.ruleId));
+    if (rule && !rule.active) return { ok: false, error: `"${rule.title}" is turned off for them: no text for it until they ask for it back` };
+  } else if (createdBy === "planner") {
+    const [t] = await db.select({ extras: testers.plannerExtras }).from(testers).where(eq(testers.id, testerId));
+    if (t && !t.extras) return { ok: false, error: `They turned off extra texts: only texts that meet one of their rules (rule_id and need_date)` };
+  }
   // #261 follow-up #12: planner entries inside quiet hours are rejected (founder/first-step entries are timed by send checks)
   if (input.quietClock && createdBy === "planner" && quietNow(dueAt, input.quietClock)) {
     return { ok: false, error: `due_at (${fmtTime(dueAt, tz)}) is in quiet hours` };
@@ -379,6 +390,26 @@ export async function addRule(db: Db, input: AddRuleInput): Promise<{ ok: true; 
 
 // ---- Rule changes ----
 
+/**
+ * #366: the two texts tied to the step itself. One of them stays on, because holding them to what they said they'd
+ * do is what ZOH is for right now, and it can't do that if it never reaches out around the step.
+ */
+const FLOOR_KEYS: readonly string[] = ["checkin", "followup"];
+export const FLOOR_REASON =
+  "one text around the step stays on (the check-in before it or the follow-up after), because holding them to what they said they'd do is what you're for, and you can't do that without reaching out around the step. It's theirs to shape: which of the two, and what time";
+
+/** A tester's rules with the built-in ones' stable key (kickoff, checkin...): what ZOH and code call them by. */
+export async function rulesWithKeys(db: Db, testerId: string) {
+  const rows = await db.select({ rule: rules, key: ruleDefaults.title }).from(rules).leftJoin(ruleDefaults, eq(ruleDefaults.id, rules.defaultId)).where(eq(rules.testerId, testerId));
+  return rows.map((r) => ({ ...r.rule, key: r.key }));
+}
+
+/** A rule's built-in key and tester, if it has them. */
+async function ruleKey(db: Db, ruleId: string) {
+  const [row] = await db.select({ testerId: rules.testerId, key: ruleDefaults.title }).from(rules).leftJoin(ruleDefaults, eq(ruleDefaults.id, rules.defaultId)).where(eq(rules.id, ruleId));
+  return row;
+}
+
 export interface ChangeRuleInput {
   ruleId: string;
   title?: string;
@@ -386,32 +417,64 @@ export interface ChangeRuleInput {
   days?: string | string[];
   window?: { from: string; to: string };
   required?: boolean;
-  active?: boolean;
   reason: string;
   by: string;
   now: Date;
 }
 
-/** Change a tester's rule and mark it customized. */
+/** Change a tester's rule and mark it customized. On and off go through startRule and stopRule (#366). */
 export async function changeRule(db: Db, input: ChangeRuleInput): Promise<{ ok: true } | StoreError> {
   if (!input.reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  const key = (await ruleKey(db, input.ruleId))?.key;
+  // #366: a built-in text keeps its name (labels and checkpoints find it by it), and the two floor texts their days.
+  if (key && input.title !== undefined) return { ok: false, error: `A built-in text keeps its name; its time and wording can change` };
+  if (key && FLOOR_KEYS.includes(key) && (input.days !== undefined || input.required !== undefined)) {
+    return { ok: false, error: `The ${key} goes with every step day; its time can change` };
+  }
+  if (input.window !== undefined && !validWindow(input.window)) {
+    return { ok: false, error: `Not a time window: from and to are each HH:MM or relative to the step (step_minus_30, step_plus_done_plus_15), from before to` };
+  }
   const set: Record<string, unknown> = { customized: true, updatedAt: input.now };
   if (input.title !== undefined) set.title = input.title;
   if (input.guidance !== undefined) set.guidance = input.guidance;
   if (input.days !== undefined) set.days = input.days;
   if (input.window !== undefined) set.window = input.window;
   if (input.required !== undefined) set.required = input.required;
-  if (input.active !== undefined) set.active = input.active;
   await db.update(rules).set(set).where(eq(rules.id, input.ruleId));
   await logEvent(db, { ruleId: input.ruleId, at: input.now, kind: "changed", by: input.by, note: input.reason });
   return { ok: true };
 }
 
-/** Stop (deactivate) a rule. */
+/** The other floor text's row, when this rule is one of the two. */
+async function floorPartner(db: Db, ruleId: string) {
+  const row = await ruleKey(db, ruleId);
+  if (!row?.key || !FLOOR_KEYS.includes(row.key)) return undefined;
+  return (await rulesWithKeys(db, row.testerId)).find((r) => r.key !== row.key && FLOOR_KEYS.includes(r.key ?? ""));
+}
+
+/**
+ * Stop (deactivate) a rule and cancel what's planned from it, so nothing queued still goes out. #366: the check-in
+ * and the follow-up can't both be off; the one left standing becomes required, so it's planned every step day.
+ */
 export async function stopRule(db: Db, ruleId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
   if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  const partner = await floorPartner(db, ruleId);
+  if (partner && !partner.active) return { ok: false, error: `Not stopped: ${FLOOR_REASON}.` };
   await db.update(rules).set({ active: false, customized: true, updatedAt: now }).where(eq(rules.id, ruleId));
   await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Stopped: ${reason}` });
+  if (partner) await db.update(rules).set({ required: true, customized: true, updatedAt: now }).where(eq(rules.id, partner.id));
+  const pending = await db.select({ id: scheduleEntries.id }).from(scheduleEntries).where(and(eq(scheduleEntries.ruleId, ruleId), eq(scheduleEntries.status, "pending")));
+  for (const e of pending) await cancelEntry(db, e.id, "its text was turned off", by, now);
+  return { ok: true };
+}
+
+/** #366: turn a stopped rule back on. With both floor texts on again, neither has to be the one that goes. */
+export async function startRule(db: Db, ruleId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
+  if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  await db.update(rules).set({ active: true, updatedAt: now }).where(eq(rules.id, ruleId));
+  await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Started: ${reason}` });
+  const partner = await floorPartner(db, ruleId);
+  if (partner) await db.update(rules).set({ required: false, updatedAt: now }).where(eq(rules.id, partner.id));
   return { ok: true };
 }
 

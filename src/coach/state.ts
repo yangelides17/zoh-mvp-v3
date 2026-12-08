@@ -47,7 +47,7 @@ import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { loadGoalDays, loadTesterGoals } from "../testers/goals.js";
 import { loadWeek, type WeekLookback } from "./week.js";
 import { startedTextsSince } from "../schedule/store.js";
-import { plannedTexts, unkeptTexts, type PlannedText, type UnkeptText } from "../schedule/planned.js";
+import { plannedTexts, textSettings, unkeptTexts, type PlannedText, type TextSetting, type UnkeptText } from "../schedule/planned.js";
 
 /** #211: this long without a text from them after ZOH's last one, a reflection closes (one setting, to extend later). */
 export const REFLECTION_QUIET_MINUTES = 30;
@@ -156,6 +156,8 @@ export interface CoachState {
   planned: PlannedText[];
   /** #311: texts they asked for in the last week that couldn't go out. */
   unkept: UnkeptText[];
+  /** #366: their repeating texts, on and off, once their plan is running. */
+  texts: TextSetting[];
   /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
   pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
   now: Date;
@@ -293,6 +295,7 @@ export async function loadCoachState(
     })(),
     planned: await plannedTexts(db, tester, opts.now),
     unkept: await unkeptTexts(db, tester, opts.now),
+    texts: tester.phase === "active" ? await textSettings(db, tester) : [],
     // #334: pending founder entries with no exactText, due or past due.
     pendingFounderEntries: await db
       .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })

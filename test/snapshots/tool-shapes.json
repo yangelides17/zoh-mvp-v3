@@ -873,7 +873,8 @@
             "list",
             "change",
             "cancel",
-            "stop_rule"
+            "stop_rule",
+            "start_rule"
           ]
         },
         "due_at": {

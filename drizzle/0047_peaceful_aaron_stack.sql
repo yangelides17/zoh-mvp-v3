@@ -1,0 +1,1 @@
+ALTER TABLE "testers" ADD COLUMN "planner_extras" boolean DEFAULT true NOT NULL;
