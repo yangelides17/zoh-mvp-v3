@@ -65,8 +65,6 @@ const TITLE_TO_MOMENT: Record<string, string> = {
   week_lookback: "lookback",
   "Onboarding follow-up": "onboarding_followup",
   onboarding_followup: "onboarding_followup",
-  "Setup reminder": "setup_reminder",
-  setup_reminder: "setup_reminder",
 };
 
 /** Extract the old nudge moment name from a sent text or entry purpose. */

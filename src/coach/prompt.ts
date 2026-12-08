@@ -66,7 +66,6 @@ export const PROMPT_BUDGET_CHARS = {
   checkin: 300,
   followup: 300,
   restDay: 300,
-  setupReminder: 300,
   lookbackText: 300,
   teamText: 300,
   reminder: 300,
@@ -196,7 +195,7 @@ function coreFor(voice: string): string {
 export const PARTS = [
   "onboardingCall", "firstStep", "plan", "planChange", "todaysStep", "slip", "proof", "reflection", "nextStep", "weekLookback",
   // #314 PR 3: a text ZOH starts reads "Every text you start" (startText adds it) and its own goal, one part each.
-  "wakeup", "kickoff", "checkin", "followup", "restDay", "setupReminder", "lookbackText", "teamText", "reminder", "planned", "stall",
+  "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
 ] as const;
 export type Part = (typeof PARTS)[number];
 
@@ -218,7 +217,6 @@ const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   checkin: { rule: "checkin" },
   followup: { rule: "followup" },
   restDay: { rule: "restDay" },
-  setupReminder: { rule: "setupReminder" },
   lookbackText: { rule: "lookbackText" },
   teamText: { rule: "teamText" },
   reminder: { rule: "reminder" },
@@ -237,7 +235,6 @@ const START_PART: Record<StartMoment, Part> = {
   team: "teamText",
   reminder: "reminder",
   planned: "planned",
-  setup_reminder: "setupReminder",
   call_first_step: "firstStep",
 };
 const PART_HEADINGS = new Set(PARTS.flatMap((p) => PART_SOURCES[p].heading ?? []));

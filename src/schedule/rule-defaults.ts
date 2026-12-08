@@ -109,16 +109,4 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     phase: "onboarding",
     version: 1,
   },
-  {
-    key: "setup_reminder",
-    title: "Setup reminder",
-    get guidance() {
-      return goal("setupReminder");
-    },
-    days: "eve_of_step_days",
-    window: { from: "18:00", to: "day_end" },
-    required: false,
-    phase: "active",
-    version: 1,
-  },
 ];

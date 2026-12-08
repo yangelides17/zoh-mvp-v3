@@ -4,7 +4,7 @@
  */
 
 import type { Plan, Rule } from "../db/schema.js";
-import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
+import { dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay, stepInstant } from "../tracker/plan.js";
 
 const MINUTE = 60_000;
@@ -29,7 +29,7 @@ export interface Need {
  */
 export function needsForDays(
   rules: Pick<Rule, "id" | "title" | "days" | "window" | "required" | "phase" | "active">[],
-  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes" | "setupStep"> | undefined,
+  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes"> | undefined,
   tester: QuietClock & { phase: string },
   dates: string[],
 ): Need[] {
@@ -73,7 +73,7 @@ export function needsForDays(
 /** Does this rule apply on this date? */
 export function ruleMatchesDay(
   rule: Pick<Rule, "days">,
-  plan: Pick<Plan, "days" | "startDate" | "setupStep"> | undefined,
+  plan: Pick<Plan, "days" | "startDate"> | undefined,
   date: string,
   tester: QuietClock,
 ): boolean {
@@ -81,12 +81,6 @@ export function ruleMatchesDay(
   if (days === "every_day") return true;
   if (days === "step_days") return plan ? isStepDay(plan, date) : false;
   if (days === "rest_days") return plan ? !isStepDay(plan, date) : false;
-  // #261 follow-up #1: the evening before a step day, only when the plan has a setup step
-  if (days === "eve_of_step_days") {
-    if (!plan?.setupStep) return false;
-    const tomorrow = addDays(date, 1);
-    return isStepDay(plan, tomorrow);
-  }
   if (Array.isArray(days)) {
     return days.includes(weekdayOf(date));
   }

@@ -21,7 +21,7 @@ const collapse = (text: string) => text.replace(/\n{3,}/g, "\n\n").trim();
 // #314 PR 3: every rule section is a moment's goal; a scheduled text has its own (kickoff through planned).
 export const RULE_KEYS = [
   "callWaiting", "onboardingCall", "firstStep", "plan", "planChange", "reflection", "nextStep", "todaysStep", "weekLookback",
-  "wakeup", "kickoff", "checkin", "followup", "restDay", "setupReminder", "lookbackText", "teamText", "reminder", "planned", "stall",
+  "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
   "planner", "stepDesigner", "planDesigner",
 ] as const;
 export type RuleKey = (typeof RULE_KEYS)[number];
