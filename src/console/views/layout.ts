@@ -334,8 +334,14 @@ const SCRIPT = `(function () {
     chatText.addEventListener("keydown", function (e) {
       if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
       e.preventDefault();
-      if (ready()) { sending = true; chatForm.requestSubmit ? chatForm.requestSubmit() : chatForm.submit(); }
+      // #392: requestSubmit runs the submit check below, which sets sending itself: setting it here first made that
+      // check cancel every Enter and left the Send button dead. submit() skips the check, so it sets it.
+      if (!ready()) return;
+      if (chatForm.requestSubmit) chatForm.requestSubmit();
+      else { sending = true; chatForm.submit(); }
     });
+    // Back to this page from the browser's history: nothing is being sent any more.
+    window.addEventListener("pageshow", function () { sending = false; });
     chatForm.addEventListener("submit", function (e) {
       if (!ready()) { e.preventDefault(); return; }
       sending = true;

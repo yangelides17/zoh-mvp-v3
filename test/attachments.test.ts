@@ -274,6 +274,8 @@ describe("the chat box (#168)", () => {
     expect(page.body).toContain('enctype="multipart/form-data"');
     expect(page.body).toContain('<input type="file" id="chat-file" name="file" hidden>');
     expect(page.body).toContain('if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;');
+    // #392: Enter leaves the "sending" mark to the form's own submit check; setting it first cancelled every Enter.
+    expect(page.body).toContain("if (chatForm.requestSubmit) chatForm.requestSubmit();");
     expect(page.body).toContain('chatArea.addEventListener("drop"');
   });
 });
