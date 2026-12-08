@@ -315,6 +315,17 @@ describe("manage_schedule: an id ZOH is shown works when it hands it back (#386)
     expect(await sentAt("2026-12-02T18:00:00Z")).toBe(1);
   });
 
+  it("a repeating text's new days: one already planned for a day that's no longer included is cancelled, others stay", async () => {
+    // Tuesday Dec 1: the first one is planned for Wednesday.
+    expect(await noonStretch()).toMatchObject({ ok: true });
+    const id = shown(await tool({ action: "list" }), LISTED_RULE);
+    expect(await tool({ action: "change", rule_id: id, days: ["wed", "fri"], reason: "they asked" })).toMatchObject({ ok: true });
+    expect((await pendingEntries(db, tester.id)).filter((e) => e.ruleId === id)).toHaveLength(1);
+    expect(await tool({ action: "change", rule_id: id, days: ["mon", "fri"], reason: "they asked" })).toMatchObject({ ok: true });
+    expect((await pendingEntries(db, tester.id)).filter((e) => e.ruleId === id)).toHaveLength(0);
+    expect(await sentAt("2026-12-02T17:00:00Z")).toBe(0);
+  });
+
   it("stops a repeating text with the id from the list: none after the stop", async () => {
     expect(await noonStretch()).toMatchObject({ ok: true });
     const id = shown(await tool({ action: "list" }), LISTED_RULE);

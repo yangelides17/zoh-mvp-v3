@@ -3964,6 +3964,13 @@
    "change": "new"
   },
   {
+   "text": "its rule's days changed",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "its rule's time changed",
    "file": "src/coach/tools.ts",
    "where": "runTool > reason",

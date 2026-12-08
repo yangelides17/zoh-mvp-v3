@@ -71,7 +71,7 @@ export function needsForDays(
 }
 
 /** Does this rule apply on this date? */
-function ruleMatchesDay(
+export function ruleMatchesDay(
   rule: Pick<Rule, "days">,
   plan: Pick<Plan, "days" | "startDate" | "setupStep"> | undefined,
   date: string,

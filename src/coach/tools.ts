@@ -53,6 +53,7 @@ import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, TEXT_PROOF, type CoachState } from "./state.js";
 import { hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
+import { ruleMatchesDay } from "../schedule/needs.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
@@ -1332,12 +1333,19 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
               now: at,
             });
             if (!rChange.ok) return { ok: false, error: rChange.error };
-            // The texts already planned from it move to the new time: the next one comes when they asked.
-            if (window) {
+            // The texts already planned from it follow the change, so the next one comes when they asked: one on a
+            // day that's no longer included is cancelled, the rest move to the new time.
+            if (window || days !== undefined) {
+              const clock = quietClock(tester);
               for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.ruleId === rule_id)) {
-                const due = zonedTime(serviceDate(e.dueAt, quietClock(tester)), window.from, tester.timeZone);
-                const tooLateAt = new Date(due.getTime() + e.tooLateAt.getTime() - e.dueAt.getTime());
-                await changeScheduleEntry(db, { entryId: e.id, dueAt: due, tooLateAt, reason: "its rule's time changed", by: "coach", now: at });
+                const date = serviceDate(e.dueAt, clock);
+                if (days !== undefined && !ruleMatchesDay({ days }, state.plan ?? undefined, date, clock)) {
+                  await cancelScheduleEntry(db, e.id, "its rule's days changed", "coach", at);
+                } else if (window) {
+                  const due = zonedTime(date, window.from, tester.timeZone);
+                  const tooLateAt = new Date(due.getTime() + e.tooLateAt.getTime() - e.dueAt.getTime());
+                  await changeScheduleEntry(db, { entryId: e.id, dueAt: due, tooLateAt, reason: "its rule's time changed", by: "coach", now: at });
+                }
               }
             }
             return saved(tester, `Rule ${rule_id} changed.`);
