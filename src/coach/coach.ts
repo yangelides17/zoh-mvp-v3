@@ -4,6 +4,7 @@ import {
   settled,
   NoReplyTextError,
   type HeldText,
+  type MovedText,
   toClaudeMessages,
   type DroppedDraft,
   type ClaudeModel,
@@ -20,6 +21,7 @@ import {
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
 import { plainText } from "./plain.js";
+import { parseLocalDateTime } from "../time.js";
 import { MAX_CONTINUATIONS, MAX_PAGES, MAX_WEB_SEARCHES, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools, type WebBudget } from "./web.js";
 import type { Db } from "../db/client.js";
 import type { Goal, Tester } from "../db/schema.js";
@@ -155,6 +157,16 @@ export const SKIP = "SKIP";
 
 /** #314: the first-step text always goes out: they're on the call, waiting for it. */
 const MUST_SEND_NOTE = " This text goes out as you write it: they're waiting for it.";
+
+/**
+ * #354: what a planned text is told about its answer. Its words used to be sent unless code recognised a decline in
+ * them, so "I'm skipping this one…" and reasoning in front of a reminder reached testers; now only a decision acts.
+ */
+const DECIDE_NOTE = " The app already checked stops, breaks and quiet hours. End with one decision: send_this_text, skip_this_text or move_this_text. Only the words you hand to send_this_text reach them; anything else you write here is your own thinking.";
+
+/** #354: told once when a planned text's answer ended with no decision (words only, or nothing). */
+export const NO_DECISION_NOTE =
+  "[Nothing went out: only words handed to send_this_text reach them. Decide now: send_this_text with the exact text, skip_this_text if no text is needed, or move_this_text for a better time. Don't mention this note.]";
 
 /** #109: every text ZOH starts may be declined, in one word, never with an explanation the tester would get. */
 export const DECLINE_NOTE = ` The app already checked this text may go now (stops, breaks and quiet hours included). If it still shouldn't, answer only ${SKIP}: never explain.`;
@@ -672,13 +684,11 @@ export function createCoach(opts: CoachOptions): Replier {
     async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
-      // #261 PR 2: wake-up texts follow the wakeup rules: wrong_if means reshape, not skip.
-      const decline = moment === "call_first_step"
-        ? MUST_SEND_NOTE
-        : wakeUp
-        ? ` The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.`
-        : DECLINE_NOTE;
-      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]`;
+      // #354: a planned text ends in a decision (send, skip or move); the first-step text is always written and sent.
+      const decides = !!wakeUp && moment !== "call_first_step";
+      const decline = moment === "call_first_step" ? MUST_SEND_NOTE : decides ? DECIDE_NOTE : DECLINE_NOTE;
+      const ask = decides ? `The ${moment} text is due now.` : `Write the ${moment} text now.`;
+      const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. ${ask}${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment });
       const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
@@ -689,6 +699,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const nudgeTools = [
         ...toolsFor(tester, state.goals).filter((t) => START_TEXT_TOOLS.includes(t.name)),
         ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
+        ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
         ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
       ];
       // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline).
@@ -714,13 +725,30 @@ export function createCoach(opts: CoachOptions): Replier {
         onStateSheet?.(firstSheet, stateSheetChanged);
       }
 
+      /** #354: what one decision call comes to: the result to hand back, or why it can't act (told to ZOH, to decide again). */
+      function decision(name: string, input: Record<string, unknown>): { result: string | HeldText | MovedText } | { error: string } {
+        if (name === "send_this_text") {
+          const text = plainText(withoutToolNames(String(input.text ?? ""), ALL_TOOL_NAMES));
+          return text ? { result: text } : { error: "There was no text to send. Hand over the exact words, or skip_this_text." };
+        }
+        if (name === "skip_this_text") return { result: { held: true, wrote: String(input.reason ?? "").trim() || "no reason given" } };
+        const at = parseLocalDateTime(String(input.new_time ?? ""), tester.timeZone);
+        if (Number.isNaN(at.getTime()) || at.getTime() <= now.getTime()) {
+          return { error: `new_time must be later than now (it's ${localTime(now, tester.timeZone)}), in their local time like '2026-12-02 14:00'.` };
+        }
+        return { result: { moved: true, time: at.toISOString(), reason: String(input.reason ?? "moved") } };
+      }
+
       async function nudgeLoop() {
       let round = 1;
       let retried = false;
+      let nudged = false;
       for (;;) {
+        // #354: a planned text keeps its decision tools to the end, and gets one call past its rounds to decide.
         const last = round >= rounds;
+        const extra = round > rounds;
         const effort = effortFor(state, !!opts.designer);
-        const once = () => model.create({ ...build(), tools: nudgeTools, toolChoice: last ? "none" : "auto", effort });
+        const once = () => model.create({ ...build(), tools: nudgeTools, toolChoice: last && !decides ? "none" : "auto", effort });
         let response: ModelResponse;
         try {
           response = await once();
@@ -733,10 +761,18 @@ export function createCoach(opts: CoachOptions): Replier {
         }
         onCall?.(record(effort, response));
         if (response.usage) onUsage?.(response.usage);
-        const calls = last ? [] : response.content.filter((b) => b.type === "tool_use");
+        const calls = last && !decides ? [] : response.content.filter((b) => b.type === "tool_use");
         if (calls.length) {
           const results: Anthropic.ToolResultBlockParam[] = [];
+          const decisions = decides ? calls.filter((c) => DECISION_TOOLS.includes(c.name)) : [];
+          let othersOk = true;
           for (const call of calls) {
+            if (decisions.includes(call)) continue;
+            if (decides && last) {
+              othersOk = false;
+              results.push({ type: "tool_result", tool_use_id: call.id, content: `No turns left for ${call.name}: decide now with ${DECISION_TOOLS.join(", ")}.`, is_error: true });
+              continue;
+            }
             if (lookups.includes(call.name as MemoryToolName)) {
               const found = await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, media: opts.media });
               // #163: open_file hands back the file itself (a photo, a PDF) after its words.
@@ -752,21 +788,37 @@ export function createCoach(opts: CoachOptions): Replier {
               });
               continue;
             }
-            // #261 PR 2: move_this_text → return a move result to the wake-up.
+            // #261 PR 2: move_this_text → return a move result to the wake-up (#354: a text that decides goes below).
             if (call.name === "move_this_text" && wakeUp) {
               const input = call.input as Record<string, unknown>;
               onToolCall?.({ name: call.name, input: cap(JSON.stringify(input)), result: "moved" });
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
-            const result = [...START_TEXT_TOOLS, ...(wakeUp ? ["move_this_text"] : [])].includes(call.name)
+            const result = START_TEXT_TOOLS.includes(call.name)
               ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
-              : ({ ok: false, error: `Only ${START_TEXT_TOOLS.join(", ")}${wakeUp ? ", move_this_text" : ""} while writing a text you start.` } as const);
+              : ({ ok: false, error: `Only ${[...START_TEXT_TOOLS, ...(decides ? DECISION_TOOLS : [])].join(", ")} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment });
               parts = grown(parts, partsFor(state));
+            } else {
+              othersOk = false;
             }
             onToolCall?.({ name: call.name, input: cap(JSON.stringify(call.input)), ...(result.ok ? { result: cap(result.message) } : { error: cap(result.error) }) });
             results.push({ type: "tool_result", tool_use_id: call.id, ...(result.ok ? { content: result.message } : { content: result.error, is_error: true }) });
+          }
+          // #354: a decision acts only when it's the one decision of a whole answer and everything beside it went
+          // through, so a text never tells them about a change that wasn't saved, and a cut-off text never goes.
+          const refusal =
+            decisions.length > 1 ? "One decision per text: choose only one of these."
+            : !othersOk ? "Not done: another call in this answer didn't go through (see its result). Decide again."
+            : response.stopReason !== "tool_use" ? "That answer was cut off. Decide again."
+            : undefined;
+          for (const call of decisions) {
+            const input = call.input as Record<string, unknown>;
+            const decided = refusal ? ({ error: refusal } as const) : decision(call.name, input);
+            onToolCall?.({ name: call.name, input: cap(JSON.stringify(input)), ...("error" in decided ? { error: decided.error } : { result: "done" }) });
+            if (!("error" in decided)) return decided.result;
+            results.push({ type: "tool_result", tool_use_id: call.id, content: decided.error, is_error: true });
           }
           messages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
           messages.push({ role: "user", content: results });
@@ -776,8 +828,9 @@ export function createCoach(opts: CoachOptions): Replier {
           if (rules) words.push(rules);
           const sheet = buildStateBlock(state);
           if (sheet !== lastSheet) { stateSheetChanged = true; words.push((lastSheet = sheet)); }
-          if (response.content.some((b) => b.type === "text" && b.text.trim())) words.push(NOT_SENT_NOTE);
+          if (!decides && response.content.some((b) => b.type === "text" && b.text.trim())) words.push(NOT_SENT_NOTE);
           if (words.length) messages.push(appNote(words));
+          if (extra) return { held: true, undecided: true, wrote: "" } satisfies HeldText;
           round++;
           continue;
         }
@@ -786,6 +839,15 @@ export function createCoach(opts: CoachOptions): Replier {
           .map((b) => b.text)
           .join("\n")
           .trim();
+        if (decides) {
+          // #354: words with no decision (or nothing at all) are never sent: one note, one more call, then quiet.
+          if (nudged || extra) return { held: true, undecided: true, wrote: text } satisfies HeldText;
+          nudged = true;
+          if (text) messages.push({ role: "assistant", content: settled(response.raw ?? (response.content as Anthropic.ContentBlockParam[])) });
+          messages.push({ role: "user", content: [{ type: "text", text: NO_DECISION_NOTE }] });
+          round++;
+          continue;
+        }
         const skipped = new RegExp(`^\\W*${SKIP}\\b`).test(text);
         // #109: SKIP or words about not sending → decline (held, never sent).
         if (skipped || readsAsSendDecision(text)) return { held: true, wrote: text } satisfies HeldText;
@@ -880,11 +942,11 @@ export function withSheet(messages: Anthropic.MessageParam[], state: CoachState)
 /** #261 PR 2: the wake-up's move tool — reschedule this text to a new time. */
 const MOVE_THIS_TEXT_TOOL: Anthropic.Tool = {
   name: "move_this_text",
-  description: "Reschedule this text to a new time (the conflict is about timing, not about the text itself). The store's quiet-hours check applies.",
+  description: "Reschedule this text to a new time (the conflict is about timing, not about the text itself). You're asked again then.",
   input_schema: {
     type: "object" as const,
     properties: {
-      new_time: { type: "string", description: "The new local time to send this text, e.g. '2026-12-02 14:00'." },
+      new_time: { type: "string", description: "The new time in their local time, later than now, e.g. '2026-12-02 14:00'." },
       reason: { type: "string", description: "One-line reason for the move." },
     },
     required: ["new_time", "reason"],
@@ -892,7 +954,32 @@ const MOVE_THIS_TEXT_TOOL: Anthropic.Tool = {
 };
 
 /** #108, #200: every tool's name, offered in this reply or not, so none written as text reaches them. */
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL, DESIGN_STEP_TOOL, RETURN_DESIGN_TOOL].map((t) => t.name);
+/** #354: sends a planned text: the only way its words reach the tester. */
+const SEND_THIS_TEXT_TOOL: Anthropic.Tool = {
+  name: "send_this_text",
+  description: "Send this text to them now. They get exactly the words in `text` and nothing else you wrote, so it holds only what you'd say to them.",
+  input_schema: {
+    type: "object" as const,
+    properties: { text: { type: "string", description: "The whole text, word for word as they'll read it." } },
+    required: ["text"],
+  },
+};
+
+/** #354: declines a planned text: nothing is sent. */
+const SKIP_THIS_TEXT_TOOL: Anthropic.Tool = {
+  name: "skip_this_text",
+  description: "Send nothing this time, because what this text was for is already handled or it would add nothing. They get no text and never see the reason; the team does.",
+  input_schema: {
+    type: "object" as const,
+    properties: { reason: { type: "string", description: "One line on why no text is needed." } },
+    required: ["reason"],
+  },
+};
+
+/** #354: the three ways a planned text ends. */
+const DECISION_TOOLS: readonly string[] = [SEND_THIS_TEXT_TOOL.name, SKIP_THIS_TEXT_TOOL.name, MOVE_THIS_TEXT_TOOL.name];
+
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL, DESIGN_STEP_TOOL, RETURN_DESIGN_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";

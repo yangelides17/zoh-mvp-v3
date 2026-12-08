@@ -1,6 +1,11 @@
-import { and, asc, eq, gt, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNull, lte, notLike, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { rules, scheduleEntries, type ScheduleEntry, type Tester } from "../db/schema.js";
+
+/** #354: how a planned text's outcome opens when ZOH chose to send nothing (its reason follows). */
+export const CHOSE_QUIET = "ZOH chose quiet: ";
+/** #354: how it opens when ZOH's answer held no decision, after one more try: nothing sent, founders alerted. */
+export const NO_CLEAR_DECISION = "no clear decision";
 
 /**
  * #311: the texts planned for the next week, as the status sheet lists them: when, and a short label that never shows
@@ -62,6 +67,8 @@ export async function unkeptTexts(db: Db, tester: Pick<Tester, "id" | "contextSt
         eq(scheduleEntries.testerId, tester.id),
         eq(scheduleEntries.testerAsked, true),
         inArray(scheduleEntries.status, ["missed", "skipped", "failed"]),
+        // #354: one ZOH chose to skip was its call, not a text that couldn't go out.
+        or(isNull(scheduleEntries.outcome), notLike(scheduleEntries.outcome, `${CHOSE_QUIET}%`)),
         gte(scheduleEntries.updatedAt, since),
       ),
     )

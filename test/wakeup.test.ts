@@ -11,6 +11,7 @@ import { addEntry, addRule, changeEntry } from "../src/schedule/store.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { writeBrief } from "../src/schedule/brief.js";
 import { newSincePlanned } from "../src/schedule/wakeup-context.js";
+import { CHOSE_QUIET } from "../src/schedule/planned.js";
 import { BRIEF_LABEL, memoryBlock } from "../src/memory/context.js";
 import { runWakeUp, type WakeUpDeps } from "../src/schedule/wakeup.js";
 import type { Replier, StartTextRequest, HeldText } from "../src/claude/replier.js";
@@ -91,13 +92,13 @@ describe("what a scheduled text reads beyond a reply (#311)", () => {
     expect(await memoryBlock(db, tester, baseNow)).toContain(`${BRIEF_LABEL}, as of 2026-12-01\nAlex is on a 5-day streak.`);
   });
 
-  it("what's new since the text was planned goes into its goal; nothing new says so", async () => {
+  it("what's new since the text was planned goes into its goal; nothing new adds no order to send (#354)", async () => {
     const added = await due();
     if (!("entry" in added)) throw new Error("entry not added");
     expect(await newSincePlanned(db, tester, added.entry)).toBeUndefined();
     const requests: StartTextRequest[] = [];
     await runWakeUp({ db, log, replier: fakeReplier({ nudgeRequests: requests }) }, tester, [added.entry], baseNow);
-    expect(requests[0]!.goal).toContain("Nothing new since planned");
+    expect(requests[0]!.goal).not.toMatch(/Nothing new|send as planned/);
 
     await changeEntry(db, { entryId: added.entry.id, by: "coach", reason: "they said they're traveling", now: new Date(baseNow.getTime() - 30 * 60_000), dueAt: baseNow });
     const [moved] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, added.entry.id));
@@ -210,8 +211,8 @@ describe("wake-up writes through the coach's replier.startText", () => {
     await expect(runWakeUp({ db, log, replier: failReplier }, tester, [result.entry], baseNow)).rejects.toThrow("API error");
   });
 
-  it("coach decline (held) is logged as the wake-up's reasoning", async () => {
-    const replier = fakeReplier({ hold: "SKIP: they already agreed to today's step" });
+  it("a skip ZOH chose is the wake-up's reasoning, in its own words (#354)", async () => {
+    const replier = fakeReplier({ hold: "they already agreed to today's step" });
     const result = await addEntry(db, {
       testerId: tester.id,
       dueAt: new Date(baseNow.getTime() - 60_000),
@@ -223,8 +224,8 @@ describe("wake-up writes through the coach's replier.startText", () => {
 
     const wakeUp = await runWakeUp({ db, log, replier }, tester, [result.entry], baseNow);
     expect(wakeUp.text).toBeNull();
-    expect(wakeUp.reasoning).toContain("coach declined");
-    expect(wakeUp.reasoning).toContain("already agreed");
+    expect(wakeUp.reasoning).toBe(`${CHOSE_QUIET}they already agreed to today's step`);
+    expect(wakeUp.alert).toBeUndefined();
   });
 
   it("coach move_this_text moves the entry through the store", async () => {

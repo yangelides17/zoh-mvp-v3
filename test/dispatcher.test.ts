@@ -880,6 +880,8 @@ describe("#305 leftovers", () => {
     const sb = new FakeSendblue();
     const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: createWakeUpFn({ db, log, replier: coach }) }));
     await addEntry(db, entryInput());
+    // #354: a planned text goes out through its send decision.
+    model.script({ tools: [{ name: "send_this_text", input: { text: "Morning Alex! 10 pages at 2?" } }] });
 
     await d.tickTester(tester, baseNow);
     expect(sb.sent.map((s) => s.content)).toEqual(["Morning Alex! 10 pages at 2?"]);

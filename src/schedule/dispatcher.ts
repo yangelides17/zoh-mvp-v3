@@ -67,7 +67,12 @@ export type SendCheck =
   | { blocked: true; reason: string };
 
 /** One text for the whole group, a move of the first entry (it's pending again at its new time), or null to skip. */
-export type WakeUpOutcome = { text: string; reasoning?: string; timings?: Record<string, string | number> } | { moved: string; timings?: Record<string, string | number> } | null;
+export type WakeUpOutcome =
+  | { text: string; reasoning?: string; timings?: Record<string, string | number> }
+  | { moved: string; timings?: Record<string, string | number> }
+  /** #354: nothing goes: why (the entry's outcome), and whether the founders are alerted (it wasn't ZOH's choice). */
+  | { skipped: string; alert?: boolean }
+  | null;
 
 export interface WakeUpFn {
   (db: Db, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<WakeUpOutcome>;
@@ -475,12 +480,14 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
     return;
   }
 
-  if (!result) {
-    // Wake-up decided to skip.
-    const reason = "wake-up skipped";
+  if (!result || "skipped" in result) {
+    // Wake-up decided to skip (#354: with ZOH's own reason), or ended with no decision.
+    const reason = result?.skipped ?? "wake-up skipped";
     for (const entry of entries) {
       await db.update(scheduleEntries).set({ status: "skipped", outcome: reason, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
       await logEvent(db, entry.id, now, "skipped", "wakeup", reason);
+      // #354: quiet that wasn't ZOH's choice is never silent for the founders (a lost kickoff is a lost morning).
+      if (result?.alert) await alertFailure(db, tester.id, `A planned text wasn't sent (${reason.slice(0, 80)}): ${entry.purpose.slice(0, 100)}`, now);
       // Founder entries: tell the founders why in the console thread.
       if (entry.createdBy === "founder") await notifyFounderSkip(db, tester.id, entry, reason, now);
     }
