@@ -7618,14 +7618,6 @@
    "reason": "rest is part of the plan and should feel like it"
   },
   {
-   "text": "The evening before a step that needs setting up: remind them to do the setup tonight, so tomorrow starts ready. A morning reminder would come too late to help.",
-   "file": "docs/coach-voice.md",
-   "where": "Setup reminder (rules: setupReminder)",
-   "kind": "rule",
-   "change": "new",
-   "reason": "tomorrow starts ready"
-  },
-  {
    "text": "Sunday evening, when they weren't talking: the week's recap as its own text (\"Sunday look-back\"), with no proof ask. Their reply leads into the week talk.",
    "file": "docs/coach-voice.md",
    "where": "The week's recap (rules: lookbackText)",

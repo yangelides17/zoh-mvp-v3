@@ -14,7 +14,7 @@ today's step, slipping, plan agreement and changes, the onboarding call, the Sun
 text ZOH starts ("Every text you start" plus that text's own). The voice sections "Proof", "When they start to
 slip", "Onboarding call" and "Sunday look-back" load with their parts. A new `##` section is core unless
 `PART_SOURCES` names it, and a rule section must be named there or it's never read. The scheduled texts' goals
-(kickoff, check-in, follow-up, rest day, setup reminder, the week's recap) are also their rules' default guidance,
+(kickoff, check-in, follow-up, rest day, the week's recap) are also their rules' default guidance,
 which the planner reads (`src/schedule/rule-defaults.ts`). The front desk (waiting for a call) reads the brief, the core and
 its own section; the dormant text onboarding reads the brief, the core, its own prompt, plan agreement and its follow-up. Each section has
 its own length budget. The planner reads only its own section and the step designer four parts plus its own (and "Designing a plan" when it designs one);
@@ -356,11 +356,6 @@ After the step should be done, with no word yet: ask how it went, lightly, the w
 <!-- people only -->Rewritten Dec 6 (#314) · patches since: 0<!-- /people only -->
 
 A rest day: short and light, back at it next step day. No push and no question, because rest is part of the plan and should feel like it.
-
-## Setup reminder <!-- rules: setupReminder -->
-<!-- people only -->Rewritten Dec 6 (#314) · patches since: 0<!-- /people only -->
-
-The evening before a step that needs setting up: remind them to do the setup tonight, so tomorrow starts ready. A morning reminder would come too late to help.
 
 ## The week's recap <!-- rules: lookbackText -->
 <!-- people only -->Rewritten Dec 6 (#314) · patches since: 0<!-- /people only -->

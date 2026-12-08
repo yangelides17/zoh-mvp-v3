@@ -93,7 +93,6 @@ const CASES: Case[] = [
   { name: "the check-in (#314: no recall, so no proof rules)", state: state({ nudgeMoment: "checkin" }), loads: ["checkin", "todaysStep"], not: ["proof", "kickoff"] },
   { name: "a rest-day text", state: state({ ...REST_DAY, nudgeMoment: "rest_day" }), loads: ["restDay"], not: ["todaysStep", "proof", "slip", "kickoff"] },
   { name: "the 6 pm Sunday recap", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), loads: ["lookbackText", "weekLookback"], not: ["kickoff", "nextStep"] },
-  { name: "the setup reminder (#314 PR 3: its own goal, no longer a kickoff)", state: state({ nudgeMoment: "setup_reminder" }), loads: ["setupReminder"], not: ["kickoff"] },
   { name: "a founder's text", state: state({ nudgeMoment: "team" }), loads: ["teamText"], not: ["kickoff", "reminder", "planned"] },
   { name: "their reminder", state: state({ nudgeMoment: "reminder" }), loads: ["reminder"], not: ["kickoff", "teamText"] },
   { name: "a planned text", state: state({ nudgeMoment: "planned" }), loads: ["planned"], not: ["kickoff", "teamText"] },

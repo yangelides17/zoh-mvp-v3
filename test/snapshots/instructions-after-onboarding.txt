@@ -304,10 +304,6 @@ After the step should be done, with no word yet: ask how it went, lightly, the w
 
 A rest day: short and light, back at it next step day. No push and no question, because rest is part of the plan and should feel like it.
 
-## Setup reminder
-
-The evening before a step that needs setting up: remind them to do the setup tonight, so tomorrow starts ready. A morning reminder would come too late to help.
-
 ## The week's recap
 
 Sunday evening, when they weren't talking: the week's recap as its own text ("Sunday look-back"), with no proof ask. Their reply leads into the week talk.

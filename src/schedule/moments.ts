@@ -17,7 +17,6 @@ const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
   rest_day: "rest_day",
   week_lookback: "lookback",
   onboarding_followup: "stall",
-  setup_reminder: "setup_reminder",
 };
 
 /**
@@ -69,8 +68,6 @@ export const START_MOMENTS = [
   "reminder",
   /** #314: a text the planner added on its own, or from a custom rule it made. */
   "planned",
-  /** #314 PR 3: the evening before a step that needs setting up (its own goal; it read as a kickoff before). */
-  "setup_reminder",
   /** #282: ZOH joins the onboarding call with the first step (the voice page's "The first step" defines it). */
   "call_first_step",
 ] as const;
