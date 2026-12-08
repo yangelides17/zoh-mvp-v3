@@ -275,11 +275,10 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `ZOH ${question ? "asks" : "brings this up with"} ${nameOf(t)} in its own words, ${where}: ${what}.${until}${answers}`,
         apply: async () => {
           const row = await addRequest(ctx.db, { testerId: t.id, author: ctx.founder, body: what, exact: false, sendNow: false, dueAt, delivery, expiresAt, at: ctx.now, question, alertOnAnswer: alert_on_answer });
-          // #261 PR 2: create a schedule entry for the dispatcher.
+          // #392: only its own text is a schedule entry. Natural and morning requests ride a reply or the morning
+          // text as the request itself: a second record of one went out on its own and never closed the request.
           if (delivery === "own_text") {
             await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}` });
-          } else {
-            await createMorningEntry(ctx.db, { tester: t, purpose: `Founder request: ${what.slice(0, 100)}`, why: `${ctx.founder}: ${what.slice(0, 80)}`, now: ctx.now });
           }
           return `Queued [${requestRef(row.id)}] ${where}.`;
         },

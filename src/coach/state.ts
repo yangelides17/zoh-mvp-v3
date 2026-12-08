@@ -2,7 +2,6 @@ import { and, asc, desc, eq, gte, isNotNull, lt, lte, ne, sql } from "drizzle-or
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
-  REQUEST_DELIVERIES,
   flags,
   goals,
   messages,
@@ -30,7 +29,7 @@ import {
 } from "../db/schema.js";
 import { listGuidance } from "../coaching/guidance.js";
 import { getCall, holdOn } from "../onboarding/call.js";
-import { claimedRequest, listeningQuestions, notesForCoach, pendingRequests, REPLY_CARRIES, requestsClaimed } from "../console/requests.js";
+import { claimedRequest, listeningQuestions, MORNING_CARRIES, notesForCoach, pendingRequests, REPLY_CARRIES, requestsClaimed } from "../console/requests.js";
 import { mediaKind, type MediaKind } from "../media/storage.js";
 
 /** What counts as proof: photos and voice notes, and documents and videos since #163. */
@@ -163,6 +162,9 @@ export interface CoachState {
   now: Date;
 }
 
+/** #392: the morning text (a kickoff or a rest-day text) carries the team's natural and morning requests, as a reply does. */
+export const morningText = (moment: StartMoment | undefined): boolean => moment === "kickoff" || moment === "rest_day";
+
 export async function loadCoachState(
   db: Db,
   tester: Tester,
@@ -267,13 +269,18 @@ export async function loadCoachState(
     guidance: await listGuidance(db, tester.id),
     pause: await activePause(db, tester.id),
     stopped: tester.stoppedAt ? { since: tester.stoppedAt, asked: await repliedSinceStop(db, tester, tester.stoppedAt) } : undefined,
-    // A reply carries natural requests and due manual nudges; a text ZOH starts only the one it was given (the carry).
+    // A reply carries natural requests and due manual nudges; the morning text natural and morning ones (#392); any
+    // other text ZOH starts only the one it was given (the carry).
     // #155: a request a nudge carries is claimed ("sending") while that text is written, so it's loaded by its id.
     teamRequests:
       opts.carry && "requestId" in opts.carry
         ? await claimedRequest(db, tester.id, opts.carry.requestId)
-        : await pendingRequests(db, tester.id, opts.now, opts.nudgeMoment ? REQUEST_DELIVERIES : REPLY_CARRIES),
-    teamRequestsDone: opts.nudgeMoment ? [] : await requestsClaimed(db, tester.id, { at: [opts.now], ids: opts.carrying }),
+        : !opts.nudgeMoment
+          ? await pendingRequests(db, tester.id, opts.now, REPLY_CARRIES)
+          : morningText(opts.nudgeMoment)
+            ? await pendingRequests(db, tester.id, opts.now, MORNING_CARRIES)
+            : [],
+    teamRequestsDone: opts.nudgeMoment && !morningText(opts.nudgeMoment) ? [] : await requestsClaimed(db, tester.id, { at: [opts.now], ids: opts.carrying }),
     teamQuestions: opts.nudgeMoment ? [] : await listeningQuestions(db, tester, opts.now),
     lastTesterText: opts.lastTesterText ?? "",
     lastZohText: opts.lastZohText ?? "",
@@ -296,7 +303,8 @@ export async function loadCoachState(
     planned: await plannedTexts(db, tester, opts.now),
     unkept: await unkeptTexts(db, tester, opts.now),
     texts: tester.phase === "active" ? await textSettings(db, tester) : [],
-    // #334: pending founder entries with no exactText, due or past due.
+    // #334: pending founder entries with no exactText, due or past due. #392: not a request's own text: the request
+    // is already on the sheet (FROM THE TEAM), and one thing listed twice was marked done by neither ZOH nor the app.
     pendingFounderEntries: await db
       .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })
       .from(scheduleEntries)
@@ -304,6 +312,7 @@ export async function loadCoachState(
         eq(scheduleEntries.testerId, tester.id),
         eq(scheduleEntries.createdBy, "founder"),
         sql`${scheduleEntries.exactText} is null`,
+        sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
         eq(scheduleEntries.status, "pending"),
         lte(scheduleEntries.dueAt, opts.now),
       )),
