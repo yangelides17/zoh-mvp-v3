@@ -80,7 +80,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   It waits 2 minutes from the text's arrival, because Railway starts the new deployment before it stops the old one,
   which may still be finishing that reply: keep `RESUME_AFTER_MS` longer than the draining time below. A text left
   over a day, or one whose pick-up also fails, raises a founder alert instead; one caught between the send and its
-  record isn't sent again.
+  record isn't sent again. If they text again first, that text's reply takes the unanswered one with it (one reply
+  to everything), and the sweep sends nothing for a text once a later one of theirs was answered.
 - **Shutdown** (#381): `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=60` on the app in both environments (Railway's default
   stopped the old container about 11 s after SIGTERM); the app waits up to 50 s for replies in flight. Config as
   code (`railway.json`) is deprecated, so it's a service variable.

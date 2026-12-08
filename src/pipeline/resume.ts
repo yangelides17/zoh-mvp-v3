@@ -1,7 +1,6 @@
-import { and, asc, eq, isNull, notInArray, or, sql } from "drizzle-orm";
 import { alertFailure } from "../console/alerts.js";
-import { mergeTimings, updateMessage } from "../db/messages.js";
-import { messages, type Message } from "../db/schema.js";
+import { answeredLater, claimUnanswered, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
+import type { Message } from "../db/schema.js";
 import { getTesterByPhone } from "../testers/testers.js";
 import { linesOf, maskNumber, processInbound, type PipelineDeps } from "./inbound.js";
 import type { TaskQueue } from "./task-queue.js";
@@ -15,9 +14,6 @@ export const RESUME_AFTER_MS = 2 * 60_000;
 /** #381: past this, a reply out of nowhere would read strangely: the founders hear instead. */
 export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
 
-/** Every status that means a text's handling finished, with or without a reply. */
-const FINISHED = ["REPLIED", "REPLIED_WITH_ERRORS", "REPLY_DROPPED", "RECEIVED_NOT_ALLOWED", "RECEIVED_OTHER_APP"];
-
 /**
  * #381: finds texts the app accepted but never finished handling (the app restarted or the reply broke while it
  * was being written) and puts them back through the normal reply path, once each. Run once a minute. Returns how
@@ -27,18 +23,9 @@ export async function resumeUnanswered(deps: PipelineDeps, queue: TaskQueue): Pr
   const { db, log } = deps;
   const now = (deps.now ?? (() => new Date()))();
   const lines = linesOf(deps);
-  const rows = await db
-    .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.direction, "inbound"),
-        // Only texts stored since this shipped: nothing from older history is ever picked up.
-        sql`${messages.timings}->>'resumable' = '1'`,
-        or(isNull(messages.status), notInArray(messages.status, FINISHED)),
-      ),
-    )
-    .orderBy(asc(messages.createdAt), asc(messages.id));
+  const rows = await unansweredInbound(db);
+  /** One pick-up per person a sweep: their reply takes their other unanswered texts with it. */
+  const picked = new Set<string>();
 
   let resumed = 0;
   for (const row of rows) {
@@ -53,6 +40,13 @@ export async function resumeUnanswered(deps: PipelineDeps, queue: TaskQueue): Pr
       // The app stopped between sending the reply and recording it: it very likely went out, so it isn't sent again.
       log.warn(ctx, "A reply may have been sent just before a restart; not sent again");
       await updateMessage(db, row.id, { status: "REPLIED_WITH_ERRORS", error: "reply may have been sent just before a restart; not sent again" });
+      continue;
+    }
+    const later = await answeredLater(db, row);
+    if (later) {
+      // A later text of theirs got its reply, which had this one in view: nothing more to send.
+      await mergeTimings(db, row.id, { answered_with: later.id });
+      await updateMessage(db, row.id, { status: "REPLIED", error: null });
       continue;
     }
     if (row.timings.resumed_at) {
@@ -73,10 +67,13 @@ export async function resumeUnanswered(deps: PipelineDeps, queue: TaskQueue): Pr
       continue;
     }
 
-    // Marked before it runs, so a text that takes the app down is never picked up twice.
-    await mergeTimings(db, row.id, { resumed_at: now.toISOString() });
+    if (picked.has(row.contactNumber)) continue;
+    // Taken before it runs, so a text that takes the app down is never picked up twice (nor by two sweeps at once).
+    const claimed = await claimUnanswered(db, row.id, now);
+    if (!claimed) continue;
+    picked.add(row.contactNumber);
     log.info({ ...ctx, event: "reply.resumed", age_ms: age }, "reply.resumed");
-    queue.run(() => processInbound(deps, row));
+    queue.run(() => processInbound(deps, claimed));
     resumed++;
   }
   return resumed;

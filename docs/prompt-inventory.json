@@ -5259,9 +5259,9 @@
   {
    "text": "media: ${errorMessage(err)}",
    "file": "src/pipeline/inbound.ts",
-   "where": "handleInbound > handled",
+   "where": "prepareMedia",
    "kind": "not read by ZOH",
-   "change": "moved from src/pipeline/inbound.ts (processInbound > handled)"
+   "change": "moved from src/pipeline/inbound.ts (handleInbound > handled)"
   },
   {
    "text": "in a reply",

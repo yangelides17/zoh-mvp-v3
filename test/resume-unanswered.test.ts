@@ -11,7 +11,6 @@ import { buildApp } from "../src/app.js";
 import type { ReplyInput } from "../src/claude/replier.js";
 import { insertInboundOnce } from "../src/db/messages.js";
 import { consoleMessages, messages } from "../src/db/schema.js";
-import { ReplyLines } from "../src/pipeline/conversation.js";
 import type { PipelineDeps } from "../src/pipeline/inbound.js";
 import { DEV, FakeMedia, FakeReplier, FakeSendblue, FakeTranscriber, ME, SECRET, WESTERN, fakeFetchMedia, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
 
@@ -151,9 +150,9 @@ describe("#381: a reply lost to a restart is picked up", () => {
     await sleep(50);
     await old.app.close();
 
-    // As the app is wired: a ready reply waits a moment for another text before it goes out (#132).
-    const fresh = await restarted(old, { lines: new ReplyLines({ graceMs: 200 }) });
-    expect(await fresh.resume()).toBe(2);
+    // One pick-up for the person: the first text's reply takes the second with it.
+    const fresh = await restarted(old);
+    expect(await fresh.resume()).toBe(1);
     await fresh.queue.idle();
 
     expect(fresh.sendblue.sends).toHaveLength(1);
@@ -161,6 +160,94 @@ describe("#381: a reply lost to a restart is picked up", () => {
     expect(heard).toContain("first thing");
     expect(heard).toContain("and a second thing");
     expect((await inbounds(fresh)).map((m) => m.status)).toEqual(["REPLIED", "REPLIED"]);
+    await fresh.close();
+  });
+
+  it("answers once when they text again before the pick-up: the new text's reply takes the lost one with it", async () => {
+    const old = await makeApp();
+    // The coach sets a reminder, then the app goes away before it writes the reply.
+    const reply = old.replier.reply.bind(old.replier);
+    old.replier.reply = async (input: ReplyInput) => {
+      input.onAction?.("schedule_reminder: reminder set for 7 pm");
+      return reply(input);
+    };
+    old.replier.pause();
+    await postWebhook(old, inboundEvent({ content: "remind me at 7 to stretch" }));
+    await untilAsked(old.replier, 1);
+    for (let i = 0; i < 200 && !(await inbounds(old))[0]!.timings.draft_actions; i++) await sleep(5);
+    await old.app.close();
+
+    // A minute later, inside the two-minute wait, they text again.
+    const clock = { after: 1 * MINUTES };
+    const fresh = await restarted(old, { now: () => new Date(Date.now() + clock.after) });
+    await postWebhook(fresh, inboundEvent({ content: "hello? did you get that" }));
+    await fresh.queue.idle();
+
+    expect(fresh.sendblue.sends).toHaveLength(1);
+    expect(fresh.replier.inputs).toHaveLength(1);
+    expect(fresh.replier.inputs[0]!.dropped?.actions).toEqual(["schedule_reminder: reminder set for 7 pm"]);
+    const heard = JSON.stringify(fresh.replier.received.at(-1));
+    expect(heard).toContain("remind me at 7 to stretch");
+    expect(heard).toContain("hello? did you get that");
+    expect((await inbounds(fresh)).map((m) => m.status)).toEqual(["REPLIED", "REPLIED"]);
+
+    // The sweep, once the lost text is old enough, has nothing to do.
+    clock.after = 4 * MINUTES;
+    expect(await fresh.resume()).toBe(0);
+    await fresh.queue.idle();
+    expect(fresh.sendblue.sends).toHaveLength(1);
+    await fresh.close();
+  });
+
+  it("sends nothing for a lost text when a later text of theirs was already answered", async () => {
+    // Lost twice: the pick-up's own reply was cut off too, so this text is never tried a third time.
+    const old = await cutOffMidReply();
+    const second = await restarted(old);
+    second.replier.pause();
+    await second.resume();
+    await untilAsked(second.replier, 1);
+    await second.app.close();
+
+    // They text again; the reply has the lost text in view.
+    const third = await restarted(old, { after: 6 * MINUTES });
+    await postWebhook(third, inboundEvent({ content: "anyone there?" }));
+    await third.queue.idle();
+    expect(third.sendblue.sends).toHaveLength(1);
+
+    expect(await third.resume()).toBe(0);
+    await third.queue.idle();
+    expect(third.sendblue.sends).toHaveLength(1);
+    expect(await failures(third)).toHaveLength(0);
+    expect((await inbounds(third)).map((m) => m.status)).toEqual(["REPLIED", "REPLIED"]);
+    await third.close();
+  });
+
+  it("picks a text up once when two sweeps overlap", async () => {
+    const old = await cutOffMidReply();
+    const fresh = await restarted(old);
+
+    const picked = await Promise.all([fresh.resume(), fresh.resume()]);
+    await fresh.queue.idle();
+
+    expect(picked[0]! + picked[1]!).toBe(1);
+    expect(fresh.sendblue.sends).toHaveLength(1);
+    expect(fresh.replier.received).toHaveLength(1);
+    expect(await failures(fresh)).toHaveLength(0);
+    await fresh.close();
+  });
+
+  it("leaves a \"stop\" that was handled before the restart alone", async () => {
+    const old = await makeApp();
+    await postWebhook(old, inboundEvent({ content: "stop" }));
+    await old.queue.idle();
+    expect(old.sendblue.sends).toHaveLength(1); // the confirmation
+    await old.app.close();
+
+    const fresh = await restarted(old);
+    expect(await fresh.resume()).toBe(0);
+    await fresh.queue.idle();
+    expect(fresh.sendblue.sends).toHaveLength(0);
+    expect(fresh.replier.received).toHaveLength(0);
     await fresh.close();
   });
 

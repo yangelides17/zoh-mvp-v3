@@ -5,7 +5,7 @@ import { DraftDroppedError, NoReplyTextError, THINKING_TOTAL_CHARS, type Dropped
 import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from "./conversation.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
-import { insertOutbound, mergeTimings, updateMessage } from "../db/messages.js";
+import { claimUnanswered, insertOutbound, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
 import { coachHistory } from "../memory/context.js";
 import { checkpoints, consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
 import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
@@ -212,13 +212,7 @@ async function handleInbound(deps: PipelineDeps, stored: Message): Promise<void>
   }
 
   // 2. Media: keep a private copy; transcribe voice notes. Started now, so a draft waits for it rather than starting without it.
-  const handled: Promise<PreparedMedia | undefined> = inbound.mediaUrl
-    ? handleMedia(deps, tester, inbound, timings).catch((err: unknown) => {
-        errors.push(`media: ${errorMessage(err)}`);
-        log.error({ ...ctx, err: safeError(err) }, "Media handling failed");
-        return undefined;
-      })
-    : Promise.resolve(undefined);
+  const handled = prepareMedia(deps, tester, inbound, timings, errors);
   // #163: a video or document still being read after a while gets one "watching it now" first.
   let holding: Promise<void> = Promise.resolve();
   const hold = () => {
@@ -240,6 +234,9 @@ async function handleInbound(deps: PipelineDeps, stored: Message): Promise<void>
 
   // 3. #16: one reply at a time per tester. A draft already running for them is interrupted and answers this text too.
   const line = linesOf(deps).line(inbound.contactNumber);
+  // #381: earlier texts of theirs that a restart left unanswered join this reply, so they get one answer to everything.
+  // Only when nothing is being written for them: then whatever this app holds of theirs is in `handling`.
+  if (!line.running) line.pending.push(...(await lostTexts(deps, tester, inbound)));
   line.pending.push({ inbound, prepared, timings, errors, typing, ...(done.length ? { done } : {}) });
   if (line.running) {
     log.info(ctx, "They texted again before the reply went out; one reply will answer both");
@@ -340,6 +337,36 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     draftsDropped = 0;
     status = new Set();
   }
+}
+
+/** A text's photo, voice note or document made ready for the coach; a failure is kept with the text, never thrown. */
+function prepareMedia(deps: PipelineDeps, tester: Tester, inbound: Message, timings: Record<string, string | number>, errors: string[]): Promise<PreparedMedia | undefined> {
+  if (!inbound.mediaUrl) return Promise.resolve(undefined);
+  return handleMedia(deps, tester, inbound, timings).catch((err: unknown) => {
+    errors.push(`media: ${errorMessage(err)}`);
+    deps.log.error({ messageId: inbound.id, contact: maskNumber(inbound.contactNumber), err: safeError(err) }, "Media handling failed");
+    return undefined;
+  });
+}
+
+/**
+ * #381: this person's earlier texts that never got their reply (the app restarted mid-reply), taken for the reply
+ * about to be written. Each is taken once: one the sweep already has, or whose reply may have gone out, stays put.
+ */
+async function lostTexts(deps: PipelineDeps, tester: Tester, inbound: Message): Promise<PendingText[]> {
+  const { handling } = linesOf(deps);
+  const at = (deps.now ?? (() => new Date()))();
+  const lost: PendingText[] = [];
+  for (const row of await unansweredInbound(deps.db, inbound.contactNumber)) {
+    if (row.id === inbound.id || handling.has(row.id)) continue;
+    const text = await claimUnanswered(deps.db, row.id, at);
+    if (!text) continue;
+    const timings: Record<string, string | number> = { processing_started_at: at.toISOString() };
+    const errors: string[] = [];
+    const done = savedActions(text);
+    lost.push({ inbound: text, prepared: prepareMedia(deps, tester, text, timings, errors), timings, errors, typing: Promise.resolve(), ...(done.length ? { done } : {}) });
+  }
+  return lost;
 }
 
 /** #381: the actions a reply to this text finished before the app restarted, kept with the text as they happened. */
