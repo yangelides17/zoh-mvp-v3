@@ -257,7 +257,7 @@ describe("set_today_step", () => {
     // Tuesday is a rest day; Wednesday is the next step day.
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP }, at(TUE, "20:00"))).toMatchObject({ ok: false, error: "Today isn't a step day." });
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP, day: "next" }, at(TUE, "20:00"))).toMatchObject({ ok: true });
-    expect(await block(at(TUE, "20:01"))).toContain(`Next step day: Wed ${WED}. Its step is already set: "${TODAY_STEP}", not agreed yet.`);
+    expect(await block(at(TUE, "20:01"))).toContain(`Next step day: Wed ${WED}. Its step is already set: "${TODAY_STEP}", not agreed yet (their yes: mark_agreed, day next).`);
     expect(await block(at(WED, "09:00"))).toContain(`Today's step (set, holds for today): "${TODAY_STEP}"`);
   });
 

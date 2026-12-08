@@ -1167,7 +1167,8 @@ export async function scheduleSaved(db: Db, tester: schema.Tester, before: Set<s
   const entries = await db.select().from(schema.scheduleEntries).where(eq(schema.scheduleEntries.testerId, tester.id)).orderBy(asc(schema.scheduleEntries.dueAt));
   const ideas = await db.select().from(schema.suggestions).where(eq(schema.suggestions.testerId, tester.id)).orderBy(asc(schema.suggestions.createdAt));
   return [
-    ...ruleRows.filter((r) => !before.has(ruleMark(r))).map((r) => `Repeating text "${r.title}": now ${r.active ? "on" : "off"}, ${JSON.stringify(r.days)} ${r.window.from} to ${r.window.to}`),
+    // A rule first copied in during the run isn't a change: only one that was turned off or changed (customized).
+    ...ruleRows.filter((r) => !before.has(ruleMark(r)) && (r.customized || !r.active)).map((r) => `Repeating text "${r.title}": now ${r.active ? "on" : "off"}, ${JSON.stringify(r.days)} ${r.window.from} to ${r.window.to}`),
     ...(before.has(EXTRAS_ON) === tester.plannerExtras ? [] : [`The planner's extra texts: now ${tester.plannerExtras ? "on" : "off"}`]),
     ...entries.filter((e) => !before.has(e.id)).map((e) => `Text planned for ${at(e.dueAt)} (${e.testerAsked ? "they asked" : e.createdBy}, ${e.status}): ${e.purpose}`),
     ...entries.filter((e) => before.has(e.id) && e.status === "cancelled").map((e) => `Text for ${at(e.dueAt)} cancelled: ${e.purpose} (${e.outcome ?? "no reason"})`),

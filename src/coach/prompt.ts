@@ -547,7 +547,7 @@ function todayLines(s: CoachState, plan: Plan): string[] {
   const next = nextStepDay(plan, s.today);
   const nextRow = s.nextRow?.date === next ? s.nextRow : undefined;
   const set = nextRow?.step
-    ? ` Its step is already set: "${nextRow.step}"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : ", not agreed yet"}.`
+    ? ` Its step is already set: "${nextRow.step}"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : ", not agreed yet (their yes: mark_agreed, day next)"}.`
     : "";
   // #314 PR 3: the next step day shows during the reflection too: ZOH moves on to it once the reflection lands.
   if (next) lines.push(`Next step day: ${dayName(next)}.${set}`);
@@ -763,7 +763,8 @@ export function buildStateBlock(s: CoachState, { full = false }: { full?: boolea
 /** #311: the header the planned texts sit under, for ZOH only (said plainly, no caveats: Yanni, Dec 4). */
 export const PLANNED_HEADER = "Texts planned for the next week (the overnight planner adjusts them to what they say or do)";
 /** #366: the header their repeating texts sit under: facts ZOH can say to them, and where a change goes. */
-export const TEXTS_HEADER = "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name)";
+export const TEXTS_HEADER =
+  "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); the checkin or the followup stays on, because reaching out around the step is how you hold them to what they said they'd do";
 
 /** #311: what's planned to go out, as day, time and a short label, and texts they asked for that couldn't go out. */
 function plannedLines(s: CoachState): string[] {

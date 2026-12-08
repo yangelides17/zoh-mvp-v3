@@ -906,11 +906,11 @@
    "change": "new"
   },
   {
-   "text": "Its step is already set: \"${nextRow.step}\"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : \", not agreed yet\"}.",
+   "text": "Its step is already set: \"${nextRow.step}\"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : \", not agreed yet (their yes: mark_agreed, day next)\"}.",
    "file": "src/coach/prompt.ts",
    "where": "todayLines > set",
    "kind": "status sheet",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": ", and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})",
@@ -920,11 +920,11 @@
    "change": "unchanged"
   },
   {
-   "text": ", not agreed yet",
+   "text": ", not agreed yet (their yes: mark_agreed, day next)",
    "file": "src/coach/prompt.ts",
    "where": "todayLines > set",
    "kind": "status sheet",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": "Next step day: ${dayName(next)}.${set}",
@@ -1459,7 +1459,7 @@
    "change": "new"
   },
   {
-   "text": "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name)",
+   "text": "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); the checkin or the followup stays on, because reaching out around the step is how you hold them to what they said they'd do",
    "file": "src/coach/prompt.ts",
    "where": "TEXTS_HEADER",
    "kind": "status sheet",
@@ -2541,7 +2541,7 @@
    "reason": "since on it means underway"
   },
   {
-   "text": "They said yes to today's step, including a plain yes to the kickoff (\"yes! I'm in\", \"yep, 7 tonight\"); a yes to something else isn't this. From then on today's step is settled (the state says so), so you needn't ask again.",
+   "text": "They said yes to today's step, even a plain yes to the kickoff (\"yes! I'm in\", \"yep, 7 tonight\"), or to the next step day's once shown (day next); a yes to something else isn't this. That step is then settled (the state says so), so you needn't ask again.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > mark_agreed > description",
    "kind": "tool description",
@@ -3663,6 +3663,20 @@
    "change": "unchanged"
   },
   {
+   "text": "They haven't seen a step for the next step day yet: set it (set_today_step, day next), give it in full in your text and ask if it works; this only after their yes.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Noted: their yes to the step for ${date} is saved. It's settled: don't ask again.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "Today isn't a step day: nothing to agree to.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
@@ -3782,7 +3796,14 @@
    "change": "moved from src/coach/tools.ts (runTool)"
   },
   {
-   "text": ", not agreed yet (their yes to it: this again with agreed)",
+   "text": ", not agreed yet (their yes: mark_agreed${day === \"next\" ? \", day next\" : \"\"})",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > yesNote",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": ", day next",
    "file": "src/coach/tools.ts",
    "where": "runTool > yesNote",
    "kind": "tool result",
@@ -4426,7 +4447,7 @@
    "change": "new"
   },
   {
-   "text": "That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.",
+   "text": "That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). Offer another time, or changing their quiet hours (set_quiet_hours only after their yes).",
    "file": "src/coach/tools.ts",
    "where": "quietRefusal",
    "kind": "tool error",
@@ -8643,6 +8664,18 @@
   }
  ],
  "resorted": [
+  {
+   "old": "Its step is already set: \"${nextRow.step}\"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : \", not agreed yet\"}.",
+   "sort": "fact",
+   "now": "status sheet (src/coach/prompt.ts), todayLines: the same line, with where their yes goes when it isn't on record (mark_agreed, day next).",
+   "why": "#366: ZOH said \"locked in\" with no yes saved; the fact now names the one light call that records it."
+  },
+  {
+   "old": ", not agreed yet",
+   "sort": "fact",
+   "now": "status sheet (src/coach/prompt.ts), todayLines: \", not agreed yet (their yes: mark_agreed, day next)\".",
+   "why": "#366: as above."
+  },
   {
    "old": "Locked plan (version ${s.plan.version}, day 1 ${s.plan.startDate}; its step was day 1's, each later day gets its own): ${describePlan(s.plan)}",
    "sort": "fact",

@@ -509,7 +509,15 @@
     "name": "mark_agreed",
     "input_schema": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "day": {
+          "type": "string",
+          "enum": [
+            "today",
+            "next"
+          ]
+        }
+      }
     }
   },
   {

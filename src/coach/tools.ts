@@ -150,7 +150,7 @@ const schemas = {
   mark_missed: z.object({ note: z.string().trim().max(200).optional() }).strict(),
   flag_proof_pattern: z.object({ reason: text(300) }).strict(),
   mark_on_it: z.object({}).strict(),
-  mark_agreed: z.object({}).strict(),
+  mark_agreed: z.object({ day: z.enum(["today", "next"]).optional() }).strict(),
   move_today: z.object({ time: clock }).strict(),
   set_today_step: z
     .object({
@@ -431,8 +431,8 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "mark_agreed",
     description:
-      'They said yes to today\'s step, including a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight"); a yes to something else isn\'t this. From then on today\'s step is settled (the state says so), so you needn\'t ask again.',
-    input_schema: { type: "object", properties: {} },
+      'They said yes to today\'s step, even a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight"), or to the next step day\'s once shown (day next); a yes to something else isn\'t this. That step is then settled (the state says so), so you needn\'t ask again.',
+    input_schema: { type: "object", properties: { day: { type: "string", enum: ["today", "next"] } } },
   },
   {
     name: "move_today",
@@ -1048,6 +1048,17 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     case "mark_agreed": {
       const plan = state.plan;
       if (tester.phase !== "active" || !plan) return { ok: false, error: "No locked plan yet." };
+      // #366: their yes to the next step day's step is one light call, so "locked in" is said with the yes on record.
+      if ((input as z.infer<typeof schemas.mark_agreed>).day === "next") {
+        const date = nextStepDay(plan, state.today);
+        const row = date ? await loadDay(db, tester.id, date) : undefined;
+        // #131: a yes is only to a step they've seen, so it was set in an earlier reply.
+        if (!date || !row?.step || row.updatedAt.getTime() >= at.getTime()) {
+          return { ok: false, error: "They haven't seen a step for the next step day yet: set it (set_today_step, day next), give it in full in your text and ask if it works; this only after their yes." };
+        }
+        await saveDay(db, state, date, { agreedAt: at }, at);
+        return saved(tester, `Noted: their yes to the step for ${date} is saved. It's settled: don't ask again.`);
+      }
       if (!isStepDay(plan, state.today, state.todayRow)) return { ok: false, error: "Today isn't a step day: nothing to agree to." };
       await saveToday(db, state, { agreedAt: at }, at);
       return saved(tester, "Noted: today's step is settled. Don't re-say it or ask if they're still on.");
@@ -1119,7 +1130,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       // #366: whether their yes is on record, said both ways, so "locked in" is only said when it is. A step kept as
       // it was keeps the yes it had.
       const hasYes = agreed || (!changed && !!row?.agreedAt);
-      const yesNote = hasYes ? ", agreed" : ", not agreed yet (their yes to it: this again with agreed)";
+      const yesNote = hasYes ? ", agreed" : `, not agreed yet (their yes: mark_agreed${day === "next" ? ", day next" : ""})`;
       return saved(tester, `Step for ${date} saved${yesNote}: ${step}${extra ? ` (${extra})` : ""}.${inFull}`);
     }
 
@@ -1655,7 +1666,7 @@ const quietClock = (tester: Tester): QuietClock => ({ timeZone: tester.timeZone,
 /** Why a reminder can't be set or moved to this time: it's inside their quiet hours. Undefined when it can. */
 function quietRefusal(tester: Tester, due: Date): string | undefined {
   if (!quietNow(due, quietClock(tester))) return undefined;
-  return `That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.`;
+  return `That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). Offer another time, or changing their quiet hours (set_quiet_hours only after their yes).`;
 }
 
 function saved(tester: Tester, message: string): ToolResult {

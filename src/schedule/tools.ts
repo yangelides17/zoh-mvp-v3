@@ -112,7 +112,7 @@ export const SCHEDULE_TOOLS: Anthropic.Tool[] = [
 export const MANAGE_SCHEDULE_TOOL: Anthropic.Tool = {
   name: "manage_schedule",
   description:
-    "Their texts are theirs to shape: set a reminder they ask for, or stop, restart or retime any text you start (list shows each one, and what's on). When their ask could mean several things, say what's on and let them choose, because a guess drops a text they wanted or keeps the one that bothers them. Confirm only what this confirms. Quiet hours are checked first: on a refusal, offer another time or changing them (set_quiet_hours only after their yes).",
+    "Their texts are theirs to shape: set a reminder they ask for, or stop, restart or retime any text you start (list shows each). When their ask could mean several things, say what's on and let them choose, because a guess drops a text they wanted or keeps the one that bothers them. Confirm only what this confirms.",
   input_schema: obj(
     {
       action: {
@@ -128,10 +128,10 @@ export const MANAGE_SCHEDULE_TOOL: Anthropic.Tool = {
       title: str("Short name"),
       guidance: str("What the text is for"),
       days: { description: 'step_days, rest_days, every_day, or a weekday list like ["mon","wed","fri"]' },
-      window: obj({ from: str("HH:MM, or relative to the step so it follows a step that moves: step_minus_30, step_plus_done_plus_15"), to: str("Same forms") }, ["from", "to"]),
+      window: obj({ from: str("HH:MM, or following the step: step_minus_30, step_plus_done_plus_15"), to: str("Same") }, ["from", "to"]),
       // change
       entry_id: str("The entry id to change or cancel"),
-      rule_id: str("A built-in text's name (kickoff, checkin, followup, rest_day, week_lookback, setup_reminder, extras), or the id of one they asked for"),
+      rule_id: str("The repeating text's name or id, as shown"),
       new_due_at: str("New time (change)"),
       new_purpose: str("New purpose (change)"),
       // shared

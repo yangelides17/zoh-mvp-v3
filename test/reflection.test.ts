@@ -367,8 +367,13 @@ describe("the next step, agreed at the wrap-up", () => {
     await setup();
     await doneMonday();
     await reflected();
-    expect(await tool("set_today_step", { kind: "same", step: NEXT, day: "next" }, at(MON, "19:50"))).toMatchObject({ ok: true, message: `Step for ${WED} saved, not agreed yet (their yes to it: this again with agreed): ${NEXT}.` });
-    expect(await block(at(MON, "19:51"))).toContain(`Next step day: Wed ${WED}. Its step is already set: "${NEXT}", not agreed yet.`);
+    expect(await tool("set_today_step", { kind: "same", step: NEXT, day: "next" }, at(MON, "19:50"))).toMatchObject({ ok: true, message: `Step for ${WED} saved, not agreed yet (their yes: mark_agreed, day next): ${NEXT}.` });
+    expect(await block(at(MON, "19:51"))).toContain(`Next step day: Wed ${WED}. Its step is already set: "${NEXT}", not agreed yet (their yes: mark_agreed, day next).`);
+    // #366: a yes in the same reply that first shows the step isn't one; in a later reply, one light call records it.
+    expect(await tool("mark_agreed", { day: "next" }, at(MON, "19:50"), "yeah ok")).toMatchObject({ ok: false });
+    expect(await tool("mark_agreed", { day: "next" }, at(MON, "19:52"), "yeah ok")).toMatchObject({ ok: true, message: expect.stringContaining(WED) });
+    expect(await row(WED)).toMatchObject({ step: NEXT, agreedAt: at(MON, "19:52") });
+    expect(await block(at(MON, "19:53"))).toContain("and they said yes (Mon 7:52 PM)");
     expect(await tool("set_today_step", { kind: "same", step: NEXT, day: "next", agreed: true }, at(MON, "19:55"), "let's go")).toMatchObject({
       ok: true,
       message: `Step for ${WED} saved, agreed: ${NEXT}.`,
