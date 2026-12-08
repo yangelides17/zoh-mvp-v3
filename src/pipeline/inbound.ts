@@ -156,6 +156,17 @@ export function linesOf(deps: PipelineDeps): ReplyLines {
  * typing indicator, media copy and transcription, a reply from the coach (or the fallback), then the send.
  */
 export async function processInbound(deps: PipelineDeps, stored: Message): Promise<void> {
+  // #381: while it's handled here the pick-up sweep leaves it alone (a text waiting on a running reply is covered by the line).
+  const { handling } = linesOf(deps);
+  handling.add(stored.id);
+  try {
+    await handleInbound(deps, stored);
+  } finally {
+    handling.delete(stored.id);
+  }
+}
+
+async function handleInbound(deps: PipelineDeps, stored: Message): Promise<void> {
   const now = deps.now ?? (() => new Date());
   let inbound = stored;
   const { db, log } = deps;
@@ -224,9 +235,12 @@ export async function processInbound(deps: PipelineDeps, stored: Message): Promi
     return media;
   });
 
+  // #381: picked up after a restart: what the interrupted reply had already done is handed on, like a dropped draft's.
+  const done = savedActions(inbound);
+
   // 3. #16: one reply at a time per tester. A draft already running for them is interrupted and answers this text too.
   const line = linesOf(deps).line(inbound.contactNumber);
-  line.pending.push({ inbound, prepared, timings, errors, typing });
+  line.pending.push({ inbound, prepared, timings, errors, typing, ...(done.length ? { done } : {}) });
   if (line.running) {
     log.info(ctx, "They texted again before the reply went out; one reply will answer both");
     line.interrupt();
@@ -277,7 +291,9 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
       status = new Set();
       line.cancelled = false;
     }
-    batch.push(...line.pending.splice(0));
+    const arrived = line.pending.splice(0);
+    for (const p of arrived) if (p.done) dropped = mergeDropped(dropped, { actions: p.done.filter((a) => !dropped.actions.includes(a)) });
+    batch.push(...arrived);
     if (batch.length === 0) {
       // Synchronously, so a text arriving next starts its own round rather than waiting on this one.
       line.running = false;
@@ -323,6 +339,16 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     dropped = { actions: [] };
     draftsDropped = 0;
     status = new Set();
+  }
+}
+
+/** #381: the actions a reply to this text finished before the app restarted, kept with the text as they happened. */
+function savedActions(inbound: Message): string[] {
+  try {
+    const saved: unknown = JSON.parse(String(inbound.timings.draft_actions ?? "[]"));
+    return Array.isArray(saved) ? saved.filter((a): a is string => typeof a === "string") : [];
+  } catch {
+    return [];
   }
 }
 
@@ -426,10 +452,12 @@ async function draftReply(
   };
   /** #162: a reply that has searched, opened a page or watched a video isn't retried (each try can take minutes). */
   let searched = false;
+  /** #381: the writes that keep finished actions with their text, one after another. */
+  let saving: Promise<void> = Promise.resolve();
   try {
     return await attempts();
   } finally {
-    await Promise.all(statusSends);
+    await Promise.all([...statusSends, saving]);
   }
 
   async function attempts(): Promise<DraftOutcome> {
@@ -464,6 +492,10 @@ async function draftReply(
         onAction: (a) => {
           actions.push(a);
           logTool(a);
+          // #381: kept with their text as it happens, so a reply picked up after a restart knows what's already done.
+          saving = saving
+            .then(() => mergeTimings(db, latest.inbound.id, { draft_actions: JSON.stringify([...dropped.actions, ...actions]) }))
+            .catch((err: unknown) => log.error({ ...ctx, err: safeError(err) }, "Saving a finished action with their text failed"));
         },
         onRefusal: (r) => logTool(`refused ${r}`),
         // #386: a tool that broke: kept with their text and the founders hear; they still get the coach's reply.
@@ -670,6 +702,8 @@ async function sendReply(
   await Promise.all(batch.map((p) => p.typing));
   let result: SentReply | undefined;
   try {
+    // #381: marked first, so a restart between the send and its record never sends the reply twice.
+    for (const p of batch) await mergeTimings(db, p.inbound.id, { reply_sending_at: now().toISOString() });
     const sent = await sendblue.sendMessage({ number: inbound.contactNumber, content: replyText });
     const realSentAt = now();
     const sentAt = testerNow(tester, realSentAt);

@@ -75,7 +75,15 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   stored, only kept in memory to hold a reply while the tester types.
 - **One app instance per environment** (#16): each tester's reply line (the draft being written, texts
   waiting, the last typing signal) lives in the app's memory. Two replicas would each answer a burst.
-  A restart drops a draft in progress, as it always has.
+  A restart no longer loses a reply in progress (#381, Dec 8; it used to): once a minute the app picks up texts it
+  accepted but never finished handling and puts them back through the reply path, once each (`src/pipeline/resume.ts`).
+  It waits 2 minutes from the text's arrival, because Railway starts the new deployment before it stops the old one,
+  which may still be finishing that reply: keep `RESUME_AFTER_MS` longer than the draining time below. A text left
+  over a day, or one whose pick-up also fails, raises a founder alert instead; one caught between the send and its
+  record isn't sent again.
+- **Shutdown** (#381): `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=60` on the app in both environments (Railway's default
+  stopped the old container about 11 s after SIGTERM); the app waits up to 50 s for replies in flight. Config as
+  code (`railway.json`) is deprecated, so it's a service variable.
 - **Eval key:** locally `ANTHROPIC_API_KEY` in `.env` (gitignored). In Claude Code cloud
   environments use `EVAL_ANTHROPIC_API_KEY` and run with `env -u ANTHROPIC_BASE_URL` (see
   `eval/README.md`). Use a separate key with a low spending limit.
