@@ -1,3 +1,4 @@
+import { raiseAlert } from "../console/alerts.js";
 import type { Db } from "../db/client.js";
 import type { Tester } from "../db/schema.js";
 import type { Logger } from "../pipeline/inbound.js";
@@ -27,5 +28,14 @@ export async function designOvernight(deps: { db: Db; designer: StepDesigner; lo
   const out = await designer.design({ tester, purpose: "overnight", targetDate: state.today, turns: [], sheet: buildStateBlock(state), now });
   if (!out.ok) return;
   const saved = await runTool(db, state, "set_today_step", { step: out.result.step, kind: out.result.kind ?? "same", day: "today", reason: out.result.why }, now);
-  if (!saved.ok) log.warn({ tester: tester.id, error: saved.error }, "Overnight step design not saved");
+  if (saved.ok) return;
+  // #393: the design was made but the kickoff won't carry it, which nothing else shows (its record reads ok).
+  log.warn({ tester: tester.id, error: saved.error }, "Overnight step design not saved");
+  await raiseAlert(db, {
+    testerId: tester.id,
+    topic: "step_design",
+    key: `step_design:${tester.id}:${state.today}:not_saved`,
+    body: `Step designer: overnight design for ${state.today} not saved, so the kickoff uses the plan's usual step (${saved.error})`,
+    at: now,
+  });
 }

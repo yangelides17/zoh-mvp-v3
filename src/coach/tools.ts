@@ -52,7 +52,7 @@ import { isStepDay, nextStepDay, onItCounts, stepInstant } from "../tracker/plan
 import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, TEXT_PROOF, type CoachState } from "./state.js";
-import { hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
+import { DESIGN_STEP_CHARS, DESIGN_WHY_CHARS, hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
 import { needsForDays, ruleMatchesDay, validWindow } from "../schedule/needs.js";
 import { plannedLabel } from "../schedule/planned.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, startRule as startScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, rulesWithKeys } from "../schedule/store.js";
@@ -154,14 +154,15 @@ const schemas = {
   move_today: z.object({ time: clock }).strict(),
   set_today_step: z
     .object({
-      step: text(400),
+      // #393: as long as the step designer may write them, so a design is never turned down for its length.
+      step: text(DESIGN_STEP_CHARS),
       kind: z.enum(["same", "easier", "harder"]),
       minutes: z.number().int().min(1).max(600).optional(),
       proof: z.string().trim().max(160).optional(),
       day: z.enum(["today", "next"]).optional(),
       agreed: z.boolean().optional(),
       asked: text(300).optional(),
-      reason: text(200).optional(),
+      reason: text(DESIGN_WHY_CHARS).optional(),
     })
     .strict(),
   save_reflection: z

@@ -406,6 +406,31 @@ describe("#312: overnight, today's kickoff step is designed", () => {
     expect(model.requests).toHaveLength(1);
   });
 
+  it("#393: a design as long as the designer may write (a 1,000-character step, a 600-character why) is saved for the kickoff", async () => {
+    const { db, tester, model, designer } = await night();
+    const step = "a".repeat(1000);
+    const why = "b".repeat(600);
+    model.script({ tools: [{ name: "return_design", input: { step, kind: "harder", why, in_text: ["why"] } }] });
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:30"));
+    expect(await dayRow(db, WED)).toMatchObject({ step, stepKind: "harder", nextReason: why, agreedAt: null });
+    expect(await db.select().from(stepDesigns)).toMatchObject([{ status: "ok", savedAs: step }]);
+    expect(await db.select().from(consoleMessages)).toHaveLength(0);
+  });
+
+  it("#393: a design the save turns down is flagged in the console, and the plan's usual step stays", async () => {
+    const { db, tester } = await night();
+    // A designer that hands back more than the save takes (the two fell out of step once).
+    const designer: StepDesigner = { design: async () => ({ ok: true, id: "d", status: "ok", result: { step: "a".repeat(1001), kind: "same", why: "because" }, found: [], watched: [] }) };
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:30"));
+    expect(await dayRow(db, WED)).toBeUndefined();
+    const alerts = await db.select().from(consoleMessages);
+    expect(alerts).toMatchObject([{ kind: "alert", topic: "step_design", testerId: tester.id }]);
+    expect(alerts[0]!.body).toContain("not saved");
+    // The keeper ticks again: one alert, not one a tick.
+    await designOvernight({ db, designer, log: silent }, tester, at(WED, "03:31"));
+    expect(await db.select().from(consoleMessages)).toHaveLength(1);
+  });
+
   it("not before 3 am, not on day 1, not on a rest day, and never over a step already set", async () => {
     const { db, tester, model, designer } = await night();
     await designOvernight({ db, designer, log: silent }, tester, at(WED, "02:30"));

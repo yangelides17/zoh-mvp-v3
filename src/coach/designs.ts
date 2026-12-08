@@ -12,6 +12,12 @@ import { messages, stepDays, stepDesigns, type StepDesign, type Tester } from ".
 export const DESIGNS_PER_DAY = 6;
 /** #370: questions the designer can ask them in a day, apart from the designs; past it, it designs on its best guesses. */
 export const DESIGN_QUESTIONS_PER_DAY = 3;
+/**
+ * #393: how long a designed step and its why can be. The designer's return and the step save both read these: when
+ * the save took less than the designer could write, overnight designs were dropped.
+ */
+export const DESIGN_STEP_CHARS = 1000;
+export const DESIGN_WHY_CHARS = 600;
 /** How far back a design shows the designer what it offered before and what became of it. */
 export const DESIGNS_SHOWN_DAYS = 14;
 const DESIGNS_SHOWN = 10;
