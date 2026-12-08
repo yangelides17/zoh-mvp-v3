@@ -764,7 +764,7 @@ export function buildStateBlock(s: CoachState, { full = false }: { full?: boolea
 export const PLANNED_HEADER = "Texts planned for the next week (the overnight planner adjusts them to what they say or do)";
 /** #366: the header their repeating texts sit under: facts ZOH can say to them, and where a change goes. */
 export const TEXTS_HEADER =
-  "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); the checkin or the followup stays on, because reaching out around the step is how you hold them to what they said they'd do";
+  "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); either the checkin or the followup can go, not both, because a text around the step is how you hold them to what they said they'd do";
 
 /** #311: what's planned to go out, as day, time and a short label, and texts they asked for that couldn't go out. */
 function plannedLines(s: CoachState): string[] {
