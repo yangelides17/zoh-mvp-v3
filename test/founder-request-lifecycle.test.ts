@@ -186,3 +186,41 @@ describe("a founder question asked naturally (#392)", () => {
     expect((await row(r.id)).requestStatus).toBe("done");
   });
 });
+
+describe("requests and the morning text (#392, #355)", () => {
+  for (const when of ["naturally", "morning"] as const) {
+    it(`a "${when}" request approved mid-day never goes as its own text; the next morning text carries and closes it`, async () => {
+      const r = await approve({ when });
+      for (const hhmm of ["12:01", "12:30", "18:00"]) await tick(at(TUE, hhmm));
+      expect(sends()).toEqual([]);
+      expect(model.requests).toHaveLength(0);
+
+      await kickoff(WED);
+      model.script({ tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }, { name: "send_this_text", input: { text: "Morning Alex! Pages at 7. Also: how did the recording go?" } }] });
+      await tick(at(WED, "09:31"), true);
+
+      expect(sends()).toEqual(["Morning Alex! Pages at 7. Also: how did the recording go?"]);
+      expect(shown(0)).toContain(`question [${requestRef(r.id)}], not done yet`);
+      expect(model.requests).toHaveLength(1);
+      const [text] = await outbound();
+      expect(await row(r.id)).toMatchObject({ requestStatus: "done", messageId: text!.id });
+      const lines = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "coach")));
+      expect(lines.map((l) => l.body).join("\n")).toMatch(/Done \(with the morning text, .+\): Ask whether recording/);
+    });
+  }
+
+  it("a morning ZOH stays quiet: the request waits, and the next morning text carries it", async () => {
+    const r = await approve({ when: "morning" });
+    await kickoff(WED);
+    model.script({ tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }, { name: "skip_this_text", input: { reason: "He asked for a quiet morning" } }] });
+    await tick(at(WED, "09:31"), true);
+    expect(sends()).toEqual([]);
+    expect((await row(r.id)).requestStatus).toBe("pending");
+
+    await kickoff(THU);
+    model.script({ tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }, { name: "send_this_text", input: { text: "Morning! How did the recording go?" } }] });
+    await tick(at(THU, "09:31"), true);
+    expect(sends()).toEqual(["Morning! How did the recording go?"]);
+    expect((await row(r.id)).requestStatus).toBe("done");
+  });
+});

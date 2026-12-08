@@ -27,7 +27,7 @@ import { activePause } from "../testers/pauses.js";
 import { callHold } from "../onboarding/call.js";
 import { insertOutbound } from "../db/messages.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
-import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR } from "../console/requests.js";
+import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
@@ -369,9 +369,10 @@ async function deliver(
   text: string,
   record: { outcome: string | null; by: string; note: string; timings?: Record<string, string | number> },
   now: Date,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
   const { db, log } = deps;
   let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
+  let messageId: string | undefined;
   try {
     sent = await deps.sendblue!.sendMessage({ number: tester.phone, content: text });
   } catch (err) {
@@ -392,6 +393,7 @@ async function deliver(
       raw: sent.raw as object,
       ...(record.timings ? { timings: record.timings } : {}),
     });
+    messageId = message.id;
     await db.update(scheduleEntries).set({ messageId: message.id }).where(inArray(scheduleEntries.id, ids));
     for (const entry of entries) {
       await logEvent(db, entry.id, now, "sent", record.by, record.note);
@@ -405,7 +407,7 @@ async function deliver(
   }
   // #301: structured log for every scheduled text that goes out.
   log.info({ event: "schedule.sent", contact: maskNumber(tester.phone), entry_ids: ids, by: record.by, turn_id: String(record.timings?.turn_id ?? "") }, "schedule.sent");
-  return { ok: true };
+  return { ok: true, ...(messageId ? { messageId } : {}) };
 }
 
 /** A send that failed: recorded, not retried (it may have gone); founders hear about their own and asked-for texts. */
@@ -476,8 +478,14 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
       await releaseClaims(db, entries, now);
       log.warn({ contact: maskNumber(tester.phone), entryId: lead.id, attempt: attemptCount, err: safeError(err) }, "Wake-up attempt failed; will retry");
     }
+    for (const r of await requestsClaimed(db, tester.id, { at: [now] })) await releaseRequest(db, r.id);
     return;
   }
+
+  // #392: team requests the morning text marked done while it was written. They close once it's sent, linked to it,
+  // and go back to pending when nothing went (a skip or a move), to ride the next reply or morning text.
+  const carried = await requestsClaimed(db, tester.id, { at: [now] });
+  if (!result || !("text" in result)) for (const r of carried) await releaseRequest(db, r.id);
 
   if (!result || "skipped" in result) {
     // Wake-up decided to skip (#354: with ZOH's own reason), or ended with no decision.
@@ -514,6 +522,10 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
   if (!sent.ok) {
     await failEntries(deps, tester, entries, `send failed: ${sent.error}`, "A scheduled text didn't send", now);
     return;
+  }
+  // A send that failed leaves them claimed: it may have gone, so they're cancelled with an alert (#188), not asked twice.
+  for (const request of carried) {
+    await closeRequest(db, { request, status: "done", at: now, ...(sent.messageId ? { messageId: sent.messageId } : {}), line: doneLine(request.body, "with the morning text", now) });
   }
   log.info({ contact: maskNumber(tester.phone), entryIds: entries.map((e) => e.id) }, "Wake-up text sent");
 }

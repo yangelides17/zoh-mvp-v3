@@ -415,9 +415,7 @@ function carriesLines(s: CoachState): string[] {
   const carried = s.teamRequests.find((r) => r.id === carriedId);
   // The marker goes before the body: a request can end in a link.
   if (carried) items.push(`the team's request [${requestRef(carried.id)}] (${RECORDED_BY_APP}): ${carried.body}`);
-  else if (!s.nudgeMoment) {
-    for (const r of s.teamRequestsDone) items.push(`the team's request [${requestRef(r.id)}] (you marked it done): ${r.body}`);
-  }
+  else for (const r of s.teamRequestsDone) items.push(`the team's request [${requestRef(r.id)}] (you marked it done): ${r.body}`);
   // #334: pending founder entries (ZOH-written, no exactText) ride in the reply.
   for (const e of s.pendingFounderEntries) {
     items.push(`a founder's text about ${e.purpose} (${RECORDED_BY_APP})`);
@@ -690,13 +688,12 @@ function threadLines(s: CoachState, plan: Plan | undefined): string[] {
   }
   if (s.teamNotes.length) lines.push(`FROM THE TEAM, notes:\n${s.teamNotes.map((n) => `- ${day(n.createdAt)}: ${n.body}`).join("\n")}`);
   const carriedId = s.carry && "requestId" in s.carry ? s.carry.requestId : undefined;
-  if (!s.nudgeMoment) {
-    for (const r of s.teamRequests.filter((x) => x.id !== carriedId)) lines.push(`FROM THE TEAM, ${r.question ? "question" : "request"} [${requestRef(r.id)}], not done yet: ${r.body}`);
-    // #169: asked once; the answer is listened for, never chased.
-    for (const q of s.teamQuestions) {
-      const past = q.answerStatus === "dodged" ? ", they talked past it" : "";
-      lines.push(`FROM THE TEAM, question [${requestRef(q.id)}] you already asked ${day(q.doneAt!)}${past}, the team waiting on their answer (the team's note: ${q.body}). Their answer, or talking past it → record_team_answer.`);
-    }
+  // #392: the state loads these only for the texts that carry them (a reply, the morning text).
+  for (const r of s.teamRequests.filter((x) => x.id !== carriedId)) lines.push(`FROM THE TEAM, ${r.question ? "question" : "request"} [${requestRef(r.id)}], not done yet: ${r.body}`);
+  // #169: asked once; the answer is listened for, never chased.
+  for (const q of s.teamQuestions) {
+    const past = q.answerStatus === "dodged" ? ", they talked past it" : "";
+    lines.push(`FROM THE TEAM, question [${requestRef(q.id)}] you already asked ${day(q.doneAt!)}${past}, the team waiting on their answer (the team's note: ${q.body}). Their answer, or talking past it → record_team_answer.`);
   }
   if (!plan) return lines;
 
