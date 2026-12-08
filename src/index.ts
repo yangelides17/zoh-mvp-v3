@@ -4,6 +4,7 @@ import { raiseAlert } from "./console/alerts.js";
 import { createDb } from "./db/client.js";
 import { testers } from "./db/schema.js";
 import { safeError } from "./errors.js";
+import { RESUME_AFTER_MS } from "./pipeline/resume.js";
 import type { ConsoleJobs } from "./console/jobs.js";
 import type { MemoryKeeper } from "./memory/keeper.js";
 import type { Dispatcher } from "./schedule/dispatcher.js";
@@ -48,7 +49,8 @@ try {
 
 
 const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
-const { app, queue } = await buildApp(deps);
+const { app, queue, resume } = await buildApp(deps);
+let resumeTimer: NodeJS.Timeout | undefined;
 let dispatcher: Dispatcher | undefined;
 let keeper: MemoryKeeper | undefined;
 let consoleJobs: ConsoleJobs | undefined;
@@ -62,11 +64,13 @@ async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   app.log.info({ signal, inFlight: queue.size }, "Shutting down");
+  clearInterval(resumeTimer);
   await dispatcher?.stop();
   await keeper?.stop();
   await consoleJobs?.stop();
   await app.close();
-  await Promise.race([queue.idle(), new Promise((r) => setTimeout(r, 20_000))]);
+  // #381: Railway allows 60 s (RAILWAY_DEPLOYMENT_DRAINING_SECONDS); a reply still unfinished is picked up by the new app.
+  await Promise.race([queue.idle(), new Promise((r) => setTimeout(r, 50_000))]);
   await closeDb();
   process.exit(0);
 }
@@ -96,3 +100,10 @@ keeper.start();
 // Founder console: a one-line why on each alert, and weekly summaries Sunday 8 am Eastern; checked once a minute.
 consoleJobs = consoleJobsFor(config, deps, app.log);
 consoleJobs.start();
+
+// #381: once a minute, texts whose reply was lost to a restart (or broke) go back through the reply path, once each.
+resumeTimer = setInterval(() => {
+  // Not in this app's first two minutes: the deployment it replaced may still be finishing a reply of any age.
+  if (process.uptime() * 1000 < RESUME_AFTER_MS) return;
+  resume().catch((err: unknown) => app.log.error({ err: safeError(err) }, "Picking up unanswered texts failed"));
+}, 60_000);

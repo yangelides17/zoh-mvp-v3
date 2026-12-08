@@ -37,6 +37,8 @@ export interface PendingText {
   errors: string[];
   /** The typing bubble sent for this text. */
   typing: Promise<void>;
+  /** #381: what a reply to this text had already done when the app restarted mid-reply (picked up afterwards). */
+  done?: string[];
 }
 
 export class ReplyLine {
@@ -109,6 +111,8 @@ export class ReplyLines {
   readonly graceMs: number;
   readonly nowMs: () => number;
   private lines = new Map<string, ReplyLine>();
+  /** #381: ids of the texts this app is handling right now, so the pick-up sweep leaves them alone. */
+  readonly handling = new Set<string>();
 
   constructor(opts: ReplyLinesOptions = {}) {
     this.holdMs = opts.holdMs ?? TYPING_HOLD_MS;
