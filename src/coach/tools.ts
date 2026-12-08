@@ -12,6 +12,7 @@ import {
   PLAN_ADJUST,
   plans,
   PROOF_METHODS,
+  scheduleEntries,
   stepDays,
   ANSWER_STATUSES,
   SUGGESTION_KINDS,
@@ -1237,7 +1238,14 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       const found = findRequest(state.teamQuestions, ref) ?? unmarked;
       if (!found) return { ok: false, error: `No team question ${ref} waiting for an answer.` };
       if (outcome === "answered" && !answer) return { ok: false, error: "answered needs answer: theirs, close to their words." };
-      if (unmarked) await closeRequest(db, { request: unmarked, status: "done", at, line: doneLine(unmarked.body, "in an earlier reply", at) });
+      if (unmarked) {
+        await closeRequest(db, { request: unmarked, status: "done", at, line: doneLine(unmarked.body, "in an earlier reply", at) });
+        // Its own scheduled text (an own-text request) would ask what they just answered: it closes with the question.
+        await db
+          .update(scheduleEntries)
+          .set({ status: "sent", outcome: "carried in reply", updatedAt: at })
+          .where(and(eq(scheduleEntries.createdByRef, `request:${unmarked.id}`), eq(scheduleEntries.status, "pending")));
+      }
       if (!(await recordAnswer(db, { question: found, status: outcome, ...(outcome === "answered" ? { answer } : {}), name: tester.name, at }))) {
         return { ok: false, error: `Team question ${ref} is already answered: nothing more to record.` };
       }

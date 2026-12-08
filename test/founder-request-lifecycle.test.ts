@@ -173,6 +173,21 @@ describe("a founder question asked naturally (#392)", () => {
     expect(sends()).toHaveLength(1);
   });
 
+  it("an own-text question asked without marking it, then answered: its scheduled text is closed and never asks again", async () => {
+    const r = await approve({ when: "own_text" });
+    model.script("How did the recording itself go?");
+    await texts("Back from the meeting");
+    model.script(answered(r, "Awkward at first"), "Awkward at first is normal.");
+    await texts("Awkward at first");
+    expect(await row(r.id)).toMatchObject({ requestStatus: "done", answerStatus: "answered" });
+    expect((await founderEntries())[0]).toMatchObject({ status: "sent", outcome: "carried in reply" });
+
+    model.script(sendIt("How did the recording go?"));
+    await tick(new Date(now.getTime() + 30 * 60_000));
+    expect(sends()).toEqual(["How did the recording itself go?", "Awkward at first is normal."]);
+    expect(await alerts()).toHaveLength(1);
+  });
+
   it("an own-text request a reply doesn't carry keeps its scheduled text, which goes out and closes it", async () => {
     const r = await approve({ when: "own_text" });
     model.script("Nice work today.");
