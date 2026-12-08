@@ -1375,6 +1375,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             if (!rChange.ok) return { ok: false, error: rChange.error };
             // The texts already planned from it follow the change, so the next one comes when they asked: one on a
             // day that's no longer included is cancelled, the rest move to the new time.
+            let stays = "";
             if (window || days !== undefined) {
               for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.ruleId === rule.id)) {
                 const date = serviceDate(e.dueAt, clock);
@@ -1384,14 +1385,17 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
                   // The window's start that day, whether a clock time or relative to the step (#366); one already
                   // past today stays where it was.
                   const [need] = needsForDays([changed], state.plan ?? undefined, clock, [date]);
-                  if (!need || need.windowEmpty || need.windowFrom <= at.getTime()) continue;
+                  if (!need || need.windowEmpty || need.windowFrom <= at.getTime()) {
+                    if (date === state.today) stays = ` Today's stays at ${localClock(e.dueAt, tester.timeZone)}: the new time has passed for today.`;
+                    continue;
+                  }
                   const due = new Date(need.windowFrom);
                   const tooLateAt = new Date(due.getTime() + e.tooLateAt.getTime() - e.dueAt.getTime());
                   await changeScheduleEntry(db, { entryId: e.id, dueAt: due, tooLateAt, reason: "its rule's time changed", by: "coach", now: at });
                 }
               }
             }
-            return saved(tester, `"${rule.title}" changed, and what's planned from it moved with it.`);
+            return saved(tester, stays ? `"${rule.title}" changed.${stays}` : `"${rule.title}" changed, and what's planned from it moved with it.`);
           }
           return { ok: false, error: "change needs entry_id or rule_id." };
         }
@@ -1437,7 +1441,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           if (!startResult.ok) return { ok: false, error: startResult.error };
           // Today's goes back in place now, where its time is still ahead; the overnight planner plans the days after.
           const [need] = needsForDays([{ ...rule, active: true }], state.plan ?? undefined, { ...quietClock(tester), phase: tester.phase }, [state.today]);
-          let today = "";
+          // Said plainly when today's isn't back in place (its time has passed, or it isn't one of its days).
+          let today = " Nothing goes from it today; it starts on its next day.";
           if (need && !need.windowEmpty && need.windowTo > at.getTime() + 60_000) {
             const dueAt = new Date(Math.max(need.windowFrom, at.getTime() + 60_000));
             const added = await addScheduleEntry(db, {

@@ -4132,9 +4132,23 @@
    "change": "new"
   },
   {
+   "text": "Today's stays at ${localClock(e.dueAt, tester.timeZone)}: the new time has passed for today.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "its rule's time changed",
    "file": "src/coach/tools.ts",
    "where": "runTool > reason",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "\"${rule.title}\" changed.${stays}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
    "kind": "tool result",
    "change": "new"
   },
@@ -4242,6 +4256,13 @@
    "where": "runTool > startResult",
    "kind": "tool result",
    "change": "moved from src/coach/tools.ts (runTool > result > why)"
+  },
+  {
+   "text": "Nothing goes from it today; it starts on its next day.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > today",
+   "kind": "tool result",
+   "change": "new"
   },
   {
    "text": "they asked for it back",

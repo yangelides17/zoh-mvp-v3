@@ -14,7 +14,7 @@ import { runTool, type ToolResult } from "../src/coach/tools.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { runPlanner } from "../src/schedule/planner.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
-import { addEntry, pendingEntries, rulesWithKeys, startRule, stopRule } from "../src/schedule/store.js";
+import { addEntry, declineNeed, pendingEntries, rulesWithKeys, startRule, stopRule } from "../src/schedule/store.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
@@ -68,11 +68,11 @@ async function planned(key: string, hhmm: string) {
 const planToday = async () => ({ kickoff: await planned("kickoff", "09:30"), checkin: await planned("checkin", "13:50"), followup: await planned("followup", "15:05") });
 
 /** The texts that go out over the day, ticking at these times. */
-async function day(times = ["09:35", "13:55", "15:10", "21:00"]): Promise<string[]> {
+async function day(times = ["09:35", "13:55", "15:10", "21:00"], runPlanner?: () => Promise<void>): Promise<string[]> {
   const sent: string[] = [];
   const sendblue = { sendMessage: async (m: { content: string }) => (sent.push(m.content), { messageHandle: `h-${sent.length}`, status: "QUEUED", raw: {} }) } as unknown as SendblueClient;
   for (const t of times) {
-    const d = createDispatcher({ db, log, sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => et(t), wakeUp: echoWakeUp });
+    const d = createDispatcher({ db, log, sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => et(t), wakeUp: echoWakeUp, ...(runPlanner ? { runPlanner } : {}) });
     await d.tickTester(await fresh(), et(t));
   }
   return sent;
@@ -130,6 +130,36 @@ describe("one text around the step always stays on", () => {
     expect((await tool({ action: "stop_rule", rule_id: "followup" })).ok).toBe(false);
     expect(await stopRule(db, (await rule("followup")).id, "the planner thought so", "planner", NINE)).toMatchObject({ ok: false });
     expect((await rule("followup")).active).toBe(true);
+  });
+
+  it("a day the planner had passed on the one left standing is planned again: that step day still brings it", async () => {
+    // Overnight the planner planned the kickoff and the check-in and passed on the follow-up, optional then.
+    await planned("kickoff", "09:30");
+    await planned("checkin", "13:50");
+    await declineNeed(db, (await rule("followup")).id, tester.id, TUE, "a light day");
+    expect((await tool({ action: "stop_rule", rule_id: "checkin" })).ok).toBe(true);
+    // The planner, asked again once the follow-up's time comes with nothing planned for it, plans it as it would.
+    const asked: string[] = [];
+    const runPlanner = async () => {
+      asked.push("planner");
+      await addEntry(db, { testerId: tester.id, dueAt: et("15:12"), purpose: "followup", why: "its rule", createdBy: "planner", ruleId: (await rule("followup")).id, needDate: TUE, reason: "required need unmet", now: et("15:10") });
+    };
+    expect(await day(["09:35", "13:55", "15:10", "15:15", "21:00"], runPlanner)).toEqual(["Yo, kickoff", "Yo, followup"]);
+    expect(asked).toEqual(["planner"]);
+  });
+
+  it("a retime whose new time has passed today says today's stays where it was", async () => {
+    await planToday();
+    const r = await tool({ action: "change", rule_id: "followup", window: { from: "13:00", to: "13:30" } }, et("14:30"));
+    expect(said(r)).toContain("Today's stays at 15:05");
+    expect(said(r)).not.toContain("moved with it");
+  });
+
+  it("a text asked back after its time today says nothing more goes from it today", async () => {
+    await tool({ action: "stop_rule", rule_id: "kickoff" });
+    const r = await tool({ action: "start_rule", rule_id: "kickoff" }, et("20:00"));
+    expect(said(r)).toContain("back on");
+    expect(said(r)).toContain("Nothing goes from it today");
   });
 
   it("the one left standing has to go every step day, until the other is back", async () => {

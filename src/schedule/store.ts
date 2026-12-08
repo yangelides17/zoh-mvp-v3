@@ -3,7 +3,7 @@
  * replies, console) goes through here. Enforces all write-time checks from the spec.
  */
 
-import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, count, eq, gte, isNotNull, lte, ne, sql } from "drizzle-orm";
 import { localClock, quietNow, serviceDate, weekdayOf } from "../time.js";
 import { validWindow } from "./needs.js";
 import type { Db } from "../db/client.js";
@@ -462,7 +462,13 @@ export async function stopRule(db: Db, ruleId: string, reason: string, by: strin
   if (partner && !partner.active) return { ok: false, error: `Not stopped: ${FLOOR_REASON}.` };
   await db.update(rules).set({ active: false, customized: true, updatedAt: now }).where(eq(rules.id, ruleId));
   await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Stopped: ${reason}` });
-  if (partner) await db.update(rules).set({ required: true, customized: true, updatedAt: now }).where(eq(rules.id, partner.id));
+  if (partner) {
+    await db.update(rules).set({ required: true, customized: true, updatedAt: now }).where(eq(rules.id, partner.id));
+    // A day the planner had passed on the one left standing (optional then) is open again, so the required check
+    // plans it: without this, today could bring neither.
+    const [t] = await db.select().from(testers).where(eq(testers.id, partner.testerId));
+    if (t) await db.delete(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, partner.id), isNotNull(scheduleNeeds.declined), gte(scheduleNeeds.date, serviceDate(now, t))));
+  }
   const pending = await db.select({ id: scheduleEntries.id }).from(scheduleEntries).where(and(eq(scheduleEntries.ruleId, ruleId), eq(scheduleEntries.status, "pending")));
   for (const e of pending) await cancelEntry(db, e.id, "its text was turned off", by, now);
   return { ok: true };
