@@ -20,14 +20,11 @@ import {
   MID_CONVERSATION_MS,
   WENT_QUIET_FLAG,
   checkWentQuiet,
-  fireEntry,
   type DispatcherDeps,
   type WakeUpFn,
 } from "../src/schedule/dispatcher.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
 import type { Replier } from "../src/claude/replier.js";
-import { appDeps } from "../src/wiring.js";
-import { loadConfig } from "../src/config.js";
 import type { Routing } from "../src/testers/env.js";
 import { FakeClaudeModel, noopDayKeeper } from "./helpers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -642,34 +639,6 @@ describe("a text that went out is never sent again", () => {
     expect(sb.sent).toHaveLength(1);
     const [row] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, added.entry.id));
     expect(row!.status).toBe("sent");
-  });
-});
-
-describe("fire now", () => {
-  it("through the app's wiring, a planner entry is written by the wake-up and sent", async () => {
-    const sb = new FakeSendblue();
-    const replier: Replier = { reply: async () => "reply", check: async () => {}, startText: async () => "Fired kickoff" };
-    const config = loadConfig({ DATABASE_URL: "postgres://x", ALLOWED_NUMBERS: "*" });
-    const app = appDeps(config, db, { sendblue: sb as unknown as SendblueClient, replier, allowedNumbers: ["*"], now: () => baseNow });
-    const added = await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() + 60 * 60_000), tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000) });
-    if (!("entry" in added)) throw new Error("entry not added");
-
-    const result = await app.fireEntry!(tester, added.entry.id, baseNow);
-
-    expect(result).toEqual({ fired: true });
-    expect(sb.sent.map((s) => s.content)).toEqual(["Fired kickoff"]);
-  });
-
-  it("says it didn't go when the send fails, instead of reporting success", async () => {
-    const sb = new FakeSendblue();
-    sb.fail = true;
-    const added = await addEntry(db, { ...entryInput(), dueAt: new Date(baseNow.getTime() + 60 * 60_000), tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000) });
-    if (!("entry" in added)) throw new Error("entry not added");
-
-    const result = await fireEntry(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: async () => ({ text: "Kickoff" }) }), tester, added.entry.id, baseNow);
-
-    expect(result.fired).toBe(false);
-    if (!result.fired) expect(result.reason).toContain("send failed");
   });
 });
 

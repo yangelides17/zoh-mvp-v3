@@ -18,7 +18,6 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
-import { isAllowed } from "../config.js";
 import { isJumping, isLoading, onTesterClock, testerNow } from "../testers/clock.js";
 import { getTester } from "../testers/testers.js";
 import { maskNumber, turnId, type Logger } from "../pipeline/inbound.js";
@@ -815,39 +814,4 @@ async function markFailed(db: Db, entryId: string, reason: string, now: Date, lo
   await db.update(scheduleEntries).set({ status: "failed", outcome: reason, updatedAt: now }).where(eq(scheduleEntries.id, entryId));
   await logEvent(db, entryId, now, "failed", "dispatcher", reason);
   log.warn({ entryId }, `Entry failed: ${reason}`);
-}
-
-// ---- Fire now (console) ----
-
-export type FireResult = { fired: true } | { fired: false; reason: string };
-
-/**
- * Fire a pending entry immediately from the console. Send checks still apply;
- * if blocked, returns why instead of dispatching.
- */
-export async function fireEntry(
-  deps: DispatcherDeps,
-  tester: Tester,
-  entryId: string,
-  now: Date,
-): Promise<FireResult> {
-  const { db } = deps;
-  const [entry] = await db.select().from(scheduleEntries).where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
-  if (!entry) return { fired: false, reason: "entry not found or not pending" };
-  // The same number checks as the tick: this app's numbers, on ALLOWED_NUMBERS.
-  if (!owns(deps.routing ?? PRODUCTION_ONLY, tester.phone, tester.route) || !isAllowed(deps.allowedNumbers, tester.phone)) {
-    return { fired: false, reason: "this app doesn't text that number" };
-  }
-
-  const check = await checksFor(deps, tester, entry, now);
-  if (check.blocked) return { fired: false, reason: check.reason };
-
-  await dispatchGroup(deps, tester, [entry], now);
-  // Report what actually happened, not just that it was tried.
-  const [after] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
-  if (after?.status === "sent") return { fired: true };
-  if (after?.status === "pending") {
-    return { fired: false, reason: after.dueAt > now ? `ZOH moved it to ${founderTime(after.dueAt)}` : "the wake-up failed; it will be retried" };
-  }
-  return { fired: false, reason: `${after?.status ?? "gone"}: ${after?.outcome ?? "no reason recorded"}` };
 }

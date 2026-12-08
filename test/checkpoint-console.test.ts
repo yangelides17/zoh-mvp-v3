@@ -200,3 +200,19 @@ describe("checkpoint console routes", () => {
     await prodApp.close();
   });
 });
+
+describe("checkpoint sections on the Schedule tab (#379)", () => {
+  it("sit folded under Behind the schedule: Checkpoints, Checkpoint copies and Export to staging", async () => {
+    const id = await seedDevTester();
+    await app.db.update(schema.testers).set({ checkpointOk: "agreed" }).where(eq(schema.testers.id, id));
+
+    const res = await app.app.inject({ method: "GET", url: `/console/testers/${id}?tab=schedule`, headers: { cookie: cookie() } });
+
+    expect(res.statusCode).toBe(200);
+    const behind = res.body.split("Behind the schedule")[1] ?? "";
+    for (const title of ["<strong>Checkpoints</strong>", "<strong>Checkpoint copies</strong>", "<strong>Export to staging</strong>"]) {
+      expect(behind).toContain(title);
+    }
+    expect(behind).not.toMatch(/<details[^>]* open/);
+  });
+});

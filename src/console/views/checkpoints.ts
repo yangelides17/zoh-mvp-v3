@@ -1,6 +1,6 @@
 /**
  * #345: Console HTML for the checkpoints section.
- * Rendered on the schedule tab for dev-number testers on staging.
+ * Rendered on the schedule tab, folded under "Behind the schedule" (#379); the panel itself for dev-number testers on staging.
  */
 
 import type { Checkpoint, Tester } from "../../db/schema.js";
@@ -21,7 +21,7 @@ export function checkpointsPanelHtml(ckpts: Checkpoint[], tester: Tester, tester
           </td></tr>`).join("")
       }</tbody></table>`;
 
-  return `<details class="card" open><summary><h2>Checkpoints</h2></summary>
+  return `<details><summary><strong>Checkpoints</strong> <span class="muted">· ${ckpts.length} saved</span></summary>
 <div class="card-body">
   ${list}
   <details class="mt"><summary class="muted">Save a checkpoint</summary>
@@ -44,7 +44,7 @@ export function checkpointsPanelHtml(ckpts: Checkpoint[], tester: Tester, tester
 /** The checkpoint_ok toggle on a tester's page (any environment). */
 export function checkpointAllowHtml(tester: Tester, testerId: string): string {
   const enabled = !!tester.checkpointOk;
-  return `<details class="card"><summary><h2>Checkpoint copies</h2></summary>
+  return `<details><summary><strong>Checkpoint copies</strong> <span class="muted">· ${enabled ? "allowed" : "not allowed"}</span></summary>
 <div class="card-body">
   <p class="muted">${enabled ? `Allowed: ${esc(tester.checkpointOk!)}` : "Not allowed. Enable to export this tester's data to staging."}</p>
   <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/allow" class="row mt">
@@ -58,7 +58,7 @@ export function checkpointAllowHtml(tester: Tester, testerId: string): string {
 /** The export button, shown only when checkpoint_ok is set. */
 export function checkpointExportHtml(tester: Tester, testerId: string): string {
   if (!tester.checkpointOk) return "";
-  return `<details class="card"><summary><h2>Export to staging</h2></summary>
+  return `<details><summary><strong>Export to staging</strong></summary>
 <div class="card-body">
   <p class="muted">Exports ${esc(tester.name ?? "this tester")}'s full account as a checkpoint bundle. The link is valid for 1 hour.</p>
   <form method="post" action="/console/testers/${esc(testerId)}/checkpoint/export" id="export-form"

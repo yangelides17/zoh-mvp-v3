@@ -106,6 +106,7 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
     changelog,
     costUsd: briefs[0]?.costUsd ?? undefined,
     timeZone: tester.timeZone,
+    now,
     rejected: rejected.length > 0 ? rejected : undefined,
     plannerRunning,
   };
