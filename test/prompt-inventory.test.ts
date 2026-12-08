@@ -84,7 +84,8 @@ describe("judgment over rules (#199)", () => {
   it("never says ZOH can't send fewer texts, and manage_schedule says it's how to change them", () => {
     const cant = /can'?t send fewer|never say you will/i;
     expect(inventory.entries.filter((e) => cant.test(e.text)).map((e) => `${e.where}: ${e.text}`)).toEqual([]);
-    expect(MANAGE_SCHEDULE_TOOL.description).toContain("fewer or different texts when they ask");
+    // #366: theirs to shape, any text ZOH starts.
+    expect(MANAGE_SCHEDULE_TOOL.description).toContain("stop, restart or retime any text you start");
   });
 
   it("carries a line's reason over while its words stay the same, and drops it once they change", () => {

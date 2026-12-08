@@ -215,11 +215,28 @@ describe("what testers ask for (spec cases 4 to 6)", () => {
     ).toMatchObject({ ok: false, error: expect.stringContaining("change_plan") });
   });
 
+  it("something new of the same kind as their goal reaches the team in their words, and a second idea isn't dropped as the first (#366)", async () => {
+    const tester = await setup();
+    const idea = (proposal: string, reasoning: string) => ({ kind: "new_focus", asked_by: "tester", proposal, reasoning, new_goal: "reading" });
+    expect(await tool(tester, "suggest_next_step", idea("Poetry aloud on Sundays", "could I also try reading poetry out loud sometime"), at(MON, "20:00"))).toMatchObject({ ok: true });
+    expect(await tool(tester, "suggest_next_step", idea("A book club once a month", "and maybe a book club"), at(MON, "20:05"))).toMatchObject({ ok: true });
+    // The same idea again is still one.
+    expect(await tool(tester, "suggest_next_step", idea("A book club once a month", "the book club thing"), at(MON, "21:00"))).toMatchObject({ message: expect.stringContaining("Already with the team") });
+    expect((await allSuggestions()).map((s) => [s.newGoalSlug, s.proposal, s.reasoning])).toEqual([
+      ["reading", "Poetry aloud on Sundays", "could I also try reading poetry out loud sometime"],
+      ["reading", "A book club once a month", "and maybe a book club"],
+    ]);
+    expect((await alerts()).map((a) => a.topic)).toEqual(["new_goal_request", "new_goal_request"]);
+    // ZOH's own idea of a new focus is still a different goal.
+    expect(await tool(tester, "suggest_next_step", { ...idea("More poetry", "they loved it"), asked_by: "coach" }, at(MON, "21:05"))).toMatchObject({ ok: false });
+  });
+
   it("a new goal on top waits for the team; asked again, nothing new is saved and no promise is made", async () => {
     const tester = await setup();
     const ask = { kind: "new_focus", asked_by: "tester", proposal: "Run 3x a week too", reasoning: "I also want to start running", new_goal: "exercise" };
     const first = await tool(tester, "suggest_next_step", ask, at(MON, "20:00"));
-    expect(first).toMatchObject({ ok: true, message: expect.stringContaining("think on it, and promise nothing") });
+    // #366: what to say about it lives once, on the voice page; the result says what happened.
+    expect(first).toMatchObject({ ok: true, message: "Saved for the team, waiting for their OK. Nothing is decided yet." });
     // #314: a tool result states what was saved, with no scripted line to copy.
     expect(first).not.toMatchObject({ message: expect.stringContaining("Let me think on it") });
     expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "nutrition" }, at(MON, "20:01"))).toMatchObject({ ok: true });
@@ -231,7 +248,7 @@ describe("what testers ask for (spec cases 4 to 6)", () => {
     expect((await alerts()).map((a) => a.topic)).toEqual(["new_goal_request", "new_goal_request"]);
     expect((await getTester(t.db, tester.id))!.goalSlug).toBe("reading");
     // Their current goal or one off the list isn't a new goal.
-    expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "reading" }, at(MON, "21:01"))).toMatchObject({ ok: false });
+    expect(await tool(tester, "suggest_next_step", { ...ask, asked_by: "coach", new_goal: "reading" }, at(MON, "21:01"))).toMatchObject({ ok: false });
     expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "something_else" }, at(MON, "21:01"))).toMatchObject({ ok: false });
   });
 });
@@ -272,6 +289,21 @@ describe("an approved next step", () => {
     const again = { kind: "new_focus", asked_by: "coach", proposal: "Morning runs", reasoning: "still easy", new_goal: "exercise" };
     expect(await tool(tester, "suggest_next_step", again, at(addDays(MON, 6), "20:00"))).toMatchObject({ ok: false, error: expect.stringContaining(addDays(MON, 7)) });
     expect(await tool(tester, "suggest_next_step", again, at(addDays(MON, 7), "20:00"))).toMatchObject({ ok: true });
+  });
+
+  // #366 (Yanni, Dec 8): approving an idea of the same kind as their goal is no goal switch.
+  it("an approved idea of the same kind as their goal changes the plan they have, on their yes: same goal, still active", async () => {
+    const tester = await setup();
+    const s = await suggestion(tester, { kind: "new_focus", proposal: "A poem aloud after the pages", newGoalSlug: "reading", raisedBy: "tester", decision: "approved" });
+    const ref = suggestionRef(s.id);
+    expect(await tool(tester, "record_next_step", { suggestion: ref, outcome: "delivered" }, at(MON, "10:00"))).toMatchObject({ ok: true });
+    const sheet = await block(tester, at(MON, "20:00"));
+    expect(sheet).toContain(`yes → change_plan with suggestion ${ref}`);
+    expect(sheet).not.toContain("switch_goal with suggestion");
+    expect(await tool(tester, "switch_goal", { slug: "reading", reason: "they said yes", suggestion: ref }, at(MON, "20:00"))).toMatchObject({ ok: false });
+    expect(await tool(tester, "change_plan", { step: "10 pages of Dune, then a poem aloud", suggestion: ref }, at(MON, "20:00"), "yes let's do it")).toMatchObject({ ok: true });
+    expect((await allPlans()).map((p) => [p.version, p.changeKind, p.goalSlug])).toEqual([[1, null, "reading"], [2, "upgrade", "reading"]]);
+    expect(await getTester(t.db, tester.id)).toMatchObject({ goalSlug: "reading", phase: "active" });
   });
 
   // #357: maintenance goals are gone: an approved new focus replaces their goal, with no cap.

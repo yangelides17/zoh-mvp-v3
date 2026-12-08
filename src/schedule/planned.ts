@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, gte, inArray, isNull, lte, notLike, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { rules, scheduleEntries, type ScheduleEntry, type Tester } from "../db/schema.js";
+import { ruleDefaults, rules, scheduleEntries, type ScheduleEntry, type Tester } from "../db/schema.js";
 
 /** #354: how a planned text's outcome opens when ZOH chose to send nothing (its reason follows). */
 export const CHOSE_QUIET = "ZOH chose quiet: ";
@@ -20,6 +20,37 @@ export interface PlannedText {
 /** #311: a text they asked for that couldn't go out, so ZOH can be honest about it. */
 export interface UnkeptText extends PlannedText {
   status: "missed" | "skipped" | "failed";
+}
+
+/** #366: one of their repeating texts as the status sheet states it: what it's called, whether it's on, and when it goes. */
+export interface TextSetting {
+  name: string;
+  on: boolean;
+  when: string;
+}
+
+const DAY_WORDS: Record<string, string> = { step_days: "step days", rest_days: "rest days", every_day: "every day" };
+
+/** A window's start in plain words, so ZOH can say it to them. */
+function fromWords(from: string): string {
+  const before = /^step_minus_(\d+)$/.exec(from);
+  if (before) return `${before[1]} min before the step`;
+  const after = /^step_plus_done_plus_(\d+)$/.exec(from);
+  if (after) return `${after[1]} min after the step ends`;
+  return from === "wake" ? "the morning" : from;
+}
+
+/** #366: their repeating texts for the phase they're in, on and off, and the planner's own additions last. */
+export async function textSettings(db: Db, tester: Pick<Tester, "id" | "phase" | "plannerExtras">): Promise<TextSetting[]> {
+  const rows = await db.select({ rule: rules, key: ruleDefaults.title }).from(rules).leftJoin(ruleDefaults, eq(ruleDefaults.id, rules.defaultId)).where(and(eq(rules.testerId, tester.id), eq(rules.phase, tester.phase as "active")));
+  return [
+    ...rows.map(({ rule, key }) => ({
+      name: key ?? rule.title,
+      on: rule.active,
+      when: `${Array.isArray(rule.days) ? rule.days.join("/") : (DAY_WORDS[rule.days] ?? rule.days)}, from ${fromWords(rule.window.from)}`,
+    })),
+    { name: "extras", on: tester.plannerExtras, when: "texts the planner adds on its own" },
+  ];
 }
 
 export const PLANNED_DAYS = 7;

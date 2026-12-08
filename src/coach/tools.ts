@@ -53,8 +53,9 @@ import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, TEXT_PROOF, type CoachState } from "./state.js";
 import { hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
-import { ruleMatchesDay } from "../schedule/needs.js";
-import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
+import { needsForDays, ruleMatchesDay, validWindow } from "../schedule/needs.js";
+import { plannedLabel } from "../schedule/planned.js";
+import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, startRule as startScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, rulesWithKeys } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
 export const GOAL_SWITCH_FLAG = "goal_switch";
@@ -149,7 +150,7 @@ const schemas = {
   mark_missed: z.object({ note: z.string().trim().max(200).optional() }).strict(),
   flag_proof_pattern: z.object({ reason: text(300) }).strict(),
   mark_on_it: z.object({}).strict(),
-  mark_agreed: z.object({}).strict(),
+  mark_agreed: z.object({ day: z.enum(["today", "next"]).optional() }).strict(),
   move_today: z.object({ time: clock }).strict(),
   set_today_step: z
     .object({
@@ -183,7 +184,7 @@ const schemas = {
   mark_request_done: z.object({ request: text(40) }).strict(),
   record_team_answer: z.object({ question: text(40), outcome: z.enum(ANSWER_STATUSES), answer: optionalText(500) }).strict(),
   manage_schedule: z.object({
-    action: z.enum(["create_reminder", "create_rule", "list", "change", "cancel", "stop_rule"]),
+    action: z.enum(["create_reminder", "create_rule", "list", "change", "cancel", "stop_rule", "start_rule"]),
     due_at: z.string().optional(),
     purpose: text(300).optional(),
     why: text(300).optional(),
@@ -196,7 +197,7 @@ const schemas = {
     new_due_at: z.string().optional(),
     new_purpose: text(300).optional(),
     reason: text(300).optional(),
-  }),
+  }).strict(), // #366: a misnamed field is refused back to ZOH, never dropped without a word
   request_replan: z.object({ reason: text(500) }),
 };
 
@@ -430,8 +431,8 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "mark_agreed",
     description:
-      'They said yes to today\'s step, including a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight"); a yes to something else isn\'t this. From then on today\'s step is settled (the state says so), so you needn\'t ask again.',
-    input_schema: { type: "object", properties: {} },
+      'They said yes to today\'s step, even a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight"), or to the next step day\'s once shown (day next); a yes to something else isn\'t this. That step is then settled (the state says so), so you needn\'t ask again.',
+    input_schema: { type: "object", properties: { day: { type: "string", enum: ["today", "next"] } } },
   },
   {
     name: "move_today",
@@ -745,7 +746,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           return { ok: false, error: `No approved next step ${ref} waiting on their answer. Never raise or make a next step the team hasn't approved.` };
         }
         const approvedAs = approvedKind(approved);
-        if (approvedAs === "new_focus") return { ok: false, error: "That's a new focus: use switch_goal with it." };
+        // #366: a new thing of the same kind as their goal isn't a goal switch: on their yes it's a different activity
+        // on the plan they have (Yanni, Dec 8: fine for now).
+        const sameGoal = approvedAs === "new_focus" && approved.newGoalSlug === state.plan.goalSlug;
+        if (approvedAs === "new_focus" && !sameGoal) return { ok: false, error: "That's a new focus: use switch_goal with it." };
         if (approvedAs === PLAN_ADJUST) {
           // #155: the founders' change to their plan is made only on their answer, after it was raised.
           if (!awaitingAnswer(approved)) return { ok: false, error: `That plan change isn't raised yet: raise it first (record_next_step delivered), then wait for their answer.` };
@@ -758,8 +762,9 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           Object.assign(fields, { ...changeInputs(approved.planChanges ?? {}), ...fields });
           kind = "other";
         } else {
-          if (given !== undefined && given !== approvedAs) return { ok: false, error: `It was approved as ${approvedAs}.` };
-          kind = approvedAs;
+          const as = approvedAs === "new_focus" ? "upgrade" : approvedAs;
+          if (given !== undefined && given !== as) return { ok: false, error: `It was approved as ${as}.` };
+          kind = as;
         }
       } else {
         const waiting = state.suggestions.find((x) => approvedKind(x) === PLAN_ADJUST && awaitingAnswer(x));
@@ -886,7 +891,9 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       const { kind, asked_by, proposal, reasoning, new_goal, unsure } = input as z.infer<typeof schemas.suggest_next_step>;
       if (tester.phase !== "active" || !state.plan) return { ok: false, error: "Next steps come once their plan is locked." };
       if (kind === "new_focus") {
-        const listed = state.goals.filter((g) => g.slug !== "something_else" && g.slug !== tester.goalSlug).map((g) => g.slug);
+        // #366: what they bring up can be the same kind as the goal they're on (juggling, on a fun-skill goal): it
+        // still goes to the team, in their words. ZOH's own idea of a new focus is a different goal.
+        const listed = state.goals.filter((g) => g.slug !== "something_else" && (asked_by === "tester" || g.slug !== tester.goalSlug)).map((g) => g.slug);
         if (!new_goal || !listed.includes(new_goal)) return { ok: false, error: `new_focus needs new_goal, one of: ${listed.join(", ")}` };
       } else if (new_goal !== undefined) {
         return { ok: false, error: "new_goal is only for new_focus" };
@@ -900,7 +907,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         };
       }
       const goalSlug = state.plan.goalSlug;
-      const same = (s: Suggestion) => s.goalSlug === goalSlug && s.kind === kind && (s.newGoalSlug ?? undefined) === new_goal;
+      // Two ideas of the same kind as their goal (whistling, then juggling) are told apart by what they are.
+      const same = (s: Suggestion) => s.goalSlug === goalSlug && s.kind === kind && (s.newGoalSlug ?? undefined) === new_goal && (new_goal !== goalSlug || s.proposal === proposal);
       const open = state.suggestions.find((s) => same(s) && stillOpen(s));
       if (open) {
         return saved(tester, `Already with the team since ${localDate(open.createdAt, tester.timeZone)}: nothing new saved. If they ask, you're still thinking on it; promise nothing.`);
@@ -920,10 +928,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       if (unsure) {
         await raiseAlert(db, { testerId: tester.id, topic: "coach_unsure", key: `unsure:${row!.id}`, body: unsure, suggestionId: row!.id, at });
       }
-      const say =
-        asked_by === "tester"
-          ? "Tell them warmly you'll think on it, and promise nothing."
-          : "Say nothing about it to them until the team approves it.";
+      // #366: what to say about it is said once, in "Changing the plan"; this states what happened.
+      const say = asked_by === "tester" ? "Nothing is decided yet." : "Say nothing about it to them until the team approves it.";
       return saved(tester, `Saved for the team, waiting for their OK. ${say}`);
     }
 
@@ -1042,6 +1048,17 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     case "mark_agreed": {
       const plan = state.plan;
       if (tester.phase !== "active" || !plan) return { ok: false, error: "No locked plan yet." };
+      // #366: their yes to the next step day's step is one light call, so "locked in" is said with the yes on record.
+      if ((input as z.infer<typeof schemas.mark_agreed>).day === "next") {
+        const date = nextStepDay(plan, state.today);
+        const row = date ? await loadDay(db, tester.id, date) : undefined;
+        // #131: a yes is only to a step they've seen, so it was set in an earlier reply.
+        if (!date || !row?.step || row.updatedAt.getTime() >= at.getTime()) {
+          return { ok: false, error: "They haven't seen a step for the next step day yet: set it (set_today_step, day next), give it in full in your text and ask if it works; this only after their yes." };
+        }
+        await saveDay(db, state, date, { agreedAt: at }, at);
+        return saved(tester, `Noted: their yes to the step for ${date} is saved. It's settled: don't ask again.`);
+      }
       if (!isStepDay(plan, state.today, state.todayRow)) return { ok: false, error: "Today isn't a step day: nothing to agree to." };
       await saveToday(db, state, { agreedAt: at }, at);
       return saved(tester, "Noted: today's step is settled. Don't re-say it or ask if they're still on.");
@@ -1110,7 +1127,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       await noteSaved(db, tester.id, date, step);
       const extra = [stepMinutes !== null && `${stepMinutes} min`, stepProof && `proof: ${stepProof}`].filter(Boolean).join("; ");
       const inFull = easier ? " Give the smaller version in full in your text: what, how much, when and proof, never just that it's set." : "";
-      return saved(tester, `Step for ${date} saved${agreed ? ", agreed" : ""}: ${step}${extra ? ` (${extra})` : ""}.${inFull}`);
+      // #366: whether their yes is on record, said both ways, so "locked in" is only said when it is. A step kept as
+      // it was keeps the yes it had.
+      const hasYes = agreed || (!changed && !!row?.agreedAt);
+      const yesNote = hasYes ? ", agreed" : `, not agreed yet (their yes: mark_agreed${day === "next" ? ", day next" : ""})`;
+      return saved(tester, `Step for ${date} saved${yesNote}: ${step}${extra ? ` (${extra})` : ""}.${inFull}`);
     }
 
     case "save_reflection": {
@@ -1289,22 +1310,29 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         }
 
         case "list": {
-          const entries = (await schedulePendingEntries(db, tester.id)).filter((e) => e.testerAsked);
-          const ruleRows = (await scheduleActiveRules(db, tester.id)).filter((r) => r.sourceMessageId || r.customized);
+          // #366: everything, so nothing they ask about is out of reach: every text that's planned, and every
+          // repeating text with whether it's on. A built-in text goes by its name, never an id to copy.
+          const ruleRows = await testerRules(db, tester);
+          const byId = new Map(ruleRows.map((r) => [r.id, r]));
           const lines: string[] = [];
-          if (entries.length === 0 && ruleRows.length === 0) return saved(tester, "No reminders or rules set.");
-          for (const e of entries) {
-            lines.push(`- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}`);
+          for (const e of await schedulePendingEntries(db, tester.id)) {
+            const rule = e.ruleId ? byId.get(e.ruleId) : undefined;
+            const what = e.testerAsked ? e.purpose : plannedLabel(e, rule?.title ?? null);
+            const whose = e.createdBy === "founder" ? " | from the team: not yours to change" : e.testerAsked ? " | they asked" : "";
+            lines.push(`- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${what}${whose}`);
           }
           for (const r of ruleRows) {
-            lines.push(`- rule ${r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? "active" : "stopped"}`);
+            lines.push(`- rule ${r.key ?? r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? "on" : "off"}`);
           }
-          return saved(tester, `Reminders and rules:\n${lines.join("\n")}`);
+          lines.push(`- rule ${EXTRAS} | texts the planner adds on its own, beyond these | ${tester.plannerExtras ? "on" : "off"}`);
+          return saved(tester, `Planned texts, then repeating texts:\n${lines.join("\n")}`);
         }
 
         case "change": {
           if (entry_id) {
-            if (!(await pendingReminder(db, tester, entry_id))) return { ok: false, error: NO_REMINDER };
+            const entry = await pendingReminder(db, tester, entry_id);
+            if (!entry) return { ok: false, error: NO_REMINDER };
+            if (entry.createdBy === "founder") return { ok: false, error: THE_TEAMS };
             const newDue = new_due_at ? zonedTime(new_due_at.slice(0, 10), new_due_at.slice(11, 16), tester.timeZone) : undefined;
             // A move is promised like a new reminder is, so it gets the same quiet-hours check.
             const quiet = newDue && quietRefusal(tester, newDue);
@@ -1321,9 +1349,21 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             return saved(tester, `Entry ${entry_id} changed.`);
           }
           if (rule_id) {
-            if (!(await activeRule(db, tester, rule_id))) return { ok: false, error: NO_RULE };
+            const rule = await findRule(db, tester, rule_id);
+            if (!rule?.active) return { ok: false, error: NO_RULE };
+            const clock = { ...quietClock(tester), phase: tester.phase };
+            const changed = { ...rule, ...(days !== undefined ? { days } : {}), ...(window ? { window } : {}) };
+            // #366: a new time is checked before it's saved: one that never opens (inside their quiet hours, or not a
+            // time at all) would mean no text and no word about it.
+            if (window && validWindow(window)) {
+              const week = Array.from({ length: 7 }, (_, i) => addDays(state.today, i));
+              const opens = needsForDays([changed], state.plan ?? undefined, clock, week);
+              if (!opens.some((n) => !n.windowEmpty)) {
+                return { ok: false, error: `Not changed: that time never comes up outside their quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}) on the days this text goes. Offer another time, or changing their quiet hours (set_quiet_hours only after their yes).` };
+              }
+            }
             const rChange = await changeScheduleRule(db, {
-              ruleId: rule_id,
+              ruleId: rule.id,
               ...(title ? { title } : {}),
               ...(guidance ? { guidance } : {}),
               ...(days !== undefined ? { days } : {}),
@@ -1335,27 +1375,36 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             if (!rChange.ok) return { ok: false, error: rChange.error };
             // The texts already planned from it follow the change, so the next one comes when they asked: one on a
             // day that's no longer included is cancelled, the rest move to the new time.
+            let stays = "";
             if (window || days !== undefined) {
-              const clock = quietClock(tester);
-              for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.ruleId === rule_id)) {
+              for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.ruleId === rule.id)) {
                 const date = serviceDate(e.dueAt, clock);
                 if (days !== undefined && !ruleMatchesDay({ days }, state.plan ?? undefined, date, clock)) {
                   await cancelScheduleEntry(db, e.id, "its rule's days changed", "coach", at);
                 } else if (window) {
-                  const due = zonedTime(date, window.from, tester.timeZone);
+                  // The window's start that day, whether a clock time or relative to the step (#366); one already
+                  // past today stays where it was.
+                  const [need] = needsForDays([changed], state.plan ?? undefined, clock, [date]);
+                  if (!need || need.windowEmpty || need.windowFrom <= at.getTime()) {
+                    if (date === state.today) stays = ` Today's stays at ${localClock(e.dueAt, tester.timeZone)}: the new time has passed for today.`;
+                    continue;
+                  }
+                  const due = new Date(need.windowFrom);
                   const tooLateAt = new Date(due.getTime() + e.tooLateAt.getTime() - e.dueAt.getTime());
                   await changeScheduleEntry(db, { entryId: e.id, dueAt: due, tooLateAt, reason: "its rule's time changed", by: "coach", now: at });
                 }
               }
             }
-            return saved(tester, `Rule ${rule_id} changed.`);
+            return saved(tester, stays ? `"${rule.title}" changed.${stays}` : `"${rule.title}" changed, and what's planned from it moved with it.`);
           }
           return { ok: false, error: "change needs entry_id or rule_id." };
         }
 
         case "cancel": {
           if (!entry_id) return { ok: false, error: "entry_id is required for cancel." };
-          if (!(await pendingReminder(db, tester, entry_id))) return { ok: false, error: NO_REMINDER };
+          const entry = await pendingReminder(db, tester, entry_id);
+          if (!entry) return { ok: false, error: NO_REMINDER };
+          if (entry.createdBy === "founder") return { ok: false, error: THE_TEAMS };
           const cancelResult = await cancelScheduleEntry(db, entry_id, reason ?? "tester asked", "coach", at);
           if (!cancelResult.ok) return { ok: false, error: cancelResult.error };
           return saved(tester, `Entry ${entry_id} cancelled.`);
@@ -1363,15 +1412,49 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
 
         case "stop_rule": {
           if (!rule_id) return { ok: false, error: "rule_id is required for stop_rule." };
-          if (!(await activeRule(db, tester, rule_id))) return { ok: false, error: NO_RULE };
-          const stopResult = await stopScheduleRule(db, rule_id, reason ?? "tester asked", "coach", at);
-          if (!stopResult.ok) return { ok: false, error: stopResult.error };
-          // Cancel all pending entries with that ruleId.
-          const pending = await schedulePendingEntries(db, tester.id);
-          for (const e of pending.filter((e) => e.ruleId === rule_id)) {
-            await cancelScheduleEntry(db, e.id, "rule stopped", "coach", at);
+          if (rule_id === EXTRAS) {
+            const updated = await updateTester(db, tester.id, { plannerExtras: false });
+            // The planner's own additions already planned go too: off means off from now.
+            for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.createdBy === "planner" && !e.ruleId && !e.testerAsked)) {
+              await cancelScheduleEntry(db, e.id, "extra texts turned off", "coach", at);
+            }
+            return saved(updated, `Extra texts are off, and the ones planned are cancelled. ${await stillOn(db, updated)}`);
           }
-          return saved(tester, `Rule ${rule_id} stopped and its pending entries cancelled.`);
+          const rule = await findRule(db, tester, rule_id);
+          if (!rule) return { ok: false, error: NO_RULE };
+          if (!rule.active) return saved(tester, `"${rule.title}" was already off: nothing changed. ${await stillOn(db, tester)}`);
+          const stopResult = await stopScheduleRule(db, rule.id, reason ?? "tester asked", "coach", at);
+          if (!stopResult.ok) return { ok: false, error: stopResult.error };
+          // What the stop left them with, said when it happens: the other text around the step is now the one that stays.
+          const other = rule.key === "checkin" ? "followup" : rule.key === "followup" ? "checkin" : undefined;
+          const last = other ? ` The ${other} is now their one text around the step: it can't be turned off while this one is off; when it goes is theirs to choose.` : "";
+          return saved(tester, `"${rule.title}" is off, and what was planned from it is cancelled. ${await stillOn(db, tester)}${last}`);
+        }
+
+        case "start_rule": {
+          if (!rule_id) return { ok: false, error: "rule_id is required for start_rule." };
+          if (rule_id === EXTRAS) {
+            const updated = await updateTester(db, tester.id, { plannerExtras: true });
+            return saved(updated, `Extra texts are back on. ${await stillOn(db, updated)}`);
+          }
+          const rule = await findRule(db, tester, rule_id);
+          if (!rule) return { ok: false, error: NO_RULE };
+          if (rule.active) return saved(tester, `"${rule.title}" was already on: nothing changed.`);
+          const startResult = await startScheduleRule(db, rule.id, reason ?? "tester asked", "coach", at);
+          if (!startResult.ok) return { ok: false, error: startResult.error };
+          // Today's goes back in place now, where its time is still ahead; the overnight planner plans the days after.
+          const [need] = needsForDays([{ ...rule, active: true }], state.plan ?? undefined, { ...quietClock(tester), phase: tester.phase }, [state.today]);
+          // Said plainly when today's isn't back in place (its time has passed, or it isn't one of its days).
+          let today = " Nothing goes from it today; it starts on its next day.";
+          if (need && !need.windowEmpty && need.windowTo > at.getTime() + 60_000) {
+            const dueAt = new Date(Math.max(need.windowFrom, at.getTime() + 60_000));
+            const added = await addScheduleEntry(db, {
+              testerId: tester.id, dueAt, purpose: rule.guidance, why: "they asked for it back", createdBy: "coach", ruleId: rule.id, needDate: state.today,
+              reason: reason ?? "tester asked", timeZone: tester.timeZone, now: at,
+            });
+            if ("entry" in added) today = ` Today's goes at ${localClock(dueAt, tester.timeZone)}.`;
+          }
+          return saved(tester, `"${rule.title}" is back on.${today} ${await stillOn(db, tester)}`);
         }
       }
       return { ok: false, error: `Unknown manage_schedule action.` };
@@ -1566,8 +1649,24 @@ async function pendingReminder(db: Db, tester: Tester, id: string) {
   return (await schedulePendingEntries(db, tester.id)).find((e) => e.id === id);
 }
 
-async function activeRule(db: Db, tester: Tester, id: string) {
-  return (await scheduleActiveRules(db, tester.id)).find((r) => r.id === id);
+/** #366: what ZOH calls the planner's own additions, in the slot a rule's name or id goes. */
+const EXTRAS = "extras";
+const THE_TEAMS = "That text is from the team: it isn't yours to change or cancel.";
+
+/** Their repeating texts for the phase they're in, built-in ones with their name. */
+async function testerRules(db: Db, tester: Tester) {
+  return (await rulesWithKeys(db, tester.id)).filter((r) => r.phase === tester.phase);
+}
+
+/** #366: a repeating text by what ZOH was shown for it: a built-in one's name, or the id of one they asked for. */
+async function findRule(db: Db, tester: Tester, ref: string) {
+  return (await testerRules(db, tester)).find((r) => r.key === ref || r.id === ref);
+}
+
+/** What still goes out, so ZOH's confirmation can name what's left and not only what stopped. */
+async function stillOn(db: Db, tester: Tester): Promise<string> {
+  const on = (await testerRules(db, tester)).filter((r) => r.active).map((r) => r.title);
+  return `Still on: ${[...on, ...(tester.plannerExtras ? ["extra texts"] : [])].join(", ") || "nothing"}.`;
 }
 
 const quietClock = (tester: Tester): QuietClock => ({ timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd, quietHoursChosen: tester.quietHoursChosen });
@@ -1575,7 +1674,7 @@ const quietClock = (tester: Tester): QuietClock => ({ timeZone: tester.timeZone,
 /** Why a reminder can't be set or moved to this time: it's inside their quiet hours. Undefined when it can. */
 function quietRefusal(tester: Tester, due: Date): string | undefined {
   if (!quietNow(due, quietClock(tester))) return undefined;
-  return `That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.`;
+  return `That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). Offer another time, or changing their quiet hours (set_quiet_hours only after their yes).`;
 }
 
 function saved(tester: Tester, message: string): ToolResult {

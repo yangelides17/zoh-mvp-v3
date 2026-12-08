@@ -121,6 +121,8 @@ export const testers = pgTable(
     memoryThrough: date("memory_through", { mode: "string" }),
     /** #334: set when a schedule hook queues a planner review; cleared when the dispatcher runs it after 2 min. */
     reviewQueuedAt: timestamp("review_queued_at", { withTimezone: true }),
+    /** #366: whether the planner may add texts of its own beyond their rules; they can turn those off. */
+    plannerExtras: boolean("planner_extras").notNull().default(true),
     /** #345: consent note for production export ("agreed on onboarding call, Dec 2026"). Null = no export allowed. */
     checkpointOk: text("checkpoint_ok"),
     /** #345: which checkpoint is loaded (the name), or null for the tester's own account. */

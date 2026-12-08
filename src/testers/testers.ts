@@ -16,6 +16,7 @@ import {
   stepDesigns,
   planInputs,
   plans,
+  rules,
   scheduleEntries,
   scheduleEvents,
   stepDays,
@@ -43,6 +44,7 @@ export type TesterPatch = Partial<
     | "quietHoursEnd"
     | "quietHoursChosen"
     | "quietHoursAskedFor"
+    | "plannerExtras"
     | "styleNotes"
     | "isTestUser"
     | "stoppedAt"
@@ -148,7 +150,11 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   for (const row of pending) {
     await db.insert(scheduleEvents).values({ entryId: row.id, at, kind: "cancelled", by: "system", note: "tester reset" });
   }
+  // #366: the texts they turned off or retimed go back to the defaults, like the rest of a fresh start.
+  await db.delete(rules).where(eq(rules.testerId, tester.id));
+  await copyRulesForTester(db, tester.id);
   return updateTester(db, tester.id, {
+    plannerExtras: true,
     name: null,
     phase: "call",
     goalSlug: null,

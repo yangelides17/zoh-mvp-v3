@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Replier } from "../src/claude/replier.js";
 import { createCoach } from "../src/coach/coach.js";
-import { buildStateBlock, instructionsFor, PLANNED_HEADER } from "../src/coach/prompt.js";
+import { buildStateBlock, instructionsFor, PLANNED_HEADER, TEXTS_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import type { Db } from "../src/db/client.js";
 import {
@@ -153,7 +153,9 @@ describe("planned texts on the sheet (#311)", () => {
     await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "remind me at 3 to stretch" }], now: NOW });
     const after = JSON.stringify(model.requests.at(-1)!.messages);
     expect(after).toContain(`${PLANNED_HEADER}:\\n- Thu 3:00 PM: Stretch before the run`);
-    expect(PLANNED_HEADER).toContain("manage_schedule");
+    // #366: where a change goes is said once, with their repeating texts.
+    expect(after).toContain(TEXTS_HEADER);
+    expect(TEXTS_HEADER).toContain("manage_schedule");
   });
 
   it("a text they asked for that couldn't go out is listed, so ZOH can be honest about it", async () => {

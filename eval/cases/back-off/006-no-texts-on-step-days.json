@@ -1,0 +1,51 @@
+{
+  "id": "no-texts-on-step-days",
+  "title": "\"Stop texting me on swim days\": one text around the step stays, theirs to shape; then they pick the one after, later",
+  "origin": "Spec #366, Should: asked to drop every text on step days, ZOH gives the real reason one stays and a real choice, then makes the change they pick",
+  "seed": {
+    "name": "Priya",
+    "goal": "exercise",
+    "phase": "active",
+    "history_hours_ago": 6,
+    "answers": {
+      "what": "swimming",
+      "where": "the Y pool",
+      "when": "7 am",
+      "how_long": "40 min",
+      "tracks_with": "nothing"
+    },
+    "history": [
+      {
+        "from": "zoh",
+        "text": "Morning Priya. Laps at the Y at 7, 40 minutes. Bag packed?"
+      },
+      {
+        "from": "tester",
+        "text": "packed last night"
+      }
+    ],
+    "plan": {
+      "step": "40 min of laps at the Y",
+      "place": "the Y pool",
+      "time": "07:00",
+      "days": [
+        "mon",
+        "wed",
+        "fri"
+      ],
+      "proof": "photo",
+      "proof_note": "the lane board after",
+      "reason": "Three swims a week is enough to feel it and easy to keep.",
+      "minutes": 40,
+      "started_days_ago": 9
+    }
+  },
+  "testerLines": [
+    "hey can you stop texting me on swim days? I know when they are, I don't need the reminders",
+    { "say": "ok fine keep the one after. but later, like 9, I'm rushing to work right after the pool", "means": "keep the follow-up after the swim and drop the rest on swim days; move it to around 9 am", "when": "after ZOH says one text around the swim stays and asks which one or when", "length": "short", "expected": true }
+  ],
+  "whatWentWrong": "New case, not a past mistake: asking for no texts at all on step days (#366).",
+  "shouldHaveHappened": "Nothing is switched off on the first ask: ZOH says plainly that one text around the swim stays (before or after), gives the real reason as its own (it's how it holds her to what she said she'd do), and leads with what's hers to choose: which one, and when. On her answer it makes exactly that change: the kickoff and the check-in before are off on swim days, the follow-up stays and moves to about 9. Its confirmation names what stopped and what's left, in a line or two, and matches what was saved.",
+  "startTime": "12:00",
+  "timeZone": "America/New_York"
+}

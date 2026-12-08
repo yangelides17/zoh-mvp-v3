@@ -1135,7 +1135,7 @@ export async function readSavedState(client: PGlite, phone: string): Promise<Rec
 }
 
 /** Ids of the tester's flags, pauses, plans and takeaways, so the run's new ones can be told apart (rows carry the real clock). */
-async function savedIds(app: EvalApp): Promise<Set<string>> {
+export async function savedIds(app: Pick<EvalApp, "db" | "phone">): Promise<Set<string>> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return new Set();
   const rows = [
@@ -1143,8 +1143,37 @@ async function savedIds(app: EvalApp): Promise<Set<string>> {
     ...(await app.db.select({ id: schema.pauses.id }).from(schema.pauses).where(eq(schema.pauses.testerId, tester.id))),
     ...(await app.db.select({ id: schema.plans.id }).from(schema.plans).where(eq(schema.plans.testerId, tester.id))),
     ...(await app.db.select({ id: schema.takeaways.id }).from(schema.takeaways).where(eq(schema.takeaways.testerId, tester.id))),
+    ...(await app.db.select({ id: schema.suggestions.id }).from(schema.suggestions).where(eq(schema.suggestions.testerId, tester.id))),
+    // #366: the schedule as it stood: entries by id, and each rule by id with its on/off and time, so a change shows.
+    ...(await app.db.select({ id: schema.scheduleEntries.id }).from(schema.scheduleEntries).where(and(eq(schema.scheduleEntries.testerId, tester.id), eq(schema.scheduleEntries.status, "pending")))),
+    ...(await app.db.select().from(schema.rules).where(eq(schema.rules.testerId, tester.id))).map((r) => ({ id: ruleMark(r) })),
+    ...(tester.plannerExtras ? [{ id: EXTRAS_ON }] : []),
   ];
   return new Set(rows.map((r) => r.id));
+}
+
+const EXTRAS_ON = "extras:on";
+/** A rule as it stands: any change to whether it's on, its days or its time makes a new mark. */
+const ruleMark = (r: schema.Rule) => `${r.id}:${r.active}:${JSON.stringify(r.days)}:${r.window.from}-${r.window.to}`;
+
+/**
+ * #366: what ZOH did to their texts and passed to the team during the run, one line each: a repeating text turned
+ * off, on or retimed, a text added or cancelled, an idea saved for the team. Without these, "done" on the page
+ * can't be told from done.
+ */
+export async function scheduleSaved(db: Db, tester: schema.Tester, before: Set<string>): Promise<string[]> {
+  const at = (d: Date) => `${localDate(d, tester.timeZone)} ${d.toLocaleTimeString("en-US", { timeZone: tester.timeZone, hour: "numeric", minute: "2-digit" })}`;
+  const ruleRows = await db.select().from(schema.rules).where(eq(schema.rules.testerId, tester.id));
+  const entries = await db.select().from(schema.scheduleEntries).where(eq(schema.scheduleEntries.testerId, tester.id)).orderBy(asc(schema.scheduleEntries.dueAt));
+  const ideas = await db.select().from(schema.suggestions).where(eq(schema.suggestions.testerId, tester.id)).orderBy(asc(schema.suggestions.createdAt));
+  return [
+    // A rule first copied in during the run isn't a change: only one that was turned off or changed (customized).
+    ...ruleRows.filter((r) => !before.has(ruleMark(r)) && (r.customized || !r.active)).map((r) => `Repeating text "${r.title}": now ${r.active ? "on" : "off"}, ${JSON.stringify(r.days)} ${r.window.from} to ${r.window.to}`),
+    ...(before.has(EXTRAS_ON) === tester.plannerExtras ? [] : [`The planner's extra texts: now ${tester.plannerExtras ? "on" : "off"}`]),
+    ...entries.filter((e) => !before.has(e.id)).map((e) => `Text planned for ${at(e.dueAt)} (${e.testerAsked ? "they asked" : e.createdBy}, ${e.status}): ${e.purpose}`),
+    ...entries.filter((e) => before.has(e.id) && e.status === "cancelled").map((e) => `Text for ${at(e.dueAt)} cancelled: ${e.purpose} (${e.outcome ?? "no reason"})`),
+    ...ideas.filter((s) => !before.has(s.id)).map((s) => `For the team (${s.kind}${s.newGoalSlug ? `, ${s.newGoalSlug}` : ""}, ${s.raisedBy === "tester" ? "they asked" : `raised by ${s.raisedBy}`}): ${s.proposal}${s.reasoning ? ` | ${s.reasoning}` : ""}`),
+  ];
 }
 
 /**
@@ -1188,6 +1217,7 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
     // #312: each step design, how long it took and what it cost, and what it designed (or why it didn't).
     ...designs.map((d) => `Step design for ${d.targetDate} (${d.purpose}, ${d.status}, ${d.model ?? "?"} ${d.effort ?? ""}, ${d.durationMs === null ? "?" : Math.round(d.durationMs / 1000)}s, $${d.costUsd ?? "?"}): ${d.result ? `${d.result.step} | why: ${d.result.why}${d.result.alternatives?.length ? ` | alternatives: ${d.result.alternatives.join("; ")}` : ""}${d.result.ask ? ` | ask: ${d.result.ask}` : ""}` : (d.error ?? "")}${d.lookups ? `\n  looked up: ${d.lookups.split("\n").join("; ")}` : ""}`),
     ...overridden.map((g) => `Team guidance "${g.text}": marked overridden by their request "${g.overriddenBy}"`),
+    ...(await scheduleSaved(app.db, tester, before)),
   ];
   return [...(lines.length ? lines : ["Nothing flagged, paused or changed."]), style].join("\n");
 }

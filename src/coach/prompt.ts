@@ -547,7 +547,7 @@ function todayLines(s: CoachState, plan: Plan): string[] {
   const next = nextStepDay(plan, s.today);
   const nextRow = s.nextRow?.date === next ? s.nextRow : undefined;
   const set = nextRow?.step
-    ? ` Its step is already set: "${nextRow.step}"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : ", not agreed yet"}.`
+    ? ` Its step is already set: "${nextRow.step}"${nextRow.agreedAt ? `, and they said yes (${localTime(nextRow.agreedAt, s.tester.timeZone)})` : ", not agreed yet (their yes: mark_agreed, day next)"}.`
     : "";
   // #314 PR 3: the next step day shows during the reflection too: ZOH moves on to it once the reflection lands.
   if (next) lines.push(`Next step day: ${dayName(next)}.${set}`);
@@ -705,7 +705,8 @@ function threadLines(s: CoachState, plan: Plan | undefined): string[] {
   }
   for (const x of s.suggestions.filter(awaitingAnswer)) {
     const kind = approvedKind(x);
-    const yes = kind === "new_focus" ? "switch_goal" : kind === "adjust" ? "change_plan, for good" : "change_plan";
+    // #366: a new focus of the same kind as their goal changes the plan they have; only a different goal is a switch.
+    const yes = kind === "new_focus" && x.newGoalSlug !== plan.goalSlug ? "switch_goal" : kind === "adjust" ? "change_plan, for good" : "change_plan";
     lines.push(`Next step you raised ${ref(x.id)} (${suggestionWhat(s, x)}), waiting on their answer: yes → ${yes} with suggestion ${suggestionRef(x.id)}; no → record_next_step declined.`);
   }
   return lines;
@@ -759,14 +760,18 @@ export function buildStateBlock(s: CoachState, { full = false }: { full?: boolea
   ].join("\n");
 }
 
-/** #311: the header the planned texts sit under, for ZOH only (said plainly, no caveats: Yanni, Dec 4); since #335, ZOH changes one they ask about. */
-export const PLANNED_HEADER = "Texts planned for the next week (the overnight planner adjusts them to what they say or do; one they ask to change, manage_schedule)";
+/** #311: the header the planned texts sit under, for ZOH only (said plainly, no caveats: Yanni, Dec 4). */
+export const PLANNED_HEADER = "Texts planned for the next week (the overnight planner adjusts them to what they say or do)";
+/** #366: the header their repeating texts sit under: facts ZOH can say to them, and where a change goes. */
+export const TEXTS_HEADER =
+  "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); either the checkin or the followup can be turned off, never both (the tool refuses), because a text around the step is how you hold them to what they said they'd do";
 
 /** #311: what's planned to go out, as day, time and a short label, and texts they asked for that couldn't go out. */
 function plannedLines(s: CoachState): string[] {
   const at = (d: Date) => localTime(d, s.tester.timeZone);
   const lines: string[] = [];
   if (s.planned.length) lines.push(`${PLANNED_HEADER}:\n${s.planned.map((p) => `- ${at(p.dueAt)}: ${p.label}`).join("\n")}`);
+  if (s.texts.length) lines.push(`${TEXTS_HEADER}: ${s.texts.map((t) => `${t.name} ${t.on ? "on" : "off"} (${t.when})`).join("; ")}`);
   if (s.unkept.length) {
     lines.push(`Texts they asked for that couldn't go out:\n${s.unkept.map((u) => `- ${at(u.dueAt)}: ${u.label} (${u.status})`).join("\n")}`);
   }
