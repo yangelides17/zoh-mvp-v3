@@ -113,6 +113,22 @@ describe("a tool that breaks mid-reply fails alone (#386)", () => {
     expect(alerts[0]!.body).toContain("manage_schedule");
   });
 
+  it("an id that matches nothing is no break: the coach is told so, they get its reply, and no alert is raised", async () => {
+    // The shortened id ZOH was once shown, which the database rejected (staging, Dec 7).
+    model.script(
+      { tools: [{ name: "manage_schedule", input: { action: "change", entry_id: reminderId.slice(0, 8), new_due_at: `${MON}T20:30`, reason: "they asked" } }] },
+      "I can't find that reminder. Want me to set a new one for 8:30?",
+    );
+    await text("move my reminder to 8:30");
+
+    expect(sent()).toEqual(["I can't find that reminder. Want me to set a new one for 8:30?"]);
+    expect(JSON.stringify(model.requests[1]!.messages)).toContain("No pending reminder with that id");
+    expect((await reminder()).dueAt).toEqual(at(MON, "20:00"));
+    const [inbound] = await t.db.select().from(messages).where(eq(messages.direction, "inbound"));
+    expect(inbound).toMatchObject({ status: "REPLIED", error: null });
+    expect(await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "failure"))).toHaveLength(0);
+  });
+
   it("a failed move, then a daily reminder: one repeating text and its first entry, and no system-down text", async () => {
     model.script({ tools: [move()] }, "I couldn't move it, something broke on my side.");
     await text("move my reminder to 8:30");

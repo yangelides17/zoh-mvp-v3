@@ -53,6 +53,7 @@ import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, TEXT_PROOF, type CoachState } from "./state.js";
 import { hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
+import { ruleMatchesDay } from "../schedule/needs.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, activeRules as scheduleActiveRules } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
@@ -1229,11 +1230,9 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           // Parse due_at as local time.
           const dueDate = zonedTime(due_at.slice(0, 10), due_at.slice(11, 16), tester.timeZone);
           // Check quiet hours before writing.
-          const clock: QuietClock = { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd, quietHoursChosen: tester.quietHoursChosen };
-          if (quietNow(dueDate, clock)) {
-            const fmtTime = localClock(dueDate, tester.timeZone);
-            return { ok: false, error: `That time (${fmtTime}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.` };
-          }
+          const clock = quietClock(tester);
+          const quiet = quietRefusal(tester, dueDate);
+          if (quiet) return { ok: false, error: quiet };
           const result = await addScheduleEntry(db, {
             testerId: tester.id,
             dueAt: dueDate,
@@ -1248,7 +1247,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           });
           if ("ok" in result && !result.ok) return { ok: false, error: result.error };
           const entry = "entry" in result ? result.entry : undefined;
-          return saved(tester, `Reminder created${entry ? ` (${entry.id.slice(0, 8)})` : ""} for ${due_at}.`);
+          // #386: the whole id, here and in the list: it's what change and cancel look up.
+          return saved(tester, `Reminder created${entry ? ` (${entry.id})` : ""} for ${due_at}.`);
         }
 
         case "create_rule": {
@@ -1285,7 +1285,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             timeZone: tester.timeZone,
             now: at,
           });
-          return saved(tester, `Rule "${title}" created (${ruleResult.ruleId.slice(0, 8)}), first entry seeded for ${tomorrow}.`);
+          return saved(tester, `Rule "${title}" created (${ruleResult.ruleId}), first entry seeded for ${tomorrow}.`);
         }
 
         case "list": {
@@ -1294,17 +1294,21 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           const lines: string[] = [];
           if (entries.length === 0 && ruleRows.length === 0) return saved(tester, "No reminders or rules set.");
           for (const e of entries) {
-            lines.push(`- ${e.id.slice(0, 8)} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}`);
+            lines.push(`- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${e.purpose}`);
           }
           for (const r of ruleRows) {
-            lines.push(`- rule ${r.id.slice(0, 8)} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? "active" : "stopped"}`);
+            lines.push(`- rule ${r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? "active" : "stopped"}`);
           }
           return saved(tester, `Reminders and rules:\n${lines.join("\n")}`);
         }
 
         case "change": {
           if (entry_id) {
+            if (!(await pendingReminder(db, tester, entry_id))) return { ok: false, error: NO_REMINDER };
             const newDue = new_due_at ? zonedTime(new_due_at.slice(0, 10), new_due_at.slice(11, 16), tester.timeZone) : undefined;
+            // A move is promised like a new reminder is, so it gets the same quiet-hours check.
+            const quiet = newDue && quietRefusal(tester, newDue);
+            if (quiet) return { ok: false, error: quiet };
             const changeResult = await changeScheduleEntry(db, {
               entryId: entry_id,
               ...(newDue ? { dueAt: newDue, tooLateAt: new Date(newDue.getTime() + 2 * 60 * 60_000) } : {}),
@@ -1314,9 +1318,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
               now: at,
             });
             if (!changeResult.ok) return { ok: false, error: changeResult.error };
-            return saved(tester, `Entry ${entry_id.slice(0, 8)} changed.`);
+            return saved(tester, `Entry ${entry_id} changed.`);
           }
           if (rule_id) {
+            if (!(await activeRule(db, tester, rule_id))) return { ok: false, error: NO_RULE };
             const rChange = await changeScheduleRule(db, {
               ruleId: rule_id,
               ...(title ? { title } : {}),
@@ -1328,20 +1333,37 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
               now: at,
             });
             if (!rChange.ok) return { ok: false, error: rChange.error };
-            return saved(tester, `Rule ${rule_id.slice(0, 8)} changed.`);
+            // The texts already planned from it follow the change, so the next one comes when they asked: one on a
+            // day that's no longer included is cancelled, the rest move to the new time.
+            if (window || days !== undefined) {
+              const clock = quietClock(tester);
+              for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.ruleId === rule_id)) {
+                const date = serviceDate(e.dueAt, clock);
+                if (days !== undefined && !ruleMatchesDay({ days }, state.plan ?? undefined, date, clock)) {
+                  await cancelScheduleEntry(db, e.id, "its rule's days changed", "coach", at);
+                } else if (window) {
+                  const due = zonedTime(date, window.from, tester.timeZone);
+                  const tooLateAt = new Date(due.getTime() + e.tooLateAt.getTime() - e.dueAt.getTime());
+                  await changeScheduleEntry(db, { entryId: e.id, dueAt: due, tooLateAt, reason: "its rule's time changed", by: "coach", now: at });
+                }
+              }
+            }
+            return saved(tester, `Rule ${rule_id} changed.`);
           }
           return { ok: false, error: "change needs entry_id or rule_id." };
         }
 
         case "cancel": {
           if (!entry_id) return { ok: false, error: "entry_id is required for cancel." };
+          if (!(await pendingReminder(db, tester, entry_id))) return { ok: false, error: NO_REMINDER };
           const cancelResult = await cancelScheduleEntry(db, entry_id, reason ?? "tester asked", "coach", at);
           if (!cancelResult.ok) return { ok: false, error: cancelResult.error };
-          return saved(tester, `Entry ${entry_id.slice(0, 8)} cancelled.`);
+          return saved(tester, `Entry ${entry_id} cancelled.`);
         }
 
         case "stop_rule": {
           if (!rule_id) return { ok: false, error: "rule_id is required for stop_rule." };
+          if (!(await activeRule(db, tester, rule_id))) return { ok: false, error: NO_RULE };
           const stopResult = await stopScheduleRule(db, rule_id, reason ?? "tester asked", "coach", at);
           if (!stopResult.ok) return { ok: false, error: stopResult.error };
           // Cancel all pending entries with that ruleId.
@@ -1349,7 +1371,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           for (const e of pending.filter((e) => e.ruleId === rule_id)) {
             await cancelScheduleEntry(db, e.id, "rule stopped", "coach", at);
           }
-          return saved(tester, `Rule ${rule_id.slice(0, 8)} stopped and its pending entries cancelled.`);
+          return saved(tester, `Rule ${rule_id} stopped and its pending entries cancelled.`);
         }
       }
       return { ok: false, error: `Unknown manage_schedule action.` };
@@ -1533,6 +1555,27 @@ export function quietNote(tester: Tester, time: string, minutes: number | null):
   const q = quietOn(day, { ...tester, steps: { [day]: { time, minutes } } });
   const headsUp = new Date(Date.UTC(2000, 0, 1, ...time.split(":").map(Number) as [number, number]) - CHECKIN_LEAD_MS).toISOString().slice(11, 16);
   return ` ${time} is inside their default quiet hours, which move to fit it (${q.start} to ${q.end} that day), so your heads-up at ${headsUp} and any follow-up still reach them: say in a few words that you'll reach them then (the heads-up time, not "quiet hours"), with no question about it.`;
+}
+
+// #386: an id is looked up among this tester's own rows before anything is written, so one that matches nothing
+// (mistyped, already sent, someone else's) is an answer the coach can use, never a database error or a false "done".
+const NO_REMINDER = `No pending reminder with that id: it may have already gone out or been cancelled. "list" shows what's pending.`;
+const NO_RULE = `No repeating text with that id: it may have been stopped already. "list" shows what's set.`;
+
+async function pendingReminder(db: Db, tester: Tester, id: string) {
+  return (await schedulePendingEntries(db, tester.id)).find((e) => e.id === id);
+}
+
+async function activeRule(db: Db, tester: Tester, id: string) {
+  return (await scheduleActiveRules(db, tester.id)).find((r) => r.id === id);
+}
+
+const quietClock = (tester: Tester): QuietClock => ({ timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd, quietHoursChosen: tester.quietHoursChosen });
+
+/** Why a reminder can't be set or moved to this time: it's inside their quiet hours. Undefined when it can. */
+function quietRefusal(tester: Tester, due: Date): string | undefined {
+  if (!quietNow(due, quietClock(tester))) return undefined;
+  return `That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). You can pick a different time, or change your quiet hours with set_quiet_hours so I can text you then.`;
 }
 
 function saved(tester: Tester, message: string): ToolResult {
