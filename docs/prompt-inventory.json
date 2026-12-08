@@ -1634,6 +1634,20 @@
    "change": "new"
   },
   {
+   "text": "The app already checked stops, breaks and quiet hours. End with one decision: send_this_text, skip_this_text or move_this_text. Only the words you hand to send_this_text reach them; anything else you write here is your own thinking.",
+   "file": "src/coach/coach.ts",
+   "where": "DECIDE_NOTE",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "[Nothing went out: only words handed to send_this_text reach them. Decide now: send_this_text with the exact text, skip_this_text if no text is needed, or move_this_text for a better time. Don't mention this note.]",
+   "file": "src/coach/coach.ts",
+   "where": "NO_DECISION_NOTE",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
    "text": "The app already checked this text may go now (stops, breaks and quiet hours included). If it still shouldn't, answer only ${SKIP}: never explain.",
    "file": "src/coach/coach.ts",
    "where": "DECLINE_NOTE",
@@ -1879,16 +1893,51 @@
    "change": "moved from src/coach/coach.ts (createCoach > nudge > goalNote)"
   },
   {
-   "text": "The app already checked stops, breaks and quiet hours. Read the Goal's wrong_if: if true, the planned text is wrong — write the right one (acknowledge what's new, adjust the step if needed using set_today_step or move_this_text). ${SKIP} only when a text would genuinely add nothing.",
+   "text": "The ${moment} text is due now.",
    "file": "src/coach/coach.ts",
-   "where": "createCoach > startText > decline",
+   "where": "createCoach > startText > ask",
    "kind": "coach note",
-   "change": "moved from src/coach/coach.ts (createCoach > nudge > decline)"
+   "change": "new"
   },
   {
-   "text": "[No new text from them. It's ${localTime(now, tester.timeZone)}. Write the ${moment} text now.${goalNote}${fresh}${decline}]",
+   "text": "Write the ${moment} text now.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > ask",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "[No new text from them. It's ${localTime(now, tester.timeZone)}. ${ask}${goalNote}${fresh}${decline}]",
    "file": "src/coach/coach.ts",
    "where": "createCoach > startText > note",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "There was no text to send. Hand over the exact words, or skip_this_text.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > decision > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "no reason given",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > decision > wrote",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "new_time must be later than now (it's ${localTime(now, tester.timeZone)}), in their local time like '2026-12-02 14:00'.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > decision > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "No turns left for ${call.name}: decide now with ${DECISION_TOOLS.join(\", \")}.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > nudgeLoop > content",
    "kind": "coach note",
    "change": "new"
   },
@@ -1907,18 +1956,32 @@
    "change": "new"
   },
   {
-   "text": "Only ${START_TEXT_TOOLS.join(\", \")}${wakeUp ? \", move_this_text\" : \"\"} while writing a text you start.",
+   "text": "Only ${[...START_TEXT_TOOLS, ...(decides ? DECISION_TOOLS : [])].join(\", \")} while writing a text you start.",
    "file": "src/coach/coach.ts",
    "where": "createCoach > startText > nudgeLoop > result > error",
    "kind": "tool error",
    "change": "new"
   },
   {
-   "text": ", move_this_text",
+   "text": "One decision per text: choose only one of these.",
    "file": "src/coach/coach.ts",
-   "where": "createCoach > startText > nudgeLoop > result > error",
-   "kind": "tool error",
-   "change": "moved from src/coach/coach.ts (createCoach > nudge > nudgeLoop > result > error)"
+   "where": "createCoach > startText > nudgeLoop > refusal",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "Not done: another call in this answer didn't go through (see its result). Decide again.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > nudgeLoop > refusal",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "That answer was cut off. Decide again.",
+   "file": "src/coach/coach.ts",
+   "where": "createCoach > startText > nudgeLoop > refusal",
+   "kind": "coach note",
+   "change": "new"
   },
   {
    "text": "INSTRUCTIONS FOR A MOMENT THIS REPLY JUST REACHED (they apply from here on, like the ones above):",
@@ -1942,14 +2005,14 @@
    "change": "new"
   },
   {
-   "text": "Reschedule this text to a new time (the conflict is about timing, not about the text itself). The store's quiet-hours check applies.",
+   "text": "Reschedule this text to a new time (the conflict is about timing, not about the text itself). You're asked again then.",
    "file": "src/coach/coach.ts",
    "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
    "kind": "coach note",
    "change": "new"
   },
   {
-   "text": "The new local time to send this text, e.g. '2026-12-02 14:00'.",
+   "text": "The new time in their local time, later than now, e.g. '2026-12-02 14:00'.",
    "file": "src/coach/coach.ts",
    "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
    "kind": "coach note",
@@ -1959,6 +2022,34 @@
    "text": "One-line reason for the move.",
    "file": "src/coach/coach.ts",
    "where": "MOVE_THIS_TEXT_TOOL > move_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "Send this text to them now. They get exactly the words in `text` and nothing else you wrote, so it holds only what you'd say to them.",
+   "file": "src/coach/coach.ts",
+   "where": "SEND_THIS_TEXT_TOOL > send_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "The whole text, word for word as they'll read it.",
+   "file": "src/coach/coach.ts",
+   "where": "SEND_THIS_TEXT_TOOL > send_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "Send nothing this time, because what this text was for is already handled or it would add nothing. They get no text and never see the reason; the team does.",
+   "file": "src/coach/coach.ts",
+   "where": "SKIP_THIS_TEXT_TOOL > skip_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "One line on why no text is needed.",
+   "file": "src/coach/coach.ts",
+   "where": "SKIP_THIS_TEXT_TOOL > skip_this_text > description",
    "kind": "coach note",
    "change": "new"
   },
@@ -7487,12 +7578,12 @@
    "reason": "their direction is their call"
   },
   {
-   "text": "Each text you start has a Goal: what it's for, why it was planned, and wrong_if, what would make it the wrong text now. Plans go stale, so read the Goal against what's new before writing; the order in \"Using what you know\" says what wins. When wrong_if is true, the planned text is wrong, not the idea of texting: write the right one, acknowledging what's new (a sprained ankle means a rest text, not the planned push). When the timing is what's wrong, move it (move_this_text): a 6 am flight means a later slot, and a time they asked to be left alone is never the time. Skip only when a text would add nothing the conversation hasn't already covered. Give each text one job, because a text with one job gets a real answer; anything it carries (the state says what) goes in as its one ask, as your own idea.",
+   "text": "Each text you start has a Goal: what it's for, why it was planned, and wrong_if, what would make it the wrong text now. Plans go stale, so read the Goal against what's new, then decide; the order in \"Using what you know\" says what wins. If what the text was for is handled (the step done and talked through, their own condition met), skip it: a text about something finished reads like an app that wasn't listening. If something real changed, send the right text (a sprained ankle means a rest text, not the planned push). If only timing is wrong, move it: a 6 am flight means a later slot, and a time they asked to be left alone is never the time. Give each text one job, because a text with one job gets a real answer; anything it carries (the state says what) goes in as its one ask, as your own idea.",
    "file": "docs/coach-voice.md",
    "where": "Every text you start (rules: wakeup)",
    "kind": "rule",
    "change": "new",
-   "reason": "a text with one job gets a real answer"
+   "reason": "a text about something finished reads like an app that wasn't listening"
   },
   {
    "text": "The morning text on a step day: get them ready to do today's step, and wanting to. Write it like a friend who knows what today holds: something real from their life or their last step, then today's step in a sentence or two, with what helps them do it. Vary how it opens and what it leads with, because the same shape every morning starts to read like an app. Ask for their yes only when today isn't settled; when they already said yes, a reminder and some belief in them is enough. Its time is settled. Ask for proof once a day, so it stays part of the deal without nagging. After a miss this text matters most (\"When they start to slip\").",

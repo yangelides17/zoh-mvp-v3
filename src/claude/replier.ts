@@ -158,13 +158,16 @@ export const THINKING_TOTAL_CHARS = 8_000;
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
 export interface HeldText {
   held: true;
-  /** What it wrote instead, for the log only. */
+  /** What it wrote instead (#354: for a planned text it chose to skip, its reason), for the log only. */
   wrote: string;
+  /** #354: a planned text that ended with no decision after one more try: nothing is sent and the founders are told. */
+  undecided?: true;
 }
 
 /** #261 PR 2: the coach called move_this_text to reschedule the text. */
 export interface MovedText {
   moved: true;
+  /** #354: for a planned text, an ISO instant (read from their local time and checked to be later than now). */
   time: string;
   reason: string;
 }
@@ -174,7 +177,8 @@ export interface Replier {
   reply(input: ReplyInput): Promise<string>;
   /**
    * Writes a text ZOH starts itself. Null: the coach declined (the conversation already covered it).
-   * `HeldText`: the coach declined (#109). `MovedText`: the coach called move_this_text to reschedule.
+   * `HeldText`: the coach declined (#109; #354: a planned text it chose to skip, or left undecided).
+   * `MovedText`: the coach called move_this_text to reschedule.
    */
   startText?(input: StartTextRequest): Promise<string | null | HeldText | MovedText>;
   /** Cheap connectivity check for /health?deep=1. */

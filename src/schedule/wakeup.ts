@@ -2,7 +2,8 @@
  * #261 PR 2: the wake-up. The coach decides and writes in one pass:
  * - The entry's purpose, reason, wrong_if and "what's new" go into the goal.
  * - <!-- rules: wakeup --> is loaded alongside the moment rules.
- * - The coach writes the text, reshapes it, declines (SKIP → held), or calls move_this_text.
+ * - #354: the coach ends with one decision: send_this_text (as planned or reworded), skip_this_text or
+ *   move_this_text. No decision after one more try: nothing is sent and the founders are alerted.
  * - The dispatcher handles sending, retries, and status updates.
  */
 
@@ -12,7 +13,8 @@ import { THINKING_TOTAL_CHARS, type HeldText, type MovedText, type Replier, type
 import type { Logger } from "../pipeline/inbound.js";
 import { LOOKBACK_KIND, momentFor, type StartMoment } from "./moments.js";
 import { recapGiven } from "../coach/week.js";
-import { serviceDate } from "../time.js";
+import { parseLocalDateTime, serviceDate } from "../time.js";
+import { CHOSE_QUIET, NO_CLEAR_DECISION } from "./planned.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { newSincePlanned } from "./wakeup-context.js";
 import { changeEntry } from "./store.js";
@@ -33,8 +35,10 @@ export interface WakeUpDeps {
 export interface WakeUpResult {
   /** The text to send. Null means skip (declined) or move. */
   text: string | null;
-  /** One-line reasoning. */
+  /** One-line reasoning; with no text and no move, why nothing went (the entry's outcome). */
   reasoning?: string;
+  /** #354: nothing went and it wasn't ZOH's choice (no clear decision, a move that failed): the founders are alerted. */
+  alert?: boolean;
   /** If the coach called move_this_text, the new time and reason. */
   movedTo?: { time: string; reason: string };
   /** #301: timings collected from the coach call, to store on the outbound message. */
@@ -72,9 +76,11 @@ export async function runWakeUp(
     entry.why ? `Why: ${entry.why}` : "",
     entry.wrongIf ? `Wrong if: ${entry.wrongIf}` : "",
     fresh ? `What's new since planned: ${fresh}` : "",
-    !entry.wrongIf && !fresh ? "Nothing new since planned — send as planned" : "",
     !canDecline ? "This text must go out (the scheduler already decided to send it)" : "",
-    entries.length > 1 ? `One text covers these too, due now as well: ${entries.slice(1).map((e) => e.purpose).join("; ")}` : "",
+    // #354: each one's own condition and whether they asked for it, so a decision for all of them is made knowing both.
+    entries.length > 1
+      ? `Your one decision covers these too, due now as well: ${entries.slice(1).map((e) => `${e.purpose}${e.wrongIf ? ` (wrong if: ${e.wrongIf})` : ""}${e.testerAsked ? " (they asked for this one)" : ""}`).join("; ")}`
+      : "",
   ];
   // #311: the planner's brief isn't added here: it's in the person context every reply and text reads.
   const goal = goalParts.filter(Boolean).join(". ");
@@ -131,18 +137,21 @@ export async function runWakeUp(
       return { text: null, reasoning: "coach declined (conversation already covered it)", timings };
     }
     if (typeof result === "object" && "held" in result) {
-      return { text: null, reasoning: `coach declined: ${(result as HeldText).wrote.slice(0, 100)}`, timings };
+      const held = result as HeldText;
+      // #354: its own reason when it chose quiet; what it wrote instead when it never decided.
+      if (held.undecided) return { text: null, reasoning: `${NO_CLEAR_DECISION}${held.wrote ? `: ${held.wrote.slice(0, 150)}` : ""}`, alert: true, timings };
+      return { text: null, reasoning: `${CHOSE_QUIET}${held.wrote.slice(0, 300)}`, timings };
     }
 
     // Coach called move_this_text → execute the move through the store.
     if (typeof result === "object" && "moved" in result) {
       const moved = result as MovedText;
-      const newDue = new Date(moved.time);
+      const newDue = parseLocalDateTime(moved.time, tester.timeZone);
       const shift = newDue.getTime() - entry.dueAt.getTime();
       const newTooLate = new Date(entry.tooLateAt.getTime() + shift);
       if (Number.isNaN(newDue.getTime())) {
         log.warn({ entryId: entry.id, time: moved.time }, "Wake-up move had no valid time; skipped instead");
-        return { text: null, reasoning: `move failed (no valid time): ${moved.reason}`, timings };
+        return { text: null, reasoning: `move failed (no valid time): ${moved.reason}`, alert: true, timings };
       }
       // Back to pending at the new time, so the dispatcher sends it then.
       const storeResult = await changeEntry(db, {
@@ -156,7 +165,7 @@ export async function runWakeUp(
       });
       if (!storeResult.ok) {
         log.warn({ entryId: entry.id, error: storeResult.error }, "Wake-up move failed; skipped instead");
-        return { text: null, reasoning: `move failed: ${storeResult.error}`, timings };
+        return { text: null, reasoning: `move failed: ${storeResult.error}`, alert: true, timings };
       }
       return { text: null, reasoning: `moved: ${moved.reason}`, movedTo: { time: moved.time, reason: moved.reason }, timings };
     }
@@ -175,7 +184,7 @@ export function createWakeUpFn(deps: WakeUpDeps): import("./dispatcher.js").Wake
   return async (db, tester, entries, now) => {
     const result = await runWakeUp({ ...deps, db }, tester, entries, now);
     if (result.movedTo) return { moved: result.reasoning ?? "moved", timings: result.timings };
-    if (!result.text) return null;
+    if (!result.text) return { skipped: result.reasoning ?? "wake-up skipped", ...(result.alert ? { alert: true } : {}) };
     return { text: result.text, reasoning: result.reasoning, timings: result.timings };
   };
 }
