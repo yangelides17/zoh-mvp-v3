@@ -210,7 +210,7 @@ describe("the check-in and follow-up move to a time that suits them", () => {
 });
 
 describe("every other text can go, and come back", () => {
-  it.each(["rest_day", "week_lookback", "setup_reminder"])("%s turns off and back on", async (key) => {
+  it.each(["rest_day", "week_lookback"])("%s turns off and back on", async (key) => {
     expect((await tool({ action: "stop_rule", rule_id: key })).ok).toBe(true);
     expect((await rule(key)).active).toBe(false);
     expect((await tool({ action: "start_rule", rule_id: key })).ok).toBe(true);
@@ -295,7 +295,7 @@ describe("what ZOH sees", () => {
   it("the list has every planned text and every repeating text, built-in ones by name, never an id to copy", async () => {
     const today = await planToday();
     const listed = said(await tool({ action: "list" }));
-    for (const key of ["kickoff", "checkin", "followup", "rest_day", "week_lookback", "setup_reminder", "extras"]) expect(listed).toMatch(new RegExp(`^- rule ${key} \\|.*\\| on$`, "m"));
+    for (const key of ["kickoff", "checkin", "followup", "rest_day", "week_lookback", "extras"]) expect(listed).toMatch(new RegExp(`^- rule ${key} \\|.*\\| on$`, "m"));
     expect(listed).toContain(`- ${today.checkin.id} |`);
     expect(listed).not.toContain((await rule("checkin")).id);
   });

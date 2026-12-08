@@ -29,7 +29,7 @@ export interface TextSetting {
   when: string;
 }
 
-const DAY_WORDS: Record<string, string> = { step_days: "step days", rest_days: "rest days", every_day: "every day", eve_of_step_days: "the evening before a step day" };
+const DAY_WORDS: Record<string, string> = { step_days: "step days", rest_days: "rest days", every_day: "every day" };
 
 /** A window's start in plain words, so ZOH can say it to them. */
 function fromWords(from: string): string {
