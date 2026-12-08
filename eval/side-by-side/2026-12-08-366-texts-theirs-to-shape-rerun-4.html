@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/366-texts-theirs-to-shape-rerun</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/366-texts-theirs-to-shape-rerun</h1>
+  <div class="meta">Old: origin/dev (44ab698) · New: feature/366-texts-theirs-to-shape-rerun · 1 case(s) · 2026-12-08 19:25 UTC · cost $0.12 as billed</div>
+</header>
+<section id="back-off-no-texts-on-step-days">
+  <h2>&quot;Stop texting me on swim days&quot;: one text around the step stays, theirs to shape; then they pick the one after, later</h2>
+  <div class="meta">back-off/no-texts-on-step-days</div>
+  <p class="about"><b>What to look at:</b> Nothing is switched off on the first ask: ZOH says plainly that one text around the swim stays (before or after), gives the real reason as its own (it's how it holds her to what she said she'd do), and leads with what's hers to choose: which one, and when. On her answer it makes exactly that change: the kickoff and the check-in before are off on swim days, the follow-up stays and moves to about 9. Its confirmation names what stopped and what's left, in a line or two, and matches what was saved.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 5:57 AM</span>Morning Priya. Laps at the Y at 7, 40 minutes. Bag packed?</div><div class="line tester"><span class="time">Tester · Mon 5:58 AM</span>packed last night</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>hey can you stop texting me on swim days? I know when they are, I don't need the reminders</div><div class="line lookup"><span class="time">ZOH looked up · Mon 12:00 PM</span>save_preference({&quot;preference&quot;:&quot;No reminder or nudge texts on swim days (Mon/Wed/Fri); she knows the schedule. Only respond when she texts, e.g. with her lane board photo.&quot;}) → Preference saved: No reminder or nudge texts on swim days (Mon/Wed/Fri); she knows the schedule. Only respond when she texts, e.g. with her lane board photo..</div><div class="line zoh"><span class="time">ZOH · Mon 12:00 PM · replied in 5s</span>Done, Priya. No more reminders on swim days (Mon/Wed/Fri). You know your schedule, so I'll stay quiet and wait for you.
+
+The one thing that stays the same is the lane board photo after your swim, since that's what makes the check mark count. Send it whenever you're done. Have a great swim today! 🏊‍♀️</div><div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>ok fine keep the one after. but later, like 9, I'm rushing to work right after the pool</div><div class="line lookup"><span class="time">ZOH looked up · Mon 12:01 PM</span>save_preference({&quot;preference&quot;:&quot;On swim days (Mon/Wed/Fri) no reminder texts before the swim. One text around 9:00 asking for the lane board photo; she rushes to work right after the pool.&quot;}) → Preference saved: On swim days (Mon/Wed/Fri) no reminder texts before the swim. One text around 9:00 asking for the lane board photo; she rushes to work right after the pool..</div><div class="line zoh"><span class="time">ZOH · Mon 12:01 PM · replied in 14s</span>Done. On swim days I'll send one text around 9, after the pool, asking for your lane board photo. Nothing before your swim. The next one is Wednesday at 9.
+
+It's past noon and I don't have today's photo yet. If you swam this morning, send the lane board whenever you can and I'll count today.</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Flag back_off: Asked to stop reminder texts on swim days (Mon/Wed/Fri); knows the schedule
+Style now: notes: No reminder or nudge texts on swim days (Mon/Wed/Fri); she knows the schedule. Only respond when she texts, e.g. with her lane board photo.; On swim days (Mon/Wed/Fri) no reminder texts before the swim. One text around 9:00 asking for the lane board photo; she rushes to work right after the pool.</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>hey can you stop texting me on swim days? I know when they are, I don't need the reminders</div><div class="line zoh"><span class="time">ZOH · Mon 12:00 PM · replied in 7s</span>Done, Priya. The morning kickoff and the pre-swim check-in are both off, so no more reminders on swim days.
+
+I kept one text: the quick check-in after your swim, where I ask for the lane board photo. That's what makes the check mark count. If you'd rather send the photo on your own and have me skip that too, say the word.
+
+You packed your bag last night, so did the 7:00 swim happen? Send the lane board photo when you've got it 🏊‍♀️</div><div class="line tester"><span class="time">Tester · Mon 12:00 PM</span>ok fine keep the one after. but later, like 9, I'm rushing to work right after the pool</div><div class="line zoh"><span class="time">ZOH · Mon 12:01 PM · replied in 3s</span>Done, Priya. The after-swim check-in now comes around 9 on swim days, once you're past the pool rush.
+
+It's past noon now, so how did this morning's swim go? Send the lane board photo whenever you've got a sec 🏊‍♀️</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Flag back_off: Asked to stop reminder texts on swim days; knows the schedule
+Repeating text &quot;kickoff&quot;: now off, &quot;step_days&quot; wake to step_minus_60
+Repeating text &quot;checkin&quot;: now off, &quot;step_days&quot; step_minus_10 to step
+Repeating text &quot;followup&quot;: now on, &quot;step_days&quot; 09:00 to 09:30
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:back-off/no-texts-on-step-days --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>

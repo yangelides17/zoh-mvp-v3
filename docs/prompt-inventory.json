@@ -1459,7 +1459,7 @@
    "change": "new"
   },
   {
-   "text": "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); either the checkin or the followup can go, not both, because a text around the step is how you hold them to what they said they'd do",
+   "text": "Their repeating texts, each theirs to stop, restart or retime (manage_schedule, by name); either the checkin or the followup can be turned off, never both (the tool refuses), because a text around the step is how you hold them to what they said they'd do",
    "file": "src/coach/prompt.ts",
    "where": "TEXTS_HEADER",
    "kind": "status sheet",
@@ -4223,7 +4223,7 @@
    "change": "new"
   },
   {
-   "text": "The ${other} is now their one text around the step, so it stays on; when it goes is theirs to choose.",
+   "text": "The ${other} is now their one text around the step: it can't be turned off while this one is off; when it goes is theirs to choose.",
    "file": "src/coach/tools.ts",
    "where": "runTool > last",
    "kind": "tool result",
