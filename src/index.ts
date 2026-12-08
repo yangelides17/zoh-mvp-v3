@@ -4,6 +4,7 @@ import { raiseAlert } from "./console/alerts.js";
 import { createDb } from "./db/client.js";
 import { testers } from "./db/schema.js";
 import { safeError } from "./errors.js";
+import { RESUME_AFTER_MS } from "./pipeline/resume.js";
 import type { ConsoleJobs } from "./console/jobs.js";
 import type { MemoryKeeper } from "./memory/keeper.js";
 import type { Dispatcher } from "./schedule/dispatcher.js";
@@ -102,5 +103,7 @@ consoleJobs.start();
 
 // #381: once a minute, texts whose reply was lost to a restart (or broke) go back through the reply path, once each.
 resumeTimer = setInterval(() => {
+  // Not in this app's first two minutes: the deployment it replaced may still be finishing a reply of any age.
+  if (process.uptime() * 1000 < RESUME_AFTER_MS) return;
   resume().catch((err: unknown) => app.log.error({ err: safeError(err) }, "Picking up unanswered texts failed"));
 }, 60_000);

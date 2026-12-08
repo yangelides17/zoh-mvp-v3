@@ -78,7 +78,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   A restart no longer loses a reply in progress (#381, Dec 8; it used to): once a minute the app picks up texts it
   accepted but never finished handling and puts them back through the reply path, once each (`src/pipeline/resume.ts`).
   It waits 2 minutes from the text's arrival, because Railway starts the new deployment before it stops the old one,
-  which may still be finishing that reply: keep `RESUME_AFTER_MS` longer than the draining time below. A text left
+  which may still be finishing that reply: keep `RESUME_AFTER_MS` longer than the draining time below. For the same
+  reason a new app doesn't sweep in its first 2 minutes (a slow reply can be older than that and still in the old
+  app's hands). A text left
   over a day, or one whose pick-up also fails, raises a founder alert instead; one caught between the send and its
   record isn't sent again. If they text again first, that text's reply takes the unanswered one with it (one reply
   to everything), and the sweep sends nothing for a text once a later one of theirs was answered.
