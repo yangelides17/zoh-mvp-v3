@@ -90,6 +90,8 @@ describe("a text they turn off doesn't go, and the rest still do", () => {
     expect(r.ok).toBe(true);
     // What's left is named, so ZOH can say it.
     expect(said(r)).toContain("Still on: kickoff, followup");
+    // And what the stop left: the follow-up is now the one that stays.
+    expect(said(r)).toContain("The followup is now their one text around the step");
     expect(await day()).toEqual(["Yo, kickoff", "Yo, followup"]);
   });
 

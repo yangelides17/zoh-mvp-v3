@@ -1425,7 +1425,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           if (!rule.active) return saved(tester, `"${rule.title}" was already off: nothing changed. ${await stillOn(db, tester)}`);
           const stopResult = await stopScheduleRule(db, rule.id, reason ?? "tester asked", "coach", at);
           if (!stopResult.ok) return { ok: false, error: stopResult.error };
-          return saved(tester, `"${rule.title}" is off, and what was planned from it is cancelled. ${await stillOn(db, tester)}`);
+          // What the stop left them with, said when it happens: the other text around the step is now the one that stays.
+          const other = rule.key === "checkin" ? "followup" : rule.key === "followup" ? "checkin" : undefined;
+          const last = other ? ` The ${other} is now their one text around the step, so it stays on; when it goes is theirs to choose.` : "";
+          return saved(tester, `"${rule.title}" is off, and what was planned from it is cancelled. ${await stillOn(db, tester)}${last}`);
         }
 
         case "start_rule": {

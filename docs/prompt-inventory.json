@@ -4223,7 +4223,14 @@
    "change": "new"
   },
   {
-   "text": "\"${rule.title}\" is off, and what was planned from it is cancelled. ${await stillOn(db, tester)}",
+   "text": "The ${other} is now their one text around the step, so it stays on; when it goes is theirs to choose.",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > last",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "\"${rule.title}\" is off, and what was planned from it is cancelled. ${await stillOn(db, tester)}${last}",
    "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
