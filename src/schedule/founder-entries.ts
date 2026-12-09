@@ -25,22 +25,32 @@ export interface FounderSendTextInput {
   now: Date;
   /** Founder's "send now": skips quiet hours only. */
   sendNow?: boolean;
+  /** Links back to the console request ("request:<id>"): a cancel reaches this entry, and its send closes that request. */
+  createdByRef?: string;
+  /** #394: the time the founders set, with when it's too late; absent, it's due now. */
+  timed?: FounderTime;
 }
 
-/** Create an exact_text entry due now for a founder's send_text request. */
+/** #394: a founder text set for a time ("tonight at 7") waits for it. */
+export interface FounderTime {
+  dueAt: Date;
+  tooLateAt: Date;
+}
+
+/** Create an exact_text entry for a founder's send_text request: due now, or at the time they set. */
 export async function createSendTextEntry(
   db: Db,
   input: FounderSendTextInput,
 ): Promise<AddEntryResult | StoreError> {
-  const tooLateAt = await founderTooLate(db, input.tester, input.now);
   return addEntry(db, {
     testerId: input.tester.id,
-    dueAt: new Date(input.now.getTime() + 1000),
-    tooLateAt,
+    dueAt: input.timed?.dueAt ?? new Date(input.now.getTime() + 1000),
+    tooLateAt: input.timed?.tooLateAt ?? (await founderTooLate(db, input.tester, input.now)),
     purpose: `Founder text: ${input.body.slice(0, 80)}`,
     why: input.reason || "Founder requested",
     exactText: input.body,
     createdBy: "founder",
+    createdByRef: input.createdByRef,
     sendNow: input.sendNow ?? false,
     reason: input.reason || "Founder send_text",
     now: input.now,
@@ -54,18 +64,19 @@ export interface FounderOwnTextInput {
   now: Date;
   /** Links back to the console request so the dispatcher can close it on send/fail. */
   createdByRef?: string;
+  /** #394: the time the founders set, with when it's too late; absent, it's due now. */
+  timed?: FounderTime;
 }
 
-/** Create an entry due now for a founder's own_text request (wake-up writes it). */
+/** Create an entry for a founder's own_text request (wake-up writes it): due now, or at the time they set. */
 export async function createOwnTextEntry(
   db: Db,
   input: FounderOwnTextInput,
 ): Promise<AddEntryResult | StoreError> {
-  const tooLateAt = await founderTooLate(db, input.tester, input.now);
   return addEntry(db, {
     testerId: input.tester.id,
-    dueAt: new Date(input.now.getTime() + 1000),
-    tooLateAt,
+    dueAt: input.timed?.dueAt ?? new Date(input.now.getTime() + 1000),
+    tooLateAt: input.timed?.tooLateAt ?? (await founderTooLate(db, input.tester, input.now)),
     purpose: `Founder asked ZOH to text about: ${input.body.slice(0, 100)}`,
     why: input.reason || "Founder requested",
     createdBy: "founder",
@@ -106,7 +117,7 @@ export interface FounderNowInput {
   purpose: string;
   why: string;
   now: Date;
-  /** What queued it (e.g. "new_focus:<slug>"), stored on the entry. */
+  /** What queued it ("suggestion:<id>"): cancelling that cancels this entry. */
   createdByRef?: string;
 }
 

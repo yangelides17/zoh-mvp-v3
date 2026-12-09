@@ -780,16 +780,16 @@ async function logEvent(db: Db, entryId: string, at: Date, kind: import("../db/s
 
 /** Find the linked console request for a founder entry: by exact text match, or by createdByRef. */
 async function findLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, now: Date): Promise<import("../db/schema.js").ConsoleMessage | undefined> {
-  // Exact text match (send_text entries).
-  if (entry.exactText) {
-    const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
-    return pending.find((r) => r.body === entry.exactText);
-  }
-  // createdByRef match (own_text entries: "request:<uuid>").
+  // createdByRef match ("request:<uuid>": own_text entries, and since #394 word-for-word ones).
   if (entry.createdByRef?.startsWith("request:")) {
     const requestId = entry.createdByRef.slice("request:".length);
     const [row] = await db.select().from(consoleMessages).where(and(eq(consoleMessages.id, requestId), eq(consoleMessages.testerId, testerId))).limit(1);
     return row;
+  }
+  // Exact text match: word-for-word entries queued before they carried the ref.
+  if (entry.exactText) {
+    const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
+    return pending.find((r) => r.body === entry.exactText);
   }
   return undefined;
 }
