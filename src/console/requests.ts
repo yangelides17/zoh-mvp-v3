@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, ne, or } from "drizz
 import type { Db } from "../db/client.js";
 import { raiseAlert } from "./alerts.js";
 import { consoleMessages, type AnswerStatus, type ConsoleMessage, type RequestDelivery, type Tester } from "../db/schema.js";
+import { cancelEntriesFor } from "../schedule/store.js";
 
 /**
  * What the founders send through the console chat (spec: GitHub issue "Founder console", 4 and
@@ -103,8 +104,26 @@ export async function addRequest(
   return row!;
 }
 
-/** Cancels a pending request; undefined when it isn't this tester's or isn't pending any more. */
-export async function cancelRequest(db: Db, opts: { testerId: string; requestId: string; at: Date }): Promise<ConsoleMessage | undefined> {
+/**
+ * Cancels a pending request and (#394) the scheduled text it queued, so nothing goes out for it; undefined when it
+ * isn't this tester's, isn't pending any more, or its text is going out right now. `by`: the founder, for the
+ * thread's record of who cancelled it.
+ */
+export async function cancelRequest(db: Db, opts: { testerId: string; requestId: string; at: Date; by?: string }): Promise<ConsoleMessage | undefined> {
+  const [request] = await db
+    .select()
+    .from(consoleMessages)
+    .where(and(eq(consoleMessages.id, opts.requestId), eq(consoleMessages.testerId, opts.testerId), eq(consoleMessages.kind, "request"), eq(consoleMessages.requestStatus, "pending")));
+  if (!request) return undefined;
+  // The scheduled text first: once it's taken, the request can't go out; if it's already going, the cancel is refused.
+  const taken = await cancelEntriesFor(db, { testerId: opts.testerId, ref: `request:${request.id}`, ...(request.exact ? { exactText: request.body } : {}), by: opts.by ?? "the founders", now: opts.at });
+  if (!taken) return undefined;
+  const row = await markCancelled(db, opts);
+  if (row && opts.by) await addThreadLine(db, { testerId: opts.testerId, kind: "coach", author: APP_AUTHOR, body: `${opts.by} cancelled: ${clip(row.body, 120)}`, at: opts.at });
+  return row;
+}
+
+async function markCancelled(db: Db, opts: { testerId: string; requestId: string; at: Date }): Promise<ConsoleMessage | undefined> {
   const [row] = await db
     .update(consoleMessages)
     .set({ requestStatus: "cancelled", doneAt: opts.at })

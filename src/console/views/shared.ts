@@ -147,7 +147,10 @@ export function suggestionCard(s: Suggestion, testerId: string, titles: Map<stri
 <details style="margin-top:6px"><summary class="muted">Change it</summary><form method="post" action="${base}"><input type="hidden" name="decision" value="changed">
 <p><label>Kind <select name="kind">${kinds}</select></label></p><p><textarea name="proposal" required>${esc(s.proposal)}</textarea></p>
 <p><input name="reason" placeholder="Why" style="width:100%"></p><button class="primary small">Approve the change</button></form></details>`
-      : "";
+      : // #394: approved and not raised yet, it can still be cancelled; once ZOH raised it, they'd have to be told.
+        (s.decision === "approved" || s.decision === "changed") && s.outcome === null
+        ? `<form class="inline" method="post" action="/console/testers/${esc(testerId)}/suggestions/${esc(s.id)}/cancel"><button class="small">Cancel</button></form>`
+        : "";
   return `<div class="event idea${s.decision === "waiting" ? " waiting" : ""}"${opts.id ? ` data-id="${esc(s.id)}"` : ""}><div class="head"><span class="chip">next step · ${esc(s.kind.replace("_", " "))}</span><span class="chip">${goal(s.goalSlug)}${s.newGoalSlug ? ` → ${goal(s.newGoalSlug)}` : ""}</span><span class="chip${s.decision === "waiting" ? " warn" : ""}">${esc(s.decision)}</span></div>
 <div>${esc(s.proposal)}</div>${s.reasoning ? `<div class="muted">Reasoning: ${esc(s.reasoning)}</div>` : ""}<div class="muted">${history.join(" · ")}</div>${decide}</div>`;
 }

@@ -3,7 +3,7 @@
  * replies, console) goes through here. Enforces all write-time checks from the spec.
  */
 
-import { and, count, eq, gte, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm";
 import { localClock, quietNow, serviceDate, weekdayOf } from "../time.js";
 import { validWindow } from "./needs.js";
 import type { Db } from "../db/client.js";
@@ -34,7 +34,7 @@ import {
 // ---- Constants ----
 
 /** Entries can't be more than 14 days out. */
-const MAX_DAYS_AHEAD_MS = 14 * 24 * 60 * 60_000;
+export const MAX_DAYS_AHEAD_MS = 14 * 24 * 60 * 60_000;
 /** Default too_late_at: due_at + 2 hours. */
 const DEFAULT_TOO_LATE_MS = 2 * 60 * 60_000;
 /** Warn (but don't reject) when another pending entry is within this window. */
@@ -350,6 +350,31 @@ export async function cancelEntry(db: Db, entryId: string, reason: string, by: s
     .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
   await logEvent(db, { entryId, at: now, kind: "cancelled", by, note: reason });
   return { ok: true };
+}
+
+/**
+ * #394: cancels the scheduled text a founder's item queued, found by its ref ("request:<id>", "suggestion:<id>").
+ * `exactText`: a word-for-word text queued before entries carried the ref is found by its words, one at a time.
+ * False when that text is going out right now (claimed): the item can't be cancelled any more.
+ */
+export async function cancelEntriesFor(db: Db, opts: { testerId: string; ref: string; exactText?: string; by: string; now: Date }): Promise<boolean> {
+  const live = (match: SQL) =>
+    db
+      .select({ id: scheduleEntries.id, status: scheduleEntries.status })
+      .from(scheduleEntries)
+      .where(and(eq(scheduleEntries.testerId, opts.testerId), eq(scheduleEntries.createdBy, "founder"), inArray(scheduleEntries.status, ["pending", "claimed"]), match))
+      .orderBy(scheduleEntries.createdAt);
+  let entries = await live(eq(scheduleEntries.createdByRef, opts.ref));
+  if (!entries.length && opts.exactText) entries = (await live(and(isNull(scheduleEntries.createdByRef), eq(scheduleEntries.exactText, opts.exactText))!)).slice(0, 1);
+  if (!entries.length) return true;
+  const reason = `cancelled by ${opts.by}`;
+  const cancelled = await db
+    .update(scheduleEntries)
+    .set({ status: "cancelled", outcome: reason, updatedAt: opts.now })
+    .where(and(inArray(scheduleEntries.id, entries.map((e) => e.id)), eq(scheduleEntries.status, "pending")))
+    .returning({ id: scheduleEntries.id });
+  for (const e of cancelled) await logEvent(db, { entryId: e.id, at: opts.now, kind: "cancelled", by: opts.by, note: reason });
+  return cancelled.length === entries.length;
 }
 
 // ---- Rule additions ----

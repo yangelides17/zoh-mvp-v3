@@ -22,7 +22,7 @@ import {
   waitingSuggestionIds,
   type SideSection,
 } from "../console/data.js";
-import { decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
+import { cancelSuggestion, decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
 import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
@@ -815,11 +815,20 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return back(reply, id, "chat");
   }));
 
-  app.post("/console/testers/:id/requests/:rid/cancel", action(async (request, reply) => {
+  app.post("/console/testers/:id/requests/:rid/cancel", action(async (request, reply, name) => {
     const { id, rid } = request.params;
     if (!isUuid(id) || !isUuid(rid)) return reply.code(404).send({ error: "not found" });
-    const row = await cancelRequest(opts.db, { testerId: id, requestId: rid, at: await nowFor(id) });
+    const row = await cancelRequest(opts.db, { testerId: id, requestId: rid, at: await nowFor(id), by: name });
     if (!row) return reply.code(409).send({ error: "not pending any more" });
+    return back(reply, id, "chat");
+  }));
+
+  // #394: an approved next step or plan change ZOH hasn't raised yet, cancelled from its card.
+  app.post("/console/testers/:id/suggestions/:sid/cancel", action(async (request, reply, name) => {
+    const { id, sid } = request.params;
+    if (!isUuid(id) || !isUuid(sid)) return reply.code(404).send({ error: "not found" });
+    const row = await cancelSuggestion(opts.db, { testerId: id, suggestionId: sid, by: name, at: await nowFor(id) });
+    if (!row) return reply.code(409).send({ error: "already raised or settled" });
     return back(reply, id, "chat");
   }));
 
