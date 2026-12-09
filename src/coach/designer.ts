@@ -8,7 +8,7 @@ import type { MediaStore } from "../media/storage.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { memoryBlock } from "../memory/context.js";
 import type { VideoWatcher } from "../video/gemini.js";
-import { DESIGN_QUESTIONS_PER_DAY, designHistory, designsToday, DESIGNS_PER_DAY, questionsToday } from "./designs.js";
+import { DESIGN_QUESTIONS_PER_DAY, DESIGN_STEP_CHARS, DESIGN_WHY_CHARS, designHistory, designsToday, DESIGNS_PER_DAY, questionsToday } from "./designs.js";
 import { addSeen, allowance } from "./links.js";
 import { STEP_DESIGNER_INSTRUCTIONS } from "./prompt.js";
 import { localDate } from "./state.js";
@@ -125,9 +125,9 @@ const designPlan = z
   .partial();
 
 const designInput = z.object({
-  step: z.string().trim().max(1000).optional(),
+  step: z.string().trim().max(DESIGN_STEP_CHARS).optional(),
   kind: z.enum(["same", "easier", "harder"]).optional(),
-  why: z.string().trim().min(1).max(600),
+  why: z.string().trim().min(1).max(DESIGN_WHY_CHARS),
   plan: designPlan.optional(),
   toward: z.string().trim().max(400).optional(),
   if_then: z.string().trim().max(400).optional(),

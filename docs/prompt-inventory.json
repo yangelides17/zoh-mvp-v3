@@ -3950,6 +3950,13 @@
    "change": "new"
   },
   {
+   "text": "carried in reply",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > outcome",
+   "kind": "tool result",
+   "change": "moved from src/pipeline/inbound.ts (closeClaims > outcome)"
+  },
+  {
    "text": "Team question ${ref} is already answered: nothing more to record.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
