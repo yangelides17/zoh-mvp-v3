@@ -397,9 +397,16 @@ async function closeClaims(db: Db, ids: readonly string[], reply: SentReply, tes
   const { at, message } = reply;
   for (const id of ids) {
     const [request] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, id));
-    if (request) await closeRequest(db, { request, status: "done", at, ...(message ? { messageId: message.id } : {}), line: doneLine(request.body, "in a reply", at) });
+    if (!request) continue;
+    await closeRequest(db, { request, status: "done", at, ...(message ? { messageId: message.id } : {}), line: doneLine(request.body, "in a reply", at) });
+    // #392: its own scheduled text (an own-text request) rode in this reply, so it never goes out as well.
+    await db
+      .update(scheduleEntries)
+      .set({ status: "sent", outcome: "carried in reply", messageId: message?.id, updatedAt: at })
+      .where(and(eq(scheduleEntries.createdByRef, `request:${id}`), eq(scheduleEntries.status, "pending")));
   }
   // #334: mark pending founder entries (no exactText, due or past due) as sent — they rode in the reply.
+  // #392: not a request's own text: that closes with its request (above), only when ZOH marked it carried.
   if (tester && message) {
     await db
       .update(scheduleEntries)
@@ -408,6 +415,7 @@ async function closeClaims(db: Db, ids: readonly string[], reply: SentReply, tes
         eq(scheduleEntries.testerId, tester.id),
         eq(scheduleEntries.createdBy, "founder"),
         sql`${scheduleEntries.exactText} is null`,
+        sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
         eq(scheduleEntries.status, "pending"),
         lte(scheduleEntries.dueAt, at),
       ));

@@ -41,7 +41,7 @@ import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { getTester, updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { effortFor } from "./effort.js";
-import { dayStep, loadCoachState, localTime, onboardingComplete, type CoachState } from "./state.js";
+import { dayStep, loadCoachState, localTime, morningText, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
 import { nextStepDay } from "../tracker/plan.js";
@@ -696,8 +696,10 @@ export function createCoach(opts: CoachOptions): Replier {
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
       const lookups = moment !== "call_first_step" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
       const budget: LookupBudget = { lookups: 0, searches: 0 };
+      // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
+      const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done"] : START_TEXT_TOOLS;
       const nudgeTools = [
-        ...toolsFor(tester, state.goals).filter((t) => START_TEXT_TOOLS.includes(t.name)),
+        ...toolsFor(tester, state.goals).filter((t) => startTools.includes(t.name)),
         ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
         ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
         ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
@@ -794,9 +796,9 @@ export function createCoach(opts: CoachOptions): Replier {
               onToolCall?.({ name: call.name, input: cap(JSON.stringify(input)), result: "moved" });
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
-            const result = START_TEXT_TOOLS.includes(call.name)
+            const result = startTools.includes(call.name)
               ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
-              : ({ ok: false, error: `Only ${[...START_TEXT_TOOLS, ...(decides ? DECISION_TOOLS : [])].join(", ")} while writing a text you start.` } as const);
+              : ({ ok: false, error: `Only ${[...startTools, ...(decides ? DECISION_TOOLS : [])].join(", ")} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment });
               parts = grown(parts, partsFor(state));

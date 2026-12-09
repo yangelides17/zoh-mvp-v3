@@ -1977,7 +1977,7 @@
    "change": "new"
   },
   {
-   "text": "Only ${[...START_TEXT_TOOLS, ...(decides ? DECISION_TOOLS : [])].join(\", \")} while writing a text you start.",
+   "text": "Only ${[...startTools, ...(decides ? DECISION_TOOLS : [])].join(\", \")} while writing a text you start.",
    "file": "src/coach/coach.ts",
    "where": "createCoach > startText > nudgeLoop > result > error",
    "kind": "tool error",
@@ -2765,12 +2765,12 @@
    "reason": "because marking it tells the team it's done"
   },
   {
-   "text": "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once and then only listened for, never chased, since the answer is something the team would like, not something they owe.",
+   "text": "The team is waiting on a FROM THE TEAM question (by its id) you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once, then listened for, never chased, since the answer is something the team wants, not something they owe.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > record_team_answer > description",
    "kind": "tool description",
    "change": "new",
-   "reason": "since the answer is something the team would like, not something they owe"
+   "reason": "since the answer is something the team wants, not something they owe"
   },
   {
    "text": "Where they're headed: a near goal, about 3 to 7 steps out (\"jog 5 minutes straight by Sunday\"); empty removes it",
@@ -3941,6 +3941,20 @@
    "where": "runTool > error",
    "kind": "tool error",
    "change": "new"
+  },
+  {
+   "text": "in an earlier reply",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > line",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "carried in reply",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > outcome",
+   "kind": "tool result",
+   "change": "moved from src/pipeline/inbound.ts (closeClaims > outcome)"
   },
   {
    "text": "Team question ${ref} is already answered: nothing more to record.",
@@ -5458,6 +5472,13 @@
    "where": "closeClaims > line",
    "kind": "not read by ZOH",
    "change": "moved from src/coach/tools.ts (runTool > line)"
+  },
+  {
+   "text": "carried in reply",
+   "file": "src/pipeline/inbound.ts",
+   "where": "closeClaims > outcome",
+   "kind": "not read by ZOH",
+   "change": "new"
   },
   {
    "text": "carried in reply",

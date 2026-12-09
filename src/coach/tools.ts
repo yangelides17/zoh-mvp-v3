@@ -12,6 +12,7 @@ import {
   PLAN_ADJUST,
   plans,
   PROOF_METHODS,
+  scheduleEntries,
   stepDays,
   ANSWER_STATUSES,
   SUGGESTION_KINDS,
@@ -29,7 +30,7 @@ import {
 } from "../db/schema.js";
 import { alertFeedback, alertRestart, raiseAlert, saveFlag } from "../console/alerts.js";
 import { endPause, startPause } from "../testers/pauses.js";
-import { claimRequest, findRequest, recordAnswer } from "../console/requests.js";
+import { claimRequest, closeRequest, doneLine, findRequest, recordAnswer } from "../console/requests.js";
 import { alertAnswer } from "../console/suggestions.js";
 import { optOut } from "../testers/commands.js";
 import { agreeNextStep, endHold } from "../onboarding/call.js";
@@ -507,7 +508,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "record_team_answer",
     description:
-      "The team is waiting on a FROM THE TEAM question you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once and then only listened for, never chased, since the answer is something the team would like, not something they owe.",
+      "The team is waiting on a FROM THE TEAM question (by its id) you already asked: in the reply to their text about it, answered (answer: theirs, close to their words) or dodged (they talked past it). A team question is asked once, then listened for, never chased, since the answer is something the team wants, not something they owe.",
     input_schema: {
       type: "object",
       properties: { question: { type: "string" }, outcome: { type: "string", enum: [...ANSWER_STATUSES] }, answer: { type: "string" } },
@@ -1232,9 +1233,20 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
 
     case "record_team_answer": {
       const { question: ref, outcome, answer } = input as z.infer<typeof schemas.record_team_answer>;
-      const found = findRequest(state.teamQuestions, ref);
+      // #392: a question still open was asked without being marked done. Their answer isn't refused for that: it
+      // closes here, so the team hears it and it's never asked again.
+      const unmarked = findRequest(state.teamRequests.filter((r) => r.question), ref);
+      const found = findRequest(state.teamQuestions, ref) ?? unmarked;
       if (!found) return { ok: false, error: `No team question ${ref} waiting for an answer.` };
       if (outcome === "answered" && !answer) return { ok: false, error: "answered needs answer: theirs, close to their words." };
+      if (unmarked) {
+        await closeRequest(db, { request: unmarked, status: "done", at, line: doneLine(unmarked.body, "in an earlier reply", at) });
+        // Its own scheduled text (an own-text request) would ask what they just answered: it closes with the question.
+        await db
+          .update(scheduleEntries)
+          .set({ status: "sent", outcome: "carried in reply", updatedAt: at })
+          .where(and(eq(scheduleEntries.createdByRef, `request:${unmarked.id}`), eq(scheduleEntries.status, "pending")));
+      }
       if (!(await recordAnswer(db, { question: found, status: outcome, ...(outcome === "answered" ? { answer } : {}), name: tester.name, at }))) {
         return { ok: false, error: `Team question ${ref} is already answered: nothing more to record.` };
       }
