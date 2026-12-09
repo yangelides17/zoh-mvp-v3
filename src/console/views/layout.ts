@@ -95,6 +95,8 @@ main.wide { max-width: none; padding: 0; }
 a.tester { display: block; color: inherit; } a.tester:hover { text-decoration: none; } a.tester .card:hover { border-color: var(--muted); }
 .preview { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scroller { height: min(68vh, 660px); overflow-y: auto; overscroll-behavior: contain; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 10px 12px; }
+/* A send comes back to #chat. The thread fills the window from the top of the page, so the jump to it lands there. */
+section#chat { scroll-margin-top: 100vh; }
 .start { text-align: center; margin: 6px 0 10px; }
 .msg { display: flex; flex-direction: column; margin: 3px 0; }
 .msg.me { align-items: flex-end; } .msg.them { align-items: flex-start; }

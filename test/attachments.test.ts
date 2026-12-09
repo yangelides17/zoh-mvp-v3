@@ -277,5 +277,8 @@ describe("the chat box (#168)", () => {
     // #392: Enter leaves the "sending" mark to the form's own submit check; setting it first cancelled every Enter.
     expect(page.body).toContain("if (chatForm.requestSubmit) chatForm.requestSubmit();");
     expect(page.body).toContain('chatArea.addEventListener("drop"');
+    // A send comes back to #chat: the page stays at its top (the thread fills the window from there), not jumped
+    // down to the thread with the tester's header cut off.
+    expect(page.body).toContain("section#chat { scroll-margin-top: 100vh; }");
   });
 });
