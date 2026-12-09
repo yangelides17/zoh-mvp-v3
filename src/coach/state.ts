@@ -2,20 +2,18 @@ import { and, asc, desc, eq, gte, isNotNull, lt, lte, ne, sql } from "drizzle-or
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
-  REQUEST_DELIVERIES,
   flags,
   goals,
   messages,
-  nudges,
   planInputs,
   plans,
+  scheduleEntries,
   stepDays,
   suggestions,
   takeaways,
   WEEKDAYS,
   type ConsoleMessage,
   type Goal,
-  type MaintenanceCheckin,
   type Pause,
   type Plan,
   type Suggestion,
@@ -31,43 +29,41 @@ import {
 } from "../db/schema.js";
 import { listGuidance } from "../coaching/guidance.js";
 import { getCall, holdOn } from "../onboarding/call.js";
-import { claimedRequest, listeningQuestions, notesForCoach, pendingRequests, REPLY_CARRIES, requestsClaimed } from "../console/requests.js";
+import { claimedRequest, listeningQuestions, MORNING_CARRIES, notesForCoach, pendingRequests, REPLY_CARRIES, requestsClaimed } from "../console/requests.js";
 import { mediaKind, type MediaKind } from "../media/storage.js";
 
 /** What counts as proof: photos and voice notes, and documents and videos since #163. */
 const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
 import { addDays, quietOn, serviceDate } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
-import { ONE_A_DAY_AFTER_MISSES, OWED_RECAP_MOMENTS, type NudgeCarry, type NudgeMoment } from "../nudges/schedule.js";
+import { type ReplyCarry, type StartMoment } from "../schedule/moments.js";
 // Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
 import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
-import { DEFAULT_GOAL_CAP, goalStreaks, loadCheckins, loadGoalDays, loadTesterGoals, type GoalStreak } from "../testers/goals.js";
-import { loadLastWeek, loadWeek, type WeekLookback } from "./week.js";
+import { loadGoalDays, loadTesterGoals } from "../testers/goals.js";
+import { loadWeek, type WeekLookback } from "./week.js";
+import { startedTextsSince } from "../schedule/store.js";
+import { plannedTexts, textSettings, unkeptTexts, type PlannedText, type TextSetting, type UnkeptText } from "../schedule/planned.js";
 
-/** #93: past this many texts since their proof, wrap up even if they're still going (a safety net, not a target). */
-export const REFLECTION_SAFETY_NET = 8;
-/** #131: by this text, two follow-ups have got little back (nothing real on how it went): wrap up warmly. */
-export const REFLECTION_LITTLE_BACK = 4;
 /** #211: this long without a text from them after ZOH's last one, a reflection closes (one setting, to extend later). */
 export const REFLECTION_QUIET_MINUTES = 30;
 
-/** #211: why a reflection is no longer open. */
-export type ReflectionClose = "landed" | "quiet" | "started" | "thin" | "long";
+/** #211: why a reflection is no longer open. #314 PR 3: "thin" and "long" are gone: ZOH decides when it has landed. */
+export type ReflectionClose = "landed" | "quiet" | "started";
 
-/**
- * #211: today's reflection, in a reply after today's step was marked done with proof (a step day). While it's open,
- * the next step stays closed; ZOH lands it, or it closes on its own.
- */
+/** #211: today's reflection, in a reply after today's step was marked done with proof (a step day). */
 export interface ReflectionNow {
   open: boolean;
   closedBy?: ReflectionClose;
-  /** A real answer was saved before ZOH's last text went out: one follow-up has been answered. */
-  answered: boolean;
 }
+
+/** #314 PR 3: how a step day proved by their own writing records its proof (no media to count). */
+export const TEXT_PROOF = "their writing (text)";
+/** Whether a step day was proved by their writing in a text. */
+export const textProved = (row: Pick<StepDay, "proofSeen"> | undefined): boolean => !!row?.proofSeen?.startsWith(TEXT_PROOF);
 
 /** Plan input columns by question key. */
 export const PLAN_FIELDS = {
@@ -113,8 +109,6 @@ export interface CoachState {
   takeaways: Takeaway[];
   /** Sundays with 3+ closed step days (#78): the week the look-back reads. */
   week?: WeekLookback;
-  /** #110: Mondays after a silent Sunday: last week's recap, owed (or given today, for the week talk). */
-  lastWeek?: WeekLookback;
   /** Streak and in-a-row counts for the focus goal, today included once it's closed. */
   days: DaySummary;
   /** Photos, screenshots and voice notes they sent: today, and in their texts since ZOH's last one. */
@@ -122,21 +116,13 @@ export interface CoachState {
   /** #211: today's reflection; unset outside one (no step done today, a rest day, a text ZOH starts). */
   reflection?: ReflectionNow;
   /** Set when ZOH is starting a text itself rather than replying. */
-  nudgeMoment?: NudgeMoment;
-  /** What that text also carries: an approved next step or a maintenance check-in. */
-  carry?: NudgeCarry;
-  /** Focus plus maintenance goals a tester can have at once (`GOAL_CAP`). */
-  goalCap: number;
-  /** Every goal they have, with its role (focus, maintenance, dropped). */
+  nudgeMoment?: StartMoment;
+  /** What that text also carries: an approved next step or a team request. */
+  carry?: ReplyCarry;
+  /** Every goal they have, with its role (focus or dropped; "maintenance" rows from before #357 aren't live). */
   testerGoals: TesterGoal[];
-  /** Each live goal's streak (active phase only). */
-  streaks: GoalStreak[];
   /** Next steps since their context started, oldest first: the coach only ever sees approved ones. */
   suggestions: Suggestion[];
-  /** Maintenance check-ins since their context started, oldest first. */
-  checkins: MaintenanceCheckin[];
-  /** Each maintenance goal's step, from its last locked plan: what a check-in asks about. */
-  maintenanceSteps: Record<string, string>;
   /** Answers saved for goals they switched away from, to reuse where they fit. */
   earlierAnswers: PlanInput[];
   /** The founders' notes from the console: context, never quoted (spec "Founder console", rule 3). */
@@ -165,8 +151,19 @@ export interface CoachState {
   openItems: { type: string; text: string; when: string; pagePath: string; ref: string }[];
   /** #282: on while a founder's onboarding call is under way (confirmed, their plan not locked by text yet). */
   onboardingCall?: { notesReady: boolean; founderNote?: string };
+  /** #311: texts planned for the next week (plans that can change), soonest first. */
+  planned: PlannedText[];
+  /** #311: texts they asked for in the last week that couldn't go out. */
+  unkept: UnkeptText[];
+  /** #366: their repeating texts, on and off, once their plan is running. */
+  texts: TextSetting[];
+  /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
+  pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
   now: Date;
 }
+
+/** #392: the morning text (a kickoff or a rest-day text) carries the team's natural and morning requests, as a reply does. */
+export const morningText = (moment: StartMoment | undefined): boolean => moment === "kickoff" || moment === "rest_day";
 
 export async function loadCoachState(
   db: Db,
@@ -177,9 +174,8 @@ export async function loadCoachState(
     justFinished?: boolean;
     lastTesterText?: string;
     lastZohText?: string;
-    nudgeMoment?: NudgeMoment;
-    carry?: NudgeCarry;
-    goalCap?: number;
+    nudgeMoment?: StartMoment;
+    carry?: ReplyCarry;
     /** #169: requests earlier (dropped) drafts of this reply claimed: this text must still carry them. */
     carrying?: readonly string[];
   },
@@ -261,36 +257,30 @@ export async function loadCoachState(
     recentDays: recentDays.map((d) => forCoach(d)!),
     takeaways: recentTakeaways,
     week: plan && tester.phase === "active" ? await loadWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
-    lastWeek: plan && tester.phase === "active" && owedRecapShows(recentDays, opts.nudgeMoment) ? await loadLastWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
     days: goal ? await loadDaySummary(db, tester.id, goal.slug, today) : summarizeDays([], []),
     proof,
     reflection: plan && todayRow && !opts.nudgeMoment ? await loadReflection(db, tester, plan, todayRow, proof, opts.now) : undefined,
     nudgeMoment: opts.nudgeMoment,
     carry: opts.carry,
-    goalCap: opts.goalCap ?? DEFAULT_GOAL_CAP,
     testerGoals: testerGoalRows,
-    streaks: tester.phase === "active" ? await goalStreaks(db, tester, testerGoalRows, today) : [],
     suggestions: suggestionRows,
-    checkins: await loadCheckins(db, tester.id),
-    maintenanceSteps: Object.fromEntries(
-      testerGoalRows.flatMap((g) => {
-        // testerPlans is newest version first.
-        const last = g.role === "maintenance" ? testerPlans.find((p) => p.status === "locked" && p.goalSlug === g.goalSlug) : undefined;
-        return last ? [[g.goalSlug, last.step]] : [];
-      }),
-    ),
     earlierAnswers,
     teamNotes: await notesForCoach(db, tester, opts.now),
     guidance: await listGuidance(db, tester.id),
     pause: await activePause(db, tester.id),
     stopped: tester.stoppedAt ? { since: tester.stoppedAt, asked: await repliedSinceStop(db, tester, tester.stoppedAt) } : undefined,
-    // A reply carries natural requests and due manual nudges; a text ZOH starts only the one it was given (the carry).
+    // A reply carries natural requests and due manual nudges; the morning text natural and morning ones (#392); any
+    // other text ZOH starts only the one it was given (the carry).
     // #155: a request a nudge carries is claimed ("sending") while that text is written, so it's loaded by its id.
     teamRequests:
       opts.carry && "requestId" in opts.carry
         ? await claimedRequest(db, tester.id, opts.carry.requestId)
-        : await pendingRequests(db, tester.id, opts.now, opts.nudgeMoment ? REQUEST_DELIVERIES : REPLY_CARRIES),
-    teamRequestsDone: opts.nudgeMoment ? [] : await requestsClaimed(db, tester.id, { at: [opts.now], ids: opts.carrying }),
+        : !opts.nudgeMoment
+          ? await pendingRequests(db, tester.id, opts.now, REPLY_CARRIES)
+          : morningText(opts.nudgeMoment)
+            ? await pendingRequests(db, tester.id, opts.now, MORNING_CARRIES)
+            : [],
+    teamRequestsDone: opts.nudgeMoment && !morningText(opts.nudgeMoment) ? [] : await requestsClaimed(db, tester.id, { at: [opts.now], ids: opts.carrying }),
     teamQuestions: opts.nudgeMoment ? [] : await listeningQuestions(db, tester, opts.now),
     lastTesterText: opts.lastTesterText ?? "",
     lastZohText: opts.lastZohText ?? "",
@@ -310,13 +300,24 @@ export async function loadCoachState(
       const call = await getCall(db, tester.id);
       return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
     })(),
+    planned: await plannedTexts(db, tester, opts.now),
+    unkept: await unkeptTexts(db, tester, opts.now),
+    texts: tester.phase === "active" ? await textSettings(db, tester) : [],
+    // #334: pending founder entries with no exactText, due or past due. #392: not a request's own text: the request
+    // is already on the sheet (FROM THE TEAM), and one thing listed twice was marked done by neither ZOH nor the app.
+    pendingFounderEntries: await db
+      .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })
+      .from(scheduleEntries)
+      .where(and(
+        eq(scheduleEntries.testerId, tester.id),
+        eq(scheduleEntries.createdBy, "founder"),
+        sql`${scheduleEntries.exactText} is null`,
+        sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
+        eq(scheduleEntries.status, "pending"),
+        lte(scheduleEntries.dueAt, opts.now),
+      )),
     now: opts.now,
   };
-}
-
-/** A text shows a plan when it carries it as a • list: two or more • lines (the plan format the prompt requires). */
-export function showsPlan(text: string | null): boolean {
-  return (text ?? "").split("\n").filter((line) => line.trim().startsWith("•")).length >= 2;
 }
 
 /**
@@ -342,11 +343,13 @@ async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<bo
 
 /**
  * #37: whether ZOH sent a text showing the plan after the draft was last saved. Compared in the
- * database, where both sit on the same clock (`onTesterClock`); a failed send doesn't count.
+ * database, where both sit on the same clock (`onTesterClock`); a failed send doesn't count. #314 PR 3: the plan has
+ * no fixed format any more (no • list to spot), so the text that goes out after propose_plan saved it is the one that
+ * shows it.
  */
 export async function planSentSince(db: Db, tester: Tester, draftId: string): Promise<boolean> {
   const rows = await db
-    .select({ content: messages.content })
+    .select({ id: messages.id })
     .from(messages)
     .where(
       and(
@@ -356,10 +359,10 @@ export async function planSentSince(db: Db, tester: Tester, draftId: string): Pr
         // At or after: a reply is always sent after its own save (the test database's clock is millisecond-grained).
         sql`${messages.createdAt} >= (select ${plans.updatedAt} from ${plans} where ${plans.id} = ${draftId})`,
         sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`,
-        sql`${messages.content} like '%•%'`,
       ),
-    );
-  return rows.some((r) => showsPlan(r.content));
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 /** #93: ZOH's take on a day is for the founders only, so it never reaches the coach's state (or its texts). */
@@ -367,15 +370,6 @@ function forCoach(row: StepDay | undefined): StepDay | undefined {
   return row && { ...row, coachTake: null };
 }
 
-/**
- * #110: whether a recap owed from Sunday belongs in this text: a reply, or Monday's morning text; never a
- * slip-ladder Monday (its one text a day stays about getting back to it) or a later text ZOH starts.
- */
-export function owedRecapShows(recentDays: Pick<StepDay, "status">[], moment: NudgeMoment | undefined): boolean {
-  if (moment && !OWED_RECAP_MOMENTS.includes(moment)) return false;
-  const lastTwo = recentDays.slice(0, ONE_A_DAY_AFTER_MISSES);
-  return !(lastTwo.length === ONE_A_DAY_AFTER_MISSES && lastTwo.every((d) => d.status === "missed"));
-}
 
 /** Their closed step days before `date`, newest first: the last two weeks. */
 export async function loadRecentDays(db: Db, tester: Tester, date: string): Promise<StepDay[]> {
@@ -433,15 +427,14 @@ export interface ProofSeen {
 
 /**
  * #211: whether today's reflection is still open. It closes once ZOH lands it, when a text ZOH starts goes out after
- * the step was done, after REFLECTION_QUIET_MINUTES without a text from them, on a thin talk (no real answer by
- * ZOH's REFLECTION_LITTLE_BACK-th text) or at the safety net. Days marked done before #211 have no done time: no hold.
+ * the step was done, or after REFLECTION_QUIET_MINUTES without a text from them. #314 PR 3: no follow-up gate and no
+ * cap on its length: ZOH decides when it has landed. Proof is in from media today or their writing (a text proof).
+ * Days marked done before #211 have no done time.
  */
 async function loadReflection(db: Db, tester: Tester, plan: Plan, row: StepDay, proof: ProofSeen, now: Date): Promise<ReflectionNow | undefined> {
   const done = row.status === "done" || row.status === "done_reduced";
-  if (!done || !row.doneAt || proof.today === 0 || !isStepDay(plan, row.date, row)) return undefined;
+  if (!done || !row.doneAt || (proof.today === 0 && !textProved(row)) || !isStepDay(plan, row.date, row)) return undefined;
   const last = proof.lastZohAt;
-  const answered = !!row.answeredAt && !!last && row.answeredAt.getTime() < last.getTime();
-  const n = proof.zohTextsSince + 1;
   const quiet = proof.zohTextsSince > 0 && !!last && now.getTime() - last.getTime() >= REFLECTION_QUIET_MINUTES * 60_000;
   const closedBy: ReflectionClose | undefined = row.landedAt
     ? "landed"
@@ -449,23 +442,13 @@ async function loadReflection(db: Db, tester: Tester, plan: Plan, row: StepDay, 
       ? "started"
       : quiet
         ? "quiet"
-        : n >= REFLECTION_SAFETY_NET
-          ? "long"
-          : n >= REFLECTION_LITTLE_BACK && !row.answeredAt
-            ? "thin"
-            : undefined;
-  return closedBy ? { open: false, closedBy, answered } : { open: true, answered };
+        : undefined;
+  return closedBy ? { open: false, closedBy } : { open: true };
 }
 
-/** #211: a text ZOH started (a nudge: a check-in, the Sunday recap) went out after `since`. */
+/** #211: a text ZOH started (a check-in, the Sunday recap) went out after `since`. */
 async function startedSince(db: Db, testerId: string, since: Date): Promise<boolean> {
-  const [hit] = await db
-    .select({ id: nudges.id })
-    .from(nudges)
-    .innerJoin(messages, eq(messages.id, nudges.messageId))
-    .where(and(eq(nudges.testerId, testerId), eq(nudges.status, "sent"), sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`))
-    .limit(1);
-  return !!hit;
+  return (await startedTextsSince(db, testerId, since)) > 0;
 }
 
 /**
@@ -499,8 +482,9 @@ export async function loadProof(db: Db, tester: Tester, today: string, now: Date
   const lastOutAt = outTimes[0];
   const todays = proof.filter((m) => serviceDate(messageTime(m), tester) === today);
   const firstAt = todays.length ? Math.min(...todays.map((m) => messageTime(m).getTime())) : undefined;
-  // #211: once done, from then: an unclear-proof talk or an earlier photo isn't part of the reflection.
-  const from = firstAt === undefined ? undefined : (doneAt?.getTime() ?? firstAt);
+  // #211: once done, from then: an unclear-proof talk or an earlier photo isn't part of the reflection. #314 PR 3: a
+  // day proved by their writing has no media, so its done time starts it.
+  const from = doneAt?.getTime() ?? firstAt;
   return {
     today: todays.length,
     latest: proof.filter((m) => lastOutAt === undefined || messageTime(m).getTime() > lastOutAt).length,

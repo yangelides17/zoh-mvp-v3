@@ -18,7 +18,12 @@ const collapse = (text: string) => text.replace(/\n{3,}/g, "\n\n").trim();
 /** #196: the page's rule sections, each under a heading marked `<!-- rules: <key> -->`. */
 // #200: plan agreement, nudges and next steps split where they mix moments (planChange, nudgeReplies, nextStepsTeam).
 // #282: the onboarding call: waiting for it (its own prompt) and ZOH joining partway through.
-export const RULE_KEYS = ["tools", "callWaiting", "onboardingCall", "plan","planChange", "nudges", "nudgeReplies", "todaysStep", "proof", "nextStep", "weekLookback", "nextSteps", "nextStepsTeam", "team", "memory", "planner"] as const;
+// #314 PR 3: every rule section is a moment's goal; a scheduled text has its own (kickoff through planned).
+export const RULE_KEYS = [
+  "callWaiting", "onboardingCall", "firstStep", "plan", "planChange", "reflection", "nextStep", "todaysStep", "weekLookback",
+  "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
+  "planner", "stepDesigner", "planDesigner",
+] as const;
 export type RuleKey = (typeof RULE_KEYS)[number];
 
 export interface VoiceSections {
@@ -26,6 +31,8 @@ export interface VoiceSections {
   voice: string;
   /** Each rule section's text, without its heading. */
   rules: Record<RuleKey, string>;
+  /** #314 PR 3: each rule section's heading line without its marker ("## Kickoff"), which a loaded goal opens with. */
+  headings: Record<RuleKey, string>;
 }
 
 const RULES_HEADING = /^#+ .*<!-- rules: (\w+) -->\s*$/;
@@ -38,6 +45,7 @@ const RULES_HEADING = /^#+ .*<!-- rules: (\w+) -->\s*$/;
 export function splitVoicePage(page: string): VoiceSections {
   const voice: string[] = [];
   const rules: Partial<Record<RuleKey, string[]>> = {};
+  const headings: Partial<Record<RuleKey, string>> = {};
   let current: string[] = voice;
   for (const line of page.split("\n")) {
     const marked = RULES_HEADING.exec(line);
@@ -46,6 +54,7 @@ export function splitVoicePage(page: string): VoiceSections {
       if (!RULE_KEYS.includes(key)) throw new Error(`coach-voice.md has an unknown rule section "${key}"`);
       if (rules[key]) throw new Error(`coach-voice.md has the rule section "${key}" twice`);
       current = rules[key] = [];
+      headings[key] = line.replace(/\s*<!-- rules: \w+ -->\s*$/, "");
       continue;
     }
     if (/^#+ /.test(line)) current = voice;
@@ -56,6 +65,7 @@ export function splitVoicePage(page: string): VoiceSections {
   return {
     voice: collapse(voice.join("\n")),
     rules: Object.fromEntries(RULE_KEYS.map((k) => [k, collapse(rules[k]!.join("\n"))])) as Record<RuleKey, string>,
+    headings: headings as Record<RuleKey, string>,
   };
 }
 

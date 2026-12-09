@@ -4,10 +4,19 @@
  */
 
 import type { Plan, Rule } from "../db/schema.js";
-import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
+import { dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay, stepInstant } from "../tracker/plan.js";
 
 const MINUTE = 60_000;
+const CLOCK = /^\d{2}:\d{2}$/;
+const WINDOW_KEYWORD = /^(wake|day_end|wake_plus_180|step|step_plus_done|step_minus_\d{1,3}|step_plus_done_plus_\d{1,3})$/;
+
+/** #366: a window a rule can be saved with: each end a clock time or a known keyword, and two clock times in order. */
+export function validWindow(w: { from: string; to: string }): boolean {
+  const ok = (t: string) => CLOCK.test(t) || WINDOW_KEYWORD.test(t);
+  if (!ok(w.from) || !ok(w.to)) return false;
+  return !(CLOCK.test(w.from) && CLOCK.test(w.to)) || w.from < w.to;
+}
 
 export interface Need {
   ruleId: string;
@@ -29,7 +38,7 @@ export interface Need {
  */
 export function needsForDays(
   rules: Pick<Rule, "id" | "title" | "days" | "window" | "required" | "phase" | "active">[],
-  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes" | "setupStep"> | undefined,
+  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes"> | undefined,
   tester: QuietClock & { phase: string },
   dates: string[],
 ): Need[] {
@@ -71,9 +80,9 @@ export function needsForDays(
 }
 
 /** Does this rule apply on this date? */
-function ruleMatchesDay(
+export function ruleMatchesDay(
   rule: Pick<Rule, "days">,
-  plan: Pick<Plan, "days" | "startDate" | "setupStep"> | undefined,
+  plan: Pick<Plan, "days" | "startDate"> | undefined,
   date: string,
   tester: QuietClock,
 ): boolean {
@@ -81,12 +90,6 @@ function ruleMatchesDay(
   if (days === "every_day") return true;
   if (days === "step_days") return plan ? isStepDay(plan, date) : false;
   if (days === "rest_days") return plan ? !isStepDay(plan, date) : false;
-  // #261 follow-up #1: the evening before a step day, only when the plan has a setup step
-  if (days === "eve_of_step_days") {
-    if (!plan?.setupStep) return false;
-    const tomorrow = addDays(date, 1);
-    return isStepDay(plan, tomorrow);
-  }
   if (Array.isArray(days)) {
     return days.includes(weekdayOf(date));
   }
@@ -142,21 +145,18 @@ function resolveTime(
       return day.start + 180 * MINUTE;
     case "step":
       return plan ? stepInstant(date, plan.stepTime, tester) : null;
-    case "step_minus_60":
-      return plan ? stepInstant(date, plan.stepTime, tester) - 60 * MINUTE : null;
-    case "step_minus_10":
-      return plan ? stepInstant(date, plan.stepTime, tester) - 10 * MINUTE : null;
     case "step_plus_done":
       if (!plan) return null;
       return stepInstant(date, plan.stepTime, tester) + (plan.minutes ?? 60) * MINUTE;
-    case "step_plus_done_plus_5":
-      if (!plan) return null;
-      return stepInstant(date, plan.stepTime, tester) + (plan.minutes ?? 60) * MINUTE + 5 * MINUTE;
-    default:
+    default: {
+      // #366: any number of minutes before the step or after it ends, so a text they retime follows a step that moves.
+      const before = /^step_minus_(\d+)$/.exec(keyword);
+      if (before) return plan ? stepInstant(date, plan.stepTime, tester) - Number(before[1]) * MINUTE : null;
+      const after = /^step_plus_done_plus_(\d+)$/.exec(keyword);
+      if (after) return plan ? stepInstant(date, plan.stepTime, tester) + ((plan.minutes ?? 60) + Number(after[1])) * MINUTE : null;
       // Try as a local time "HH:MM"
-      if (/^\d{2}:\d{2}$/.test(keyword)) {
-        return zonedTime(date, keyword, tester.timeZone).getTime();
-      }
+      if (CLOCK.test(keyword)) return zonedTime(date, keyword, tester.timeZone).getTime();
       return null;
+    }
   }
 }

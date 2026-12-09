@@ -1,0 +1,1 @@
+ALTER TABLE "schedule_entries" ADD COLUMN "send_now" boolean DEFAULT false NOT NULL;

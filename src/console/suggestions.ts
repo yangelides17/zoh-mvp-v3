@@ -1,7 +1,9 @@
 import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { consoleMessages, PLAN_ADJUST, SUGGESTION_KINDS, suggestions, type PlanChanges, type RequestDelivery, type Suggestion } from "../db/schema.js";
+import { cancelEntriesFor } from "../schedule/store.js";
 import { raiseAlert } from "./alerts.js";
+import { addThreadLine, APP_AUTHOR } from "./requests.js";
 
 /**
  * The founders' side of next steps (spec: GitHub issue "Founder console", rule 4, and "Shared":
@@ -118,6 +120,50 @@ export async function withdrawSuggestion(db: Db, opts: { testerId: string; sugge
     )
     .returning();
   return row;
+}
+
+/**
+ * #394: cancels an approved next step ZOH hasn't raised yet, with the scheduled text that would have raised it.
+ * Undefined when it was already raised or settled, or that text is going out right now. One already raised is
+ * taken back in the chat instead, so they're told.
+ */
+export async function cancelSuggestion(db: Db, opts: { testerId: string; suggestionId: string; by: string; at: Date }): Promise<Suggestion | undefined> {
+  const [current] = await db
+    .select()
+    .from(suggestions)
+    .where(and(eq(suggestions.id, opts.suggestionId), eq(suggestions.testerId, opts.testerId), inArray(suggestions.decision, ["approved", "changed"]), isNull(suggestions.outcome)));
+  if (!current) return undefined;
+  if (!(await cancelEntriesFor(db, { testerId: opts.testerId, ref: `suggestion:${current.id}`, by: opts.by, now: opts.at }))) return undefined;
+  const [row] = await db
+    .update(suggestions)
+    .set({ decision: "withdrawn", decidedBy: opts.by, decidedAt: opts.at, updatedAt: opts.at })
+    .where(and(eq(suggestions.id, current.id), inArray(suggestions.decision, ["approved", "changed"]), isNull(suggestions.outcome)))
+    .returning();
+  if (row) await addThreadLine(db, { testerId: opts.testerId, kind: "coach", author: APP_AUTHOR, body: `${opts.by} cancelled: ${decided(row).proposal.slice(0, 120)}`, at: opts.at });
+  return row;
+}
+
+/**
+ * #394: an open next step that is the same as one about to be filed: approved and not agreed or declined yet,
+ * for the same goal and kind, with the same plan changes (a plan change) or the same wording and new goal.
+ */
+export async function identicalOpen(
+  db: Db,
+  testerId: string,
+  next: { goalSlug: string; kind: Suggestion["kind"]; proposal: string; newGoalSlug?: string; planChanges?: PlanChanges },
+): Promise<Suggestion | undefined> {
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const changes = (c: PlanChanges | null | undefined) => JSON.stringify(Object.entries(c ?? {}).map(([k, v]) => [k, Array.isArray(v) ? [...v].sort() : v]).sort());
+  const open = await db
+    .select()
+    .from(suggestions)
+    .where(and(eq(suggestions.testerId, testerId), inArray(suggestions.decision, ["approved", "changed"]), or(isNull(suggestions.outcome), eq(suggestions.outcome, "delivered"))))
+    .orderBy(asc(suggestions.createdAt));
+  return open.find((s) => {
+    const d = decided(s);
+    if (s.goalSlug !== next.goalSlug || d.kind !== next.kind) return false;
+    return next.kind === PLAN_ADJUST ? changes(s.planChanges) === changes(next.planChanges) : same(d.proposal, next.proposal) && (s.newGoalSlug ?? "") === (next.newGoalSlug ?? "");
+  });
 }
 
 /** #155: the founders hear the tester's answer to a next step they approved or proposed. */

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ConsoleMessage, Goal, Message, Tester } from "../../db/schema.js";
+import type { ConsoleMessage, Goal, Message, StepDesign, Tester } from "../../db/schema.js";
 import { stillOpen } from "../../coach/next-steps.js";
 import { messageTime } from "../../memory/helpers.js";
 import type { ConsoleTab, SideSection, ThreadItem } from "../data.js";
@@ -142,19 +142,34 @@ export function threadItemsHtml(items: ThreadItem[], ctx: ThreadContext): string
 }
 
 /** `target`: the text "See in chat" opened at (#218), marked so the page scrolls to it. */
-export function textItemsHtml(texts: Message[], now: Date, target?: string): string {
+export function textItemsHtml(texts: Message[], now: Date, target?: string, designs?: Map<string, StepDesign[]>): string {
   return withDividers(
     texts,
     messageTime,
     (m) => {
       const who = m.direction === "inbound" ? "them" : "me";
+      // #301: command replies render as system/event lines, not ZOH bubbles.
+      const t = (m.timings ?? {}) as Record<string, unknown>;
+      if (who === "me" && t.command) {
+        return `<div class="event" data-id="${esc(m.id)}">${esc(m.content ?? "")} · ${esc(clock(messageTime(m)))}</div>`;
+      }
       const body = m.mediaUrl ? proofHtml(m) : esc(m.content ?? "");
       const status = m.status && who === "me" ? ` · ${esc(m.status.toLowerCase())}` : "";
       const lookups = who === "me" ? lookupLine(m.timings) : "";
-      return `<div class="msg ${who}${m.id === target ? " target" : ""}" data-id="${esc(m.id)}"><div class="bubble">${body}</div><div class="meta">${esc(clock(messageTime(m)))}${status}${lookups ? ` · ${esc(lookups)}` : ""}</div></div>`;
+      const designed = (designs?.get(m.id) ?? []).map(designLine).join("");
+      return `<div class="msg ${who}${m.id === target ? " target" : ""}" data-id="${esc(m.id)}"><div class="bubble">${body}</div><div class="meta">${esc(clock(messageTime(m)))}${status}${lookups ? ` · ${esc(lookups)}` : ""}</div>${designed}</div>`;
     },
     now,
   );
+}
+
+/** #312: a step design asked for while answering this text: what it was for, how it went, and the step or the error. */
+export function designLine(d: StepDesign): string {
+  const took = d.durationMs === null ? "" : ` · ${Math.round(d.durationMs / 1000)}s`;
+  const cost = d.costUsd ? ` · ~${Math.max(1, Math.round(Number(d.costUsd) * 100))}¢` : "";
+  // #370: a question it asked in place of a design.
+  const what = d.status === "asked" && d.result?.ask ? `asked: ${d.result.ask} (${d.result.why})` : d.result ? `${d.result.step} (${d.result.why})` : (d.error ?? "");
+  return `<div class="meta muted">🧭 step design for ${esc(d.targetDate)} (${esc(d.purpose)}, ${esc(d.status)}${took}${cost}): ${esc(what)}</div>`;
 }
 
 /**
@@ -241,12 +256,35 @@ ${side}`;
  * #218: `target` opens at that text (`texts` then run from just before it to the newest, and older may remain);
  * `missing` says "See in chat" couldn't find its text, above the latest texts.
  */
-export function textsTabHtml(texts: Message[], tester: Tester, now: Date, chunk: number, opts: { target?: string; missing?: boolean } = {}): string {
+export function textsTabHtml(texts: Message[], tester: Tester, now: Date, chunk: number, opts: { target?: string; missing?: boolean; designs?: Map<string, StepDesign[]> } = {}): string {
   const before = texts.length >= chunk || (opts.target && texts.length) ? texts[0]!.createdAt : undefined;
   const after = newest(texts.map((m) => m.createdAt), tester.createdAt);
   const missing = opts.missing ? `<p class="muted warn" style="margin:8px 4px">Couldn't find that text in the chat.</p>` : "";
-  return `<section id="texts">${missing}${scroller("texts", textItemsHtml(texts, now, opts.target), { before, after, empty: "No texts yet." })}
-<p class="muted" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p></section>`;
+  // #301: click a ZOH text to open the turn panel (what happened when ZOH wrote it).
+  const turnScript = `<script>
+function closePanel(){var s=document.getElementById('texts'),p=document.getElementById('turn-panel'),sel=s&&s.querySelector('.msg.me.selected');if(p)p.remove();if(s)s.classList.remove('split');if(sel)sel.classList.remove('selected')}
+document.getElementById('texts').addEventListener('click',function(e){
+  if(e.target.closest('.turn-close')){closePanel();return}
+  if(e.target.closest('.turn-back')){closePanel();return}
+  var el=e.target.closest('.msg.me');if(!el)return;
+  var mid=el.dataset.id;if(!mid)return;
+  var sec=document.getElementById('texts');
+  var id=location.pathname.split('/')[3];if(!id)return;
+  var prev=sec.querySelector('.msg.me.selected');if(prev)prev.classList.remove('selected');
+  el.classList.add('selected');
+  var scr=sec.querySelector('.scroller'),st=scr?scr.scrollTop:0;
+  var p=document.getElementById('turn-panel');
+  if(!p){sec.classList.add('split');sec.insertAdjacentHTML('beforeend','<div id="turn-panel"><p class="muted">Loading\\u2026</p></div>');p=document.getElementById('turn-panel')}
+  else{p.innerHTML='<p class="muted">Loading\\u2026</p>'}
+  if(scr)scr.scrollTop=st;
+  fetch('/console/testers/'+id+'/turn/'+mid).then(function(r){return r.ok?r.text():Promise.reject(r.status)})
+    .then(function(h){p.outerHTML=h;if(scr)scr.scrollTop=st})
+    .catch(function(s){p.innerHTML='<p class="warn">Couldn\\u2019t load this turn: '+s+'</p>'})
+});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closePanel()});
+</script>`;
+  return `<section id="texts">${missing}${scroller("texts", textItemsHtml(texts, now, opts.target, opts.designs), { before, after, empty: "No texts yet." })}
+<p class="muted texts-footer" style="margin:8px 4px">Their texts on the left, ZOH's on the right. Times are Eastern.</p>${turnScript}</section>`;
 }
 
 /** #168: the words a draft card can edit in place: a word-for-word text, or what ZOH brings up. */

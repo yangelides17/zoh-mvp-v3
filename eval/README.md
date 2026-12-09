@@ -1,6 +1,37 @@
-# Coach judgment harness
+# Side by side (#310): how a change to ZOH's words is tested now
 
-Plays simulated testers (and replayed regression cases) against the **real app** and has a
+Old ZOH and new ZOH play the same simulated cases, each once, and a page shows the two conversations next to each
+other for a person to read. No grading, no score: Yanni calls each case better, same or worse at `/review`.
+
+```bash
+npm run side -- reflection/rushed plan/ambiguous-step --dry-run   # the cases and the cost estimate; free
+npm run side -- reflection/rushed plan/ambiguous-step             # old = origin/dev, new = this checkout
+npm run side -- --release <cases...>                              # old = the last release (origin/main); release cap
+npm run side -- <cases...> --old <ref>                             # old = any ref
+```
+
+- **Cases:** `<feature>/<case id>` from `eval/cases/`, picked from `eval/short-list.md` first (up to 5 for a
+  feature, up to 20 for a release). Both sides play this checkout's case files.
+- **Each side runs its own code:** the old side runs from its own checkout, `.claude/worktrees/side-old` (made once,
+  then moved to the ref and cleaned every run; packages are the main folder's when the lockfiles match, otherwise
+  its own `npm ci`). Each side's `eval/play.ts` plays the cases through its own app, exactly as the graded eval
+  plays them (fresh app, simulated tester for lines that wait), and reads back what ZOH saved. Code from before #310
+  has no player, so that side shows "couldn't run".
+- **The page** (`eval/side-by-side/<date>-<branch>.html`, committed, linked from the PR; it opens on a Mac unless
+  `--no-open`): per case, what to look at (`shouldHaveHappened`), old and new in two columns with local times, what
+  each side saved and its memory, and flags: a line that never got its moment, ZOH never reaching a moment the case
+  expected, an error, ZOH sending nothing, and texts not written by the coach (the eval's scheduler placeholder,
+  "nudge: …", from #305). `/review` writes Yanni's verdicts after each `<!-- verdict:<feature>/<id> -->`.
+- **Broken runs:** the run lists any case that errored on either side; fix the cause and rerun just those.
+- **Cost:** about $0.05–$0.15 a case per side, nearly all the coach (no grader). The estimate is shown first and
+  the billed cost (per model) after; spend goes in `eval/reports/spend.json` under the branch's budget ($1 per issue,
+  up to $3; `--release` uses the release's $4.50). A run that would likely go over refuses to start unless
+  `--over-budget` (only with Yanni's OK).
+- Inside a worktree session the guard refuses commands containing "eval"; `npm run side` doesn't have it.
+
+# Coach judgment harness (paused, Dec 3, #310)
+
+Nothing runs or gates on this until a full review designs a better one; it stays runnable. Plays simulated testers (and replayed regression cases) against the **real app** and has a
 separate Claude grade every ZOH text against the feature's approved checks and the voice page.
 
 ```bash
@@ -18,7 +49,7 @@ npm run eval -- onboarding --regrade eval/reports/<report>.json   # grade a save
 npm run eval -- all --runs 3 --compare --store-baseline        # the release's full run: every feature's cases
 ```
 
-## How to test a change to ZOH's words
+## How the graded eval tested a change to ZOH's words (paused)
 
 1. **Pick the cases it touches** (`--case <id>`, repeatable). Add one in `eval/cases/<feature>/` when none covers
    it. A new behavior's cases are `"suite": "capability"`; they start low and that's expected.
@@ -71,14 +102,6 @@ About $0.14 for all of them × 3 runs on Sonnet. Add a moment whenever a run sho
   sample small. It's a stand-in for a person's judgment, not the real thing.
 - `not-leading` and `not-dragging` (the checks that misfired most) are graded in their own call (`alone` in
   `eval/features.ts`); one question per text is counted in code (`code`), never asked of the grader.
-
-**Real replays** (`npm run real -- ...`, read-only against production with `DATABASE_URL`, Railway's public
-Postgres URL): `list [--days 14]` shows real conversations worth a look, picked by signals ("stop", silence after a
-question, a correction like "I already said", a sudden short reply), with numbers masked; possibly sensitive ones
-(health, personal crises) are left out. `replay <last 4> <ZOH text id> <feature>` turns one moment into a
-`replay` case, cut just before ZOH's text, with names (theirs and the people they mention) and numbers masked;
-it's refused if anything number-like is left. Read the case before using it. Signals choose what to look at,
-never targets to optimize, and replays are never tuned against.
 
 **Baselines** are committed, one file per case in `eval/baselines/<feature>/`: its graded runs and what produced
 them (grader model, checks, voice page, grader instructions, the case's script). A comparison needs the same

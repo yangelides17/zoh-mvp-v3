@@ -4,7 +4,8 @@ import type { Db } from "../src/db/client.js";
 import { ruleDefaults, rules, testers } from "../src/db/schema.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { RULE_DEFAULTS } from "../src/schedule/rule-defaults.js";
-import { eq, sql } from "drizzle-orm";
+import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
+import { and, eq, sql } from "drizzle-orm";
 
 let db: Db;
 
@@ -83,6 +84,57 @@ describe("schedule seeding", () => {
     // The customized rule should keep its own guidance
     const [after] = await db.select().from(rules).where(eq(rules.id, rule!.id));
     expect(after!.guidance).toBe("My custom guidance");
+    expect(after!.customized).toBe(true);
+  });
+
+  // #314: a changed default (new wording) reaches the testers and never duplicates the default or relabels a copy.
+  it("a changed default updates in place across restarts, and every copy still maps to its moment", async () => {
+    const id = await insertTester("+19085550100");
+    await syncRuleDefaults(db);
+    // The stored defaults hold older wording, as after a deploy that changes RULE_DEFAULTS.
+    await db.update(ruleDefaults).set({ guidance: "Old wording." });
+    await db.update(rules).set({ guidance: "Old wording." });
+    await syncRuleDefaults(db);
+    await syncRuleDefaults(db);
+    await syncRuleDefaults(db);
+
+    const defaults = await db.select().from(ruleDefaults);
+    expect(defaults.length).toBe(RULE_DEFAULTS.length);
+    expect(defaults.every((d) => d.version >= 2)).toBe(true);
+    const copies = await db.select().from(rules).where(eq(rules.testerId, id));
+    expect(copies.length).toBe(RULE_DEFAULTS.length);
+    for (const def of RULE_DEFAULTS) {
+      const copy = copies.find((r) => defaults.find((d) => d.id === r.defaultId)?.title === def.key);
+      expect(copy?.guidance).toBe(def.guidance);
+    }
+    const { ruleMoment } = await import("../src/schedule/moments.js");
+    const restDay = copies.find((r) => defaults.find((d) => d.id === r.defaultId)?.title === "rest_day")!;
+    expect(await ruleMoment(db, restDay)).toBe("rest_day");
+    const lookback = copies.find((r) => defaults.find((d) => d.id === r.defaultId)?.title === "week_lookback")!;
+    expect(await ruleMoment(db, lookback)).toBe("lookback");
+  });
+
+  // #314 PR 3: one copy of each scheduled text's goal: the voice page's, which the planner (through the rule) and the
+  // coach (through the moment's part) both read.
+  it("each scheduled default's guidance is its goal on the voice page", () => {
+    const page = splitVoicePage(loadVoiceDoc()).rules;
+    const goals: Record<string, string> = { kickoff: page.kickoff, checkin: page.checkin, followup: page.followup, rest_day: page.restDay, week_lookback: page.lookbackText };
+    for (const [key, goal] of Object.entries(goals)) expect(RULE_DEFAULTS.find((d) => d.key === key)!.guidance, key).toBe(goal);
+  });
+
+  it("a customized copy still in the old default wording gets the new wording and keeps its own times", async () => {
+    const id = await insertTester("+19085550100");
+    await syncRuleDefaults(db);
+    const [kickoff] = await db.select().from(ruleDefaults).where(eq(ruleDefaults.title, "kickoff"));
+    await db.update(ruleDefaults).set({ guidance: "Old wording." }).where(eq(ruleDefaults.id, kickoff!.id));
+    const window = { from: "09:30", to: "10:00" };
+    await db.update(rules).set({ guidance: "Old wording.", customized: true, window, days: ["mon"] }).where(eq(rules.defaultId, kickoff!.id));
+
+    await syncRuleDefaults(db);
+    const [after] = await db.select().from(rules).where(and(eq(rules.testerId, id), eq(rules.defaultId, kickoff!.id)));
+    expect(after!.guidance).toBe(RULE_DEFAULTS.find((d) => d.key === "kickoff")!.guidance);
+    expect(after!.window).toEqual(window);
+    expect(after!.days).toEqual(["mon"]);
     expect(after!.customized).toBe(true);
   });
 

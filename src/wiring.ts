@@ -1,11 +1,16 @@
+import { nightlyNotes } from "./memory/person.js";
 import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
-import { createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
+import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
 import { COACH_MAX_TOKENS, createCoach } from "./coach/coach.js";
+import { designOvernight } from "./coach/overnight.js";
+import { createStepDesigner, DESIGN_FINAL_MS, DESIGN_RESEARCH_MS, DESIGNER_MAX_TOKENS, type StepDesigner } from "./coach/designer.js";
 import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
 import { CONSOLE_JOB_MAX_TOKENS, createConsoleJobs, type ConsoleJobs } from "./console/jobs.js";
 import type { Db } from "./db/client.js";
+import type { Tester } from "./db/schema.js";
+import { safeError } from "./errors.js";
 import { createFfmpegRewrapper } from "./media/rewrap.js";
 import { createGeminiWatcher, type VideoWatcher } from "./video/gemini.js";
 import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage.js";
@@ -14,7 +19,8 @@ import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memo
 import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
 import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt } from "./schedule/planner-guard.js";
 import { raiseAlert } from "./console/alerts.js";
-import { createNudgeScheduler, type NudgeScheduler } from "./nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "./schedule/dispatcher.js";
+import { createWakeUpFn } from "./schedule/wakeup.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
 import { createSendblueClient, type SendblueClient } from "./sendblue/client.js";
@@ -23,6 +29,7 @@ import { createGeminiRecordingTranscriber } from "./transcription/recordings.js"
 import { createJumper } from "./testers/jump.js";
 import { ReplyLines } from "./pipeline/conversation.js";
 import type { BuildInfo } from "./testers/env.js";
+import { onReplace, onClose, onPlanChange } from "./schedule/hooks.js";
 
 /**
  * Everything the app needs, built from config the way production runs it.
@@ -46,6 +53,8 @@ export function appDeps(
   // One video watcher: the pipeline watches new videos, the coach re-watches one with a question (#163).
   const watcher = pick("watcher", () => (config.gemini.apiKey ? createGeminiWatcher({ apiKey: config.gemini.apiKey, model: config.gemini.model }) : undefined));
   const sendblue = pick("sendblue", () => makeSendblue(config));
+  // #334: schedule hooks for memory changes (replace, close) → queue planner review.
+  const scheduleHook = { onReplace, onClose, onPlanChange };
   const deps: AppDeps = {
     pipeline: {
       ...overrides,
@@ -58,7 +67,12 @@ export function appDeps(
       typingIndicator: pick("typingIndicator", () => config.typingIndicator),
       lines: pick("lines", () => new ReplyLines({ holdMs: config.typingHoldSeconds * 1000, graceMs: Math.round(config.replyGraceSeconds * 1000) })),
       sendblue,
-      replier: pick("replier", () => makeCoach(config, db, media, watcher)),
+      // #261: after a forget, the planner rebuilds their brief and entries in the background (through its lock).
+      // #334: schedule hooks notify the planner when memory entries are replaced or closed.
+      replier: pick("replier", () => makeCoach(config, db, media, watcher, (tester, now) => {
+        const replan = async () => { if (deps.runPlanner && (await isTesterActiveForPlanner(db, tester, now))) await deps.runPlanner(tester, now, "replan"); };
+        void replan().catch((err: unknown) => console.error("Replan after forget failed:", safeError(err)));
+      }, scheduleHook)),
       media,
       watcher,
       transcriber: pick("transcriber", () => makeTranscriber(config)),
@@ -84,12 +98,12 @@ export function appDeps(
   if (config.claude.apiKey && !extra.ruleSeedFailed) {
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
-    deps.runPlanner = async (tester, now) => {
+    deps.runPlanner = async (tester, now, trigger = "console") => {
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
       if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
-      const runId = await recordRunStart(db, tester.id, "console", now);
+      const runId = await recordRunStart(db, tester.id, trigger, now);
       try {
-        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "console", plannerRunId: runId }, tester);
+        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger, plannerRunId: runId }, tester);
         await finishPlannerRun(db, runId, tester.id, result, now);
       } catch (err) {
         await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
@@ -98,18 +112,26 @@ export function appDeps(
     };
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
-  // Confirm has the nudge scheduler write and send the first step (its claim keeps it to one text).
+  // #261 PR 2: Confirm creates a claimed entry and immediately runs the wake-up for it,
+  // skipping the hold, quiet hours, the unanswered cap and reply-in-progress.
   deps.onboarding ??= {
     ...(config.gemini.apiKey ? { transcriber: createGeminiRecordingTranscriber({ apiKey: config.gemini.apiKey, model: config.gemini.transcribeModel }) } : {}),
     ...(config.claude.apiKey
       ? { model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CALL_NOTES_MAX_TOKENS, effort: "medium", timeoutMs: 180_000 }) }
       : {}),
     firstStep: async (tester, now) => {
-      const log = { info: () => {}, warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
-      await nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap).firstStep(tester, now);
+      const { runFirstStep } = await import("./schedule/first-step.js");
+      await runFirstStep({
+        db: deps.pipeline.db,
+        log: { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger,
+        sendblue: deps.pipeline.sendblue as SendblueClient | undefined,
+        replier: deps.pipeline.replier,
+        routing: routingOf(deps.pipeline),
+        lineNumber: config.sendblue.number,
+      }, tester, now);
     },
   };
-  // Test mode (#14): a jump runs one tester's nudge tick, memory pass and summary, as the app's own would.
+  // Test mode (#14): a jump runs one tester's dispatcher tick, memory pass and summary.
   deps.jumper ??= (log) => {
     const p = deps.pipeline;
     const dayKeeper = createDayKeeper({ db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
@@ -118,7 +140,7 @@ export function appDeps(
       log,
       sendblue: deps.pipeline.sendblue,
       dayKeeper,
-      nudger: nudgeSchedulerFor(deps, log, config.sendblue.number, config.goalCap, dayKeeper),
+      dispatcher: dispatcherFor(deps, log, { lineNumber: config.sendblue.number }, dayKeeper),
       keeper: memoryKeeperFor(config, deps, log),
       consoleJobs: consoleJobsFor(config, deps, log),
       now: deps.pipeline.now,
@@ -153,20 +175,25 @@ export function buildInfo(): BuildInfo {
   return { release, commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) || undefined };
 }
 
-/** The nudge tick over the same database, Sendblue client, coach, allowed numbers and clock as the app. */
-export function nudgeSchedulerFor(deps: AppDeps, log: Logger, lineNumber?: string, goalCap?: number, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): NudgeScheduler {
+/** #261 PR 2: the dispatcher replaces the nudge scheduler. */
+export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?: string; wakeUpModel?: import("./claude/replier.js").ClaudeModel; wakeUpChecker?: import("./claude/replier.js").ClaudeModel; wakeUp?: import("./schedule/dispatcher.js").WakeUpFn }, dayKeeper?: import("./tracker/day-keeper.js").DayKeeper): Dispatcher {
   const p = deps.pipeline;
   const dk = dayKeeper ?? createDayKeeper({ db: p.db, log, allowedNumbers: p.allowedNumbers, routing: routingOf(p), now: p.now });
-  return createNudgeScheduler({
+  const wakeUp = config.wakeUp ?? (p.replier?.startText
+    ? createWakeUpFn({ db: p.db, log, replier: p.replier })
+    : undefined);
+  return createDispatcher({
     db: p.db,
     log,
     sendblue: p.sendblue,
-    replier: p.replier,
     allowedNumbers: p.allowedNumbers,
-    lineNumber,
+    lineNumber: config.lineNumber,
     routing: routingOf(p),
-    goalCap,
     dayKeeper: dk,
+    wakeUp,
+    runPlanner: deps.runPlanner,
+    // #312: a scheduled text waits while a reply (a step design can take minutes) is being written for them.
+    ...(p.lines ? { replying: (phone: string) => p.lines!.isReplying(phone) } : {}),
     now: p.now,
   });
 }
@@ -202,6 +229,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
         timeoutMs: 180_000,
       })
     : undefined;
+  const designer = makeDesigner(config, p.db, p.media, p.watcher);
   return createMemoryKeeper({
     db: p.db,
     log,
@@ -217,6 +245,12 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     checker: checkerModel,
     allowedNumbers: p.allowedNumbers,
     routing: routingOf(p),
+    // #311: the person notes, on the planner's model (the same Sonnet), checked line by line by the checker.
+    personNotes: plannerModel && checkerModel
+      ? (tester, now) => nightlyNotes({ db: p.db, model: plannerModel, checker: checkerModel, log }, tester, now)
+      : undefined,
+    // #312: kickoffs without a step get one designed overnight, so the morning text needs no wait.
+    ...(designer ? { stepDesign: (tester: Tester, now: Date) => designOvernight({ db: p.db, designer, log }, tester, now) } : {}),
     afterMemoryPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
           if (!isPastMemoryRunAt(now, tester.timeZone)) return;
@@ -269,19 +303,39 @@ function makeSendblue(config: Config) {
 }
 
 /**
- * #200: the status sheet rides at the end of their latest message rather than last in the system prompt. On, so
- * staging and the retest after #201 try it; false puts it back on its own, with nothing else changed.
+ * #309: the app's notes (the status sheet, one-off notes) go in as system messages appended to each reply's
+ * conversation, which only ever grows. False puts back #200's placement (the sheet at the end of their latest message,
+ * rebuilt every round), with nothing else changed.
  */
-export const SHEET_IN_MESSAGE = true;
+export const APP_NOTES = true;
 
-function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined) {
+/**
+ * #312: the step designer, on its own model and effort (`STEP_DESIGNER_MODEL`, `STEP_DESIGNER_EFFORT`). Each call
+ * stops at the research deadline or its final minute, so the client's own timeout only backs that up.
+ */
+export function makeDesigner(config: Config, db: Db, media?: MediaStore, watcher?: VideoWatcher): StepDesigner | undefined {
+  if (!config.claude.apiKey) return undefined;
+  const model = createClaudeModel({
+    apiKey: config.claude.apiKey,
+    model: config.claude.designerModel,
+    maxTokens: DESIGNER_MAX_TOKENS,
+    effort: config.claude.designerEffort,
+    timeoutMs: DESIGN_RESEARCH_MS + DESIGN_FINAL_MS,
+  });
+  return createStepDesigner({ db, model, modelName: config.claude.designerModel, effort: config.claude.designerEffort, media, watcher });
+}
+
+function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void, scheduleHook?: import("./memory/store.js").ScheduleHook) {
+  const designer = makeDesigner(config, db, media, watcher);
   return config.claude.apiKey
     ? createCoach({
         db,
         media,
         watcher,
-        goalCap: config.goalCap,
-        sheetInMessage: SHEET_IN_MESSAGE,
+        replan,
+        scheduleHook,
+        ...(designer ? { designer } : {}),
+        appNotes: APP_NOTES,
         model: createClaudeModel({
           apiKey: config.claude.apiKey,
           model: config.claude.model,
@@ -290,6 +344,7 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
           effort: "medium",
           // #162: a reply that searches and opens pages takes 20 to 60 s.
           timeoutMs: WEB_TIMEOUT_MS,
+          betas: COACH_BETAS,
         }),
       })
     : undefined;
@@ -301,13 +356,12 @@ function makeConsoleCoach(config: Config, db: Db, files: { media?: MediaStore; s
     ? createConsoleCoach({
         db,
         ...files,
-        goalCap: config.goalCap,
         model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CONSOLE_MAX_TOKENS, effort: "medium", timeoutMs: WEB_TIMEOUT_MS }),
       })
     : undefined;
 }
 
-function makeMedia(config: Config) {
+export function makeMedia(config: Config) {
   const b = config.bucket;
   return b.endpoint && b.name && b.accessKeyId && b.secretAccessKey
     ? createS3MediaStore({

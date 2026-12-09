@@ -10,13 +10,12 @@ does the building, testing, git and GitHub work. Agents follow the same rules fr
 2. Install and log in to the GitHub CLI: `brew install gh`, then `gh auth login`.
 3. Clone the repo: `git clone https://github.com/yangelides17/zoh-mvp-v3.git`, then `git checkout dev` and
    `npm install`. Your main folder stays on `dev`, where all work starts.
-4. Only if you'll run the eval: create `.env` in the repo with `ANTHROPIC_API_KEY=...` (use a separate key
+4. Only if you'll run a side-by-side: create `.env` in the repo with `ANTHROPIC_API_KEY=...` (use a separate key
    with a low spending limit; `.env` is never committed).
 5. Nothing to set up for worktrees: builds make them in `.claude/worktrees/` (ignored by git), where Claude Code
    enters them without asking. Builds started before Nov 14 used `../zoh-worktrees/`; once that folder is empty,
    delete it and the `additionalDirectories` entry for it in `.claude/settings.local.json`. Inside a worktree, Claude
-   Code refuses commands containing the word "eval", so a build leaves the worktree to run `npm run eval` against its
-   folder (`/build`, step 6, says how).
+   Code refuses commands containing the word "eval" (`npm run side` doesn't have it, so it runs there).
 
 Start Claude Code in the repo folder. Everything below happens there.
 
@@ -47,7 +46,7 @@ version). Each app keeps its own texts, memory and console; the staging console 
 | --- | --- | --- | --- |
 | 1. Spec | `/spec` | You and Claude | Claude first says what it thinks you mean and sketches it; once you agree, you shape the rest together, including "Done means": it drafts the core scenarios and asks what would make you say it's broken and what case is missing. When you approve, it's an issue labeled `spec-approved`. |
 | 2. Plan | `/plan` | Claude proposes, you approve | Claude reads the code on `dev` and gives you a two-minute briefing: how it works in plain words, where it could break (including what changes in existing code), where it disagrees or is least sure, and questions for you. A technical appendix for the build sits below it. The approved plan is posted on the issue (`plan-approved`). |
-| 3. Build | `/build` | Claude, on its own | Its own branch, tests first, a draft PR you can watch, the eval if ZOH's words change. Stops to ask only if the spec, the design or something hard to undo is in question. Ends `in-review` with one line. |
+| 3. Build | `/build` | Claude, on its own | Its own branch, tests first, a draft PR you can watch, a side-by-side if the plan recommends one. Stops to ask only if the spec, the design or something hard to undo is in question. Ends `in-review` with one line. |
 | 4. Review | `/review` | A fresh session, then you | Checks the PR against the spec and plan, that the design held up and the code stays lean, and that the tests fail when the feature is taken out. PRs touching sending, the database, the pipeline or memory also get a quick extra check for silent failures (see Good habits). It tells you merge or fix, with what differed from the plan, an eval summary (detail only on what fell short), what ZOH will say differently, and the live checks ranked by importance. You say "merge"; it lands on `dev`, staging redeploys in about 2 minutes and the issue is `done`. Claude cleans up the branch and worktrees, updates your main folder and leaves the ranked live checks as a "Live checks" comment (checkboxes) on the issue. |
 | Live check | | You, on staging | Text `env staging`, then try the issue's "Live checks" and tick them. Not good: Claude files a `bug`. Best done before the next release. |
 | Release | `/release` | Claude, then you | Collects everything on `dev` since the last release, writes plain-language notes, opens the `dev` → `main` PR and lists anything "Worth a look" (important unticked live checks, concerns from the PRs). Suggestions only. You say "ship"; it merges, tags the version (v0.3, v0.4…), production deploys and Claude checks it's healthy. |
@@ -78,14 +77,16 @@ deploy and one round of phone checks. When the plan splits a group into separate
 3 of them at the same time. Claude decides when either is safe and worth it, and tells you when it would rather split
 an issue out (big, a database change, shared prompt files, an open question) or build one at a time.
 
-**Session names.** Typing `/spec`, `/plan`, `/build` or `/review` names the Claude Code session after the command,
-what it's working on and the issue numbers (`/build 316` → "build Prompt architecture cleanup (Phase 3) #316"; a
-group gets one short name from Haiku, "review Next-step planning with split reply roles #312 #313 #314"), so each
-terminal is easy to tell apart in the resume picker and the terminal title. Anything other than issue numbers (a
-`/spec` idea) is used as typed. The command can sit inside a sentence when issue numbers follow it ("post the spec
-and /plan 312 when ready"). A hook does it (`.claude/hooks/session-title.mjs`, set up in `.claude/settings.json`;
-titles come from `gh`, the group name uses the `ANTHROPIC_API_KEY` in `.env`, and either falls back to the plain
-numbers or the first title if it can't); other prompts leave the name alone.
+**Session names.** Running `/spec`, `/plan`, `/build` or `/review` names the Claude Code session
+"<command> <title> (<issue numbers>)" (`/build 316` → "build Prompt architecture cleanup (Phase 3) (#316)"; a group
+gets one short name from Haiku, "review Next-step planning with split reply roles (#312 #313 #314)"; a `/spec` idea
+gets a short name too, "spec Tester inactivity check-in"), so each terminal is easy to tell apart in the resume picker
+and the terminal title. The command can sit inside a sentence when issue numbers follow it ("post the spec and /plan
+312 when ready"). When Claude starts the command itself rather than you typing it, the name changes with your next
+message (Claude Code only lets a hook rename a session when a prompt is sent). A hook does it
+(`.claude/hooks/session-title.mjs`, set up in `.claude/settings.json`; titles come from `gh`, short names use the
+`ANTHROPIC_API_KEY` in `.env`, and it falls back to the plain numbers, the first title or the first few words if it
+can't); other prompts leave the name alone.
 
 Outside the commands, just talk normally: "file a bug: the recap was too long", "what did the build
 decide about time zones?", "mark #12 done".
@@ -119,30 +120,20 @@ plus `decide` (a question waiting for Yes / Later / No) and `bug`.
   other open PRs touching the same files to rebase.
 - **Decisions are written down.** If a build makes a call on its own, it posts a `Decision:` comment
   on the issue; anything that changes what testers experience waits for you.
-- **Eval budget: $1 per issue on the branch, up to $3 for a group**, enforced by the eval itself from what the API
-  actually billed. The full run at each release is estimated at about $34 (Nov 15), so it waits for your OK each time. A full run between releases only for changes to every conversation, with your
-  OK. The tests in `npm run check` are free. Live testing and the beta catch the rest.
-- **How a change to ZOH's words is made** (#201). One method, written in the voice page's people-only header and
-  pointed to by `/spec`, `/build`, `/quick` and `/review`: find the principle it refines and sharpen that line rather
-  than add one; place it (the core, or one moment's section, and onboarding's short version or not); write the
-  reason with it; look for lines it contradicts; an example only for a judgment call, as a contrasting pair; then
-  cases written before the wording, a grader check, and an entry on #196's "Refined along the way" list. The PR
-  lists what it found, and `/review` checks it.
-- **How a change to ZOH's words is tested** (#197). The build runs only the cases the change touches: once while
-  iterating, then once more each, compared with the stored baseline case by case; only the cases that did worse
-  are run 3 more times to tell real from noise (Nov 15: more cases beat more runs, and it costs far less). The report scores four groups:
-  conversation, the case's own goal, flow and facts, and style. Style is shown but never decides. In plain words it
-  says what got worse beyond noise; a move within noise is neither a regression nor a win. Cases are regression
-  (should keep passing; a drop is flagged), capability (the new feature's own; they graduate once they pass every
-  run) or real replays (an honest read on real people, never tuned against). The branch's runs become those cases'
-  baseline when it merges, and each release refreshes every case. Numbers aren't the last word: a change that
-  reads well in the report but feels off to you doesn't ship. Details: "How to test a change to ZOH's words" in
-  `eval/README.md`.
-- **The grader is checked too, with nothing for you to do.** Short conversations written to follow or break a key
-  rule show whether the grader catches it, and at each release a stronger model grades a few conversations to see
-  whether the grader agrees. Builds also pull a few real tester conversations worth a look (picked by signals like
-  "stop" or "I already said"), with names and numbers masked and anything sensitive left out, as replay cases.
-  Your own blind labels and a weekly read of transcripts come back in a later issue.
+- **Side-by-side budget: $1 per issue on the branch, up to $3 for a group**, enforced from what the API actually
+  billed, and shown before (`--dry-run`, free) and after every run. A release's run has its own $4.50, over which it
+  asks you. The tests in `npm run check` are free. Live testing and the beta are the main check.
+- **How a change to ZOH's words is made.** "Writing and changing ZOH's prompts" in `CLAUDE.md`, which every
+  command points to: brief the model like a brilliant new hire, explain why, show with examples; check it has the
+  context and room to think before changing words; read outputs and fix causes rather than adding rules; leave each
+  prompt no longer than you found it. Big prompt work is drafted in its own conversation, not mid-build.
+- **How a change to ZOH's words is tested** (#310). Optional and never graded: `/plan` names up to 5 cases (from
+  `eval/short-list.md` first) on one line, the build plays each once on old ZOH (`dev`) and once on new (the branch),
+  and the page it writes (`eval/side-by-side/`, committed) shows the two conversations side by side with what each
+  saved. You read it at `/review` and call each case better, same or worse; a "worse" you won't ship goes back to
+  the build. A release with significant prompt changes can do the same with up to 20 cases, old being the last
+  release. The old graded eval (scores, baselines, grader checks) is paused until a full review designs a better
+  one; its code stays in `eval/`.
 
 ## Quick fixes and changes outside the flow
 
@@ -187,8 +178,9 @@ notes are published on the repo's **Releases** page, and in the release PR. Ther
 self-review the diff, CI, merge. No separate review session or extra review agent. During development, run
 `npx vitest related <changed files>` for fast feedback; the full `npm run check` once before the PR.
 
-**Evals** run only when the prompt inventory changes or coach, writer or planner behavior changes. Otherwise
-the PR says "No eval: <reason>" (e.g. "no prompt change", "config only", "tests only").
+**Side-by-sides** are recommended only when the prompt inventory changes or coach, writer or planner behavior
+changes, and are the builder's call. The PR says "Side-by-side: n cases, <page>" or "No side-by-side: <reason>"
+(e.g. "no prompt change", "config only", "tests only").
 
 **CI** runs in parallel: typecheck + build + migration check in one job, tests sharded across 4 runners. A
 single required `check` job depends on all of them. Railway also runs its own `npm run typecheck && npm test
@@ -202,8 +194,8 @@ single required `check` job depends on all of them. Railway also runs its own `n
    changing the plan tool could affect the nudges, and says it's least sure how "yeah sure but later" should count.
    You answer that, then approve.
 3. `/build`: you walk away. An hour later: "Ready for review: `/review 12` in a fresh session."
-4. New session, `/review`: "Merge. As planned; all 6 Must tests pass; eval 88%, one check below target (ZOH
-   repeats the plan back); most important live check: 'yeah sure but later'." You say merge: it's on staging and `done`.
+4. New session, `/review`: "Merge. As planned; all 6 Must tests pass." It opens the side-by-side page; you
+   read 5 cases and call 4 better, 1 the same. "Most important live check: 'yeah sure but later'." You say merge: it's on staging and `done`.
 5. On your phone: text `env staging`, then "reset", and go through onboarding to a plan. The plan is a bit
    long: Claude files a bug. Otherwise good: tick the live checks. To see days of nudges in a minute, a dev
    number texts `jump next`, `jump 3h`, `jump 2d` or `jump 7:30am` (the clock moves forward, a ⏩ line says

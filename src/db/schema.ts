@@ -119,6 +119,16 @@ export const testers = pgTable(
     scenario: text("scenario"),
     /** The last local day the nightly memory pass has written; null until its first run. */
     memoryThrough: date("memory_through", { mode: "string" }),
+    /** #334: set when a schedule hook queues a planner review; cleared when the dispatcher runs it after 2 min. */
+    reviewQueuedAt: timestamp("review_queued_at", { withTimezone: true }),
+    /** #366: whether the planner may add texts of its own beyond their rules; they can turn those off. */
+    plannerExtras: boolean("planner_extras").notNull().default(true),
+    /** #345: consent note for production export ("agreed on onboarding call, Dec 2026"). Null = no export allowed. */
+    checkpointOk: text("checkpoint_ok"),
+    /** #345: which checkpoint is loaded (the name), or null for the tester's own account. */
+    loadedCheckpoint: text("loaded_checkpoint"),
+    /** #345: when the current checkpoint was loaded. */
+    loadedAt: timestamp("loaded_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -663,7 +673,8 @@ export type TakeawayEvidence = (typeof TAKEAWAY_EVIDENCE)[number];
 
 /**
  * A lesson from a step (#77), one line, with what shows they have it: explained in their own words,
- * applied in a step, or recalled later. The coach brings recent ones back and builds them into steps.
+ * or applied in a step. The step designer builds them into steps; "recalled" stays only for rows saved before #314
+ * removed recall (they count as neither understood nor explained).
  */
 export const takeaways = pgTable(
   "takeaways",
@@ -986,6 +997,8 @@ export const scheduleEntries = pgTable(
     exactText: text("exact_text"),
     /** They asked for this text (skips unanswered cap). */
     testerAsked: boolean("tester_asked").notNull().default(false),
+    /** Founder's "send now": skips quiet hours only (word-for-word texts). */
+    sendNow: boolean("send_now").notNull().default(false),
     createdBy: text("created_by", { enum: SCHEDULE_CREATED_BY }).notNull(),
     /** Founder name or message id. */
     createdByRef: text("created_by_ref"),
@@ -1195,6 +1208,142 @@ export const plannerRuns = pgTable(
 );
 export type PlannerRun = typeof plannerRuns.$inferSelect;
 
+export const PERSON_NOTE_KINDS = ["card", "priorities"] as const;
+export type PersonNoteKind = (typeof PERSON_NOTE_KINDS)[number];
+
+/**
+ * #311: who the person is (the card, ~300 words) and what matters to them now (Current priorities), written by the
+ * 3 am memory pass and read at the top of every reply's person context. One row per tester and kind; each line cites
+ * its refs, so a forget can drop the lines that cite what was forgotten.
+ */
+export const personNotes = pgTable(
+  "person_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: PERSON_NOTE_KINDS }).notNull(),
+    text: text("text").notNull(),
+    /** Their local day the notes reflect (memory filed through the day before): "as of", when a night fails. */
+    asOf: date("as_of", { mode: "string" }).notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    /** The founders' edit of the card: kept and given to the writer every night, Sunday's rebuild included. */
+    pinned: text("pinned"),
+    editedBy: text("edited_by"),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    costUsd: text("cost_usd"),
+  },
+  (t) => [unique("person_notes_tester_kind").on(t.testerId, t.kind)],
+);
+export type PersonNote = typeof personNotes.$inferSelect;
+
+/** #311: each nightly writer attempt for a tester and local day: once a day, failures retried hourly. */
+export const personNoteRuns = pgTable(
+  "person_note_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    date: date("date", { mode: "string" }).notNull(),
+    status: text("status", { enum: PLANNER_RUN_STATUSES }).notNull().default("started"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** How long the writer took, for the 3 am pass's length (recorded only, no alert). */
+    durationMs: integer("duration_ms"),
+    costUsd: text("cost_usd"),
+    error: text("error"),
+  },
+  (t) => [index("person_note_runs_tester_date_idx").on(t.testerId, t.date)],
+);
+
+/**
+ * #312: why the step designer was asked: the next step after a reflection, the week talk, a different step, a kickoff
+ * overnight; PR B: their first plan, or a change to a locked plan beyond its time or length.
+ */
+export const DESIGN_PURPOSES = ["next_step", "week", "step_change", "overnight", "plan", "plan_change"] as const;
+export type DesignPurpose = (typeof DESIGN_PURPOSES)[number];
+/**
+ * #312: ok; failed (an error); cut_off (it ran out of time and returned what it had); capped (over the day's designs,
+ * never run). #370: asked (it returned one question in place of a step: `result` holds the question in `ask`, its
+ * reason in `why`, and an empty `step`).
+ */
+export const DESIGN_STATUSES = ["ok", "failed", "cut_off", "capped", "asked"] as const;
+export type DesignStatus = (typeof DESIGN_STATUSES)[number];
+
+/** #312: the step the designer returned, in plain words for ZOH to present. */
+export interface DesignResult {
+  /** A step; for a plan, day 1's step (a change: the new usual step, when it changes). */
+  step: string;
+  /** A step only: vs. the step before. */
+  kind?: "same" | "easier" | "harder";
+  why: string;
+  /** PR B: a plan's fields as propose_plan and change_plan take them (a change: only those that change). */
+  plan?: DesignPlan;
+  toward?: string;
+  fallback?: string;
+  ifThen?: string;
+  resource?: string;
+  alternatives?: string[];
+  /** #370: the one question it returned in place of a step (status asked). On rows before #370: asked alongside a step. */
+  ask?: string;
+  /** Which of the rest go in ZOH's text (the step always does); the others only if they ask. Missing on early rows. */
+  inText?: DesignSlot[];
+}
+
+/** #312 PR B: the plan fields a design gives, named as propose_plan takes them, so ZOH saves them as they are. */
+export interface DesignPlan {
+  destination?: string;
+  setup_step?: string;
+  place?: string;
+  time?: string;
+  days?: string[];
+  minutes?: number;
+  proof?: string;
+  proof_note?: string;
+}
+
+/** #312: the parts of a design the designer can put in ZOH's text, beyond the step itself. */
+export const DESIGN_SLOTS = ["why", "toward", "if_then", "fallback", "resource", "alternatives"] as const;
+export type DesignSlot = (typeof DESIGN_SLOTS)[number];
+
+/**
+ * #312: a log of the step designer's runs, one row each: for the console, and so later designs see what was offered and
+ * what became of it (worked out when read, against the step saved for that day). `savedAs` is the step ZOH saved for
+ * `targetDate` from this design. Deleted on reset and on any forget: it's short-lived context, not memory.
+ */
+export const stepDesigns = pgTable(
+  "step_designs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    /** Their local day it ran, for the daily cap. */
+    day: date("day", { mode: "string" }).notNull(),
+    targetDate: date("target_date", { mode: "string" }).notNull(),
+    purpose: text("purpose", { enum: DESIGN_PURPOSES }).notNull(),
+    /** Their words, for a change they asked for. */
+    said: text("said"),
+    status: text("status", { enum: DESIGN_STATUSES }).notNull(),
+    result: jsonb("result").$type<DesignResult>(),
+    /** What it looked up, a line each. */
+    lookups: text("lookups"),
+    model: text("model"),
+    effort: text("effort"),
+    costUsd: text("cost_usd"),
+    durationMs: integer("duration_ms"),
+    error: text("error"),
+    savedAs: text("saved_as"),
+    /** The text it was designed in reply to (none overnight). */
+    messageId: uuid("message_id"),
+  },
+  (t) => [index("step_designs_tester_target_idx").on(t.testerId, t.targetDate)],
+);
+export type StepDesign = typeof stepDesigns.$inferSelect;
+
 export const MEMORY_CHANGE_KINDS = ["added", "replaced", "closed", "corrected", "page_created"] as const;
 export type MemoryChangeKind = (typeof MEMORY_CHANGE_KINDS)[number];
 
@@ -1323,3 +1472,36 @@ export type ScheduleNeed = typeof scheduleNeeds.$inferSelect;
 export type PlannerBrief = typeof plannerBriefs.$inferSelect;
 export type MemoryChange = typeof memoryChanges.$inferSelect;
 export type ScheduleEvent = typeof scheduleEvents.$inferSelect;
+
+// --- Checkpoint tables (#345) ---
+
+/**
+ * #345: a named checkpoint — a snapshot of a real account as a bundle in staging's bucket.
+ * Production exports and staging saves both produce the same bundle format.
+ */
+export const checkpoints = pgTable(
+  "checkpoints",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull().unique(),
+    note: text("note"),
+    /** The moment in the source tester's clock when the snapshot was taken. */
+    takenAt: timestamp("taken_at", { withTimezone: true }).notNull(),
+    /** The migration journal index the bundle was created at. */
+    migrationIdx: integer("migration_idx").notNull(),
+    /** The original tester's phone (masked for display; identifies the source for forget cleanup). */
+    sourcePhone: text("source_phone").notNull(),
+    /** Path to the bundle JSON in staging's bucket (e.g. "checkpoints/<name>/bundle.json"). */
+    bundleKey: text("bundle_key").notNull(),
+    /** True for auto-saves created by load. */
+    isAutosave: boolean("is_autosave").notNull().default(false),
+    /** The founder's phone this auto-save belongs to (for the keep-last-5 cleanup). */
+    autosaveFor: text("autosave_for"),
+    /** Who created it: a founder's name or "export". */
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("checkpoints_name_idx").on(t.name)],
+);
+
+export type Checkpoint = typeof checkpoints.$inferSelect;

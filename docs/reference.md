@@ -37,8 +37,7 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   `DEV_NUMBERS` (Yanni's and Stamati's numbers), `BUCKET_*`, `SPEACHES_URL`,
   `SPEACHES_API_KEY`, `LOG_LEVEL`, `CONSOLE_PASSWORD` (the founders' shared console password),
   `CONSOLE_SESSION_SECRET` (signs console cookies; a long random string), optional `CONSOLE_NAMES`
-  (default `Yanni,Stamati`), optional `GOAL_CAP` (goals a tester can have at once, focus plus
-  maintenance; default 3), `APP_ENV` (`staging` on the staging app only; unset means production),
+  (default `Yanni,Stamati`), `APP_ENV` (`staging` on the staging app only; unset means production),
   optional `DEV_COMMANDS` (`on`/`off`: whether dev numbers can text `reset` and `jump`; unset means on
   for staging and **off for production**, which answers "reset is off on production" instead).
   Production has `DEV_COMMANDS=off` set explicitly: to use them there for a while, change it to `on`
@@ -50,6 +49,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   iPhone .caf voice notes are stored as AAC .m4a so the console plays them in Chrome: AAC is copied,
   anything else re-encoded, #217: iMessage notes are Opus with no header in the .caf, so they can't be
   copied into .ogg; `/health` reports `ffmpeg`; without it voice notes stay .caf and nothing else breaks).
+  Likewise iPhone HEIC photos are stored as full-size JPEGs (Dec 3 2026, `heic-convert` in the app, no new
+  service), since Chrome can't show HEIC; if conversion fails the HEIC is kept. Those stored before were
+  converted once inside each app with `node dist/media/heic-backfill-cli.js` (lists) then `--write`.
   `GEMINI_API_KEY` (#163: Gemini watches videos; a separate key per app, prepaid credits with
   auto-reload and a monthly limit in Google AI Studio; without it the coach is told it can't watch
   videos) and optional `GEMINI_MODEL` (default `gemini-3.8-flash`). `/health?deep=1` pings Gemini.
@@ -73,15 +75,21 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   stored, only kept in memory to hold a reply while the tester types.
 - **One app instance per environment** (#16): each tester's reply line (the draft being written, texts
   waiting, the last typing signal) lives in the app's memory. Two replicas would each answer a burst.
-  A restart drops a draft in progress, as it always has.
+  A restart no longer loses a reply in progress (#381, Dec 8; it used to): once a minute the app picks up texts it
+  accepted but never finished handling and puts them back through the reply path, once each (`src/pipeline/resume.ts`).
+  It waits 2 minutes from the text's arrival, because Railway starts the new deployment before it stops the old one,
+  which may still be finishing that reply: keep `RESUME_AFTER_MS` longer than the draining time below. For the same
+  reason a new app doesn't sweep in its first 2 minutes (a slow reply can be older than that and still in the old
+  app's hands). A text left
+  over a day, or one whose pick-up also fails, raises a founder alert instead; one caught between the send and its
+  record isn't sent again. If they text again first, that text's reply takes the unanswered one with it (one reply
+  to everything), and the sweep sends nothing for a text once a later one of theirs was answered.
+- **Shutdown** (#381): `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=60` on the app in both environments (Railway's default
+  stopped the old container about 11 s after SIGTERM); the app waits up to 50 s for replies in flight. Config as
+  code (`railway.json`) is deprecated, so it's a service variable.
 - **Eval key:** locally `ANTHROPIC_API_KEY` in `.env` (gitignored). In Claude Code cloud
   environments use `EVAL_ANTHROPIC_API_KEY` and run with `env -u ANTHROPIC_BASE_URL` (see
   `eval/README.md`). Use a separate key with a low spending limit.
-- **Real replays (#197):** `npm run real` reads production with `DATABASE_URL` (Railway's public Postgres URL), like
-  `npm run memory`: read-only, numbers printed masked. A replay case keeps no names or phone numbers (refused if
-  anything number-like is left) and possibly sensitive conversations are left out. The grader check's stronger model
-  is Opus (`EVAL_STRONG_MODEL` overrides), about $0.30 a conversation.
-
 ## Decisions to carry forward (beyond `docs/coach-voice.md`)
 - Room to think (#308, Dec 2): every coach and console-chat call allows 16,000 output tokens (a ceiling the model
   can't see; 2,000 cut off the hardest calls mid-thought). Effort by moment (`effortFor`, `src/coach/effort.ts`), read
@@ -98,7 +106,15 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   plan" on the Onboarding tab (the schedule runs from then, the hold lifts, no plan review); during the call ZOH's
   state calls it the plan they started on, not a locked plan. Each text keeps the tools its reply called, a refused
   one with why (`timings.tools`). Text onboarding stays in the code, unused for new numbers; eval cases with no seed
-  still start there (`startsOn`).
+  still start there (`startsOn`). #370 (Dec 6) reverses #312 PR B's "never on an onboarding call, where the founder
+  sets it": the Confirm's plan is a placeholder (every day at the minute of confirming), so until a plan is shown ZOH
+  and the designer read its days and time as not chosen, and the step designer builds the real plan on the call once
+  the first step's reflection lands, with the next step as its first day; one yes (theirs, or a founder's lock) locks
+  the plan and agrees the step, for the plan's first day after the call's.
+- The step designer can ask (#370, Dec 6): in place of a design it may return one question with its why (status
+  `asked` in `step_designs`); ZOH asks it and their answer goes back with the conversation on the next `design_step`,
+  with nothing stored between the two. Questions don't count toward the day's six designs; three a day at most, and
+  none overnight, after which it designs on its best guesses.
 - After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
   card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
   memory pass files the call from both raw transcripts, piece by piece, with the card winning where they differ,
@@ -201,8 +217,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   version's needs review. Weekly summaries are written Sunday from 8 am Eastern, once per tester
   with a locked plan. The texting coach only ever sees approved or changed suggestions
   (`suggestionsForCoach`); a founder's own suggestion is saved as approved by them.
-- Goals (#9): `tester_goals` holds every goal with its role (focus, maintenance, dropped);
-  `testers.goal_slug` stays the focus. Each goal has its own streak from its own step days: a plan
+- Goals (#9): `tester_goals` holds every goal with its role (focus or dropped; `maintenance` rows and
+  `maintenance_checkins` from before #357 stay in the database, ignored); `testers.goal_slug` stays the focus. Each goal has its own streak from its own step days: a plan
   version's `change_kind` says deepen or other (streak goes on) or upgrade (a new streak starts).
 - Today's step (#76, Oct 30, reversing part of #9): each step day has its own step, picked by the
   coach and saved on that day's `step_days` row (`set_today_step`, also callable while a nudge is
@@ -229,10 +245,10 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   `suggestions` waiting for the founders and never reach the tester until approved; a deepen or
   upgrade the tester asks for is made once they've seen the new version and said yes (#157, Nov 14;
   was "right away"), and recorded too. An approved deepen or upgrade
-  rides on the next step-day kickoff (or a reply); a new focus is raised in a reply, within the goal
-  cap, and keeps the old focus as maintenance. Maintenance goals get a one-line check-in in the
-  kickoff twice a week; alerts cover milestones (focus only), a second miss, 2 quiet days, two
-  "stopped" answers, new-goal requests and the coach being unsure.
+  rides on the next step-day kickoff (or a reply); a new focus is raised in a reply and replaces the
+  goal: the old focus is dropped, its streak frozen (#357, Dec 6: maintenance goals, their check-ins
+  and the goal cap were removed). Alerts cover milestones (focus only), a second miss, 2 quiet days,
+  new-goal requests and the coach being unsure.
 - Plans start right away and get founder review in the background; if we'd change something, the
   coach texts "I'd suggest a couple of changes — yes or no?". Moving someone to a harder goal waits
   for our OK.
@@ -247,23 +263,88 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   billed, the coach inside the app included (Nov 15): it had been estimated at a fifth of its cost, which hid most
   of the $25 to $32 days of Nov 14 and 15 on the dev key. The release's full run (about $34 estimated) waits for
   Yanni's OK every time rather than raising its $4.50 cap (Yanni, Nov 15).
+- **The graded eval is paused** (Yanni, Dec 3, #310): its literal checks and Haiku grading were noisy, sometimes
+  wrong and costly, and turning every miss into a rule helped grow the prompt to ~51k characters. Nothing runs it or
+  gates on it (builds, reviews, releases, including the release's full run and baseline refresh) until a full review
+  designs a better one; the code stays runnable. In its place, an optional **side-by-side** (`npm run side`): old ZOH
+  (`dev`, or the last release) and new ZOH on the same simulated cases, each once, no grading, a page committed in
+  `eval/side-by-side/` that Yanni reads at `/review` (better / same / worse per case). Up to 5 cases for a feature
+  (from `eval/short-list.md` first), up to 20 for a release with significant prompt changes. Same budget: $1 per
+  issue, up to $3, and $4.50 for a release's run, spend recorded in the same ledger. Simulated cases only: real
+  conversations are for live testing and the beta. The old side runs from its own checkout
+  (`.claude/worktrees/side-old`, refreshed every run), never the main folder, which can be stale or dirty.
 - Coach memory (#8) is a small wiki per tester in Postgres (no outside search service): pages of
   facts that each cite the text they came from, written by one pass per tester at 3 am their time
   (first run reads back up to 14 days). Photos get a one-line description as they arrive. Search
   is Postgres full-text. Learned preferences need 3 observations on 3 different days, checked in
   code. `npm run memory -- <last 4 digits>` prints a tester's pages (needs `DATABASE_URL`).
   Once a plan is locked, replies and nudges read a cached memory block plus only today's and
-  yesterday's texts (at least 30), instead of the last 200; up to 5 lookups a reply (2 searches).
+  yesterday's texts (at least 30), instead of the last 200; up to 7 lookups a reply (4 searches).
   Each reply's tokens are logged in the message's `timings`.
+- Person context and status sheet (#311): what changes overnight is in the cached memory block, in Yanni's
+  order (the person card, Current priorities, the planner's brief, Coaching, root facts and map, the focus goal
+  page with destination and why, the step history before yesterday, daily summaries, the last 10 files they
+  sent, the onboarding call's notes until filed), built once per reply with its clock; replies, scheduled texts
+  and the console chat read the same one. Live facts (the plan, today,
+  yesterday, streak, takeaways, open items, the week's planned texts as day, time and a short label) are on the
+  status sheet; the console's sheet keeps the reference lines a reply no longer carries. One precedence line:
+  newest texts > the sheet > Current priorities > the person card > the rest of memory > the planner's brief >
+  a planned text's original reason. The block's size is in each answered text's `timings.memory_chars`
+  (recorded only, no alert).
+- Person notes (#311 PR B, `src/memory/person.ts`, tables `person_notes` and `person_note_runs`): the 3 am
+  pass's order per tester is file the day → file the onboarding call → the notes → the planner. One writer call
+  on the planner's model (Sonnet) writes the person card (~300 words in six sections, updated nightly, rebuilt
+  from scratch on their Sundays) and Current priorities (rewritten nightly), both citing a date and ref per line.
+  It runs once per tester-day (failures retry hourly, at most 3; the planner runs anyway and the last notes
+  show their "as of" day), only past 3 am local, only once memory is filed through yesterday, and only for
+  testers the planner counts as active. It reads only what memory may read (from `memoryStart`: a reset or
+  "forget everything" starts it again) and never a forgotten text. Every line passes the Haiku sensitive and
+  forget check on its own; a rejected line goes back with its reason, and one still rejected on the third round
+  is dropped. "Forget X" drops the lines citing or touching it (the founders' pinned edit too) before the
+  replan; "forget everything", a reset and a memory rebuild delete both. Founders see both and edit the card on
+  the Progress tab; the edit is pinned and given to the writer every night. Replies re-planning after a goal
+  switch read the notes too, and the planner's portrait starts with them. Cost is one Sonnet call (plus one
+  per rejected round) and a Haiku check per line, recorded per run in `person_note_runs.cost_usd` with its
+  `duration_ms` (no alert).
+- Step designer (#312 PR A, `src/coach/designer.ts`, table `step_designs`): the next step is decided in its own
+  call, not by the reply. A reply calls `design_step` after a reflection lands (`next_step`), at the end of the
+  Sunday week talk (`week`) and when they ask for a different step (`step_change`; when or how much stays the
+  reply's call); the 3 am pass designs a step day's kickoff step when none is set (order: file the day → the
+  call → person notes → the overnight design → the planner; once per day, not day 1, not for testers the
+  planner counts as inactive). Model and effort: `STEP_DESIGNER_MODEL` (default `claude-sonnet-5-5`) and
+  `STEP_DESIGNER_EFFORT` (default `high`); the reply drops from high to medium effort on those moments. It reads
+  the voice page plus its own rule section (`stepDesigner`, never loaded in replies), the memory block with 28
+  days of steps, the sheet, recent texts and its last two weeks of designs with what became of each. Room: 8
+  memory searches and 12 lookups, 10 web searches, 10 pages, 4 videos, 12 calls; research stops at 4 minutes and
+  one last call (1 minute) must return a design, so never past 5. No holding text (Yanni, Dec 4): the typing bubble
+  is shown again every 15 s while it runs. A redraft or retry of a reply not yet sent reuses the same design (10
+  minutes at most); once a reply has shown it, asking again designs afresh; scheduled texts wait
+  while a reply is being written. At most 6 designs per tester-day; failure, the cap or the time limit gives the
+  plan's usual step (or today's again) and a console alert. The next step day's first step can't be saved
+  without a design (or a failed try). Each run is logged with its cost, time, lookups and the step ZOH saved,
+  shown under the text it answered in the console; a reset and any forget delete a tester's designs.
 - Instructions by moment (#200): after onboarding, a reply reads a core (cached on its own, the same for
   every reply in a phase) plus only the parts its moment can use (`partsFor`), cached as a second block;
   a part is left out only when it can't apply in that reply, and a tool call can add one partway through
   (a goal switch brings in making the plan), never drop one. Tools depend only on the phase. That's
   4 cache breakpoints a request (core, parts, memory, the conversation): the API's maximum, so a new
   cached block means merging two. Each reply's parts are in its message's `timings.coach_sections`; each
-  nudge's in its log line (`sections`). The status sheet rides at the end of the latest message, labelled
-  as the app's (`SHEET_IN_MESSAGE` in `src/wiring.ts`; false puts it back last in the system prompt).
-  Onboarding's prompt is unchanged.
+  nudge's in its log line (`sections`). Onboarding's prompt is unchanged.
+- Append-only replies and app notes (#309): a reply is several calls, and each must repeat the one before
+  it exactly and only add at the end, or the API finds ZOH's earlier reasoning no longer matches its
+  conversation (and, once our account is held to that, drops it or refuses). So the instructions and the
+  tool list are fixed for the whole reply; the status sheet and the app's one-off notes go in as system
+  messages appended after a user turn ("app notes"); the sheet comes again only when a tool changed it; a
+  part reached partway through arrives in an app note; a spent web tool is withdrawn with `tool_removal`
+  (beta `mid-conversation-tool-changes-2026-07-01`), so a reply may search a little past 5 in a rare case
+  (Yanni, Dec 2: fine); the API caches up to the end itself (top-level `cache_control`), so no marker
+  moves. The coach sends `thinking-binding-controls-2026-08-01` with the enforcing field unset: each
+  mismatch is logged and kept as `timings.binding_mismatches` (and per case in eval reports); it should
+  stay at 0. Measured before the change: 2 in one planning case. A 400 over a system message redoes that
+  call the old way (an "unsupported" one switches the coach to it until restart). `APP_NOTES` in
+  `src/wiring.ts`; false puts back #200's placement (the sheet at the end of the latest message, labelled as
+  the app's, rebuilt every round). Mid-conversation system messages aren't on Claude Sonnet 5: a model
+  change must keep that in mind.
 - Photo and voice verification (#7): the coach judges proof in its reply (no second Claude call)
   and saves a verdict and a line on what it saw on the day. No proof, no done. Proof-gaming flags
   are saved only.
@@ -309,6 +390,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   tester's rows are stamped with their clock; everyone else's keep the database's time. `reset`
   goes back to real time and moves their kept history back with it. The walk itself never calls
   Claude; only the texts it sends (and memory for days they texted) do.
+- Dev checkpoints (#345): founders can snapshot a staging account (`save <name>`) and load it into their
+  own account (`load <name>`), or export a production tester's data to staging. One bundle format for both.
+  **Text commands** (dev numbers, staging only): `save <name>`, `load <name>` (auto-saves first), `clock real`,
+  `checkpoint`, `checkpoints`. **Console**: save/delete/import on staging, export button on production (requires
+  `checkpoint_ok` on the tester's row). **Production export**: the console export button writes the bundle to
+  production's bucket under `exports/`, shows a pre-signed URL (1 hour); the staging console's import form downloads
+  it. The export is deleted after 24 hours. **Version upgrade**: a bundle from an older migration is loaded into
+  PGlite at that version, migrations run forward, then the upgraded rows are imported. **Limit**: data migrations
+  that use "now" (like 0042) run at import time, not at the checkpoint's moment — correct for a fresh export, noted
+  for old checkpoints. `checkpoint_ok` set for George: "agreed on onboarding call, Dec 2026".
 - The launch plan doc is the source for timeline and strategy. The coach voice page in Yanni's
   Business Ideas doc is an older copy; `docs/coach-voice.md` is the real one.
 

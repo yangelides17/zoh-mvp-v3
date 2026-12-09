@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import sharp from "sharp";
 import type { ConsoleConfig } from "../config.js";
@@ -22,24 +22,30 @@ import {
   waitingSuggestionIds,
   type SideSection,
 } from "../console/data.js";
-import { decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
+import { cancelSuggestion, decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
 import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
 import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
+import { personNotesHtml } from "../console/views/person.js";
+import { currentNotes, saveCardEdit } from "../memory/person.js";
+import { artifactsData } from "../console/artifacts-view.js";
+import { artifactsTabHtml } from "../console/views/artifacts.js";
 import { metricsView } from "../console/views/metrics.js";
 import { progressTabHtml } from "../console/views/progress.js";
 import { scheduleTabHtml } from "../console/views/schedule.js";
 import { loadScheduleTab } from "../console/schedule-data.js";
 import { asTab, testerView, type Tab } from "../console/views/tester.js";
+import { checkpointsPanelHtml, checkpointAllowHtml, checkpointExportHtml } from "../console/views/checkpoints.js";
 import { coachThinking, consoleTabHtml, itemHtml, newest, sideHtml, textItemsHtml, textsTabHtml, thinkingLabel, threadItemsHtml, type ThreadContext } from "../console/views/threads.js";
+import { turnPanelHtml } from "../console/views/turn-panel.js";
 import { confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
 import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, goals, memoryEntries, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Tester } from "../db/schema.js";
+import { checkpoints, consoleMessages, goals, memoryEntries, messages, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Message, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
@@ -59,6 +65,7 @@ import { findPage, getForgetTopics } from "../memory/store.js";
 import { readTexts, formatText, forgottenMessageIds } from "../schedule/portrait.js";
 import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
+import { designsFor } from "../coach/designs.js";
 
 /**
  * The founder console (spec: GitHub issue "Founder console"): read every tester and decide on next
@@ -84,6 +91,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
+  /** #345: the pipeline's reply lines, so a console load can drain in-flight replies. */
+  lines?: import("../pipeline/conversation.js").ReplyLines;
   now?: () => Date;
 }
 
@@ -107,7 +116,7 @@ const LIVE_MAX = 200;
 const LIVE_CARDS = 100;
 
 type Form = Record<string, string | undefined>;
-type Params = { id: string; sid: string; aid: string; mid: string; rid: string; pid: string; did: string; gid: string; fid: string; nid: string };
+type Params = { id: string; sid: string; aid: string; mid: string; rid: string; pid: string; did: string; gid: string; fid: string; nid: string; entryId: string };
 
 export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOptions): Promise<void> {
   const clock = opts.now ?? (() => new Date());
@@ -220,21 +229,35 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       content = consoleTabHtml(data, header.tester, ctx, side(data, ctx).html, CHUNK);
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
+      const texts = from ?? (await textsChunk(opts.db, header.tester));
+      const designs = await designsFor(opts.db, texts.map((m) => m.id));
       content = from
-        ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg })
-        : textsTabHtml(await textsChunk(opts.db, header.tester), header.tester, now, CHUNK, { missing: msg !== undefined });
+        ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg, designs })
+        : textsTabHtml(texts, header.tester, now, CHUNK, { missing: msg !== undefined, designs });
     }
     else if (tab === "memory") {
       const { data, timeline } = await memoryInspector(opts.db, header.tester, now);
       content = memoryTabHtml(data, id, timeline, undefined, memView || "structure");
     }
+    else if (tab === "artifacts") content = artifactsTabHtml(await artifactsData(opts.db, header.tester), id);
     else if (tab === "schedule") {
       const schedData = await loadScheduleTab(opts.db, header.tester, now);
       if (opts.ruleSeedError) schedData.seedError = opts.ruleSeedError;
-      content = scheduleTabHtml(schedData, id);
+      // #345: Checkpoints section on the schedule tab (staging, dev numbers)
+      let checkpointPanels = "";
+      if (routing.appEnv === "staging" && header.tester.isTestUser) {
+        const ckpts = await opts.db.select().from(checkpoints).where(eq(checkpoints.isAutosave, false)).orderBy(desc(checkpoints.createdAt)).limit(20);
+        checkpointPanels += checkpointsPanelHtml(ckpts, header.tester, id);
+      }
+      // #345: Checkpoint allow toggle + export button (any environment, any tester)
+      checkpointPanels += checkpointAllowHtml(header.tester, id);
+      if (header.tester.checkpointOk) checkpointPanels += checkpointExportHtml(header.tester, id);
+      content = scheduleTabHtml(schedData, id, checkpointPanels);
     }
-    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
-    return html(reply, testerView(header, tab, content, name, notice), code);
+    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
+    html(reply, testerView(header, tab, content, name, notice), code);
+    // Sent. Not the reply itself: awaiting a Fastify reply gives undefined, which callers read as "no such tester".
+    return true;
   };
 
   app.get("/console/testers/:id", page(async (request, reply, name) => {
@@ -243,7 +266,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const q = query(request);
     const { tab, msg } = q;
     const memView = typeof q.view === "string" ? q.view : undefined;
-    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ?? html(reply, "Not found", 404);
+    return (await testerHtml(reply, id, tab, name, undefined, 200, typeof msg === "string" ? msg : undefined, memView)) ? reply : html(reply, "Not found", 404);
   }));
 
   // #158: the Coaching card's changes, each saved with the founder's name; back to the card, or the card saying why not.
@@ -255,12 +278,12 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (!tester) return reply.code(404).send({ error: "not found" });
       if (!owns(routing, tester.phone, tester.route)) {
         const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't change their coaching.`;
-        return (await testerHtml(reply, id, "progress", name, `Not saved: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+        return (await testerHtml(reply, id, "progress", name, `Not saved: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
       }
       try {
         await handler(tester, request, name, await nowFor(id));
       } catch (err) {
-        if (err instanceof CoachingError) return (await testerHtml(reply, id, "progress", name, `Not saved: ${err.message}`, 409)) ?? reply.code(409).send({ error: err.message });
+        if (err instanceof CoachingError) return (await testerHtml(reply, id, "progress", name, `Not saved: ${err.message}`, 409)) ? reply : reply.code(409).send({ error: err.message });
         throw err;
       }
       return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=progress#coaching`, 303);
@@ -297,6 +320,37 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!note) throw new CoachingError("That note is gone.");
     await addGuidance(opts.db, tester, formText(request), name, now);
     await opts.db.update(consoleMessages).set({ doneAt: now }).where(eq(consoleMessages.id, note.id));
+  }));
+
+  // #311: a founder's edit of the person card (pinned for the nightly writer).
+  app.post("/console/testers/:id/person/card", coaching(async (tester, request, name, now) => {
+    await saveCardEdit(opts.db, tester, formText(request), name, now);
+  }));
+
+  // #301: turn panel — click a ZOH text to see what happened.
+  app.get("/console/testers/:id/turn/:mid", page(async (request, reply, _name) => {
+    const { id, mid } = request.params as { id: string; mid: string };
+    if (!isUuid(id) || !isUuid(mid)) return reply.code(400).send("bad request");
+    // Verify the message belongs to this tester.
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id)).limit(1);
+    if (!tester) return reply.code(404).send("not found");
+    const [outbound] = await opts.db.select().from(messages).where(eq(messages.id, mid)).limit(1);
+    if (!outbound || outbound.direction !== "outbound") return reply.code(404).send("not found");
+    if (outbound.contactNumber !== tester.phone) return reply.code(404).send("not found");
+    // For a reply, the turn data lives on the inbound (timings saved there by processInbound);
+    // for a scheduled text, the timings are on the outbound itself.
+    let turnMessage = outbound;
+    const inbounds: Message[] = [];
+    if (outbound.inReplyTo) {
+      const [inb] = await opts.db.select().from(messages).where(eq(messages.id, outbound.inReplyTo)).limit(1);
+      if (inb) {
+        // Use whichever message has the turn data: inbound for replies, outbound for scheduled.
+        const inbTimings = (inb.timings ?? {}) as Record<string, unknown>;
+        turnMessage = inbTimings.turn_id ? inb : outbound;
+        inbounds.push(inb);
+      }
+    }
+    return reply.type("text/html").send(turnPanelHtml(outbound, turnMessage, inbounds));
   }));
 
   // One memory page (#302): clicking a page in the tree opens it in the inspector.
@@ -404,7 +458,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const texts = await textsChunk(opts.db, tester, { before });
     return reply
       .header("cache-control", "no-store")
-      .send({ html: textItemsHtml(texts, testerNow(tester, clock())), before: texts.length >= CHUNK ? String(texts[0]!.createdAt.getTime()) : null });
+      .send({ html: textItemsHtml(texts, testerNow(tester, clock()), undefined, await designsFor(opts.db, texts.map((m) => m.id))), before: texts.length >= CHUNK ? String(texts[0]!.createdAt.getTime()) : null });
   }));
 
   // Live updates (#63): what's new after the page's cursors, checked every few seconds while it's visible.
@@ -437,7 +491,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const textsAfter = cursor(query(request).texts);
     if (textsAfter) {
       const texts = await textsChunk(opts.db, tester, { after: textsAfter }, LIVE_MAX);
-      out.texts = { html: textItemsHtml(texts, now), after: String(newest(texts.map((m) => m.createdAt), textsAfter).getTime()) };
+      out.texts = { html: textItemsHtml(texts, now, undefined, await designsFor(opts.db, texts.map((m) => m.id))), after: String(newest(texts.map((m) => m.createdAt), textsAfter).getTime()) };
     }
     return reply.header("cache-control", "no-store").send(out);
   }));
@@ -459,11 +513,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     const value = typeof request.body?.name === "string" ? request.body.name.trim() : "";
     if (!value || value.length > NAME_MAX) {
-      return (await testerHtml(reply, id, "console", name, `Not saved: a name is 1 to ${NAME_MAX} characters.`, 400)) ?? reply.code(400).send({ error: "bad name" });
+      return (await testerHtml(reply, id, "console", name, `Not saved: a name is 1 to ${NAME_MAX} characters.`, 400)) ? reply : reply.code(400).send({ error: "bad name" });
     }
     if (!owns(routing, tester.phone, tester.route)) {
       const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't change their name.`;
-      return (await testerHtml(reply, id, "console", name, `Not saved: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+      return (await testerHtml(reply, id, "console", name, `Not saved: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     }
     await updateTester(opts.db, id, { name: value });
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}`, 303);
@@ -478,7 +532,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (!tester) return reply.code(404).send({ error: "not found" });
       if (!owns(routing, tester.phone, tester.route)) {
         const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't run their onboarding call.`;
-        return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+        return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
       }
       return handler(tester, request, reply, name, testerNow(tester, clock()));
     });
@@ -544,11 +598,11 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     } catch (err) {
       if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
         const why = `That recording is over ${MAX_RECORDING_BYTES / 1024 / 1024} MB. An audio-only recording (Voice Memos) is much smaller.`;
-        return (await testerHtml(reply, tester.id, "onboarding", name, `Not uploaded: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+        return (await testerHtml(reply, tester.id, "onboarding", name, `Not uploaded: ${why}`, 413)) ? reply : reply.code(413).send({ error: why });
       }
       throw err;
     }
-    if (!file) return (await testerHtml(reply, tester.id, "onboarding", name, "Not uploaded: pick a recording first.", 400)) ?? reply.code(400).send({ error: "no file" });
+    if (!file) return (await testerHtml(reply, tester.id, "onboarding", name, "Not uploaded: pick a recording first.", 400)) ? reply : reply.code(400).send({ error: "no file" });
     await saveRecording(opts.db, opts.media, tester.id, file, `console/${tester.id}/call-${randomUUID()}`, now, which);
     void background(() => readRecording(tester.id, which));
     return toOnboarding(reply, tester.id);
@@ -573,10 +627,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (await refuse(tester, reply, name, true)) return reply;
     const text = typeof request.body?.card === "string" ? request.body.card : "";
     const done = request.body?.approve ? await approveCard(opts.db, tester.id, text, name, now) : await saveCard(opts.db, tester.id, text, now);
-    if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ?? reply.code(409).send({ error: done });
+    if (typeof done === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${done}`, 409)) ? reply : reply.code(409).send({ error: done });
     return request.body?.approve ? back(reply, tester.id, "chat") : toOnboarding(reply, tester.id);
   }));
-  // #284: a recording played back from the Memory tab's onboarding call item.
+  // #284: a recording played back from the onboarding call item (on the Artifacts tab since #324).
   app.get("/console/testers/:id/onboarding/recording/:which", action(async (request, reply) => {
     const { id } = request.params;
     const which = (request.params as { which?: string }).which;
@@ -591,7 +645,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   // #300: they agreed their plan on the call but ZOH didn't lock it: a founder does, and the hold lifts.
   app.post("/console/testers/:id/onboarding/lock", callAction(async (tester, _request, reply, name, now) => {
     const why = await founderLock(opts.db, tester, now);
-    if (why) return (await testerHtml(reply, tester.id, "onboarding", name, `Not locked: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+    if (why) return (await testerHtml(reply, tester.id, "onboarding", name, `Not locked: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     return toOnboarding(reply, tester.id);
   }));
 
@@ -610,10 +664,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // Only what the founder changed is theirs: a field left as ZOH filled it can still take a newer suggestion.
     const edit = Object.fromEntries(BOX_FIELDS.filter((f) => posted[f] !== current[f]).map((f) => [f, posted[f]])) as CallBox;
     const saved = await saveBox(opts.db, tester.id, edit, now);
-    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${saved}`, 409)) ?? reply.code(409).send({ error: saved });
+    if (typeof saved === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not saved: ${saved}`, 409)) ? reply : reply.code(409).send({ error: saved });
     if (form.confirm) {
       const confirmed = await confirmCall(opts.db, tester, name, now);
-      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not confirmed: ${confirmed}`, 409)) ?? reply.code(409).send({ error: confirmed });
+      if (typeof confirmed === "string") return (await testerHtml(reply, tester.id, "onboarding", name, `Not confirmed: ${confirmed}`, 409)) ? reply : reply.code(409).send({ error: confirmed });
       const firstStep = opts.onboarding?.firstStep;
       if (firstStep) void background(() => firstStep(confirmed, now));
     }
@@ -663,7 +717,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       await decideSuggestion(opts.db, { testerId: id, suggestionId: sid, by: name, at: await nowFor(id), ...decision });
     } catch (err) {
       // The page again, saying why ("Someone else just decided it"), with the decision that stands.
-      if (err instanceof SuggestionError) return (await testerHtml(reply, id, "console", name, `Not saved: ${err.message}.`, 409)) ?? reply.code(409).send({ error: err.message });
+      if (err instanceof SuggestionError) return (await testerHtml(reply, id, "console", name, `Not saved: ${err.message}.`, 409)) ? reply : reply.code(409).send({ error: err.message });
       throw err;
     }
     return back(reply, id, "pending");
@@ -687,7 +741,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       } catch (err) {
         if (err instanceof app.multipartErrors.RequestFileTooLargeError) {
           const why = "That file is over 100 MB, Sendblue's limit, so it wasn't attached.";
-          return (await testerHtml(reply, id, "console", name, `Not sent: ${why}`, 413)) ?? reply.code(413).send({ error: why });
+          return (await testerHtml(reply, id, "console", name, `Not sent: ${why}`, 413)) ? reply : reply.code(413).send({ error: why });
         }
         throw err;
       }
@@ -708,10 +762,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if (!tester) return reply.code(404).send({ error: "not found" });
     if (!owns(routing, tester.phone, tester.route)) {
       const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't act for them.`;
-      return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ?? reply.code(409).send({ error: why });
+      return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     }
     const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), files: { media: opts.media, sendblue: opts.sendblue } });
-    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ?? reply.code(409).send({ error: done.error });
+    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
 
@@ -735,7 +789,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const field = draft?.draftAction === "send_text" ? "words" : draft?.draftAction === "plan_request" ? "what" : undefined;
     if (!field) return reply.code(409).send({ error: "only a text's or a request's words can be edited here" });
     const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input) => ({ ...input, [field]: words }) });
-    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ?? reply.code(409).send({ error: done.error });
+    if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
 
@@ -761,11 +815,20 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return back(reply, id, "chat");
   }));
 
-  app.post("/console/testers/:id/requests/:rid/cancel", action(async (request, reply) => {
+  app.post("/console/testers/:id/requests/:rid/cancel", action(async (request, reply, name) => {
     const { id, rid } = request.params;
     if (!isUuid(id) || !isUuid(rid)) return reply.code(404).send({ error: "not found" });
-    const row = await cancelRequest(opts.db, { testerId: id, requestId: rid, at: await nowFor(id) });
+    const row = await cancelRequest(opts.db, { testerId: id, requestId: rid, at: await nowFor(id), by: name });
     if (!row) return reply.code(409).send({ error: "not pending any more" });
+    return back(reply, id, "chat");
+  }));
+
+  // #394: an approved next step or plan change ZOH hasn't raised yet, cancelled from its card.
+  app.post("/console/testers/:id/suggestions/:sid/cancel", action(async (request, reply, name) => {
+    const { id, sid } = request.params;
+    if (!isUuid(id) || !isUuid(sid)) return reply.code(404).send({ error: "not found" });
+    const row = await cancelSuggestion(opts.db, { testerId: id, suggestionId: sid, by: name, at: await nowFor(id) });
+    if (!row) return reply.code(409).send({ error: "already raised or settled" });
     return back(reply, id, "chat");
   }));
 
@@ -780,6 +843,168 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // Fire and forget: the tab shows "Running…" via the lock check
     void opts.runPlanner(tester, now).catch((err: unknown) => console.error("Console planner run failed:", err));
     return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=schedule`, 303);
+  }));
+
+  // ---- Checkpoints (#345) ----
+
+  // Save a checkpoint of the founder's own staging account.
+  app.post("/console/testers/:id/checkpoint/save", action(async (request, reply, name) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!tester.isTestUser) return reply.code(403).send({ error: "Dev numbers only" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    if (!ckptName || !/^[a-zA-Z0-9-]+$/.test(ckptName)) return reply.code(400).send({ error: "Name must be letters, digits and dashes" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { saveCheckpoint } = await import("../checkpoint/operations.js");
+    await saveCheckpoint(opts.db, opts.media, tester, ckptName.toLowerCase(), body.note?.trim(), name);
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&saved=${ckptName}`);
+  }));
+
+  // Delete a checkpoint.
+  app.post("/console/testers/:id/checkpoint/delete", action(async (request, reply) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    if (!ckptName) return reply.code(400).send({ error: "Missing name" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { deleteCheckpoint } = await import("../checkpoint/operations.js");
+    await deleteCheckpoint(opts.db, opts.media, ckptName);
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&deleted=${ckptName}`);
+  }));
+
+  // Load a checkpoint into the founder's staging account.
+  app.post("/console/testers/:id/checkpoint/load", action(async (request, reply) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!tester.isTestUser) return reply.code(403).send({ error: "Dev numbers only" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    if (!ckptName) return reply.code(400).send({ error: "Missing name" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { loadCheckpoint } = await import("../checkpoint/operations.js");
+    await loadCheckpoint(opts.db, opts.media, tester, ckptName, opts.lines ? { lines: opts.lines } : undefined);
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&loaded=${ckptName}`);
+  }));
+
+  // Import a checkpoint from a production export (pre-signed URL).
+  app.post("/console/testers/:id/checkpoint/import", action(async (request, reply) => {
+    if (routing.appEnv !== "staging") return reply.code(403).send({ error: "Checkpoints are staging only" });
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const body = request.body as Record<string, string>;
+    const ckptName = body.name?.trim();
+    const url = body.url?.trim();
+    if (!ckptName || !url) return reply.code(400).send({ error: "Missing name or URL" });
+    if (!/^[a-zA-Z0-9-]+$/.test(ckptName)) return reply.code(400).send({ error: "Name must be letters, digits and dashes" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+
+    // Download the bundle
+    const resp = await fetch(url);
+    if (!resp.ok) return reply.code(400).send({ error: `Failed to download: ${resp.status}` });
+    const bundle = (await resp.json()) as { takenAt: string; migrationIdx: number; sourcePhone: string; media: Record<string, { contentType: string; url?: string; base64?: string }> };
+
+    // Store the bundle
+    const bundleKey = `checkpoints/${ckptName}/bundle.json`;
+    const bundleBytes = new TextEncoder().encode(JSON.stringify(bundle));
+    await opts.media.put(bundleKey, bundleBytes, "application/json");
+
+    // Download media — track failures so the founder knows what's missing
+    const failedMedia: string[] = [];
+    for (const [oldKey, fileInfo] of Object.entries(bundle.media ?? {})) {
+      if (fileInfo.url) {
+        try {
+          const fileResp = await fetch(fileInfo.url);
+          if (fileResp.ok) {
+            const bytes = new Uint8Array(await fileResp.arrayBuffer());
+            await opts.media!.put(`checkpoints/${ckptName}/${oldKey.split("/").pop() ?? oldKey}`, bytes, fileInfo.contentType);
+            bundle.media[oldKey] = { contentType: fileInfo.contentType, base64: Buffer.from(bytes).toString("base64") };
+          } else {
+            failedMedia.push(oldKey);
+          }
+        } catch {
+          failedMedia.push(oldKey);
+        }
+      }
+    }
+
+    // Re-store with embedded media
+    await opts.media.put(bundleKey, new TextEncoder().encode(JSON.stringify(bundle)), "application/json");
+
+    // Create the checkpoint row
+    await opts.db.insert(checkpoints).values({
+      name: ckptName.toLowerCase(),
+      note: "Imported from production",
+      takenAt: new Date(bundle.takenAt),
+      migrationIdx: bundle.migrationIdx,
+      sourcePhone: bundle.sourcePhone,
+      bundleKey,
+      createdBy: "import",
+    });
+
+    const failParam = failedMedia.length > 0 ? `&media_failed=${failedMedia.length}&media_failed_keys=${encodeURIComponent(failedMedia.join(","))}` : "";
+    return reply.redirect(`/console/testers/${tester.id}?tab=schedule&imported=${ckptName}${failParam}`);
+  }));
+
+  // Production: export a tester's account as a checkpoint bundle.
+  app.post("/console/testers/:id/checkpoint/export", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    if (!tester.checkpointOk) return reply.code(403).send({ error: "checkpoint_ok not set for this tester" });
+    if (!opts.media) return reply.code(500).send({ error: "Bucket not configured" });
+    const { exportBundle, currentMigrationIdx } = await import("../checkpoint/bundle.js");
+    const { migrationsFolder } = await import("../db/paths.js");
+    const { testerNow } = await import("../testers/clock.js");
+    const now = new Date();
+    const bundle = await exportBundle({
+      db: opts.db, media: opts.media, testerId: tester.id, testerPhone: tester.phone,
+      migrationIdx: currentMigrationIdx(migrationsFolder), takenAt: testerNow(tester, now),
+    });
+    const exportKey = `exports/export-${tester.phone.slice(-4)}-${now.toISOString().slice(0, 10)}.json`;
+    await opts.media.put(exportKey, new TextEncoder().encode(JSON.stringify(bundle)), "application/json");
+    const url = await opts.media.presign(exportKey, 3600);
+
+    // Record in console log
+    await opts.db.insert(consoleMessages).values({
+      testerId: tester.id, kind: "alert", body: `Checkpoint exported by ${name}`,
+      topic: "checkpoint_export", eventKey: `checkpoint_export_${tester.id}_${now.toISOString()}`,
+    });
+
+    return reply.send({ ok: true, url, name: tester.name ?? tester.phone.slice(-4) });
+  }));
+
+  // Set or clear checkpoint_ok (founder toggle on any tester's page).
+  app.post("/console/testers/:id/checkpoint/allow", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const body = request.body as Record<string, string>;
+    const note = body.note?.trim() || null;
+    const enable = body.enable === "1";
+    const value = enable ? (note || "allowed") : null;
+    await opts.db.update(testers).set({ checkpointOk: value, updatedAt: new Date() }).where(eq(testers.id, id));
+    // Console log entry
+    await opts.db.insert(consoleMessages).values({
+      testerId: tester.id, kind: "alert",
+      body: enable ? `Checkpoint copies allowed by ${name}: ${value}` : `Checkpoint copies disallowed by ${name}`,
+      topic: "checkpoint_allow", eventKey: `checkpoint_allow_${tester.id}_${Date.now()}`,
+    });
+    return reply.redirect(`/console/testers/${encodeURIComponent(id)}?tab=console`);
   }));
 
   // Proof photos and voice notes, streamed from our private bucket.

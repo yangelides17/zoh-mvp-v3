@@ -1,4 +1,4 @@
-import { eq, sql, type AnyColumn } from "drizzle-orm";
+import { and, eq, sql, type AnyColumn } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
@@ -10,11 +10,15 @@ import {
   maintenanceCheckins,
   memoryForgotten,
   messages,
-  nudges,
   onboardingCalls,
   pauses,
+  personNotes,
+  stepDesigns,
   planInputs,
   plans,
+  rules,
+  scheduleEntries,
+  scheduleEvents,
   stepDays,
   takeaways,
   suggestions,
@@ -40,6 +44,7 @@ export type TesterPatch = Partial<
     | "quietHoursEnd"
     | "quietHoursChosen"
     | "quietHoursAskedFor"
+    | "plannerExtras"
     | "styleNotes"
     | "isTestUser"
     | "stoppedAt"
@@ -48,6 +53,9 @@ export type TesterPatch = Partial<
     | "memorySince"
     | "memoryThrough"
     | "route"
+    | "loadedCheckpoint"
+    | "loadedAt"
+    | "reviewQueuedAt"
   >
 >;
 
@@ -109,7 +117,7 @@ export async function updateTester(db: Db, id: string, patch: TesterPatch): Prom
 /**
  * Dev-account "reset": back to a brand-new tester whose context starts at `at`.
  * Messages, flags, suggestions and the console thread stay in the database; plan inputs, plans, goals,
- * check-ins, step days, takeaways, nudges and memory are deleted. A jumped clock (#14) goes back to real time,
+ * check-ins, step days, takeaways and memory are deleted (the old nudges table is no longer written; #325 drops it). A jumped clock (#14) goes back to real time,
  * and what stays moves back with it, so nothing is left in the future.
  */
 export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tester> {
@@ -125,12 +133,28 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   await db.delete(maintenanceCheckins).where(eq(maintenanceCheckins.testerId, tester.id));
   await db.delete(stepDays).where(eq(stepDays.testerId, tester.id));
   await db.delete(takeaways).where(eq(takeaways.testerId, tester.id));
-  await db.delete(nudges).where(eq(nudges.testerId, tester.id));
   await db.delete(pauses).where(eq(pauses.testerId, tester.id));
   await db.delete(plans).where(eq(plans.testerId, tester.id));
+  // #311: the person notes start again after their first night back.
+  await db.delete(personNotes).where(eq(personNotes.testerId, tester.id));
+  // #312: the step designer's log goes with the step days it was about.
+  await db.delete(stepDesigns).where(eq(stepDesigns.testerId, tester.id));
   // #282: back to waiting for a call, so the onboarding call can be rehearsed from the start.
   await db.delete(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  // #320: cancel all pending schedule entries.
+  const pending = await db
+    .update(scheduleEntries)
+    .set({ status: "cancelled", outcome: "tester reset", updatedAt: at })
+    .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending")))
+    .returning({ id: scheduleEntries.id });
+  for (const row of pending) {
+    await db.insert(scheduleEvents).values({ entryId: row.id, at, kind: "cancelled", by: "system", note: "tester reset" });
+  }
+  // #366: the texts they turned off or retimed go back to the defaults, like the rest of a fresh start.
+  await db.delete(rules).where(eq(rules.testerId, tester.id));
+  await copyRulesForTester(db, tester.id);
   return updateTester(db, tester.id, {
+    plannerExtras: true,
     name: null,
     phase: "call",
     goalSlug: null,

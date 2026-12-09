@@ -127,23 +127,6 @@ export const seedSchema = z.object({
   takeaways: z
     .array(z.object({ days_ago: z.number().int().min(0).max(14), text: z.string(), evidence: z.enum(["explained", "applied", "recalled"]) }))
     .default([]),
-  /**
-   * Maintenance goals (next-step feature, needs a plan): goals kept up in the background, each with
-   * its last plan, the streak it had as focus when it became maintenance, and check-ins since.
-   */
-  maintenance: z
-    .array(
-      z.object({
-        goal: z.string(),
-        step: z.string(),
-        time: z.string().regex(/^\d{2}:\d{2}$/),
-        /** Became maintenance this many days ago, with a streak of `streak_days` every-day steps ending then. */
-        since_days_ago: z.number().int().min(0).max(60),
-        streak_days: z.number().int().min(0).max(60).default(0),
-        checkins: z.array(z.object({ days_ago: z.number().int().min(0).max(60), answer: z.enum(["kept_up", "mostly", "stopped"]).nullable() })).default([]),
-      }),
-    )
-    .default([]),
   /** #69: the seeded plan's "Plan version N to review" alert, unseen, as locking it raises in production. */
   plan_review_alert: z.boolean().default(false),
   /**
@@ -210,6 +193,11 @@ export const seedSchema = z.object({
    * When present, the tester is created with memoryVersion "v2".
    */
   memory_fixture: z.string().optional(),
+  /**
+   * #311 PR B: the person card and Current priorities as last night's writer left them. Code from before #311 PR B
+   * drops this field (the schema strips unknown keys), so old ZOH plays the same case without them.
+   */
+  person_notes: z.object({ card: z.string(), priorities: z.string() }).optional(),
 });
 export type Seed = z.infer<typeof seedSchema>;
 
@@ -323,6 +311,8 @@ export interface TranscriptLine {
   at: string;
   /** A text ZOH started itself (a nudge), not a reply. */
   started?: boolean;
+  /** #312: real time from their text to this reply (the first ZOH text after it), for the side-by-side. */
+  ms?: number;
 }
 
 /** One conversation to run: a scenario (simulated tester) or a case (scripted lines). */
@@ -370,6 +360,8 @@ export interface ConversationResult {
   /** Rows in the database that belong to this tester, other than messages. */
   savedState: Record<string, unknown[]>;
   messageCount: number;
+  /** #309: blocks of ZOH's earlier reasoning the API found its conversation changed under, across the replies (should be 0). */
+  bindingMismatches?: number;
   /** Errors the app recorded on messages (e.g. a failed Claude call that fell back to "Got it"). */
   appErrors: string[];
   usage: TokenUsage;

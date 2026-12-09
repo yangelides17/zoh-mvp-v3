@@ -57,12 +57,11 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
     expect(sheet()).not.toContain("They said yes");
   });
 
-  it("#93: the count of texts since their proof, a long talk past the safety net, and yesterday's untold step", () => {
-    const doneToday = { todayRow: day({ status: "done", howItWentSaid: true }), proof: { today: 1, zohTextsSince: 2 } as unknown as CoachState["proof"] };
-    expect(sheet(doneToday)).toContain("This reply is your 3rd text since their proof today.");
+  // #314 PR 3: no count of texts and no long talk (ZOH decides when the reflection has landed).
+  it("#93: no count of texts since their proof, no long talk, and yesterday's untold step", () => {
+    const doneToday = { todayRow: day({ status: "done", howItWentSaid: true }), proof: { today: 1, zohTextsSince: 7 } as unknown as CoachState["proof"] };
+    expect(sheet(doneToday)).not.toContain("since their proof today");
     expect(sheet(doneToday)).not.toContain("long talk");
-    const long = sheet({ ...doneToday, proof: { today: 1, zohTextsSince: 7 } as unknown as CoachState["proof"] });
-    expect(long).toContain("This reply is your 8th text since their proof today. That's a long talk, past the usual length of a reflection.");
     const yesterday = { recentDays: [day({ date: "2026-11-09", status: "done", howItWentSaid: false })] };
     expect(sheet(yesterday)).toContain("Yesterday's step was done with no word yet on how it went.");
     expect(moments(state(yesterday))).toContain("Proof");
@@ -94,16 +93,6 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
     expect(given).not.toContain("This text carries");
   });
 
-  it("#110: Monday's owed recap, carried by a reply (ZOH records it) or the morning text (the app does)", () => {
-    const monday = { today: "2026-11-16", now: at("2026-11-16T15:00:00Z"), lastWeek: week() };
-    const reply = sheet(monday);
-    expect(carries(reply)).toContain("- last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; you call record_week_recap)");
-    expect(reply).toContain("LAST WEEK'S LOOK-BACK, Mon 2026-11-09 to Sun 2026-11-15. Recap: owed: they didn't answer Sunday's texts, so it waited for today.");
-    expect(carries(sheet({ ...monday, nudgeMoment: "kickoff" }))).toContain("- last week's recap, owed since Sunday (LAST WEEK'S LOOK-BACK below; the app records it)");
-    expect(sheet({ ...monday, lastWeek: week({ recapped: true }) })).toContain("Recap: given today.");
-    expect(sheet({ ...monday, lastWeek: week({ recapped: true }) })).not.toContain("This text carries");
-  });
-
   it("the team: notes, a request not done, a request carried by a text it starts, and one marked done in this reply", () => {
     const n = note("n1", "Traveling next week");
     const r = note("r1", "Share https://example.com/sleep");
@@ -122,7 +111,6 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
     const stopped = (asked: boolean) => sheet({ stopped: { since: at("2026-11-08T15:00:00Z"), asked } });
     expect(stopped(false)).toContain("STOPPED: they texted stop on 2026-11-08. Nothing you'd start goes out. Not asked yet if they want to restart.");
     expect(stopped(true)).toContain("You've asked if they want to restart.");
-    expect(moments(state({ stopped: { since: at("2026-11-08T15:00:00Z"), asked: false } }))).toContain("Saving, style and requests");
   });
 
   it("a day 1 still ahead: nothing to do yet, and no step-day moments", () => {
@@ -138,14 +126,12 @@ const PHASES: Record<Moment, ("onboarding" | "planning" | "active")[]> = {
   // #282: only once ZOH joins the call, after the first plan is in place.
   "Onboarding call": ["active"],
   "Plan agreement": ["onboarding", "planning", "active"],
-  Nudges: ["onboarding", "planning", "active"],
+  "Every text you start": ["planning", "active"],
   "Today's step": ["active"],
   Proof: ["active"],
   "When they start to slip": ["active"],
   "Sunday look-back": ["active"],
-  "Next steps and maintenance": ["active"],
-  "The team": ["onboarding", "planning", "active"],
-  "Saving, style and requests": ["onboarding", "planning", "active"],
+  "Changing the plan": ["planning", "active"],
 };
 const INSTRUCTIONS = { onboarding: FIXED_INSTRUCTIONS, planning: fullVoiceInstructions(), active: fullVoiceInstructions() };
 const sees = (text: string, name: string) => text.toLowerCase().includes(name.toLowerCase());
@@ -172,18 +158,21 @@ describe("moments and their guidance (#199)", () => {
       teamNotes: [note("n1", "x")],
       plan: plan({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }),
     });
-    expect(moments(busy)).toEqual(["Today's step", "Proof", "Sunday look-back", "The team"]);
-    expect(buildStateBlock(busy)).toContain("Moments now: Today's step; Proof; Sunday look-back; The team");
+    expect(moments(busy)).toEqual(["Today's step", "Proof", "Sunday look-back"]);
+    expect(buildStateBlock(busy)).toContain("Moments now: Today's step; Proof; Sunday look-back\n");
   });
 });
 
 describe("labels in sync (#199)", () => {
   // Every sheet label the page, the coach's notes or a tool description points to.
-  const LABELS = ["This text carries", "WEEK LOOK-BACK", "LAST WEEK'S LOOK-BACK", "NUDGE MOMENT", "FROM THE TEAM", "STOPPED", "PAUSED"];
+  // #357: "This text carries" was quoted only by record_checkin; the sheet still states it. #314 PR 3: likewise
+  // "NUDGE MOMENT": each text ZOH starts reads its own goal now, so nothing quotes it.
+  const LABELS = ["WEEK LOOK-BACK", "FROM THE TEAM", "STOPPED", "PAUSED"];
   const quoting = [fullVoiceInstructions(), FIXED_INSTRUCTIONS, readFileSync("src/coach/coach.ts", "utf8"), JSON.stringify(TOOL_DEFINITIONS)].join("\n");
   const sheets = [
     sheet({ teamNotes: [note("n1", "x")], teamRequestsDone: [note("r1", "y")], nudgeMoment: "kickoff", today: "2026-11-15", week: week() }),
-    sheet({ today: "2026-11-16", lastWeek: week(), pause: { startedAt: at("2026-11-08T15:00:00Z"), reason: null, until: null } as unknown as CoachState["pause"] }),
+    sheet({ nudgeMoment: "lookback", today: "2026-11-15", week: week() }),
+    sheet({ today: "2026-11-16", pause: { startedAt: at("2026-11-08T15:00:00Z"), reason: null, until: null } as unknown as CoachState["pause"] }),
     sheet({ stopped: { since: at("2026-11-08T15:00:00Z"), asked: false } }),
   ].join("\n");
 

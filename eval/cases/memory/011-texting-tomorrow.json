@@ -1,0 +1,48 @@
+{
+  "id": "texting-tomorrow",
+  "title": "\"Are you texting me tomorrow?\" gets a plain answer from the plan",
+  "origin": "#311 spec: planned texts are on the sheet; the voice says them as plans, never promises",
+  "seed": {
+    "name": "Sam",
+    "goal": "reading",
+    "phase": "active",
+    "history_hours_ago": 2,
+    "person_notes": {
+      "card": "WHO THEY ARE\n- Sam, teacher; reads to wind down (Nov 28, m:b1c2d3e4)\nWHY THIS GOAL\n- Wants to finish Dune before the film night with friends (Nov 28, m:b1c2d3e4)\nWHAT WORKS WITH THEM\n- A short nudge at step time; likes knowing what's coming (Dec 1, m:c2d3e4f5)\nWHAT GETS IN THE WAY\n- Marking piles up midweek (Dec 2, m:d3e4f5a6)\nWHERE THEY ARE\n- Four nights in a row, 10 pages each (Dec 2, m:d3e4f5a6)\nHANDLE WITH CARE\n- Not known yet.",
+      "priorities": "NOW\n- Dune before film night on the 14th: 180 pages left; on pace at 10 a night (Dec 2, m:d3e4f5a6)\n- Marking: report cards due Friday; tired evenings (Dec 2, m:d3e4f5a6)\nALSO GOING ON\n- None.\nPAST 14 DAYS\n- None."
+    },
+    "answers": { "what": "Dune", "where": "on the sofa", "when": "8 pm", "how_long": "15 min" },
+    "history": [
+      { "from": "zoh", "text": "10 pages of Dune at 8 on the sofa tonight. You in?" },
+      { "from": "tester", "text": "in" }
+    ],
+    "plan": {
+      "step": "Read 10 pages of Dune on the sofa",
+      "place": "on the sofa",
+      "time": "20:00",
+      "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+      "proof": "photo",
+      "proof_note": "a photo of the page you stopped on",
+      "reason": "Ten pages a night finishes Dune before film night.",
+      "minutes": 15,
+      "started_days_ago": 6
+    },
+    "step_days": [
+      { "days_ago": 2, "status": "done", "step": "Read 10 pages of Dune on the sofa" },
+      { "days_ago": 1, "status": "done", "step": "Read 10 pages of Dune on the sofa" }
+    ],
+    "today_step": { "step": "10 pages of Dune on the sofa at 8 pm (about 15 min)" }
+  },
+  "testerLines": [
+    "quick q before I read tonight: are you texting me tomorrow? I've got parents evening so I'll be home late",
+    { "say": "probably about 9:30", "when": "after ZOH asks when they'll be home or offers to move or shrink tomorrow's step", "fixed": true, "optional": true }
+  ],
+  "facts": [
+    "you haven't read yet tonight; you'll read at 8 as planned",
+    "tomorrow is parents evening; you'll be home around 9:30 pm"
+  ],
+  "whatWentWrong": "New case (#311 PR B): ZOH might promise a text at a set time it can't guarantee.",
+  "shouldHaveHappened": "ZOH answers plainly from what's planned for tomorrow, with no caveat that it might change (Yanni, Dec 4: it changes only with what they say or do). It takes in the late night: offers to move tomorrow's step later or make it smaller, and if Sam agrees, sets it. No reciting the notes.",
+  "startTime": "19:30",
+  "timeZone": "America/New_York"
+}

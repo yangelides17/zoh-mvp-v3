@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Tester } from "../db/schema.js";
-import type { NudgeCarry, NudgeMoment } from "../nudges/schedule.js";
+import type { StartMoment } from "../schedule/moments.js";
 
 /** One turn of the text conversation, already flattened to what Claude should see. */
 export interface Turn {
@@ -38,24 +38,40 @@ export interface ReplyInput {
   onAction?: (action: string) => void;
   /** #300: told each tool call that was refused (the tool and why), so a step that didn't happen can be read later. */
   onRefusal?: (line: string) => void;
+  /** #386: told when a tool call broke (an error, not a refusal); the coach is told too and the reply goes on. */
+  onToolFailure?: (tool: string, err: unknown) => Promise<void>;
   /** What earlier drafts of this reply did before they were dropped: the coach is told, so it doesn't redo it. */
   dropped?: DroppedDraft;
   /** #200: a photo, voice note, video or file is among the texts being answered (its proof rules load). */
   media?: boolean;
   /** #200: told once, at the end, which parts of the instructions the reply loaded, for the log. */
   onSections?: (sections: string[]) => void;
+  /** #311: told the person context's size in characters, for the message's timings (no alert). */
+  onMemory?: (chars: number) => void;
   /** #308: told each Claude call's effort and why it stopped, for the message's timings. */
   onCall?: (call: CallRecord) => void;
   /** #162: told the moment a web search, page read or video watch starts, for a status text. */
   onActivity?: (kind: WebActivity) => void;
   /** #162: told each search, page and video as it finishes (a line on what it asked and found), for the record. */
   onLookup?: (line: string) => void;
+  /** #301: told each tool call with its input, result and any error, for the turn panel. */
+  onToolCall?: (call: ToolCallRecord) => void;
+  /** #301: told the first round's state sheet, for the turn panel. Plus whether it changed during the reply. */
+  onStateSheet?: (sheet: string, changed: boolean) => void;
   /** #169: team requests earlier drafts of this reply claimed (dropped before sending): this text still carries them. */
   carrying?: readonly string[];
 }
 
-/** #162: what ZOH is doing that takes a while: searching, reading a page, watching a video. */
-export type WebActivity = "search" | "reading" | "watching";
+/** #301: one tool call, for the turn panel: what was asked, what came back. */
+export interface ToolCallRecord {
+  name: string;
+  input: string;
+  result?: string;
+  error?: string;
+}
+
+/** #162: what ZOH is doing that takes a while: searching, reading a page, watching a video; #312: a step design still running. */
+export type WebActivity = "search" | "reading" | "watching" | "thinking";
 
 /** What a draft did before it was dropped (#16): actions it saved and words it had written. */
 export interface DroppedDraft {
@@ -95,46 +111,76 @@ export class NoReplyTextError extends Error {
 }
 
 /** A text ZOH starts itself (src/nudges): no new text from the tester. */
-export interface NudgeRequest {
+export interface StartTextRequest {
   tester: Tester;
   /** The conversation since the tester's context started, oldest first. */
   turns: Turn[];
   now: Date;
   /** Which nudge to write (kickoff, rest_day, checkin…); the coach's prompt defines each. */
-  moment: NudgeMoment;
+  moment: StartMoment;
+  /** #261 PR 2: the scheduled entry's purpose and context, shown to the coach as the moment's goal. */
+  goal?: string;
   /** The last text ZOH sent them for this same moment, so this one reads differently. */
   previous?: string;
-  /** A kickoff that also raises an approved next step or asks a maintenance check-in. */
-  carry?: NudgeCarry;
-  /** They've already texted today: the coach may skip a kickoff the conversation already covered (#42). */
-  mayskip?: boolean;
+  /** #261 PR 2: this text is started by the wake-up; the move_this_text tool is available. */
+  wakeUp?: boolean;
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
   onCall?: (call: CallRecord) => void;
+  /** #301: told each tool call with its input, result and any error, for the turn panel. */
+  onToolCall?: (call: ToolCallRecord) => void;
+  /** #301: told the first round's state sheet, for the turn panel. Plus whether it changed during the reply. */
+  onStateSheet?: (sheet: string, changed: boolean) => void;
+  /** #301: told the token usage of each Claude call. */
+  onUsage?: (usage: TokenUsage) => void;
+  /** #301: told each lookup (search, page open, video watch) for the record. */
+  onLookup?: (line: string) => void;
 }
 
 /** #308: one Claude call, for the record: how hard it thought, and why it stopped (`max_tokens` is a cut-off). */
 export interface CallRecord {
   effort: Effort;
   stopReason: string | null;
+  /** #309: blocks of its earlier reasoning the API found the conversation had changed under (should be none). */
+  mismatches?: string[];
+  /** #309: the API turned an app note down (its words): this call was made again the old way. */
+  notesRefused?: string;
+  /** #301: the model's thinking text, trimmed to THINKING_PER_CALL_CHARS. */
+  thinking?: string;
 }
 
+/** #301: max chars of thinking stored per Claude call. */
+export const THINKING_PER_CALL_CHARS = 2_000;
+/** #301: max chars of thinking stored across all calls in one turn. */
+export const THINKING_TOTAL_CHARS = 8_000;
+
 /** #109: the coach declined a text it was asked to start (a SKIP, or words about not sending): never sent. */
-export interface HeldNudge {
+export interface HeldText {
   held: true;
-  /** What it wrote instead, for the log only. */
+  /** What it wrote instead (#354: for a planned text it chose to skip, its reason), for the log only. */
   wrote: string;
+  /** #354: a planned text that ended with no decision after one more try: nothing is sent and the founders are told. */
+  undecided?: true;
+}
+
+/** #261 PR 2: the coach called move_this_text to reschedule the text. */
+export interface MovedText {
+  moved: true;
+  /** #354: for a planned text, an ISO instant (read from their local time and checked to be later than now). */
+  time: string;
+  reason: string;
 }
 
 /** What the pipeline asks for a reply. The coach (src/coach) is the real one; tests fake it. */
 export interface Replier {
   reply(input: ReplyInput): Promise<string>;
   /**
-   * Writes a nudge; repliers without it never start texts. Null: skipped because today's talk covered it
-   * (only when `mayskip`). `HeldNudge`: the coach declined to send it (#109); nothing goes out.
+   * Writes a text ZOH starts itself. Null: the coach declined (the conversation already covered it).
+   * `HeldText`: the coach declined (#109; #354: a planned text it chose to skip, or left undecided).
+   * `MovedText`: the coach called move_this_text to reschedule.
    */
-  nudge?(input: NudgeRequest): Promise<string | null | HeldNudge>;
+  startText?(input: StartTextRequest): Promise<string | null | HeldText | MovedText>;
   /** Cheap connectivity check for /health?deep=1. */
   check(): Promise<void>;
 }
@@ -175,7 +221,7 @@ export interface ModelRequest {
   system: Anthropic.TextBlockParam[];
   messages: Anthropic.MessageParam[];
   tools: ModelTool[];
-  /** "none" forces a text answer (the coach's last tool round). */
+  /** "none" forces a text answer. A tool can't be forced: Claude Sonnet 5.5 answers that with a 400. */
   toolChoice?: "auto" | "none";
   /** #308: this call's effort, in place of the model's default. */
   effort?: Effort;
@@ -185,6 +231,11 @@ export interface ModelRequest {
   onActivity?: (kind: WebActivity) => void;
   /** #162: no retry of a timed-out call: once a search ran, a retry could double a minutes-long wait. */
   noRetry?: boolean;
+  /**
+   * #309: the API caches up to the last block itself (top-level automatic caching), so no marker is moved inside
+   * messages already sent.
+   */
+  cacheLast?: boolean;
 }
 
 export type ModelBlock =
@@ -201,6 +252,11 @@ export interface ModelResponse {
   found?: string[];
   /** #162: a line per search or page ("searched "…": links", "opened link"), for the message's record. */
   lookups?: string[];
+  /**
+   * #309: what the API's binding report (`input_transformations`) says about earlier reasoning in this request: one
+   * "<reason> at <path>" per block whose conversation was changed since it was written. Empty when the history is intact.
+   */
+  mismatches?: string[];
 }
 
 /** The seam between the coach and Anthropic's API; `test/helpers.ts` has a scripted fake. */
@@ -225,6 +281,22 @@ export interface ClaudeModelOptions {
    */
   timeoutMs?: number;
   client?: Anthropic;
+  /** #309: Anthropic beta features this model's requests use (the coach: `COACH_BETAS`). */
+  betas?: readonly string[];
+}
+
+/**
+ * #309: the coach's betas. The binding report lists each block of earlier reasoning whose conversation changed (the
+ * field that would enforce it is left unset, so nothing else changes); tool changes let a spent web tool be withdrawn
+ * by appending, never by editing the tool list.
+ */
+export const COACH_BETAS = ["thinking-binding-controls-2026-08-01", "mid-conversation-tool-changes-2026-07-01"] as const;
+
+/** #309: one entry of the API's binding report, as much of it as the log needs. */
+interface InputTransformation {
+  type: string;
+  reason?: string;
+  path?: string;
 }
 
 /** #162: a reply or console answer that may search and open pages waits this long per call. */
@@ -246,8 +318,13 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
           ...(withTools ? { tools: req.tools } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           ...(withTools && req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
+          ...(req.cacheLast ? { cache_control: { type: "ephemeral" } } : {}),
         },
-        { ...(req.signal ? { signal: req.signal } : {}), ...(req.noRetry ? { maxRetries: 0 } : {}) },
+        {
+          ...(req.signal ? { signal: req.signal } : {}),
+          ...(req.noRetry ? { maxRetries: 0 } : {}),
+          ...(opts.betas?.length ? { headers: { "anthropic-beta": opts.betas.join(",") } } : {}),
+        },
       );
       const told = req.onActivity;
       if (told) {
@@ -267,7 +344,18 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
         searches: u.server_tool_use?.web_search_requests ?? 0,
         fetches: u.server_tool_use?.web_fetch_requests ?? 0,
       };
-      return { ...readBlocks(response.content), raw: response.content as Anthropic.ContentBlockParam[], stopReason: response.stop_reason, usage };
+      // #309: a beta field the non-beta Message type doesn't list.
+      // Report only: a shape we don't expect is ignored rather than failing a reply that went through.
+      const given = (response as { input_transformations?: unknown }).input_transformations;
+      const report = Array.isArray(given) ? (given as (InputTransformation | null)[]).filter((t): t is InputTransformation => !!t && typeof t === "object") : [];
+      const mismatches = report.map((t) => `${t.reason ?? t.type} at ${t.path ?? "?"}`);
+      return {
+        ...readBlocks(response.content),
+        raw: response.content as Anthropic.ContentBlockParam[],
+        stopReason: response.stop_reason,
+        usage,
+        ...(mismatches.length ? { mismatches } : {}),
+      };
     },
     async check() {
       await client.models.retrieve(opts.model);

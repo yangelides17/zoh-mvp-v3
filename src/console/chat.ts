@@ -13,7 +13,6 @@ import { GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "../coachin
 import {
   consoleMessages,
   MIN_DAYS_PER_WEEK,
-  nudges,
   PLAN_ADJUST,
   plans,
   PROOF_METHODS,
@@ -38,8 +37,9 @@ import { mediaKind, type MediaStore } from "../media/storage.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
 import { coachHistory, memoryBlock, usesMemory } from "../memory/context.js";
+import { planningNotesBlock } from "../memory/person.js";
 import { messageTime } from "../memory/helpers.js";
-import { addDays, dayBounds, KICKOFF_WINDOW_MS, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
+import { addDays, dayBounds, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
 import { isStepDay } from "../tracker/plan.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
@@ -47,7 +47,9 @@ import { goalTitles } from "./data.js";
 import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, COACH_AUTHOR, findRequest, founderTime, openRequests, requestRef } from "./requests.js";
 import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
-import { addFounderSuggestion, decideSuggestion, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
+import { addFounderSuggestion, cancelSuggestion, decided, decideSuggestion, identicalOpen, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
+import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
+import { MAX_DAYS_AHEAD_MS, pendingEntries } from "../schedule/store.js";
 
 /**
  * The console chat's coach (spec: GitHub issue "Founder console", 4): the same model, voice page,
@@ -67,7 +69,7 @@ export const CONSOLE_INSTRUCTIONS = `You are ZOH, the texting coach, in the foun
 Answering the founders:
 - Plain and short: a line or two (a few for a real question). No markdown.
 - About the tester: only what the record below shows (texts, step log, memory; open_pages and search_memory for more). If it isn't there, say you don't know. Never guess. Count misses and streaks from the state, never estimate them.
-- Anything you'd do for them is a draft: your tool puts a card on their screen saying exactly what will happen, and nothing happens until a founder clicks Do it or tells you yes (then confirm_draft, the newest draft unless they name one). Say in a line what it'll do; never say it's done until confirm_draft says so, and don't ask whether to go ahead: the card's buttons ask. They want it different: a new draft with replaces = the old one's id.
+- Anything you'd do for them is a draft: your tool puts a card on their screen saying exactly what will happen, and nothing happens until a founder clicks Do it or tells you yes (then confirm_draft, the newest draft unless they name one). Say in a line what it'll do; never say it's done until confirm_draft says so, and don't ask whether to go ahead: the card's buttons ask. They want it different, before or after Do it: a new draft with replaces = the old one's id (the draft, or what it filed if that's still waiting), so only one is left.
 - Context for now ("traveling next week, go easy", "rough week"): save_note, and only that. How to coach them from now on, with no end ("remember to push her harder on weekends", "more curious with him"): add_guidance, one short line; if it goes against something they asked for themselves (their preferences in memory), say so in the draft: their request wins.
 - Something to bring to the tester in your words (a suggestion, a link, a question): plan_request. Asking them something: question, and their answer comes back as an alert (alert_on_answer false only if the founders say they don't need to hear). When it goes is the founders' call: "naturally" or nothing said rides your next fitting text; "with the morning text" waits for it; "now", "asap" or a time ("tonight at 7") is its own text (own_text): never in quiet hours, counts toward 3 unanswered, dropped if it can't go out that day. Something tied to a time NEXT CHANCE can't reach in time: say so and offer its own text.
 - Asked to find something for them (a guide, an article, an answer): web search and open the best page, then plan_request it with the one link and a line on why it's for them. A link in a request is one you opened or watched (watch_video, YouTube only) in this answer, theirs included, so it says what's really there.
@@ -150,6 +152,20 @@ const stopped = (t: Tester, what = "nothing can be sent to them") => {
 /** A time the founders named that has passed by the time it's confirmed (#155): never sent late. */
 const notPast = (when: Date | undefined, now: Date) => {
   if (when && when.getTime() < now.getTime() - 60_000) throw new CapabilityError("That time has passed. Ask the founders for a new one.");
+};
+/** #394: a text set for a time is a schedule entry, and the schedule holds two weeks. */
+const withinSchedule = (when: Date | undefined, now: Date) => {
+  if (when && when.getTime() - now.getTime() > MAX_DAYS_AHEAD_MS) throw new CapabilityError("That's more than 14 days out, further than the schedule holds. Ask the founders for a nearer time.");
+};
+/** #394: a note for the card when the same words are already waiting: two alike can be meant, so it's the founders' call. */
+const sameWaiting = (ctx: CapabilityContext, words: string, exact: boolean): string => {
+  const twin = ctx.open.find((r) => r.exact === exact && r.body.trim().toLowerCase() === words.trim().toLowerCase());
+  return twin ? ` Note: same as [${requestRef(twin.id)}], still waiting.` : "";
+};
+/** #394: an identical next step or plan change still open is refused: a second one would be raised twice. */
+const notAlreadyWaiting = async (ctx: CapabilityContext, next: Parameters<typeof identicalOpen>[2]) => {
+  const twin = await identicalOpen(ctx.db, ctx.tester.id, next);
+  if (twin) throw new CapabilityError(`That's already waiting [${suggestionRef(twin.id)}]${twin.outcome ? ": ZOH raised it and is waiting on their answer" : ""}. Nothing new to file; tell the founders.`);
 };
 const theirs = (d: Date, t: Tester) => `${localTime(d, t.timeZone)} their time`;
 const short = (s: string, n = 120) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
@@ -250,6 +266,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       if (delivery === "morning" && t.phase !== "active") throw new CapabilityError(`They're in ${t.phase}: no morning texts yet. Use naturally (your next reply) or own_text.`);
       const asked = at ? zoned(at, t.timeZone) : undefined;
       notPast(asked, ctx.now);
+      if (delivery === "own_text") withinSchedule(asked, ctx.now);
       const dueAt = delivery === "own_text" ? new Date(Math.max(asked?.getTime() ?? 0, ctx.now.getTime())) : asked;
       // #48: quiet hours that day, fitted around its step.
       const clock = await withDaySteps(ctx.db, t, ctx.now);
@@ -270,9 +287,16 @@ export const CAPABILITIES: Record<string, Capability> = {
       // #169: a question's answer comes back as an alert, unless the founders switched it off.
       const answers = question ? (alert_on_answer ? " A question: you'll get an alert when they answer (or don't)." : " A question: their answer is saved, with no alert.") : "";
       return {
-        summary: `ZOH ${question ? "asks" : "brings this up with"} ${nameOf(t)} in its own words, ${where}: ${what}.${until}${answers}`,
+        summary: `ZOH ${question ? "asks" : "brings this up with"} ${nameOf(t)} in its own words, ${where}: ${what}.${until}${answers}${sameWaiting(ctx, what, false)}`,
         apply: async () => {
           const row = await addRequest(ctx.db, { testerId: t.id, author: ctx.founder, body: what, exact: false, sendNow: false, dueAt, delivery, expiresAt, at: ctx.now, question, alertOnAnswer: alert_on_answer });
+          // #392: only its own text is a schedule entry. Natural and morning requests ride a reply or the morning
+          // text as the request itself: a second record of one went out on its own and never closed the request.
+          if (delivery === "own_text") {
+            // #394: one set for a time waits for it (it used to be due right away).
+            const timed = asked && asked > ctx.now ? { dueAt: asked, tooLateAt: expiresAt! } : undefined;
+            await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) });
+          }
           return `Queued [${requestRef(row.id)}] ${where}.`;
         },
       };
@@ -302,6 +326,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       if (attached?.mediaAccount?.startsWith("Couldn't")) throw new CapabilityError(`That file couldn't be read, so it can't be sent with a line about it: ${attached.mediaAccount} Tell the founders.`);
       const asked = at ? zoned(at, t.timeZone) : undefined;
       notPast(asked, ctx.now);
+      withinSchedule(asked, ctx.now);
       const due = asked && asked > ctx.now ? asked : ctx.now;
       const clock = await withDaySteps(ctx.db, t, ctx.now);
       const quiet = quietNow(due, clock);
@@ -313,7 +338,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           ? `within a minute of Do it${quiet ? " (even in their quiet hours)" : ""}`
           : `${quiet && !even_in_quiet_hours ? "when their quiet hours end, " : ""}at ${theirs(first, t)}`;
       return {
-        summary: `Text ${nameOf(t)} word for word, as ZOH, ${when}${attached ? `, with ${attached.mediaName ? `"${attached.mediaName}"` : "the file"}${attached.mediaPartial ? " (only partly watched or read)" : ""}` : ""}: "${words}"`,
+        summary: `Text ${nameOf(t)} word for word, as ZOH, ${when}${attached ? `, with ${attached.mediaName ? `"${attached.mediaName}"` : "the file"}${attached.mediaPartial ? " (only partly watched or read)" : ""}` : ""}: "${words}"${sameWaiting(ctx, words, true)}`,
         apply: async () => {
           // #168: on Sendblue's media host before anything is queued, so a failed upload sends nothing.
           const media = attached ? await uploadForSending(ctx, attached) : undefined;
@@ -328,6 +353,10 @@ export const CAPABILITIES: Record<string, Capability> = {
             at: ctx.now,
             ...(media ? { media } : {}),
           });
+          // #261 PR 2: also create a schedule entry for the dispatcher. #394: linked to the request (a cancel reaches
+          // it), and one set for a time waits for it.
+          const timed = asked && asked > ctx.now ? { dueAt: asked, tooLateAt: expiresAt } : undefined;
+          await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) });
           return `Queued word for word [${requestRef(row.id)}], ${when}, unless ZOH already has 3 texts they haven't answered.`;
         },
       };
@@ -369,11 +398,19 @@ export const CAPABILITIES: Record<string, Capability> = {
       if (!base) throw new CapabilityError(`No goal "${goal}". Goals: ${known()}.`);
       const next = new_goal ? find(new_goal) : undefined;
       if (kind === "new_focus" && !next) throw new CapabilityError(`A new focus needs new_goal, the goal to move to. Goals: ${known()}.`);
+      await notAlreadyWaiting(ctx, { goalSlug: base.slug, kind, proposal, ...(next ? { newGoalSlug: next.slug } : {}) });
       const { delivery, how } = await proposalTiming(ctx, when);
       return {
         summary: `File a next step for ${nameOf(ctx.tester)} (${kind.replace("_", " ")} on ${base.title}${next ? ` → ${next.title}` : ""}): "${proposal}". ZOH raises it as its own idea, ${how}, and asks first.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: ctx.tester.id, goalSlug: base.slug, kind, proposal, reasoning, newGoalSlug: next?.slug, delivery, by: ctx.founder, at: ctx.now });
+          // #261 PR 2: create a schedule entry for the dispatcher. #394: linked to the next step, so cancelling that cancels it.
+          const ref = `suggestion:${s.id}`;
+          if (delivery === "own_text") {
+            await createNowEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
+          } else {
+            await createMorningEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
+          }
           return `Filed [${suggestionRef(s.id)}], approved by ${ctx.founder}: ZOH raises it ${how}.`;
         },
       };
@@ -434,12 +471,20 @@ export const CAPABILITIES: Record<string, Capability> = {
       const keys = (Object.keys(changes) as (keyof PlanChanges)[]).filter((k) => JSON.stringify(changes[k]) !== JSON.stringify(plan[k]));
       if (!keys.length) throw new CapabilityError("That's their plan already: nothing would change.");
       const proposal = describeChanges(changes);
+      await notAlreadyWaiting(ctx, { goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, planChanges: changes });
       const now = describeChanges(Object.fromEntries(keys.map((k) => [k, plan[k]])) as PlanChanges);
       const { delivery, how } = await proposalTiming(ctx, p.when);
       return {
         summary: `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
+          // #261 PR 2: create a schedule entry for the dispatcher. #394: linked to the plan change, so cancelling that cancels it.
+          const ref = `suggestion:${s.id}`;
+          if (delivery === "own_text") {
+            await createNowEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: ref });
+          } else {
+            await createMorningEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: ref });
+          }
           return `Proposed [${suggestionRef(s.id)}]: ZOH raises it ${how}.`;
         },
       };
@@ -519,7 +564,7 @@ export const CAPABILITIES: Record<string, Capability> = {
         return {
           summary: `Cancel: ${short(request.body)}. It won't go out.`,
           apply: async () => {
-            if (!(await cancelRequest(ctx.db, { testerId: ctx.tester.id, requestId: request.id, at: ctx.now }))) throw new CapabilityError("It's no longer pending (it went out, or is going out now).");
+            if (!(await cancelRequest(ctx.db, { testerId: ctx.tester.id, requestId: request.id, at: ctx.now, by: ctx.founder }))) throw new CapabilityError("It's no longer pending (it went out, or is going out now).");
             return `Cancelled [${requestRef(request.id)}].`;
           },
         };
@@ -532,7 +577,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       return {
         summary: `Cancel: ${short(s.proposal)}. ZOH won't raise it.`,
         apply: async () => {
-          if (!(await withdrawSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: s.id, by: ctx.founder, at: ctx.now }))) throw new CapabilityError("It already played out.");
+          if (!(await cancelSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: s.id, by: ctx.founder, at: ctx.now }))) throw new CapabilityError("It already played out (ZOH raised it, or is raising it now).");
           return `Cancelled [${suggestionRef(s.id)}].`;
         },
       };
@@ -555,6 +600,8 @@ export const CAPABILITIES: Record<string, Capability> = {
         apply: async () => {
           if (!(await withdrawSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: s.id, by: ctx.founder, at: ctx.now }))) throw new CapabilityError("They already answered it.");
           await addRequest(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, body: `Take back the idea you raised (${s.proposal}): ${tell}`, exact: false, sendNow: false, at: ctx.now });
+          // #261 PR 2: "in its next text" = morning entry.
+          await createMorningEntry(ctx.db, { tester: ctx.tester, purpose: `Take back: ${s.proposal.slice(0, 80)}`, why: `${ctx.founder}: take back`, now: ctx.now });
           return "Taken back; ZOH tells them in its next text.";
         },
       };
@@ -604,11 +651,63 @@ function ampm(hhmm: string): string {
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
 }
 
+/** #394: the new item couldn't be filed after its original was cancelled: the whole Do it is undone. */
+class ReplaceUndone extends Error {}
+
+/** #394: something still waiting that a draft can replace: an open request, or an approved next step ZOH hasn't raised. */
+async function waitingItem(ctx: CapabilityContext, ref: string): Promise<{ ref: string; what: string; cancel(): Promise<boolean> }> {
+  const by = { testerId: ctx.tester.id, at: ctx.now, by: ctx.founder };
+  const request = findRequest(ctx.open, ref);
+  if (request) return { ref: requestRef(request.id), what: request.body, cancel: async () => Boolean(await cancelRequest(ctx.db, { ...by, requestId: request.id })) };
+  const s = findSuggestion(await listSuggestions(ctx.db, ctx.tester.id), ref);
+  if (s && readyToRaise(s)) return { ref: suggestionRef(s.id), what: decided(s).proposal, cancel: async () => Boolean(await cancelSuggestion(ctx.db, { ...by, suggestionId: s.id })) };
+  if (s && raisedAwaiting(s)) throw new CapabilityError("ZOH already raised that one with them, so it can't be replaced. Tell the founders: take_back tells them it's off, and the new one is its own draft.");
+  throw new CapabilityError(`Nothing still waiting with id ${ref}: it went out, was cancelled, or isn't an open request or an approved next step. Nothing to replace; tell the founders.`);
+}
+
+/**
+ * What a draft would do, as its capability checks it now. #394: one that replaces something still waiting says so
+ * on the card, and its Do it cancels the original and files the new one together, or does neither.
+ */
+async function prepareDraft(ctx: CapabilityContext, capability: Capability, input: unknown): Promise<Prepared> {
+  const { replaces, ...rest } = (input ?? {}) as Record<string, unknown>;
+  const prepared = await capability.prepare(ctx, rest);
+  if (typeof replaces !== "string") return prepared;
+  const old = await waitingItem(ctx, replaces);
+  return {
+    summary: `Replace [${old.ref}] (${short(old.what, 80)}) with this. ${prepared.summary}`,
+    apply: async () => {
+      if (!(await old.cancel())) throw new CapabilityError(`[${old.ref}] went out or is going out now, so nothing was replaced or filed`);
+      try {
+        return `Replaced [${old.ref}]. ${await prepared.apply()}`;
+      } catch (err) {
+        if (err instanceof CapabilityError) throw new ReplaceUndone(err.message);
+        throw err;
+      }
+    },
+  };
+}
+
 /**
  * #155: does a draft, once a founder confirms it (Do it, or a typed yes). Exactly once: the draft flips
  * to confirmed and the capability runs in one transaction, re-checked against things as they are now.
  */
 export async function confirmDraft(
+  db: Db,
+  opts: { testerId: string; draftId: string; founder: string; now: Date; files?: CapabilityContext["files"] },
+): Promise<{ ok: true; result: string } | { ok: false; error: string }> {
+  try {
+    return await confirmInTransaction(db, opts);
+  } catch (err) {
+    if (!(err instanceof ReplaceUndone)) throw err;
+    // The transaction rolled back (the original is waiting again); the card says why nothing happened.
+    const why = `${err.message} Nothing was replaced.`;
+    await db.update(consoleMessages).set({ draftStatus: "failed", draftResult: why }).where(and(eq(consoleMessages.id, opts.draftId), eq(consoleMessages.testerId, opts.testerId), eq(consoleMessages.draftStatus, "draft")));
+    return { ok: false, error: why };
+  }
+}
+
+async function confirmInTransaction(
   db: Db,
   opts: { testerId: string; draftId: string; founder: string; now: Date; files?: CapabilityContext["files"] },
 ): Promise<{ ok: true; result: string } | { ok: false; error: string }> {
@@ -641,7 +740,7 @@ export async function confirmDraft(
       ...(opts.files ? { files: opts.files } : {}),
     };
     try {
-      const result = await (await capability.prepare(ctx, draft.draftInput)).apply();
+      const result = await (await prepareDraft(ctx, capability, draft.draftInput)).apply();
       const done = `${result} (${opts.founder}, ${founderTime(opts.now)})`;
       await tx.update(consoleMessages).set({ draftResult: done }).where(eq(consoleMessages.id, draft.id));
       return { ok: true as const, result: done };
@@ -670,7 +769,7 @@ export async function editDraft(
   const input = opts.change({ ...((draft.draftInput ?? {}) as Record<string, unknown>) });
   const ctx: CapabilityContext = { db, tester, founder: opts.founder, now: opts.now, open: await openRequests(db, tester.id), budget: { lookups: 0, searches: 0 } };
   try {
-    const prepared = await capability.prepare(ctx, input);
+    const prepared = await prepareDraft(ctx, capability, input);
     const [row] = await db
       .update(consoleMessages)
       .set({ draftInput: input, body: prepared.summary })
@@ -698,7 +797,6 @@ export interface ConsoleCoachOptions {
   db: Db;
   model: ClaudeModel;
   voice?: string;
-  goalCap?: number;
   /** #168: the founders' files (stored, read before answering, uploaded at Do it), and YouTube links it watches. */
   media?: MediaStore;
   sendblue?: SendblueClient;
@@ -706,7 +804,7 @@ export interface ConsoleCoachOptions {
 }
 
 export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
-  const { db, model, goalCap } = opts;
+  const { db, model } = opts;
   // #196 (Yanni, Nov 16): the console reads only the voice, not the texting coach's rule sections (plan agreement,
   // nudges, proof, the look-back, next steps, the team, memory), as before #196 moved them into the page. If the
   // console seems confused about why ZOH did something in practice (asked for a screenshot, didn't count "ok" as a
@@ -731,7 +829,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
     addSeen(allowed, ...thread.map((m) => m.body));
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const memory = usesMemory(tester) ? await memoryBlock(db, tester) : undefined;
+    const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
     const tools = [
       ...Object.values(CAPABILITIES).map((c) => withReplaces(c.tool)),
       CONFIRM_TOOL,
@@ -745,7 +843,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
     let continued = 0;
     for (let round = 1; round <= CONSOLE_MAX_ROUNDS; round++) {
       const last = round === CONSOLE_MAX_ROUNDS;
-      const context = await recordBlock(db, tester, now, goalCap);
+      const context = await recordBlock(db, tester, now);
       const response = await model.create({
         system: [
           { type: "text", text: fixed, cache_control: { type: "ephemeral" } },
@@ -846,7 +944,7 @@ function withReplaces(tool: Anthropic.Tool): Anthropic.Tool {
   const schema = tool.input_schema as { properties?: Record<string, unknown> };
   return {
     ...tool,
-    input_schema: { ...tool.input_schema, properties: { ...schema.properties, replaces: { type: "string", description: "The id of an open draft this one replaces (the founders asked to change it)" } } },
+    input_schema: { ...tool.input_schema, properties: { ...schema.properties, replaces: { type: "string", description: "The id of what this one replaces, because the founders asked to change it: an open draft, or something already filed and still waiting (an open request, an approved next step you haven't raised). Its Do it then cancels the original and files this one together, so the original never lingers beside it." } } },
   };
 }
 
@@ -877,13 +975,16 @@ async function runCapability(ctx: CapabilityContext, name: string, input: unknow
         throw new CapabilityError(`Open it first so the card says what's really there: ${unopened.join(", ")} (web_fetch for a page, watch_video for YouTube).`);
       }
     }
-    const prepared = await capability.prepare(ctx, rest);
-    if (typeof replaces === "string") {
-      const old = await findDraft(ctx.db, ctx.tester.id, replaces);
-      if (old && old.draftStatus !== "draft") throw new CapabilityError(`That draft was already ${old.draftStatus}${old.draftResult ? ` (${old.draftResult})` : ""}: tell the founders; offer a new one only if they still want it.`);
-      if (old) await cancelDraft(ctx.db, { testerId: ctx.tester.id, draftId: old.id, by: ctx.founder });
+    // #394: replaces names an open draft (dropped for this one) or something already filed and still waiting (kept
+    // on this draft: its Do it cancels that and files this, together).
+    const old = typeof replaces === "string" ? await findDraft(ctx.db, ctx.tester.id, replaces) : undefined;
+    if (old && old.draftStatus !== "draft") {
+      throw new CapabilityError(`That draft was already ${old.draftStatus}${old.draftResult ? ` (${old.draftResult})` : ""}. To change what it filed, replaces = that item's id, if it's still waiting; otherwise tell the founders.`);
     }
-    const draft = await createDraft(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, action: name, input: rest, summary: prepared.summary, at: ctx.now });
+    const kept = typeof replaces === "string" && !old ? { ...rest, replaces } : rest;
+    const prepared = await prepareDraft(ctx, capability, kept);
+    if (old) await cancelDraft(ctx.db, { testerId: ctx.tester.id, draftId: old.id, by: ctx.founder });
+    const draft = await createDraft(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, action: name, input: kept, summary: prepared.summary, at: ctx.now });
     return {
       content: `Draft [${draftRef(draft.id)}] is on their screen: "${prepared.summary}" Nothing has happened yet: it happens when a founder clicks Do it, or tells you yes (then confirm_draft). Tell them in a line what it'll do; never say it's done.`,
     };
@@ -937,8 +1038,8 @@ function threadTurn(m: ConsoleMessage): Turn {
 }
 
 /** What the console coach sees about the tester right now: the texting coach's state, recent texts, open requests and when ZOH can next reach them. */
-async function recordBlock(db: Db, tester: Tester, now: Date, goalCap?: number): Promise<string> {
-  const state = await loadCoachState(db, tester, { now, isFirstText: false, goalCap });
+async function recordBlock(db: Db, tester: Tester, now: Date): Promise<string> {
+  const state = await loadCoachState(db, tester, { now, isFirstText: false });
   const texts = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
   const open = await openRequests(db, tester.id);
   // The record is rebuilt every round: a request this answer just queued is named as such, not as an earlier one.
@@ -947,7 +1048,7 @@ async function recordBlock(db: Db, tester: Tester, now: Date, goalCap?: number):
       `- [${requestRef(r.id)}] ${r.createdAt.getTime() === now.getTime() ? "you just queued it in this answer" : `from ${r.author ?? "the team"}`}${r.exact ? ", word for word" : `, ${DELIVERY_LABELS[r.delivery]}`}${r.dueAt ? `${r.delivery === "own_text" ? ", at" : ", not before"} ${localTime(r.dueAt, tester.timeZone)}` : ""}${r.expiresAt ? `, dropped after ${localTime(r.expiresAt, tester.timeZone)}` : ""}: ${r.body}`,
   );
   return [
-    `THE TESTER (as the texting coach sees them; its instructions there are for texting, not for you)\n${buildStateBlock(state)}`,
+    `THE TESTER (as the texting coach sees them; its instructions there are for texting, not for you)\n${buildStateBlock(state, { full: true })}`,
     `RECENT TEXTS (oldest first, their local time)\n${texts.map((m) => textLine(m, tester)).join("\n") || "(none yet)"}`,
     ...(state.plan ? [`STEP LOG (their focus goal, one line per local day; count from this, never work dates out yourself)\n${await stepLog(db, tester, state.plan, state.today)}`] : []),
     `OPEN REQUESTS\n${requests.join("\n") || "(none)"}`,
@@ -1014,8 +1115,8 @@ function textLine(m: Message, tester: Tester): string {
 }
 
 /**
- * When a request can next reach the tester, for the console coach's "what and when": the morning
- * text (once the plan is locked), or the reply to their next text, whichever comes first.
+ * When a request can next reach the tester, for the console coach's "what and when": ZOH's next planned
+ * text (the schedule's next pending entry, since #305), or the reply to their next text, whichever comes first.
  */
 export async function nextChance(db: Db, tester: Tester, now: Date): Promise<string> {
   if (tester.stoppedAt) return "never: they texted stop, so nothing is sent.";
@@ -1024,18 +1125,9 @@ export async function nextChance(db: Db, tester: Tester, now: Date): Promise<str
     const until = pause.until ? `until the morning of ${pause.until}` : "until they say they're back";
     return `in your reply to their next text: they asked for a break, so ZOH starts no texts ${until}.`;
   }
-  const reply = "or sooner, in your reply, if they text first";
-  if (tester.phase !== "active") return `in your reply to their next text (they're in ${tester.phase}: no morning texts yet).`;
-  const clock = await withDaySteps(db, tester, now);
-  const today = serviceDate(now, clock);
-  const [claimed] = await db
-    .select({ id: nudges.id })
-    .from(nudges)
-    .where(and(eq(nudges.testerId, tester.id), eq(nudges.date, today), eq(nudges.kind, "kickoff")));
-  const start = dayBounds(today, clock).start;
-  const quiet = quietNow(now, clock);
-  if (!claimed && !quiet && now.getTime() >= start && now.getTime() < start + KICKOFF_WINDOW_MS) return `this morning's text, in the next few minutes, ${reply}.`;
-  return `the morning text, ${localTime(new Date(nextMorning(now, clock)), tester.timeZone)} their time, ${reply}.`;
+  const [next] = await pendingEntries(db, tester.id, now);
+  if (!next) return "in your reply to their next text (no text from ZOH is planned yet).";
+  return `ZOH's next planned text, ${localTime(next.dueAt, tester.timeZone)} their time, or sooner, in your reply, if they text first.`;
 }
 
 /** When their next day starts (its quiet hours end): today's if that's still ahead, otherwise tomorrow's. */

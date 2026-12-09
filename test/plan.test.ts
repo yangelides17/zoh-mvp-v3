@@ -1,7 +1,7 @@
 import { asc, desc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCoach, onlySaveConfirmation } from "../src/coach/coach.js";
-import { buildStateBlock, NUDGES, PLAN_AGREEMENT } from "../src/coach/prompt.js";
+import { buildStateBlock, GOALS, PLAN_AGREEMENT } from "../src/coach/prompt.js";
 import { insideQuietHours, loadCoachState, localDate } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { insertOutbound } from "../src/db/messages.js";
@@ -98,7 +98,7 @@ describe("proposing a plan", () => {
     const block = buildStateBlock(await state());
     expect(block).toContain("Plan saved, not shown to them yet: setup: dumbbells next to your bed tonight; step: 20 min dumbbells");
     expect(block).toContain("This text carries (not sent yet):\n- the plan, saved but not shown to them yet");
-    expect(PLAN_AGREEMENT).toContain("A plan saved but not shown yet (state) is shown in this text.");
+    expect(PLAN_AGREEMENT).toContain("propose_plan saves it. Show it your way");
     expect(buildStateBlock(await state())).toContain("at 07:00, Mon, Wed, Fri");
   });
 
@@ -131,15 +131,15 @@ describe("whether the plan was shown (#37)", () => {
   /** The test database's clock is millisecond-grained: a revision in a later reply is always a moment later. */
   const later = () => new Promise((r) => setTimeout(r, 5));
 
-  it("reads not shown when no text went out after it, or the text didn't carry the plan", async () => {
+  // #314 PR 3: the plan has no fixed format, so the text that goes out after propose_plan is the one that shows it.
+  it("reads not shown until a text goes out after it; then shown, whatever its format", async () => {
     await run("propose_plan", GYM);
     expect(await shown()).toBe(false);
-    await sent("Love it. One more thing first: which days work best?");
-    expect(await shown()).toBe(false);
-    // #199: a fact and what this text carries; the guidance is PLAN AGREEMENT's.
+    // #199: a fact and what this text carries.
     expect(buildStateBlock(await state())).toContain("Plan saved, not shown to them yet");
     expect(buildStateBlock(await state())).toContain("- the plan, saved but not shown to them yet");
-    expect(PLAN_AGREEMENT).toContain("A plan saved but not shown yet (state) is shown in this text.");
+    await sent("You said mornings are yours before the kids wake, so: 20 minutes of dumbbells at 7:30 on Mon, Wed and Fri. You in?");
+    expect(await shown()).toBe(true);
   });
 
   it("a failed send doesn't count", async () => {
@@ -148,7 +148,7 @@ describe("whether the plan was shown (#37)", () => {
     expect(await shown()).toBe(false);
   });
 
-  it("reads shown once a text with the • plan goes out; a revision or replacement resets it until sent", async () => {
+  it("reads shown once a text goes out after it; a revision or replacement resets it until sent", async () => {
     await run("propose_plan", GYM);
     await sent(PLAN_TEXT);
     expect(await shown()).toBe(true);
@@ -247,6 +247,14 @@ describe("locking", () => {
     expect((await allPlans())[0]!.status).toBe("draft");
   });
 
+  // #314 PR 3: one clear yes locks it; no set phrase like "I'm in" is needed.
+  it("a plain yes locks it", async () => {
+    await run("propose_plan", GYM);
+    expect(await run("lock_plan", { commitment: "yes", start: "tomorrow" }, "yes")).toMatchObject({ ok: true });
+    expect((await allPlans())[0]!.status).toBe("locked");
+    expect((await tester()).phase).toBe("active");
+  });
+
   it("locks on their words: every field, version 1, today's local date, flagged for review, phase active", async () => {
     await run("propose_plan", GYM);
     const result = await run("lock_plan", { commitment: "i’m IN", start: "today" }, "Yes. I'm in, let's go!!");
@@ -284,9 +292,9 @@ describe("locking", () => {
     // #92: the lock is a yes ahead, so day 1's kickoff checks they're still in rather than asking fresh.
     expect(await t.db.select().from(stepDays)).toMatchObject([{ date: "2026-10-28", agreedAt: late }]);
     const morning = buildStateBlock(await state("", ME, new Date("2026-10-28T13:00:00Z")));
-    // #199: the sheet states the yes came ahead; how the kickoff checks they're still in is NUDGES'.
+    // #199: the sheet states the yes came ahead; #314 PR 3: the kickoff then reminds them, with no yes asked twice.
     expect(morning).toContain("They said yes to it ahead of time, on an earlier day (");
-    expect(NUDGES).toContain("still in when they agreed ahead (state): then remind them of it, with any tip, and end by asking if they're still in, in words that show they already said yes");
+    expect(GOALS.kickoff).toContain("when they already said yes, a reminder and some belief in them is enough");
   });
 
   it("works end to end: the coach locks on the tester's text", async () => {
@@ -395,9 +403,9 @@ describe("switching goals", () => {
     expect(s.openRequired.map((q) => q.key)).toEqual(["what", "when", "how_long"]);
     expect(s.plan).toBeUndefined();
     const block = buildStateBlock(s);
-    // #199: the fact on the sheet; reusing what fits (save_plan_inputs) is PLAN AGREEMENT's.
+    // #199: the fact on the sheet; reusing what they've told you is the plan change's goal.
     expect(block).toContain("Answers from an earlier goal: exercise: what = dumbbells");
-    expect(PLAN_AGREEMENT).toContain("reuse their earlier answers that fit (save_plan_inputs)");
+    expect(PLAN_AGREEMENT).toContain("reusing what they've already told you so they don't have to say it twice");
     expect(block).toContain("Plan: not proposed yet");
 
     expect(await run("propose_plan", GYM)).toMatchObject({ ok: false, error: "Ask these first: what, when, how_long" });
@@ -442,8 +450,8 @@ describe("quiet hours", () => {
     expect(proposed).toMatchObject({ ok: true, message: expect.stringContaining("with no question about it") });
     expect(buildStateBlock(await state())).toContain("The step time 23:30 is inside their default quiet hours, which move to fit it");
     expect(buildStateBlock(await state())).not.toContain("quiet hours they chose");
-    // #199: the guidance (a few words, no question) is PLAN AGREEMENT's.
-    expect(PLAN_AGREEMENT).toContain("default ones move on their own to fit the step, so a step inside them gets no offer or question");
+    // #199: the guidance (just mention it, no question) is plan agreement's.
+    expect(PLAN_AGREEMENT).toContain("default hours move on their own, so just mention you'll still reach them then");
     expect(await run("set_quiet_hours", { start: "00:00", end: "09:00" })).toMatchObject({ ok: true });
     expect(await tester()).toMatchObject({ phase: "planning", quietHoursStart: "00:00", quietHoursEnd: "09:00", quietHoursChosen: true });
     expect(buildStateBlock(await state())).not.toContain("inside their default quiet hours");

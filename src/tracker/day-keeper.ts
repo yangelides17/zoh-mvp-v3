@@ -1,14 +1,15 @@
-import { and, count, eq, gte, inArray, isNull, max, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, max, sql } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import { loadCurrentPlan } from "../coach/state.js";
 import { alertSecondMiss } from "../coach/tools.js";
 import { alertUnanswered, cancelStuckRequests, expireRequests } from "../console/requests.js";
 import { raiseAlert } from "../console/alerts.js";
 import type { Db } from "../db/client.js";
-import { messages, nudges, stepDays, testers, type Tester } from "../db/schema.js";
+import { messages, stepDays, testers, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
-import { daysToClose } from "../nudges/schedule.js";
-import { MAX_UNANSWERED } from "../nudges/schedule.js";
+import { daysToClose } from "../schedule/moments.js";
+import { startedTextsSince } from "../schedule/store.js";
+import { MAX_UNANSWERED } from "../schedule/moments.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { activePause, endPause, lastPauseEnd, pausedOn, pauseEnds, pausesSince } from "../testers/pauses.js";
 import { isJumping, testerNow } from "../testers/clock.js";
@@ -156,11 +157,7 @@ async function bookkeep(db: Db, log: Logger, stored: Tester, now: Date): Promise
     const lastInboundAt = inRow?.at ? new Date(inRow.at) : undefined;
     const midnight = zonedTime(date, "00:00", tester.timeZone);
     const since = lastInboundAt && lastInboundAt > midnight ? lastInboundAt : midnight;
-    const [started] = await db
-      .select({ n: count() })
-      .from(nudges)
-      .where(and(eq(nudges.testerId, tester.id), eq(nudges.status, "sent"), gte(nudges.createdAt, since)));
-    unanswered = started?.n ?? 0;
+    unanswered = await startedTextsSince(db, tester.id, since);
   }
   const blockedBy = tester.stoppedAt
     ? "they texted stop"

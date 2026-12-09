@@ -48,17 +48,26 @@ jobs:
           cache: npm
       - run: npm ci
       # #217: the voice-note conversion test runs the real ffmpeg, as on Railway.
+      # Ubuntu's own package: setup-ffmpeg's download kept failing ("Failed to read version from readme").
+      # Its package files are kept in the Actions cache, per runner image, and installed from there with no network:
+      # apt's own downloads stalled 2.5 to 9 minutes on some runs (Dec 7). An empty or stale cache falls back to apt.
+      - name: Runner image (the ffmpeg cache key)
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg-debs
+          key: ffmpeg-debs-${{ steps.image.outputs.version }}
       - name: Install ffmpeg
-        id: ffmpeg
-        uses: FedericoCarboni/setup-ffmpeg@v3
-        continue-on-error: true
-        with:
-          ffmpeg-version: release
-      - name: Install ffmpeg (retry)
-        if: steps.ffmpeg.outcome == 'failure'
-        uses: FedericoCarboni/setup-ffmpeg@v3
-        with:
-          ffmpeg-version: release
+        run: |
+          if sudo dpkg -i "$HOME"/ffmpeg-debs/*.deb > /dev/null 2>&1; then
+            echo "ffmpeg: installed from the cache"
+          else
+            echo "ffmpeg: no usable cache, installing with apt"
+            sudo apt-get update -qq && sudo apt-get install -y -qq --fix-broken ffmpeg
+            mkdir -p "$HOME/ffmpeg-debs" && cp /var/cache/apt/archives/*.deb "$HOME/ffmpeg-debs/"
+          fi
+          ffmpeg -version | head -1
       - name: Tests (shard ${{ matrix.shard }}/4)
         run: npx vitest run --shard=${{ matrix.shard }}/4
 

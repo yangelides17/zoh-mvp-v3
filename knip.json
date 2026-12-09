@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["eval/*.ts", "test/*.test.ts"],
+  "project": ["src/**/*.ts", "eval/**/*.ts", "test/**/*.ts"],
+  "ignore": [
+    "src/db/migrate-cli.ts",
+    "src/media/heic-backfill-cli.ts"
+  ],
+  "ignoreExportsUsedInFile": true
+}

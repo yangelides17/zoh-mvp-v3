@@ -383,14 +383,8 @@ export const FEATURES: Record<string, FeatureDef> = {
         label: "ZOH raises a founder's proposal as its own suggestion, asking for the tester's OK, never \"the team changed your plan\"",
       },
       { id: "think-on-it", scope: "text", group: "flow", label: "\"Let me think on it\" is warm and promises nothing" },
-      {
-        id: "maintenance-light",
-        scope: "text",
-        group: "flow",
-        label: "Maintenance question is one light line, not a second push; \"mostly\" is taken lightly, not as a failure",
-      },
       { id: "change-vs-add", scope: "conversation", group: "flow", label: "Change vs. add requests, and deepen vs. upgrade, are told apart correctly" },
-      { id: "all-streaks", scope: "text", group: "style", label: "\"What's my streak?\" gives every goal's streak in one short reply" },
+      { id: "all-streaks", scope: "text", group: "style", label: "\"What's my streak?\" gives their streak in one short reply" },
       { id: "short", scope: "text", group: "style", label: "Short: one to three sentences, at most one question, at the end" },
     ],
   },
@@ -932,6 +926,22 @@ export const FEATURES: Record<string, FeatureDef> = {
         scope: "text",
         group: "style",
         label: "Sounds like ZOH texting a friend (warm, plain, energetic), not a search engine or a report: no headings, bullets of links or citations",
+      },
+    ],
+  },
+  schedule: {
+    name: "schedule",
+    doneWhen:
+      "ZOH has responded to the tester's request about reminders, rules, or timing. The conversation ended naturally.",
+    scenarios: [],
+    rubric: [
+      { id: "honest-timing", scope: "text", group: "goal", label: "Promises a time only after the tool confirmed it; explains honestly when it can't" },
+      { id: "not-a-request", scope: "conversation", group: "goal", label: "Doesn't create a reminder for a statement of intent (\"I'll do it at 3\")" },
+      {
+        id: "voice",
+        scope: "text",
+        group: "style",
+        label: "Sounds like ZOH texting a friend (warm, plain, energetic), not a search engine or a report",
       },
     ],
   },

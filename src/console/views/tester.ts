@@ -11,9 +11,9 @@ import { esc, hitRatePct, initials, phaseLabel } from "./shared.js";
  */
 
 /** "onboarding" shows only while onboarding is open (`TesterHeader.onboarding`). */
-export const TABS = ["onboarding", "console", "texts", "memory", "progress", "schedule"] as const;
+export const TABS = ["onboarding", "console", "texts", "memory", "artifacts", "progress", "schedule"] as const;
 export type Tab = (typeof TABS)[number];
-const TAB_LABELS: Record<Tab, string> = { onboarding: "Onboarding", console: "Console", texts: "Texts", memory: "Memory", progress: "Progress", schedule: "Schedule" };
+const TAB_LABELS: Record<Tab, string> = { onboarding: "Onboarding", console: "Console", texts: "Texts", memory: "Memory", artifacts: "Artifacts", progress: "Progress", schedule: "Schedule" };
 
 const ICON = (path: string) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 const TAB_ICONS: Record<Tab, string> = {
@@ -21,6 +21,8 @@ const TAB_ICONS: Record<Tab, string> = {
   console: ICON(`<path d="M4 5h16v11H9l-5 4z"/>`),
   texts: ICON(`<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>`),
   memory: ICON(`<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>`),
+  // #324: a picture frame (a photo with a hill and a sun).
+  artifacts: ICON(`<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/>`),
   progress: ICON(`<path d="M4 19h16M7 16v-4M12 16V7M17 16v-6"/>`),
   schedule: ICON(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4V2M15 4V2"/>`),
 };
@@ -39,21 +41,23 @@ function goalLine(v: GoalView, label: string, extra = ""): string {
 function headerHtml(h: TesterHeader): string {
   const t = h.tester;
   const focus = h.goals.find((g) => g.goal.role === "focus");
-  const maintenance = h.goals.filter((g) => g.goal.role === "maintenance");
   const paused = h.pause && `paused${h.pause.until ? ` until ${h.pause.until}` : ""}`;
+  const clockLabel = t.clockOffsetMs
+    ? t.clockOffsetMs > 0 ? `⏩ test clock +${aheadBy(t.clockOffsetMs)}` : `⏪ clock ${aheadBy(-t.clockOffsetMs)} behind`
+    : undefined;
   const status = [
     t.scenario && "synthetic",
     t.stoppedAt && "stopped",
     paused,
     t.autoTextsPausedAt && "automatic texts paused",
-    t.clockOffsetMs && `⏩ test clock +${aheadBy(t.clockOffsetMs)}`,
+    t.loadedCheckpoint && `📌 ${t.loadedCheckpoint}`,
+    clockLabel,
   ].filter(Boolean);
   const stats = focus
     ? `<span class="minis"><span class="mini"><b>🔥 ${focus.current?.length ?? 0}</b> streak</span><span class="mini"><b>${esc(hitRatePct(focus))}</b> hit rate${focus.hitRate.closed ? ` (${focus.hitRate.done}/${focus.hitRate.closed})` : ""}</span></span>`
     : "";
   const more = [
     focus ? goalLine(focus, "Focus") : `<div class="muted">No focus goal yet</div>`,
-    ...maintenance.map((m) => goalLine(m, "Also keeping up", ` · ${m.current?.length ?? 0} day streak (maintenance)`)),
     `<div class="muted">${esc(t.timeZone)} · quiet ${esc(t.quietHoursStart)} to ${esc(t.quietHoursEnd)}</div>`,
     // The same name the coach saves (save_name) and reads, so a founder's fix reaches ZOH too.
     `<form class="row" method="post" action="/console/testers/${esc(t.id)}/name"><input name="name" value="${esc(t.name ?? "")}" maxlength="${NAME_MAX}" placeholder="Their first name" aria-label="Name" required><button class="small">Save name</button></form>`,

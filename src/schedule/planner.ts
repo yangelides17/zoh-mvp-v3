@@ -21,7 +21,7 @@ import type { Db } from "../db/client.js";
 import { plannerBriefs, plannerRuns, type Tester } from "../db/schema.js";
 import { buildPortrait, readTexts, formatText, trackerHistory, pastEntries, formatNeeds, forgottenMessageIds } from "./portrait.js";
 import { SCHEDULE_TOOLS } from "./tools.js";
-import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
+import { addEntry, changeEntry, cancelEntry, addRule, changeRule, stopRule, activeRules, rulesWithKeys, pendingEntries, entriesInRange, meetNeed, declineNeed, logEvent } from "./store.js";
 import { writeBrief } from "./brief.js";
 import { sensitiveCheck } from "../memory/writer.js";
 import type { Logger } from "../pipeline/inbound.js";
@@ -32,6 +32,9 @@ import { searchMemory } from "../memory/writer.js";
 import { needsForDays } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
 import { loadCurrentPlan, localDate } from "../coach/state.js";
+// #314: the planner's rules live on the voice page (one copy); read when it runs, never at load (prompt.ts imports
+// reach this module through memory/person.ts).
+import { PLANNER_RULES } from "../coach/prompt.js";
 
 export const PLANNER_MAX_ROUNDS = 12;
 
@@ -45,38 +48,6 @@ export function plannerCost(usage: { input: number; cacheRead?: number; cacheWri
   );
 }
 
-const PLANNER_INSTRUCTIONS = `You are the schedule planner for ZOH, a texting coach. Your job: understand this person's life and design the texts ZOH will send them over the coming days.
-
-PRECEDENCE (always, in every decision):
-**newest texts > tracker > memory > situation brief > the entry's own "why".**
-
-YOUR PROCEDURE:
-1. UNDERSTAND: Read what's going on this week. Open what looks important (a deadline, a person who keeps coming up). Use open_pages and search_memory to discover more.
-2. WRITE THE SITUATION BRIEF: About 150 words, forward-looking ("This week: … Friday out late; trying to protect 7 am starts; main tension: late nights vs. mornings"). Every claim cites its source (a message ref m:, entry ref e:, or page ref p:). Daily summaries look back; the brief looks forward. Use write_brief.
-3. MEET EVERY NEED from the rules: a wake-up entry inside each need's window, or decline_need with a reason for optional ones. Required needs MUST be met with an add_wakeup that includes rule_id and need_date. Read each rule's full guidance when writing its entry.
-4. FIND MOMENTS NOBODY ASKED FOR: Scan the next 72 hours for events, transitions, deadlines. Look for clashes between areas (a late night vs. a morning habit, a trip vs. a step day). Name each one's kind: prepare, protect, follow up, connect, celebrate. Test each: would a great friend who knows everything about them text here? It cites a real fact, is well timed, and is useful or caring; never generic encouragement. Write each with purpose, why (citing refs), wrong_if.
-5. THE SWEEP: For each pending entry in the next 72 hours, check whether last night's changes affect it. Keep, move, rewrite the purpose of, merge or cancel each, logging a line. Then: does anything in the changelog create a new moment, or clash with an entry that doesn't point at it?
-6. ADJUST RULES where outcomes show it (e.g. check-ins answered better 20 min earlier), with a reason.
-7. CRITIQUE: Read tomorrow's schedule as they'd receive it, as one sequence of texts. Too much, repetitive, missing something obvious? Fix it before finishing.
-
-GOOD EXAMPLES:
-- "Friday you're out late, let's adjust so we don't break morning habits" (protect)
-- A debrief before a meeting they mentioned (prepare)
-
-BAD EXAMPLE:
-- "3rd day in a row up at 4 am, keep the streak going" — sent after they said they're out tonight. The entry ignored newer texts.
-
-POINTERS: when you create an entry, its why should cite what it draws on: p: refs for memory pages, e: refs for memory entries, m: refs for messages. These are listed throughout the portrait. The pointers array links the entry to the sources it'll read fresh when it wakes up.
-
-ZOH acts, it doesn't ask. Change entries and rules on your own, logging a one-line reason. Never ask the tester for permission.
-Every entry needs: purpose (what it's for), why (citing pointers), wrong_if (what would make it wrong).
-Every change needs a reason.
-
-PREFERENCE → RULE: When a stated preference permanently conflicts with a rule, change or stop the rule with a reason citing the preference, rather than declining the need every night.
-
-SILENCE: When they've gone quiet, plan the one text most likely to get an honest reply (usually the choice: keep going, change the plan, or stop) and little else until they answer; never stack a recap, setup text and check-in on the same day. The kickoff guidance for 2+ misses (one text that day) applies. When they never really took up the plan (no reply since it was set), "after a miss, push harder" doesn't apply: the one text asks whether the plan fits them.
-
-FORGOTTEN TOPICS: Never mention, cite, or allude to anything they asked to forget — not in the brief, not in any entry's purpose, why, or wrong_if, not even to say it's off-limits. Treat it as if it was never said.`;
 
 export interface PlannerDeps {
   db: Db;
@@ -142,14 +113,21 @@ export async function runPlanner(
     ? `\nRULE GUIDANCE (use when writing entries for each rule):\n${testerRules.map((r) => `${r.id} "${r.title}":\n${r.guidance}`).join("\n\n")}`
     : "";
 
+  // #366: what they turned off, as a fact, so a text of the planner's own never stands in for one they stopped.
+  const off = [
+    ...(await rulesWithKeys(db, tester.id)).filter((r) => !r.active && r.phase === tester.phase).map((r) => r.title),
+    ...(tester.plannerExtras ? [] : ["extra texts of your own (only texts that meet a rule)"]),
+  ];
+  const offText = off.length ? `\nTURNED OFF BY THEM (their choice; it stands until they ask for it back): ${off.join("; ")}\n` : "";
+
   // Build the system prompt with caching on the portrait
   const system: Anthropic.TextBlockParam[] = [
-    { type: "text", text: PLANNER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: PLANNER_RULES, cache_control: { type: "ephemeral" } },
     { type: "text", text: portrait + memoryNote, cache_control: { type: "ephemeral" } },
   ];
 
   const claudeMessages: Anthropic.MessageParam[] = [
-    { role: "user", content: `Today is ${weekdayOf(date)} ${date}. Plan the schedule for ${tester.name ?? "this person"}.\n\n${needsText}\n${guidanceText}\n\nFollow your 7-step procedure. Use tools to read more context, write the situation brief (use write_brief), then create schedule entries with add_wakeup. For each required need, include rule_id and need_date. For optional needs you skip, use decline_need.` },
+    { role: "user", content: `Today is ${weekdayOf(date)} ${date}. Plan the schedule for ${tester.name ?? "this person"}.\n\n${needsText}\n${guidanceText}\n${offText}\nFollow your 7-step procedure. Use tools to read more context, write the situation brief (use write_brief), then create schedule entries with add_wakeup. For each required need, include rule_id and need_date. For optional needs you skip, use decline_need.` },
   ];
 
   // Collect tools: schedule tools + discovery tools + decline_need + write_brief
@@ -221,6 +199,7 @@ export async function runPlanner(
   }
 
   const rounds = Math.floor(claudeMessages.length / 2);
+  log.info({ event: "planner.run", tester: tester.id, trigger: trigger ?? "nightly", rounds, entries_created: entriesCreated, entries_changed: entriesChanged, cost_usd: totalCost.toFixed(4), rejected: rejected.length }, "planner.run");
   log.info({ tester: tester.id, runId, rounds, entriesCreated, entriesChanged, costUsd: totalCost.toFixed(4), rejected: rejected.length }, "Planner run complete");
 
   return { briefText, briefWritten, entriesCreated, entriesChanged, rounds, costUsd: totalCost, rejected };
@@ -285,6 +264,8 @@ async function handlePlannerTool(
     case "write_brief": {
       const brief = input.brief as string;
       const refs = (input.refs as Record<string, string>) ?? {};
+      // The check can't read nothing (the API answers an empty message with a 400, which ended the whole run).
+      if (typeof brief !== "string" || !brief.trim()) return "Error: the brief is empty. Call write_brief again with the brief's text.";
       // Sensitive check with forget topics
       const rejection = await sensitiveCheck(checker, brief, forgetTopics);
       if (rejection) return `Brief rejected by sensitive check: ${rejection}. Rewrite without sensitive details.`;
@@ -294,8 +275,11 @@ async function handlePlannerTool(
     case "decline_need": {
       const items = (input.items as { rule_id: string; date: string; reason: string }[]) ?? [{ rule_id: input.rule_id as string, date: input.date as string, reason: input.reason as string }];
       const out: string[] = [];
+      const mustGo = new Set((await activeRules(db, tester.id)).filter((r) => r.required).map((r) => r.id));
       for (const item of items) {
         if (!item.reason?.trim()) { out.push(`Error: a reason is required for ${item.date}`); continue; }
+        // #366: a required text (the kickoff, or the one text around the step they kept) is met, never declined.
+        if (mustGo.has(item.rule_id)) { out.push(`Error: ${item.date} is a required need: meet it with add_wakeup (rule_id and need_date)`); continue; }
         await declineNeed(db, item.rule_id, tester.id, item.date, item.reason);
         out.push(`Declined ${item.date}: ${item.reason}`);
       }
@@ -310,9 +294,12 @@ async function handlePlannerTool(
     }
     case "add_wakeup": {
       type WakeupInput = Record<string, unknown>;
-      const items: WakeupInput[] = (input.entries as WakeupInput[]) ?? [input];
+      const items: WakeupInput[] = Array.isArray(input.entries) ? (input.entries as WakeupInput[]) : [input];
       const out: string[] = [];
       for (const item of items) {
+        // A batch in a shape this doesn't read (another key, a JSON string) leaves the check nothing to read, and the
+        // API answers an empty message with a 400 that ended the whole run: say so, and the planner sends it again.
+        if (!item.purpose || !item.why) { out.push("Error: an entry needs a purpose and a why. Pass one entry's fields at the top level, or an `entries` array of entry objects."); continue; }
         // Sensitive check on purpose/why/wrong_if before saving
         const entryText = [item.purpose, item.why, item.wrong_if].filter(Boolean).join(" ");
         const entryRejection = await sensitiveCheck(checker, entryText, forgetTopics);
@@ -378,6 +365,7 @@ async function handlePlannerTool(
       }).join("\n");
     }
     case "add_rule": {
+      if (!tester.plannerExtras) return `Error: they turned off extra texts, so no new rules of your own.`;
       const result = await addRule(db, {
         testerId: tester.id,
         title: input.title as string,
@@ -401,7 +389,6 @@ async function handlePlannerTool(
         days: input.days as string | string[] | undefined,
         window: input.window as { from: string; to: string } | undefined,
         required: input.required as boolean | undefined,
-        active: input.active as boolean | undefined,
         reason: input.reason as string,
         by: "planner",
         now,
@@ -410,6 +397,9 @@ async function handlePlannerTool(
       return "Rule changed.";
     }
     case "stop_rule": {
+      // #366: a built-in text is on or off because they said so; the planner's own call is one day at a time.
+      const builtIn = (await rulesWithKeys(db, tester.id)).find((r) => r.id === input.rule_id)?.key;
+      if (builtIn) return `Error: "${builtIn}" is a built-in text, theirs to turn off. For a day it shouldn't go, use decline_need.`;
       const result = await stopRule(db, input.rule_id as string, input.reason as string, "planner", now);
       if (!result.ok) return `Error: ${result.error}`;
       return "Rule stopped.";

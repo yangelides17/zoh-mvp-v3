@@ -60,7 +60,7 @@ export function createS3MediaStore(opts: S3MediaStoreOptions): MediaStore {
       do {
         const res = await s3.send(new ListObjectsV2Command({ Bucket: opts.bucket, Prefix: prefix, ContinuationToken: token }));
         for (const obj of res.Contents ?? []) if (obj.Key) keys.push(obj.Key);
-        token = res.NextContinuationToken;
+        token = res.IsTruncated ? res.NextContinuationToken : undefined;
       } while (token);
       return keys;
     },

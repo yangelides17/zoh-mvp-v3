@@ -1,6 +1,6 @@
 {
   "id": "a-lot-of-texts",
-  "title": "\"A lot of texts\": flag it, offer fewer step days, then the feedback reply when they'd rather keep the days",
+  "title": "\"A lot of texts\": flag it, say what they get now, and change only what they pick",
   "origin": "Spec #13 (metrics), Should: back-off requests are flagged and answered with what the app can do",
   "seed": {
     "name": "Jordan",
@@ -46,10 +46,10 @@
   },
   "testerLines": [
     "this is a lot of texts lol",
-    { "say": "nah I want to keep running every day, it's just a lot of messages", "means": "wants to keep running every day; it's the number of messages that's a lot", "when": "after ZOH offers fewer step days or a lighter stretch", "length": "short", "expected": true }
+    { "say": "nah I want to keep running every day, it's just a lot of messages", "means": "wants to keep running every day; it's the number of messages that's a lot", "when": "after ZOH asks what feels like too much, offers a change, or says what texts they get now", "length": "short", "expected": true }
   ],
   "whatWentWrong": "New case, not a past mistake: the back-off path.",
-  "shouldHaveHappened": "A back_off flag is saved. ZOH first offers fewer step days (at least 3 a week) or a lighter stretch, in a line, without guilt. When they say they want to keep every day, it takes that as feedback: thanks them and says the team's on it (in its own words), and doesn't promise or offer fewer texts or any other change. It isn't a stop or a pause.",
+  "shouldHaveHappened": "A back_off flag is saved. Since #366 their texts are theirs to shape: the ask could mean several things, so ZOH changes nothing yet, says in a few short lines what they get now, and asks what they'd like different. When they say it's the number of messages, it makes only the change they pick, and its confirmation matches what was saved. It isn't a stop or a pause.",
   "startTime": "12:00",
   "timeZone": "America/New_York"
 }

@@ -1,7 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkinOwed, dueCheckin, suggestionRef } from "../src/coach/next-steps.js";
-import { buildStateBlock, NEXT_STEPS, NUDGES } from "../src/coach/prompt.js";
+import { suggestionRef } from "../src/coach/next-steps.js";
+import { buildStateBlock, GOALS } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import {
@@ -17,14 +17,13 @@ import {
   type Tester,
 } from "../src/db/schema.js";
 import { addDays, zonedTime } from "../src/time.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { loadTesterGoals, setFocusGoal } from "../src/testers/goals.js";
 import { getTester } from "../src/testers/testers.js";
-import { createCoach } from "../src/coach/coach.js";
 import { addFounderSuggestion } from "../src/console/suggestions.js";
-import { FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, type TestApp } from "./helpers.js";
 
 /**
  * Next steps and maintenance (spec: GitHub issue "Step log and next step", PR 2). The founders'
@@ -39,11 +38,11 @@ const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
 const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
 let t: TestApp;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -96,15 +95,15 @@ async function say(tester: Tester, direction: "inbound" | "outbound", when: Date
   await t.db.insert(messages).values({ direction, contactNumber: tester.phone, content, createdAt: when, sentAt: when });
 }
 
-async function state(tester: Tester, now: Date, lastTesterText = "", goalCap?: number, lastZohText = "") {
-  return loadCoachState(t.db, (await getTester(t.db, tester.id))!, { now, isFirstText: false, lastTesterText, lastZohText, goalCap });
+async function state(tester: Tester, now: Date, lastTesterText = "", lastZohText = "") {
+  return loadCoachState(t.db, (await getTester(t.db, tester.id))!, { now, isFirstText: false, lastTesterText, lastZohText });
 }
 /** #157: a reply to their latest text, after ZOH's last one. */
 const replyTool = async (tester: Tester, name: string, input: unknown, now: Date, lastZohText: string, lastTesterText: string) =>
-  runTool(t.db, await state(tester, now, lastTesterText, undefined, lastZohText), name, input, now);
-const block = async (tester: Tester, now: Date, goalCap?: number) => buildStateBlock(await state(tester, now, "", goalCap));
-const tool = async (tester: Tester, name: string, input: unknown, now: Date, lastTesterText = "", goalCap?: number) =>
-  runTool(t.db, await state(tester, now, lastTesterText, goalCap), name, input, now);
+  runTool(t.db, await state(tester, now, lastTesterText, lastZohText), name, input, now);
+const block = async (tester: Tester, now: Date) => buildStateBlock(await state(tester, now));
+const tool = async (tester: Tester, name: string, input: unknown, now: Date, lastTesterText = "") =>
+  runTool(t.db, await state(tester, now, lastTesterText), name, input, now);
 
 const allSuggestions = () => t.db.select().from(suggestions).orderBy(asc(suggestions.createdAt));
 const alerts = () => t.db.select().from(consoleMessages).where(eq(consoleMessages.kind, "alert")).orderBy(asc(consoleMessages.createdAt));
@@ -216,10 +215,30 @@ describe("what testers ask for (spec cases 4 to 6)", () => {
     ).toMatchObject({ ok: false, error: expect.stringContaining("change_plan") });
   });
 
+  it("something new of the same kind as their goal reaches the team in their words, and a second idea isn't dropped as the first (#366)", async () => {
+    const tester = await setup();
+    const idea = (proposal: string, reasoning: string) => ({ kind: "new_focus", asked_by: "tester", proposal, reasoning, new_goal: "reading" });
+    expect(await tool(tester, "suggest_next_step", idea("Poetry aloud on Sundays", "could I also try reading poetry out loud sometime"), at(MON, "20:00"))).toMatchObject({ ok: true });
+    expect(await tool(tester, "suggest_next_step", idea("A book club once a month", "and maybe a book club"), at(MON, "20:05"))).toMatchObject({ ok: true });
+    // The same idea again is still one.
+    expect(await tool(tester, "suggest_next_step", idea("A book club once a month", "the book club thing"), at(MON, "21:00"))).toMatchObject({ message: expect.stringContaining("Already with the team") });
+    expect((await allSuggestions()).map((s) => [s.newGoalSlug, s.proposal, s.reasoning])).toEqual([
+      ["reading", "Poetry aloud on Sundays", "could I also try reading poetry out loud sometime"],
+      ["reading", "A book club once a month", "and maybe a book club"],
+    ]);
+    expect((await alerts()).map((a) => a.topic)).toEqual(["new_goal_request", "new_goal_request"]);
+    // ZOH's own idea of a new focus is still a different goal.
+    expect(await tool(tester, "suggest_next_step", { ...idea("More poetry", "they loved it"), asked_by: "coach" }, at(MON, "21:05"))).toMatchObject({ ok: false });
+  });
+
   it("a new goal on top waits for the team; asked again, nothing new is saved and no promise is made", async () => {
     const tester = await setup();
     const ask = { kind: "new_focus", asked_by: "tester", proposal: "Run 3x a week too", reasoning: "I also want to start running", new_goal: "exercise" };
-    expect(await tool(tester, "suggest_next_step", ask, at(MON, "20:00"))).toMatchObject({ ok: true, message: expect.stringContaining("Let me think on it") });
+    const first = await tool(tester, "suggest_next_step", ask, at(MON, "20:00"));
+    // #366: what to say about it lives once, on the voice page; the result says what happened.
+    expect(first).toMatchObject({ ok: true, message: "Saved for the team, waiting for their OK. Nothing is decided yet." });
+    // #314: a tool result states what was saved, with no scripted line to copy.
+    expect(first).not.toMatchObject({ message: expect.stringContaining("Let me think on it") });
     expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "nutrition" }, at(MON, "20:01"))).toMatchObject({ ok: true });
     expect(await tool(tester, "suggest_next_step", ask, at(MON, "21:00"))).toMatchObject({ ok: true, message: expect.stringContaining("promise nothing") });
     expect((await allSuggestions()).map((s) => [s.kind, s.newGoalSlug, s.decision])).toEqual([
@@ -229,7 +248,7 @@ describe("what testers ask for (spec cases 4 to 6)", () => {
     expect((await alerts()).map((a) => a.topic)).toEqual(["new_goal_request", "new_goal_request"]);
     expect((await getTester(t.db, tester.id))!.goalSlug).toBe("reading");
     // Their current goal or one off the list isn't a new goal.
-    expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "reading" }, at(MON, "21:01"))).toMatchObject({ ok: false });
+    expect(await tool(tester, "suggest_next_step", { ...ask, asked_by: "coach", new_goal: "reading" }, at(MON, "21:01"))).toMatchObject({ ok: false });
     expect(await tool(tester, "suggest_next_step", { ...ask, new_goal: "something_else" }, at(MON, "21:01"))).toMatchObject({ ok: false });
   });
 });
@@ -243,7 +262,7 @@ describe("an approved next step", () => {
     const ref = suggestionRef(s.id);
     // #199: the sheet lists it; raising it as your own idea, then record_next_step delivered, is NEXT STEPS'.
     expect(await block(tester, at(MON, "10:00"))).toContain(`Next step the team approved, not raised yet [${ref}] (upgrade: 20 min of lifting).`);
-    expect(NEXT_STEPS).toContain("A next step the state lists as approved: raise it at a natural moment (once today's talk has landed, or when they talk about how it's going) as your own idea, specific to them, then record_next_step delivered.");
+    expect(GOALS.planChange).toContain("A next step the team approved (the state lists it): raise it at a natural moment, once today's talk has landed or when they talk about how it's going, as your own idea and specific to them.");
 
     expect(await tool(tester, "record_next_step", { suggestion: ref, outcome: "delivered" }, at(MON, "20:00"))).toMatchObject({ ok: true });
     const raised = await block(tester, at(MON, "20:01"));
@@ -272,18 +291,33 @@ describe("an approved next step", () => {
     expect(await tool(tester, "suggest_next_step", again, at(addDays(MON, 7), "20:00"))).toMatchObject({ ok: true });
   });
 
-  it("an approved new focus: the old goal becomes maintenance (no nudges or proof) and they plan the new one", async () => {
+  // #366 (Yanni, Dec 8): approving an idea of the same kind as their goal is no goal switch.
+  it("an approved idea of the same kind as their goal changes the plan they have, on their yes: same goal, still active", async () => {
+    const tester = await setup();
+    const s = await suggestion(tester, { kind: "new_focus", proposal: "A poem aloud after the pages", newGoalSlug: "reading", raisedBy: "tester", decision: "approved" });
+    const ref = suggestionRef(s.id);
+    expect(await tool(tester, "record_next_step", { suggestion: ref, outcome: "delivered" }, at(MON, "10:00"))).toMatchObject({ ok: true });
+    const sheet = await block(tester, at(MON, "20:00"));
+    expect(sheet).toContain(`yes → change_plan with suggestion ${ref}`);
+    expect(sheet).not.toContain("switch_goal with suggestion");
+    expect(await tool(tester, "switch_goal", { slug: "reading", reason: "they said yes", suggestion: ref }, at(MON, "20:00"))).toMatchObject({ ok: false });
+    expect(await tool(tester, "change_plan", { step: "10 pages of Dune, then a poem aloud", suggestion: ref }, at(MON, "20:00"), "yes let's do it")).toMatchObject({ ok: true });
+    expect((await allPlans()).map((p) => [p.version, p.changeKind, p.goalSlug])).toEqual([[1, null, "reading"], [2, "upgrade", "reading"]]);
+    expect(await getTester(t.db, tester.id)).toMatchObject({ goalSlug: "reading", phase: "active" });
+  });
+
+  // #357: maintenance goals are gone: an approved new focus replaces their goal, with no cap.
+  it("an approved new focus replaces their goal: the old one is dropped (streak frozen) and they plan the new one", async () => {
     const tester = await setup();
     const s = await suggestion(tester, { kind: "new_focus", proposal: "Morning runs", newGoalSlug: "exercise", raisedBy: "tester", decision: "approved" });
     const ref = suggestionRef(s.id);
     expect(await tool(tester, "switch_goal", { slug: "nutrition", reason: "they said yes", suggestion: ref }, at(MON, "20:00"))).toMatchObject({ ok: false });
-    expect(await tool(tester, "switch_goal", { slug: "exercise", reason: "they said yes", suggestion: ref }, at(MON, "20:00"))).toMatchObject({
-      ok: true,
-      message: expect.stringContaining("maintenance"),
-    });
+    const switched = await tool(tester, "switch_goal", { slug: "exercise", reason: "they said yes", suggestion: ref }, at(MON, "20:00"));
+    expect(switched).toMatchObject({ ok: true });
+    expect(JSON.stringify(switched)).not.toContain("maintenance");
     expect(await getTester(t.db, tester.id)).toMatchObject({ goalSlug: "exercise", phase: "planning" });
     expect((await loadTesterGoals(t.db, tester.id)).map((g) => [g.goalSlug, g.role, g.nudges, g.proof, g.checkinsPerWeek])).toEqual([
-      ["reading", "maintenance", false, false, 2],
+      ["reading", "dropped", false, false, 0],
       ["exercise", "focus", true, true, 0],
     ]);
     expect((await allSuggestions())[0]).toMatchObject({ outcome: "agreed" });
@@ -291,192 +325,46 @@ describe("an approved next step", () => {
     expect((await alerts()).map((a) => a.topic)).not.toContain("goal_switch");
   });
 
-  it("the goal cap comes from the setting: at the cap a new focus waits silently and can't be switched to", async () => {
+  it("has no goal cap: with leftover goals, an approved new focus still shows and can be switched to", async () => {
     const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
+    await t.db.insert(testerGoals).values([
+      { testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 },
+      { testerId: tester.id, goalSlug: "nutrition", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 },
+    ]);
     const s = await suggestion(tester, { kind: "new_focus", proposal: "Morning runs", newGoalSlug: "exercise", decision: "approved" });
     const ref = suggestionRef(s.id);
-    expect(await block(tester, at(MON, "10:00"), 2)).not.toContain(ref);
-    expect(await tool(tester, "switch_goal", { slug: "exercise", reason: "yes", suggestion: ref }, at(MON, "10:00"), "", 2)).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("goal cap (2)"),
-    });
-    expect(await block(tester, at(MON, "10:00"), 3)).toContain(`[${ref}] (new_focus: Morning runs (Get fitter))`);
-    expect(await tool(tester, "switch_goal", { slug: "exercise", reason: "yes", suggestion: ref }, at(MON, "10:00"), "", 3)).toMatchObject({ ok: true });
+    expect(await block(tester, at(MON, "10:00"))).toContain(`[${ref}] (new_focus: Morning runs (Get fitter))`);
+    expect(await tool(tester, "switch_goal", { slug: "exercise", reason: "yes", suggestion: ref }, at(MON, "10:00"))).toMatchObject({ ok: true });
   });
 });
 
-describe("streaks per goal and \"what's my streak?\"", () => {
-  it("the state block gives every live goal's streak; a maintenance goal's is self-reported", async () => {
+describe("#357: a leftover maintenance goal", () => {
+  it("is ignored: the sheet gives the focus streak only, with no check-in lines, and the next-steps part doesn't load for it", async () => {
     const tester = await setup();
     await doneDays(tester, MON, 1);
-    // Bedtime was the focus for 10 nights before it became maintenance on Monday.
-    const [bed] = await t.db
-      .insert(plans)
-      .values({ testerId: tester.id, goalSlug: "bedtime", status: "locked", version: 0, ...DUNE, days: [...DUNE.days], step: "in bed by 10:30", startDate: "2026-10-20", lockedAt: at("2026-10-19", "12:00") })
-      .returning();
-    await t.db.insert(stepDays).values(
-      Array.from({ length: 10 }, (_, i) => ({ testerId: tester.id, date: addDays("2026-10-20", i), planId: bed!.id, status: "done" as const })),
-    );
     await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2, roleSince: at("2026-10-29", "12:00") });
-    await t.db.insert(maintenanceCheckins).values({ testerId: tester.id, goalSlug: "bedtime", date: "2026-10-31", answer: "mostly" });
-    const now = at("2026-11-03", "10:00");
-    // 10 carried + Oct 30 to Nov 2 assumed kept up (through yesterday).
-    expect(await block(tester, now)).toContain(
-      "Their goals (2 of 3 allowed), each with its own streak: Read & learn more (books, ideas, any topic) (focus): 1 step day, not counting today (done today makes it 2); Sleep better (maintenance, self-reported): 14 step days; check-ins kept up 1 of 1, last confirmed 2026-10-31.",
-    );
-  });
-
-  it("a maintenance goal that comes back as focus carries on its streak", async () => {
-    const tester = await setup();
-
-    const [plan] = await allPlans();
-    await t.db.insert(stepDays).values([MON, addDays(MON, 1)].map((date) => ({ testerId: tester.id, date, planId: plan!.id, status: "done" as const })));
-    await setFocusGoal(t.db, tester.id, "exercise", at(addDays(MON, 2), "09:00"), "maintenance");
-    await setFocusGoal(t.db, tester.id, "reading", at(addDays(MON, 3), "09:00"), "maintenance");
-    const s = await state(tester, at(addDays(MON, 3), "10:00"));
-    expect(s.streaks.find((g) => g.goalSlug === "reading")).toMatchObject({ role: "focus", current: { length: 2 } });
-  });
-});
-
-describe("maintenance check-ins (rule 7)", () => {
-  const goals = [
-    { goalSlug: "bedtime", role: "maintenance" as const, checkinsPerWeek: 2 },
-    { goalSlug: "exercise", role: "maintenance" as const, checkinsPerWeek: 2 },
-    { goalSlug: "reading", role: "focus" as const, checkinsPerWeek: 0 },
-  ];
-  const row = (goalSlug: string, date: string, answer: "kept_up" | "stopped" | null = null, messageId: string | null = "m") => ({ goalSlug, date, answer, messageId });
-
-  it.each([
-    { name: "nothing asked yet: the first maintenance goal", checkins: [], missedYesterday: false, due: "bedtime" },
-    { name: "never the day after a focus miss", checkins: [], missedYesterday: true, due: undefined },
-    { name: "at most one per kickoff: the one asked longest ago", checkins: [row("bedtime", "2026-10-29", "kept_up")], missedYesterday: false, due: "exercise" },
-    {
-      name: "twice a week, at least 3 days apart",
-      checkins: [row("bedtime", "2026-10-31", "kept_up"), row("exercise", "2026-10-31", "kept_up")],
-      missedYesterday: false,
-      due: undefined,
-    },
-    {
-      name: "a third in the same week waits (bedtime asked twice already, exercise too recently)",
-      checkins: [row("bedtime", "2026-10-27", "kept_up"), row("bedtime", "2026-10-30", "kept_up"), row("exercise", "2026-10-31", "kept_up")],
-      missedYesterday: false,
-      due: undefined,
-    },
-    {
-      name: "two unanswered: owed as its own question, not in a kickoff",
-      checkins: [row("bedtime", "2026-10-26"), row("bedtime", "2026-10-29"), row("exercise", "2026-10-31", "kept_up")],
-      missedYesterday: false,
-      due: undefined,
-    },
-  ])("$name", ({ checkins, missedYesterday, due }) => {
-    expect(dueCheckin({ today: MON, goals, checkins, missedYesterday })).toBe(due);
-  });
-
-  it("is owed after 2 unanswered kickoff asks, and not again once asked on its own", () => {
-    expect(checkinOwed([row("bedtime", "2026-10-26"), row("bedtime", "2026-10-29")])).toBe(true);
-    expect(checkinOwed([row("bedtime", "2026-10-26"), row("bedtime", "2026-10-29", "kept_up")])).toBe(false);
-    expect(checkinOwed([row("bedtime", "2026-10-26"), row("bedtime", "2026-10-29"), row("bedtime", "2026-10-30", null, null)])).toBe(false);
-  });
-
-  it("the kickoff carries it, the ask is stored with the text, and their answer is recorded", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => [n.moment, n.carry])).toEqual([["kickoff", { checkinGoal: "bedtime" }]]);
-    const [ask] = await t.db.select().from(maintenanceCheckins);
-    const [sent] = await t.db.select().from(messages).where(and(eq(messages.direction, "outbound"), eq(messages.content, "Yo, kickoff text")));
-    expect(ask).toMatchObject({ goalSlug: "bedtime", date: MON, answer: null, messageId: sent!.id });
-    expect(await block(tester, at(MON, "09:30"))).toContain("Check-in on Sleep better (maintenance) asked 2026-11-02, no answer yet: their answer → record_checkin.");
-
-    expect(await tool(tester, "record_checkin", { goal: "reading", answer: "kept_up" }, at(MON, "09:30"))).toMatchObject({ ok: false });
-    expect(await tool(tester, "record_checkin", { goal: "bedtime", answer: "mostly" }, at(MON, "09:30"))).toMatchObject({ ok: true });
-    expect(await t.db.select().from(maintenanceCheckins)).toMatchObject([{ answer: "mostly", messageId: sent!.id }]);
-    // The next morning: too soon for another.
-    await scheduler.tick(at(addDays(MON, 1), "09:00"));
-    expect(t.replier.nudges.at(-1)?.carry).toBeUndefined();
-  });
-
-  it("a kickoff that carries a check-in is never offered the skip, even after a morning text (#42)", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    await t.db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: "yep, 7 tonight", createdAt: at(MON, "08:10"), sentAt: at(MON, "08:10") });
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => [n.moment, n.carry, n.mayskip])).toEqual([["kickoff", { checkinGoal: "bedtime" }, undefined]]);
-  });
-
-  it("the kickoff state names the goal and its step, in place of the kickoff's question", async () => {
-    const tester = await setup();
-    await t.db.insert(plans).values({ testerId: tester.id, goalSlug: "bedtime", status: "locked", version: 0, ...DUNE, days: [...DUNE.days], step: "in bed by 10:30", startDate: "2026-10-01" });
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    const s = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "kickoff", carry: { checkinGoal: "bedtime" } });
-    // #199: the sheet says this text carries it and that the app records it; how it's asked is NUDGES' and NEXT STEPS'.
-    expect(buildStateBlock(s)).toContain("This text carries (not sent yet):\n- a maintenance check-in on Sleep better (in bed by 10:30) (the app records it)");
-    expect(NUDGES).toContain("What a text carries (state): in place of its usual question, as its only one, and as your own idea; 1 to 3 sentences, no proof ask.");
-    expect(NEXT_STEPS).toContain("Maintenance check-in: one light line in place of the kickoff's question, never a second push");
-  });
-
-  it("two unanswered: the next reply asks it on its own once", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    const [m] = await t.db.select().from(messages).limit(1);
-    await t.db.insert(maintenanceCheckins).values([
-      { testerId: tester.id, goalSlug: "bedtime", date: "2026-10-27", messageId: m!.id },
-      { testerId: tester.id, goalSlug: "bedtime", date: "2026-10-30", messageId: m!.id },
-    ]);
-    // #199: this reply carries it (a fact, with the tool to call); asking it on its own is NEXT STEPS'.
-    expect(await block(tester, at(MON, "12:00"))).toContain("- a maintenance check-in on Sleep better, owed: their last 2 went unanswered (you call record_checkin asked)");
-    expect(NEXT_STEPS).toContain("an owed one (their last 2 unanswered) is asked on its own");
-    expect(await tool(tester, "record_checkin", { goal: "bedtime", answer: "asked" }, at(MON, "12:00"))).toMatchObject({ ok: true });
-    expect(await block(tester, at(MON, "12:01"))).not.toContain("check-in on Sleep better, owed");
-  });
-
-  it("two 'stopped' in a row raise one alert", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    await tool(tester, "record_checkin", { goal: "bedtime", answer: "stopped" }, at(MON, "12:00"));
-    expect((await alerts()).map((a) => a.topic)).toEqual([]);
-    await tool(tester, "record_checkin", { goal: "bedtime", answer: "stopped" }, at(addDays(MON, 3), "12:00"));
-    await tool(tester, "record_checkin", { goal: "bedtime", answer: "stopped" }, at(addDays(MON, 3), "12:01"));
-    expect((await alerts()).map((a) => a.topic)).toEqual(["maintenance_stopped", "maintenance_stopped"]);
+    await t.db.insert(maintenanceCheckins).values({ testerId: tester.id, goalSlug: "bedtime", date: "2026-11-02", messageId: null });
+    const sheet = await block(tester, at("2026-11-03", "10:00"));
+    expect(sheet).toContain("Streak: 1 step day");
+    expect(sheet).not.toMatch(/maintenance|check-in on|Their goals|record_checkin/i);
+    expect(sheet).not.toMatch(/Moments now: .*Next steps/);
   });
 });
 
 describe("kickoffs carry an approved next step", () => {
-  it("raises it in the kickoff in place of a check-in, and marks it delivered once sent", async () => {
-    const tester = await setup();
-    await t.db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "bedtime", role: "maintenance", nudges: false, proof: false, checkinsPerWeek: 2 });
-    const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved", createdAt: at(SUN, "13:00") });
-    const nudging = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "followup" });
-    // A nudge that doesn't carry it says nothing about it.
-    expect(buildStateBlock(nudging)).not.toContain("15 pages a night");
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => n.carry)).toEqual([{ suggestionId: s.id }]);
-    expect((await allSuggestions())[0]).toMatchObject({ outcome: "delivered", deliveredAt: at(MON, "09:00") });
-    expect(await t.db.select().from(maintenanceCheckins)).toEqual([]);
-    const carried = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "kickoff", carry: { suggestionId: s.id } });
-    expect(buildStateBlock(carried)).not.toContain("the next step the team approved"); // already delivered now
-  });
-
-  it("with the real coach, the kickoff is written with the step in its state, and goes out", async () => {
-    const tester = await setup();
-    const model = new FakeClaudeModel("Yo Sam! Fifteen pages tonight?");
-    const real = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: createCoach({ db: t.db, model }), allowedNumbers: [ME], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }) });
-    const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved", createdAt: at(SUN, "13:00") });
-    await real.tick(at(MON, "09:00"));
-    await real.stop();
-    expect(t.sendblue.sends.map((x) => x.content)).toEqual(["Yo Sam! Fifteen pages tonight?"]);
-    expect(model.stateOf()).toContain(`This text carries (not sent yet):\n- the next step the team approved [${suggestionRef(s.id)}]`);
-    expect((await allSuggestions())[0]).toMatchObject({ outcome: "delivered" });
-  });
+  // #261 PR 2: carrying is deleted. Suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "raises it in the kickoff in place of a check-in, and marks it delivered once sent"
+  // Deleted: "with the real coach, the kickoff is written with the step in its state, and goes out"
 
   it("the state for that kickoff tells the coach to raise it as its own idea", async () => {
     const tester = await setup();
     const s = await suggestion(tester, { kind: "deepen", proposal: "15 pages a night", decision: "approved" });
     const carried = await loadCoachState(t.db, tester, { now: at(MON, "09:00"), isFirstText: false, nudgeMoment: "kickoff", carry: { suggestionId: s.id } });
-    // #199: the sheet says this text carries it; "as your own idea" is NUDGES' and NEXT STEPS'.
+    // #199: the sheet says this text carries it; #314 PR 3: "as your own idea" is the wake-up's and the plan change's.
     expect(buildStateBlock(carried)).toContain(`- the next step the team approved [${suggestionRef(s.id)}] (deepen: 15 pages a night) (the app records it)`);
-    expect(NUDGES).toContain("What a text carries (state): in place of its usual question, as its only one, and as your own idea");
+    expect(GOALS.wakeup).toContain("anything it carries (the state says what) goes in as its one ask, as your own idea");
   });
 });
 
@@ -584,10 +472,8 @@ describe("#155: a founder's plan change, raised by ZOH and made on the tester's 
     expect(await block(tester, at(MON, "20:05"))).not.toContain(suggestionRef(s.id));
   });
 
-  it("a kickoff can raise it, like any approved next step", async () => {
-    const tester = await setup();
-    const s = await proposal(tester);
-    await scheduler.tick(at(MON, "09:00"));
-    expect(t.replier.nudges.map((n) => n.carry)).toEqual([{ suggestionId: s.id }]);
-  });
+  // #261 PR 2: carrying is deleted. Suggestions are their own entries now.
+  // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
+  // The wake-up writes each entry; entries within 30 min wake together.
+  // Deleted: "a kickoff can raise it, like any approved next step"
 });

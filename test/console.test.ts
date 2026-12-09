@@ -1,4 +1,5 @@
-import { and, eq } from "drizzle-orm";
+import { Writable } from "node:stream";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { raiseAlert } from "../src/console/alerts.js";
@@ -74,8 +75,8 @@ interface Seeded {
 }
 
 /**
- * Sam: reading is the focus (v2, then a deepen v3 waiting for review), exercise is maintenance since
- * Nov 5 with one "kept up" check-in, a done Monday with a photo, memory, a waiting suggestion and its alert.
+ * Sam: reading is the focus (v2, then a deepen v3 waiting for review), exercise a leftover maintenance goal
+ * (from before #357) since Nov 5 with one "kept up" check-in, a done Monday with a photo, memory, a waiting suggestion and its alert.
  */
 async function seed(phone = ME, name = "Sam"): Promise<Seeded> {
   const [tester] = await t.db
@@ -234,7 +235,8 @@ describe("tester list and page", () => {
     expect(res.body).toContain('finish Dune by Dec 1 <span class="muted">· Read &amp; learn more (books, ideas, any topic)</span> · 🔥 2');
     expect(res.body).toContain("streak 2 (since 2026-10-26)");
     expect(res.body).toContain("hit rate 100% (2/2)");
-    expect(res.body).toContain('figuring it out <span class="muted">· Get fitter</span> · 7');
+    // #357: a leftover maintenance goal isn't listed.
+    expect(res.body).not.toContain('figuring it out <span class="muted">· Get fitter</span>');
     expect(res.body).toContain("Page 40, nice.");
     expect(res.body).toContain("2 alerts");
   });
@@ -305,9 +307,9 @@ describe("tester list and page", () => {
     expect(texts).toContain(`/console/media/${s.photoId}`);
     await tab("memory"); // #268: v1 seed removed; memory tab now shows v2 data (empty until seeded)
     const progress = await tab("progress");
-    // Metrics: focus streak and hit rate; maintenance proven, then self-reported
+    // Metrics: focus streak and hit rate; #357: nothing self-reported or check-ins for a leftover maintenance goal
     expect(progress).toContain("Streak 2 (since 2026-10-26)");
-    expect(progress).toContain("Proven through 2026-10-23, self-reported since · last confirmed 2026-11-09");
+    expect(progress).not.toMatch(/self-reported|Check-ins:/);
     // Plan versions, the deepen waiting for review
     expect(progress).toContain("v3");
     expect(progress).toContain("15 pages of Dune");
@@ -354,7 +356,7 @@ describe("tester list and page", () => {
     const progress = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
     expect(progress).toContain("Phone in the other room<div class=\"muted\">explained Mon 2026-11-02, applied Wed 2026-11-04</div>");
     expect(progress).toContain("One line per chapter<div class=\"muted\">explained Thu 2026-11-05</div>");
-    const order = ["Understood (applied or recalled)", "Phone in the other room", "Explained only, starting to click", "One line per chapter"].map((x) => progress.indexOf(x));
+    const order = ["Understood (applied)", "Phone in the other room", "Explained only, starting to click", "One line per chapter"].map((x) => progress.indexOf(x));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order[0]).toBeGreaterThan(-1);
   });
@@ -512,6 +514,26 @@ describe("tester list and page", () => {
   });
 });
 
+describe("a tester page is answered once", () => {
+  it("logs a page and an error page with the code it sent, never a second Not found", async () => {
+    const lines: Record<string, unknown>[] = [];
+    const stream = new Writable({
+      write(chunk, _enc, done) {
+        for (const l of String(chunk).split("\n").filter(Boolean)) lines.push(JSON.parse(l) as Record<string, unknown>);
+        done();
+      },
+    });
+    await t.close();
+    t = await makeApp({ console: { password: PASSWORD, sessionSecret: SECRET, names: NAMES }, now: () => now, logger: { level: "info", stream } });
+    const s = await seed();
+    expect((await get(`/console/testers/${s.tester.id}?tab=artifacts`, cookieFor("Yanni"))).statusCode).toBe(200);
+    expect((await post(`/console/testers/${s.tester.id}/name`, { name: "" }, cookieFor("Yanni"))).statusCode).toBe(400);
+    const codes = lines.filter((l) => l.msg === "request completed").map((l) => (l.res as { statusCode: number }).statusCode);
+    expect(codes).toEqual([200, 400]);
+    expect(JSON.stringify(lines)).not.toContain("Reply was already sent");
+  });
+});
+
 describe("#106: compact header and side tab rail", () => {
   const header = (page: string) => page.slice(page.indexOf('<details class="card hdr"'), page.indexOf("</details>", page.indexOf('<details class="card hdr"')));
 
@@ -523,10 +545,11 @@ describe("#106: compact header and side tab rail", () => {
     const line = h.slice(0, h.indexOf("</summary>"));
     const more = h.slice(h.indexOf("</summary>"));
     for (const x of ["Sam", '<span class="chip">active</span>', "⏩ test clock +2d", ME.slice(-4), "🔥 2", "100%", "More"]) expect(line).toContain(x);
-    for (const x of ["Focus: <strong>finish Dune by Dec 1</strong>", "Category: Read &amp; learn more", "America/New_York", "quiet 22:00 to 09:00", "(maintenance)"]) {
+    for (const x of ["Focus: <strong>finish Dune by Dec 1</strong>", "Category: Read &amp; learn more", "America/New_York", "quiet 22:00 to 09:00"]) {
       expect(more).toContain(x);
       expect(line).not.toContain(x);
     }
+    expect(h).not.toContain("(maintenance)");
   });
 
   it("keeps a pause on the main line", async () => {
@@ -542,7 +565,10 @@ describe("#106: compact header and side tab rail", () => {
     const start = page.indexOf('<nav class="rail closed"');
     expect(start).toBeGreaterThan(0);
     const rail = page.slice(start, page.indexOf("</nav>", start));
-    for (const tab of ["console", "texts", "memory", "progress"]) expect(rail).toContain(`href="/console/testers/${s.tester.id}?tab=${tab}"`);
+    for (const tab of ["console", "texts", "memory", "artifacts", "progress"]) expect(rail).toContain(`href="/console/testers/${s.tester.id}?tab=${tab}"`);
+    // #324: Artifacts sits right after Memory.
+    const order = ["memory", "artifacts", "progress"].map((tab) => rail.indexOf(`?tab=${tab}"`));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(rail).toContain('<span class="badge">2</span>');
     expect(rail).toContain('aria-current="page" title="Memory"');
     // The old tab bar is gone.
@@ -624,14 +650,9 @@ describe("#107: pauses in the step log", () => {
   });
 });
 
-describe("#98: all their media in Memory", () => {
-  const memoryOf = async (id: string) => (await get(`/console/testers/${id}?tab=memory`, cookieFor("Yanni"))).body;
-  /** #302: media is now in the Timeline view's media section. */
-  const mediaOf = (page: string) => {
-    const start = page.indexOf("Media (");
-    if (start < 0) return page; // fallback: search the whole page
-    return page.slice(start);
-  };
+describe("#98, #324: all their media on the Artifacts tab", () => {
+  const artifactsOf = async (id: string) => (await get(`/console/testers/${id}?tab=artifacts`, cookieFor("Yanni"))).body;
+  const mediaOf = (page: string) => page.slice(page.indexOf('<section class="artifacts"'), page.indexOf("</section>", page.indexOf('<section class="artifacts"')));
 
   async function sendAll(id: string) {
     const ins = async (v: Partial<typeof messages.$inferInsert> & { createdAt: Date }) =>
@@ -645,13 +666,11 @@ describe("#98: all their media in Memory", () => {
     return { voice, video, file, old };
   }
 
-  it("has a Media chip counting everything they sent, newest first, each kind shown", async () => {
+  it("shows everything they sent, newest first, each kind shown, under a search box", async () => {
     const s = await seed();
     const m = await sendAll(s.tester.id);
-    const page = await memoryOf(s.tester.id);
-    // #302: media count is now in the Timeline's Media details summary
-    expect(page).toContain("Media (5)");
-    const media = mediaOf(page);
+    const media = mediaOf(await artifactsOf(s.tester.id));
+    expect(media).toContain('placeholder="Search their artifacts"');
     const order = [m.file.id, m.video.id, m.voice.id, s.photoId, m.old.id].map((id) => media.indexOf(`data-id="${id}"`));
     expect(order.every((i) => i > 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -665,10 +684,23 @@ describe("#98: all their media in Memory", () => {
     expect(media).not.toContain("just words");
   });
 
+  it("labels a file we sent them, and only that one, Sent by ZOH", async () => {
+    const s = await seed();
+    const m = await sendAll(s.tester.id);
+    const [ours] = await t.db
+      .insert(messages)
+      .values({ direction: "outbound", contactNumber: ME, mediaUrl: "https://cdn.example/plan.pdf", mediaKey: `console/${s.tester.id}/plan.pdf`, mediaContentType: "application/pdf", createdAt: at("2026-11-06", "08:00") })
+      .returning();
+    const media = mediaOf(await artifactsOf(s.tester.id));
+    const item = (id: string) => media.split(`data-id="${id}"`)[1]!.split('data-id="')[0]!;
+    expect(item(ours!.id)).toContain("Sent by ZOH");
+    for (const id of [m.file.id, m.voice.id, s.photoId]) expect(item(id)).not.toContain("Sent by ZOH");
+  });
+
   it("keeps the transcript of a voice note whose audio is gone", async () => {
     const s = await seed();
     const m = await sendAll(s.tester.id);
-    const item = mediaOf(await memoryOf(s.tester.id)).split(`data-id="${m.old.id}"`)[1]!;
+    const item = mediaOf(await artifactsOf(s.tester.id)).split(`data-id="${m.old.id}"`)[1]!;
     expect(item).toContain("audio deleted after 30 days");
     expect(item).toContain("an old voice note");
   });
@@ -676,7 +708,7 @@ describe("#98: all their media in Memory", () => {
   it("links each one to that moment in the chat, and to that day's step when there is one", async () => {
     const s = await seed();
     const m = await sendAll(s.tester.id);
-    const media = mediaOf(await memoryOf(s.tester.id));
+    const media = mediaOf(await artifactsOf(s.tester.id));
     const item = (id: string) => media.split(`data-id="${id}"`)[1]!.split('data-id="')[0]!;
     // #218: the chat link names the message itself, not its day.
     expect(item(s.photoId)).toContain(`href="/console/testers/${s.tester.id}?tab=texts&amp;msg=${s.photoId}"`);
@@ -685,12 +717,36 @@ describe("#98: all their media in Memory", () => {
     expect(item(m.voice.id)).not.toContain("tab=progress");
   });
 
-  it("shows their media even with no memory pages yet, and finds it by what was said or seen", async () => {
+  it("finds each one by what was said or seen", async () => {
     const s = await seed();
     await sendAll(s.tester.id);
-    const page = await memoryOf(s.tester.id);
-    // #302: empty state is different now — the inspector always renders
-    expect(page).toContain("ran three miles by the river");
+    const media = mediaOf(await artifactsOf(s.tester.id));
+    expect(media).toContain('data-search="ran three miles by the river"');
+    expect(media).toContain('data-search="a paperback open at page 40');
+  });
+
+  it("says Nothing sent yet when there's no media", async () => {
+    const s = await seed();
+    await t.db.delete(messages).where(isNotNull(messages.mediaUrl));
+    const page = await artifactsOf(s.tester.id);
+    expect(mediaOf(page)).toContain("Nothing sent yet.");
+    expect(page).not.toContain('class="card media-item');
+  });
+
+  it("never shows another tester's media", async () => {
+    const s = await seed();
+    const other = await seed("+15555550123", "Alex");
+    const media = mediaOf(await artifactsOf(s.tester.id));
+    expect(media).toContain(`data-id="${s.photoId}"`);
+    expect(media).not.toContain(other.photoId);
+  });
+
+  it("is no longer folded into the Memory tab's Timeline", async () => {
+    const s = await seed();
+    await sendAll(s.tester.id);
+    const memory = (await get(`/console/testers/${s.tester.id}?tab=memory&view=timeline`, cookieFor("Yanni"))).body;
+    expect(memory).not.toContain("Media (");
+    expect(memory).not.toContain('class="card media-item');
   });
 });
 
@@ -1029,7 +1085,7 @@ describe("weekly summary", () => {
     await jobs.tick(at("2026-11-08", "09:00"));
     const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.kind, "summary"));
     expect(row!.body).toBe(
-      "Week of 2026-11-01 to 2026-11-07: 3 of 7 step days done (1 reduced), streak 0.\nHeaded for: no destination yet.\nNo lessons applied or recalled this week.",
+      "Week of 2026-11-01 to 2026-11-07: 3 of 7 step days done (1 reduced), streak 0.\nHeaded for: no destination yet.\nNo lessons applied this week.",
     );
   });
 

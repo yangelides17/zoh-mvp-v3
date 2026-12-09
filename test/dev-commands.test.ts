@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { messages } from "../src/db/schema.js";
+import { messages, scheduleEntries } from "../src/db/schema.js";
 import { devCommandOffReply } from "../src/testers/commands.js";
 import { getTesterByPhone, updateTester } from "../src/testers/testers.js";
+import { addEntry } from "../src/schedule/store.js";
 import { DEV, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
 
 /** Dev accounts' "reset" and "jump" are off on production unless DEV_COMMANDS turns them on. */
@@ -77,6 +78,34 @@ describe("DEV_COMMANDS", () => {
     await text("reset");
 
     expect(await getTesterByPhone(t.db, DEV)).toMatchObject({ name: null, phase: "call", goalSlug: null });
+  });
+
+  it("reset cancels pending schedule entries (#320)", async () => {
+    t = await makeApp({ devCommands: true });
+    open = true;
+    await text("hi");
+    const tester = (await getTesterByPhone(t.db, DEV))!;
+    await updateTester(t.db, tester.id, { name: "Yanni", phase: "active", goalSlug: "reading" });
+
+    const now = new Date();
+    const result = await addEntry(t.db, {
+      testerId: tester.id,
+      purpose: "kickoff",
+      why: "test",
+      dueAt: new Date(now.getTime() + 60 * 60_000),
+      tooLateAt: new Date(now.getTime() + 2 * 60 * 60_000),
+      createdBy: "planner",
+      reason: "test entry",
+      now,
+    });
+    expect("entry" in result).toBe(true);
+
+    await text("reset");
+
+    const entries = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.status).toBe("cancelled");
+    expect(entries[0]!.outcome).toBe("tester reset");
   });
 
   it("the off line on staging doesn't point to staging", () => {

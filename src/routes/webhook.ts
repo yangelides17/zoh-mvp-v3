@@ -80,7 +80,7 @@ export async function webhookRoutes(app: FastifyInstance, opts: WebhookRouteOpti
     const line = event.sendblue_number ?? event.to_number;
     const { devNumbers, allowedNumbers } = opts.pipeline;
     const routing = routingOf(opts.pipeline);
-    const store = () =>
+    const store = (mark: Record<string, number> = {}) =>
       insertInboundOnce(db, {
         contactNumber: contact,
         lineNumber: line ? normalizePhone(line) : null,
@@ -90,7 +90,7 @@ export async function webhookRoutes(app: FastifyInstance, opts: WebhookRouteOpti
         service: event.service ?? null,
         status: event.status ?? "RECEIVED",
         sentAt: parseDate(event.date_sent),
-        timings: { webhook_received_at: receivedAt.toISOString() },
+        timings: { webhook_received_at: receivedAt.toISOString(), ...mark },
         raw: event,
       });
 
@@ -122,11 +122,12 @@ export async function webhookRoutes(app: FastifyInstance, opts: WebhookRouteOpti
       const jump = await opts.jumper.start({ contact, text: event.content!.trim(), handle: event.message_handle });
       if (!jump) return reply.code(200).send({ ok: true, duplicate: true });
       opts.queue.run(() => jump.done);
-      request.log.info({ contact: maskNumber(contact) }, "Jump started");
+      request.log.info({ event: "command", kind: "jump", contact: maskNumber(contact) }, "command.jump");
       return reply.code(200).send({ ok: true, jump: true });
     }
 
-    const inbound = await store();
+    // #381: marked as one the pick-up sweep may finish if the app restarts mid-reply.
+    const inbound = await store({ resumable: 1 });
     if (!inbound) {
       request.log.info({ handle: event.message_handle }, "Duplicate webhook delivery ignored");
       return reply.code(200).send({ ok: true, duplicate: true });

@@ -4,7 +4,6 @@ import type { Db } from "../db/client.js";
 import {
   consoleMessages,
   goals,
-  maintenanceCheckins,
   messages,
   pauses,
   planInputs,
@@ -15,7 +14,6 @@ import {
   testers,
   type ConsoleMessage,
   type Goal,
-  type MaintenanceCheckin,
   type Message,
   type OnboardingCall,
   type Pause,
@@ -27,8 +25,7 @@ import {
 } from "../db/schema.js";
 import { messageTime, switchReasons } from "../memory/helpers.js";
 import { getCall, onboardingOpen } from "../onboarding/call.js";
-import { addDays } from "../time.js";
-import { maintenanceStreak, type HitRate, type StreakRun } from "../tracker/streak.js";
+import type { HitRate, StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
 import { stillOpen } from "../coach/next-steps.js";
 import { goalMetrics, loadTesterGoals } from "../testers/goals.js";
@@ -48,15 +45,11 @@ export interface GoalView {
   current?: StreakRun;
   past: StreakRun[];
   hitRate: HitRate;
-  /** Maintenance goals: the last step day backed by proof, and the last check-in where they said they kept up. */
-  provenThrough?: string;
-  lastConfirmed?: string;
 }
 
 export interface TesterRow {
   tester: Tester;
   focus?: GoalView;
-  maintenance: GoalView[];
   lastText?: Message;
   alertsWaiting: number;
   /** Next steps waiting for a decision whose alert is already seen (or that never had one). */
@@ -93,46 +86,16 @@ async function ownGoals(db: Db, testerId: string): Promise<Map<string, string>> 
 }
 
 /** Each goal's streaks and hit rate, through today in their zone. */
-export async function goalViews(db: Db, tester: Tester, now: Date, titles: Map<string, Goal>, checkins?: MaintenanceCheckin[]): Promise<GoalView[]> {
+export async function goalViews(db: Db, tester: Tester, now: Date, titles: Map<string, Goal>): Promise<GoalView[]> {
   const today = localDate(now, tester.timeZone);
   const rows = await loadTesterGoals(db, tester.id);
-  const answers =
-    checkins ??
-    (await db.select().from(maintenanceCheckins).where(eq(maintenanceCheckins.testerId, tester.id)).orderBy(asc(maintenanceCheckins.date)));
   const own = await ownGoals(db, tester.id);
   const views: GoalView[] = [];
   for (const goal of rows) {
     const category = titles.get(goal.goalSlug)?.title ?? goal.goalSlug;
     const focus = own.get(goal.goalSlug) ?? FIGURING_IT_OUT;
     const focusEra = await goalMetrics(db, tester.id, goal.goalSlug, today);
-    if (goal.role !== "maintenance") {
-      views.push({ goal, focus, category, current: focusEra.current, past: focusEra.past, hitRate: focusEra.hitRate });
-      continue;
-    }
-    // Proof-backed days run until it became maintenance; after that the streak is self-reported.
-    const since = localDate(goal.roleSince, tester.timeZone);
-    const proven = await goalMetrics(db, tester.id, goal.goalSlug, addDays(since, -1));
-    const [plan] = await db
-      .select()
-      .from(plans)
-      .where(and(eq(plans.testerId, tester.id), eq(plans.goalSlug, goal.goalSlug), eq(plans.status, "locked")))
-      .orderBy(desc(plans.version))
-      .limit(1);
-    const mine = answers.filter((c) => c.goalSlug === goal.goalSlug);
-    const streak = plan
-      ? maintenanceStreak({ carried: proven.current, since, plan, checkins: mine, today })
-      : { current: proven.current, past: [] };
-    const confirmed = mine.filter((c) => c.answer === "kept_up" || c.answer === "mostly").at(-1);
-    views.push({
-      goal,
-      focus,
-      category,
-      current: streak.current,
-      past: [...proven.past, ...streak.past],
-      hitRate: focusEra.hitRate,
-      provenThrough: proven.current?.to ?? proven.past.at(-1)?.to,
-      lastConfirmed: confirmed?.date,
-    });
+    views.push({ goal, focus, category, current: focusEra.current, past: focusEra.past, hitRate: focusEra.hitRate });
   }
   return views;
 }
@@ -162,7 +125,6 @@ export async function testerRows(db: Db, now: Date): Promise<TesterRow[]> {
     out.push({
       tester,
       focus: views.find((v) => v.goal.role === "focus"),
-      maintenance: views.filter((v) => v.goal.role === "maintenance"),
       lastText,
       alertsWaiting: alerts.length,
       suggestionsWaiting: waiting.filter((s) => s.testerId === tester.id && !flagged.has(s.id)).length,
@@ -392,12 +354,11 @@ export async function liveItems(db: Db, testerId: string, ids: string[]): Promis
 
 export interface ProgressTab {
   switches: { pair: string; reason: string; at: Date }[];
-  checkins: MaintenanceCheckin[];
   plans: Plan[];
   /** Newest first. */
   stepDays: StepDayView[];
   suggestions: Suggestion[];
-  /** Every lesson (a reset deletes them): understood (applied or recalled) and only explained (#78). */
+  /** Every lesson (a reset deletes them): understood (applied) and only explained (#78). */
   learnings: Learnings;
   /** #107: every break they asked for, oldest first, shown between step days (never counted as one). */
   pauses: Pause[];
@@ -406,7 +367,6 @@ export interface ProgressTab {
 }
 
 export async function progressTab(db: Db, tester: Tester): Promise<ProgressTab> {
-  const checkins = await db.select().from(maintenanceCheckins).where(eq(maintenanceCheckins.testerId, tester.id)).orderBy(asc(maintenanceCheckins.date));
   const media = await db
     .select()
     .from(messages)
@@ -422,7 +382,6 @@ export async function progressTab(db: Db, tester: Tester): Promise<ProgressTab> 
   const lessons = await db.select().from(takeaways).where(eq(takeaways.testerId, tester.id));
   return {
     switches: [...(await switchReasons(db, tester)).entries()].map(([pair, s]) => ({ pair, ...s })),
-    checkins,
     plans: testerPlans,
     stepDays: days.map((day) => ({ day, proofs: proofsByDay.get(day.date) ?? [], learned: lessons.filter((l) => l.day === day.date).map((l) => l.text) })),
     suggestions: await listSuggestions(db, tester.id),

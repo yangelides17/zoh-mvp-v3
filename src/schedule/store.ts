@@ -3,8 +3,9 @@
  * replies, console) goes through here. Enforces all write-time checks from the spec.
  */
 
-import { and, count, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm";
 import { localClock, quietNow, serviceDate, weekdayOf } from "../time.js";
+import { validWindow } from "./needs.js";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -19,6 +20,8 @@ import {
   scheduleEvents,
   scheduleNeeds,
   rules,
+  ruleDefaults,
+  testers,
   SCHEDULE_POINTER_KINDS,
   type ScheduleEntry,
   type ScheduleEntryStatus,
@@ -31,7 +34,7 @@ import {
 // ---- Constants ----
 
 /** Entries can't be more than 14 days out. */
-const MAX_DAYS_AHEAD_MS = 14 * 24 * 60 * 60_000;
+export const MAX_DAYS_AHEAD_MS = 14 * 24 * 60 * 60_000;
 /** Default too_late_at: due_at + 2 hours. */
 const DEFAULT_TOO_LATE_MS = 2 * 60 * 60_000;
 /** Warn (but don't reject) when another pending entry is within this window. */
@@ -50,6 +53,8 @@ export interface AddEntryInput {
   wrongIf?: string;
   exactText?: string;
   testerAsked?: boolean;
+  /** Founder's "send now": skips quiet hours only (word-for-word texts). */
+  sendNow?: boolean;
   createdBy: ScheduleCreatedBy;
   createdByRef?: string;
   ruleId?: string;
@@ -204,6 +209,14 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   if (input.ruleId && !input.needDate) {
     return { ok: false, error: `rule_id requires need_date (the local date this entry meets)` };
   }
+  // #366: a text they turned off stays off, whoever tries to add one (a planner run that started before the stop).
+  if (input.ruleId) {
+    const [rule] = await db.select({ active: rules.active, title: rules.title }).from(rules).where(eq(rules.id, input.ruleId));
+    if (rule && !rule.active) return { ok: false, error: `"${rule.title}" is turned off for them: no text for it until they ask for it back` };
+  } else if (createdBy === "planner") {
+    const [t] = await db.select({ extras: testers.plannerExtras }).from(testers).where(eq(testers.id, testerId));
+    if (t && !t.extras) return { ok: false, error: `They turned off extra texts: only texts that meet one of their rules (rule_id and need_date)` };
+  }
   // #261 follow-up #12: planner entries inside quiet hours are rejected (founder/first-step entries are timed by send checks)
   if (input.quietClock && createdBy === "planner" && quietNow(dueAt, input.quietClock)) {
     return { ok: false, error: `due_at (${fmtTime(dueAt, tz)}) is in quiet hours` };
@@ -250,6 +263,7 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
       wrongIf: input.wrongIf ?? null,
       exactText: input.exactText ?? null,
       testerAsked: input.testerAsked ?? false,
+      sendNow: input.sendNow ?? false,
       createdBy,
       createdByRef: input.createdByRef ?? null,
       ruleId: input.ruleId ?? null,
@@ -338,6 +352,31 @@ export async function cancelEntry(db: Db, entryId: string, reason: string, by: s
   return { ok: true };
 }
 
+/**
+ * #394: cancels the scheduled text a founder's item queued, found by its ref ("request:<id>", "suggestion:<id>").
+ * `exactText`: a word-for-word text queued before entries carried the ref is found by its words, one at a time.
+ * False when that text is going out right now (claimed): the item can't be cancelled any more.
+ */
+export async function cancelEntriesFor(db: Db, opts: { testerId: string; ref: string; exactText?: string; by: string; now: Date }): Promise<boolean> {
+  const live = (match: SQL) =>
+    db
+      .select({ id: scheduleEntries.id, status: scheduleEntries.status })
+      .from(scheduleEntries)
+      .where(and(eq(scheduleEntries.testerId, opts.testerId), eq(scheduleEntries.createdBy, "founder"), inArray(scheduleEntries.status, ["pending", "claimed"]), match))
+      .orderBy(scheduleEntries.createdAt);
+  let entries = await live(eq(scheduleEntries.createdByRef, opts.ref));
+  if (!entries.length && opts.exactText) entries = (await live(and(isNull(scheduleEntries.createdByRef), eq(scheduleEntries.exactText, opts.exactText))!)).slice(0, 1);
+  if (!entries.length) return true;
+  const reason = `cancelled by ${opts.by}`;
+  const cancelled = await db
+    .update(scheduleEntries)
+    .set({ status: "cancelled", outcome: reason, updatedAt: opts.now })
+    .where(and(inArray(scheduleEntries.id, entries.map((e) => e.id)), eq(scheduleEntries.status, "pending")))
+    .returning({ id: scheduleEntries.id });
+  for (const e of cancelled) await logEvent(db, { entryId: e.id, at: opts.now, kind: "cancelled", by: opts.by, note: reason });
+  return cancelled.length === entries.length;
+}
+
 // ---- Rule additions ----
 
 export interface AddRuleInput {
@@ -376,6 +415,26 @@ export async function addRule(db: Db, input: AddRuleInput): Promise<{ ok: true; 
 
 // ---- Rule changes ----
 
+/**
+ * #366: the two texts tied to the step itself. One of them stays on, because holding them to what they said they'd
+ * do is what ZOH is for right now, and it can't do that if it never reaches out around the step.
+ */
+const FLOOR_KEYS: readonly string[] = ["checkin", "followup"];
+export const FLOOR_REASON =
+  "one text around the step stays on (the check-in before it or the follow-up after), because holding them to what they said they'd do is what you're for, and you can't do that without reaching out around the step. It's theirs to shape: which of the two, and what time";
+
+/** A tester's rules with the built-in ones' stable key (kickoff, checkin...): what ZOH and code call them by. */
+export async function rulesWithKeys(db: Db, testerId: string) {
+  const rows = await db.select({ rule: rules, key: ruleDefaults.title }).from(rules).leftJoin(ruleDefaults, eq(ruleDefaults.id, rules.defaultId)).where(eq(rules.testerId, testerId));
+  return rows.map((r) => ({ ...r.rule, key: r.key }));
+}
+
+/** A rule's built-in key and tester, if it has them. */
+async function ruleKey(db: Db, ruleId: string) {
+  const [row] = await db.select({ testerId: rules.testerId, key: ruleDefaults.title }).from(rules).leftJoin(ruleDefaults, eq(ruleDefaults.id, rules.defaultId)).where(eq(rules.id, ruleId));
+  return row;
+}
+
 export interface ChangeRuleInput {
   ruleId: string;
   title?: string;
@@ -383,32 +442,70 @@ export interface ChangeRuleInput {
   days?: string | string[];
   window?: { from: string; to: string };
   required?: boolean;
-  active?: boolean;
   reason: string;
   by: string;
   now: Date;
 }
 
-/** Change a tester's rule and mark it customized. */
+/** Change a tester's rule and mark it customized. On and off go through startRule and stopRule (#366). */
 export async function changeRule(db: Db, input: ChangeRuleInput): Promise<{ ok: true } | StoreError> {
   if (!input.reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  const key = (await ruleKey(db, input.ruleId))?.key;
+  // #366: a built-in text keeps its name (labels and checkpoints find it by it), and the two floor texts their days.
+  if (key && input.title !== undefined) return { ok: false, error: `A built-in text keeps its name; its time and wording can change` };
+  if (key && FLOOR_KEYS.includes(key) && (input.days !== undefined || input.required !== undefined)) {
+    return { ok: false, error: `The ${key} goes with every step day; its time can change` };
+  }
+  if (input.window !== undefined && !validWindow(input.window)) {
+    return { ok: false, error: `Not a time window: from and to are each HH:MM or relative to the step (step_minus_30, step_plus_done_plus_15), from before to` };
+  }
   const set: Record<string, unknown> = { customized: true, updatedAt: input.now };
   if (input.title !== undefined) set.title = input.title;
   if (input.guidance !== undefined) set.guidance = input.guidance;
   if (input.days !== undefined) set.days = input.days;
   if (input.window !== undefined) set.window = input.window;
   if (input.required !== undefined) set.required = input.required;
-  if (input.active !== undefined) set.active = input.active;
   await db.update(rules).set(set).where(eq(rules.id, input.ruleId));
   await logEvent(db, { ruleId: input.ruleId, at: input.now, kind: "changed", by: input.by, note: input.reason });
   return { ok: true };
 }
 
-/** Stop (deactivate) a rule. */
+/** The other floor text's row, when this rule is one of the two. */
+async function floorPartner(db: Db, ruleId: string) {
+  const row = await ruleKey(db, ruleId);
+  if (!row?.key || !FLOOR_KEYS.includes(row.key)) return undefined;
+  return (await rulesWithKeys(db, row.testerId)).find((r) => r.key !== row.key && FLOOR_KEYS.includes(r.key ?? ""));
+}
+
+/**
+ * Stop (deactivate) a rule and cancel what's planned from it, so nothing queued still goes out. #366: the check-in
+ * and the follow-up can't both be off; the one left standing becomes required, so it's planned every step day.
+ */
 export async function stopRule(db: Db, ruleId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
   if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  const partner = await floorPartner(db, ruleId);
+  if (partner && !partner.active) return { ok: false, error: `Not stopped: ${FLOOR_REASON}.` };
   await db.update(rules).set({ active: false, customized: true, updatedAt: now }).where(eq(rules.id, ruleId));
   await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Stopped: ${reason}` });
+  if (partner) {
+    await db.update(rules).set({ required: true, customized: true, updatedAt: now }).where(eq(rules.id, partner.id));
+    // A day the planner had passed on the one left standing (optional then) is open again, so the required check
+    // plans it: without this, today could bring neither.
+    const [t] = await db.select().from(testers).where(eq(testers.id, partner.testerId));
+    if (t) await db.delete(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, partner.id), isNotNull(scheduleNeeds.declined), gte(scheduleNeeds.date, serviceDate(now, t))));
+  }
+  const pending = await db.select({ id: scheduleEntries.id }).from(scheduleEntries).where(and(eq(scheduleEntries.ruleId, ruleId), eq(scheduleEntries.status, "pending")));
+  for (const e of pending) await cancelEntry(db, e.id, "its text was turned off", by, now);
+  return { ok: true };
+}
+
+/** #366: turn a stopped rule back on. With both floor texts on again, neither has to be the one that goes. */
+export async function startRule(db: Db, ruleId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
+  if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
+  await db.update(rules).set({ active: true, updatedAt: now }).where(eq(rules.id, ruleId));
+  await logEvent(db, { ruleId, at: now, kind: "changed", by, note: `Started: ${reason}` });
+  const partner = await floorPartner(db, ruleId);
+  if (partner) await db.update(rules).set({ required: false, updatedAt: now }).where(eq(rules.id, partner.id));
   return { ok: true };
 }
 
@@ -457,6 +554,25 @@ async function logEvent(db: Db, input: LogEventInput): Promise<void> {
 }
 
 // ---- Queries ----
+
+/**
+ * Texts ZOH started (sent schedule entries) that went out after `since`. A group's entries share one text,
+ * so texts are counted, not entries.
+ */
+export async function startedTextsSince(db: Db, testerId: string, since: Date): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(distinct ${messages.id})`.mapWith(Number) })
+    .from(scheduleEntries)
+    .innerJoin(messages, eq(messages.id, scheduleEntries.messageId))
+    .where(
+      and(
+        eq(scheduleEntries.testerId, testerId),
+        eq(scheduleEntries.status, "sent"),
+        sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`,
+      ),
+    );
+  return row?.n ?? 0;
+}
 
 /** Pending entries for a tester, ordered by due_at. */
 export async function pendingEntries(db: Db, testerId: string, now?: Date): Promise<ScheduleEntry[]> {

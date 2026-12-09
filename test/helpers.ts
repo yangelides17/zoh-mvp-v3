@@ -5,12 +5,14 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { buildApp, type AppDeps } from "../src/app.js";
 import type Anthropic from "@anthropic-ai/sdk";
 import { DraftDroppedError, readBlocks } from "../src/claude/replier.js";
+import { SHEET_LABEL } from "../src/coach/coach.js";
+import { STATE_HEADER } from "../src/coach/prompt.js";
 import type {
   ClaudeModel,
   ModelBlock,
   ModelRequest,
   ModelResponse,
-  NudgeRequest,
+  StartTextRequest,
   Replier,
   ReplyInput,
   Turn,
@@ -22,7 +24,7 @@ import type { MediaFetcher, MediaStore } from "../src/media/storage.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
 import type { Transcriber } from "../src/transcription/speaches.js";
 import type { VideoWatchError, VideoWatcher, WatchRequest } from "../src/video/gemini.js";
-import { createNudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper, type DayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { createJumper } from "../src/testers/jump.js";
@@ -30,6 +32,119 @@ import { guessTimeZone } from "../src/testers/area-codes.js";
 
 /** A day-keeper that does nothing, for tests that don't need bookkeeping. */
 export const noopDayKeeper: DayKeeper = { tick: async () => 0, tickTester: async () => {} };
+
+/** A text ZOH started, as the dispatcher records one: the outbound message and its sent schedule entry. */
+export async function startedText(db: Db, tester: Pick<schema.Tester, "id" | "phone">, at: Date, content = "Quick one!"): Promise<void> {
+  const [message] = await db.insert(schema.messages).values({ direction: "outbound", contactNumber: tester.phone, content, createdAt: at, sentAt: at }).returning();
+  await db.insert(schema.scheduleEntries).values({
+    testerId: tester.id, dueAt: at, tooLateAt: at, purpose: "Check-in", why: "test", createdBy: "planner",
+    status: "sent", messageId: message!.id, createdAt: at, updatedAt: at,
+  });
+}
+
+/** #261: echo wake-up for tests: returns the entry's purpose as the text. */
+export const echoWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async (_db, _t, entries) => ({
+  text: `Yo, ${entries[0]!.purpose}`,
+  reasoning: "echo wake-up",
+});
+
+/**
+ * Map rule titles to old nudge moment names. Includes both display titles ("Rest day")
+ * and DB keys ("rest_day") since syncRuleDefaults stores the key as the title on first insert.
+ */
+const TITLE_TO_MOMENT: Record<string, string> = {
+  Kickoff: "kickoff",
+  kickoff: "kickoff",
+  "Check-in": "checkin",
+  checkin: "checkin",
+  "Follow-up": "followup",
+  followup: "followup",
+  "Rest day": "rest_day",
+  rest_day: "rest_day",
+  "Week look-back": "lookback",
+  week_lookback: "lookback",
+  "Onboarding follow-up": "onboarding_followup",
+  onboarding_followup: "onboarding_followup",
+};
+
+/** Extract the old nudge moment name from a sent text or entry purpose. */
+export function entryMoment(text: string): string {
+  const lower = text.toLowerCase();
+  for (const [title, moment] of Object.entries(TITLE_TO_MOMENT)) {
+    if (lower.includes(title.toLowerCase())) return moment;
+  }
+  if (lower.includes("founder")) return "team";
+  if (lower.includes("first step")) return "call_first_step";
+  return "unknown";
+}
+
+/**
+ * #261: deterministic fake planner for tests. For each required need whose window
+ * has opened, creates one entry at the window start. Used by jump tests and the eval's
+ * "advance to" lines where the real planner isn't wired.
+ */
+export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date): Promise<void> {
+  const { activeRules, pendingEntries, addEntry } = await import("../src/schedule/store.js");
+  const { needsForDays } = await import("../src/schedule/needs.js");
+  const { serviceDate } = await import("../src/time.js");
+  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { withDaySteps } = await import("../src/tracker/quiet.js");
+  const { copyRulesForTester } = await import("../src/schedule/seed.js");
+
+  const clock = await withDaySteps(db, tester, now);
+  const date = serviceDate(now, clock);
+  const plan = await loadCurrentPlan(db, tester, date);
+  if (!plan) return;
+  let testerRules = await activeRules(db, tester.id);
+  if (testerRules.length === 0) {
+    // Rules not yet copied for this tester (created after syncRuleDefaults).
+    await copyRulesForTester(db, tester.id);
+    testerRules = await activeRules(db, tester.id);
+  }
+  const needs = needsForDays(testerRules, plan, tester, [date]);
+  // Check ALL entries (pending, claimed, sent) — not just pending — to avoid duplicates.
+  const { scheduleEntries: seTable } = await import("../src/db/schema.js");
+  const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
+  const existing = await db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
+
+  for (const need of needs) {
+    if (!need.required) continue;
+    if (need.windowEmpty) continue;
+    // Already met by any non-missed entry for this rule in today's window.
+    if (existing.some((e) => e.ruleId === need.ruleId && e.dueAt.getTime() >= need.windowFrom && e.dueAt.getTime() <= need.windowTo)) continue;
+    // Create an entry at the window start.
+    const dueAt = new Date(need.windowFrom);
+    if (dueAt.getTime() <= now.getTime()) {
+      // Window already open: due right now. Use an earlier "now" so addEntry accepts it (dueAt > now).
+      const createdAt = new Date(now.getTime() - 2000);
+      await addEntry(db, {
+        testerId: tester.id,
+        dueAt: new Date(now.getTime() - 1000), // 1s before now → already due
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Required need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now: createdAt,
+      });
+    } else {
+      await addEntry(db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Required need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now,
+      });
+    }
+  }
+}
 
 export const SECRET = "test-webhook-secret";
 export const ME = "+19085550100";
@@ -52,7 +167,7 @@ export async function makeDb(): Promise<{ db: Db; client: PGlite }> {
   })();
   const handle = await shared;
   // Goals are seed data from the migration, so they stay.
-  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules CASCADE");
+  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules, checkpoints CASCADE");
   return handle;
 }
 
@@ -169,18 +284,18 @@ export class FakeReplier implements Replier {
   /** #200: the parts of the instructions it reports loading, as the coach does. */
   sections = ["core", "proof"];
   /** Every nudge asked for, in order. */
-  nudges: NudgeRequest[] = [];
+  nudges: StartTextRequest[] = [];
   /** Thrown one per nudge call, in order, before any nudge succeeds. */
   nudgeFailures: Error[] = [];
   /** Skip every nudge it's allowed to skip (#42), as the coach does when the morning already covered it. */
   skipWhenAllowed = false;
   /** #109: moments the coach declines (held, nothing sent), as when it answers SKIP or writes about not sending. */
   holdNudges: string[] = [];
-  async nudge(input: NudgeRequest) {
+  async nudge(input: StartTextRequest) {
     this.nudges.push(input);
     const next = this.nudgeFailures.shift();
     if (next) throw next;
-    if (input.mayskip && this.skipWhenAllowed) return null;
+    if (this.skipWhenAllowed) return null;
     if (this.holdNudges.includes(input.moment)) return { held: true as const, wrote: "[No text sent.]" };
     return `Yo, ${input.moment} text`;
   }
@@ -257,6 +372,9 @@ export class FakeClaudeModel implements ClaudeModel {
   /** #162: the blocks Anthropic returns for searches and opened pages, read the way the real model reads them. */
   private webResponse(req: ModelRequest, step: FakeWebStep): ModelResponse {
     const raw: Record<string, unknown>[] = [];
+    // #309: as the API does, a continuation first finishes the search the paused call left pending (no results here).
+    const pausedOn = req.messages.at(-1)?.role === "assistant" ? (req.messages.at(-1)!.content as { type: string; id?: string }[]).at(-1) : undefined;
+    if (pausedOn?.type === "server_tool_use") raw.push({ type: "web_search_tool_result", tool_use_id: pausedOn.id, content: [] });
     if (step.preamble) raw.push({ type: "text", text: step.preamble });
     let searches = 0;
     let fetches = 0;
@@ -301,13 +419,30 @@ export class FakeClaudeModel implements ClaudeModel {
     };
   }
   async check() {}
-  /** The state block (last system block, after the memory block when there is one) of a request. */
+  /**
+   * The newest status sheet a request carries (#309: the latest app note holding one; with the switch off, the end of
+   * the latest message, after `SHEET_LABEL`).
+   */
   stateOf(i = -1): string {
-    return this.requests.at(i)?.system.at(-1)?.text ?? "";
+    const req = this.requests.at(i);
+    for (const m of [...(req?.messages ?? [])].reverse()) {
+      const texts = typeof m.content === "string" ? [m.content] : m.content.flatMap((b) => (b.type === "text" ? [b.text] : []));
+      for (const t of [...texts].reverse()) {
+        if (t.startsWith(STATE_HEADER)) return t;
+        if (t.startsWith(SHEET_LABEL)) return t.slice(SHEET_LABEL.length + 1);
+      }
+    }
+    return "";
+  }
+  /** #309: the app notes (system messages) of a request, each as its words joined. */
+  notesOf(i = -1): string[] {
+    return (this.requests.at(i)?.messages ?? [])
+      .filter((m) => m.role === "system")
+      .map((m) => (typeof m.content === "string" ? m.content : m.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n")));
   }
   /** The memory block of a request, when the tester's plan is locked (#200: found by its header, as the blocks before it vary). */
   memoryOf(i = -1): string | undefined {
-    return this.requests.at(i)?.system.find((b) => b.text.startsWith("MEMORY (what you know about them"))?.text;
+    return this.requests.at(i)?.system.find((b) => b.text.startsWith("MEMORY ("))?.text;
   }
 }
 
@@ -432,7 +567,7 @@ export async function makeApp(
               log,
               sendblue,
               dayKeeper,
-              nudger: createNudgeScheduler({ db, log, sendblue, replier, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
+              dispatcher: createDispatcher({ db, log, sendblue, wakeUp: echoWakeUp, allowedNumbers: [], lineNumber: LINE, dayKeeper, now: pipelineOverrides.now }),
               now: pipelineOverrides.now,
             });
           },

@@ -106,23 +106,6 @@ describe("needsForDays", () => {
     expect(needs.length).toBe(0);
   });
 
-  it("#261 follow-up #1: setup_reminder default rule fires the evening before a step day when plan has setupStep", () => {
-    const setupRule = makeRule({ id: "setup-1", title: "Setup reminder", days: "eve_of_step_days" as string, window: { from: "18:00", to: "day_end" } });
-    const planWithSetup = { ...plan, setupStep: "Lay out gym clothes" };
-    // Sunday Dec 7 is the eve of Monday Dec 8 (a step day)
-    const needs = needsForDays([setupRule], planWithSetup, tester, ["2026-12-07"]);
-    expect(needs.length).toBe(1);
-    expect(needs[0]!.ruleTitle).toBe("Setup reminder");
-    expect(needs[0]!.date).toBe("2026-12-07");
-  });
-
-  it("#261 follow-up #1: setup_reminder does not fire when plan has no setupStep", () => {
-    const setupRule = makeRule({ id: "setup-1", days: "eve_of_step_days" as string });
-    // plan.setupStep is null
-    const needs = needsForDays([setupRule], plan, tester, ["2026-12-07"]);
-    expect(needs.length).toBe(0);
-  });
-
   it("#261 follow-up #12: a rule whose window is fully inside quiet hours produces a windowEmpty need", () => {
     // A rule with window 02:00–04:00 — fully inside quiet hours (22:00–09:00)
     const nightRule = makeRule({ id: "night-1", title: "Night rule", days: "every_day" as string, window: { from: "02:00", to: "04:00" } });

@@ -39,9 +39,9 @@ const loadSensitiveCheck = () => import("./writer.js").then((m) => m.sensitiveCh
  */
 
 /** Opens and searches per reply, together. */
-export const MAX_LOOKUPS = 5;
+export const MAX_LOOKUPS = 7;
 /** Of those, searches. */
-export const MAX_SEARCHES = 2;
+export const MAX_SEARCHES = 4;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -73,34 +73,34 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_preference",
     description:
-      'Save something they say about how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos"; proof can change form, never be dropped) the moment they say it. replaces: e: refs of learned preferences it overrides. overrides_guidance: refs of team guidance lines it goes against (they win; the team is told).',
+      'Save how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because the check mark depends on it.',
     input_schema: {
       type: "object",
       properties: {
         preference: { type: "string" },
-        replaces: { type: "array", items: { type: "string" }, description: "e: refs" },
-        overrides_guidance: { type: "array", items: { type: "string" }, description: "g: refs" },
+        replaces: { type: "array", items: { type: "string" }, description: "e: refs of learned preferences it overrides" },
+        overrides_guidance: { type: "array", items: { type: "string" }, description: "g: refs of team guidance lines it goes against (they win; the team is told)" },
       },
       required: ["preference"],
     },
   },
   {
     name: "open_pages",
-    description: `Read memory pages in full (p: refs from the tree map). history: true to include expired/done/dropped entries. Up to ${MAX_LOOKUPS} lookups a reply.`,
+    description: `Read memory pages in full (p: refs from the tree map) for the whole story on a person, a thread or a part of their life the tree routes: worth it whenever a detail would make your reply theirs. Up to ${MAX_LOOKUPS} lookups a reply.`,
     input_schema: {
       type: "object",
-      properties: { pages: { type: "array", items: { type: "string" } }, history: { type: "boolean", description: "Include expired/done/dropped entries" } },
+      properties: { pages: { type: "array", items: { type: "string" } }, history: { type: "boolean", description: "Include expired, done and dropped entries (what used to be true)" } },
       required: ["pages"],
     },
   },
   {
     name: "search_memory",
-    description: `Word search over entries, page titles, daily summaries and every older text, photo, voice note and document (by its words). Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
+    description: `Search everything they've shared (entries, page titles, daily summaries, and every older text, photo, voice note and document by its words) to connect what they say now with weeks ago, when it echoes something the tree doesn't route: a name, a place, an old struggle. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   },
   {
     name: "open_file",
-    description: `Open a file they sent before (an m: ref from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. Use it when they ask about one you can't see in the conversation; never answer about it from its one-line summary. Counts as a lookup.`,
+    description: `Open a file they sent before (an m: ref from FILES THEY SENT in memory, or from search_memory): a document in full, a photo to look at again, a voice note's words, a video watched again with your question. When they ask about one you can't see in the conversation, answer from the file itself, since its one-line summary leaves most of it out. Counts as a lookup.`,
     input_schema: {
       type: "object",
       properties: { ref: { type: "string" }, question: { type: "string", description: "For a video: what to look for (their question)" } },
@@ -110,7 +110,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "forget",
     description:
-      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\".",
+      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". Confirm in one line and never bring it up again.",
     input_schema: {
       type: "object",
       properties: {
@@ -122,7 +122,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "add_item",
     description:
-      "Add a reminder or follow-up they asked for. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
+      "Add a reminder or follow-up they asked for (a real date). Close it with close_item when it's done or off. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
     input_schema: {
       type: "object",
       properties: {
@@ -149,6 +149,9 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
 export interface LookupBudget {
   lookups: number;
   searches: number;
+  /** #312: the step designer's own caps; a reply uses MAX_LOOKUPS and MAX_SEARCHES. */
+  maxLookups?: number;
+  maxSearches?: number;
 }
 
 /** #163: what open_file shows Claude beyond words: a photo or a PDF. */
@@ -167,7 +170,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});
@@ -185,7 +188,7 @@ export async function runMemoryTool(
       for (const ref of replaces ?? []) {
         const entry = await findEntry(db, tester.id, ref);
         if (entry) {
-          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone });
+          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone }, ctx.scheduleHook);
           if (result.ok) dropped.push(entry.text);
         }
       }
@@ -235,7 +238,7 @@ export async function runMemoryTool(
 
     case "open_pages": {
       const { pages, history } = parsed.data as z.infer<typeof schemas.open_pages>;
-      if (budget.lookups + pages.length > MAX_LOOKUPS) return { ok: false, error: spent };
+      if (budget.lookups + pages.length > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: spent };
       budget.lookups += pages.length;
       const out: string[] = [];
       const { renderPageForCoach } = await import("./writer.js");
@@ -248,7 +251,7 @@ export async function runMemoryTool(
 
     case "search_memory": {
       const { query } = parsed.data as z.infer<typeof schemas.search_memory>;
-      if (budget.lookups + 1 > MAX_LOOKUPS || budget.searches + 1 > MAX_SEARCHES) return { ok: false, error: spent };
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS) || budget.searches + 1 > (budget.maxSearches ?? MAX_SEARCHES)) return { ok: false, error: spent };
       budget.lookups += 1;
       budget.searches += 1;
       const { searchMemory } = await import("./writer.js");
@@ -279,12 +282,18 @@ export async function runMemoryTool(
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
         const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
+        // #261: cancel all pending schedule entries, stop the rules that came from their texts, rebuild the plan.
+        const { runForgetHook } = await import("../schedule/hooks.js");
+        await runForgetHook(db, tester.id, { everything: true, forgottenMessageIds: [], now: at });
+        ctx.replan?.(updated, at);
         return { ok: true, message: "Forgot everything: memory is empty and older texts won't be read again.", tester: updated, memoryChanged: true };
       }
       if (!facts?.length && !pages?.length && !trimmedNote) return { ok: false, error: "Give the facts' or pages' refs, a note, or everything: true." };
       const removed: string[] = [];
       const pageTitles: string[] = [];
       const forgottenMsgIds: string[] = [];
+      const forgottenPageIds: string[] = [];
+      const forgottenEntryIds: string[] = [];
 
       {
         const {
@@ -299,13 +308,16 @@ export async function runMemoryTool(
         for (const ref of facts ?? []) {
           const entry = await findEntry(db, tester.id, ref);
           if (!entry) continue;
+          forgottenEntryIds.push(entry.id);
           forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
           removed.push(entry.text);
         }
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
+          forgottenPageIds.push(page.id);
           const entries = await getEntries(db, page.id);
+          forgottenEntryIds.push(...entries.map((e) => e.id));
           // #307: scrub change summaries before page delete cascades entry_id/page_id to null
           const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
           if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
@@ -360,13 +372,16 @@ ${memTree}`;
             for (const ref of identified.entries ?? []) {
               const entry = await findEntry(db, tester.id, ref);
               if (!entry) continue;
+              forgottenEntryIds.push(entry.id);
               forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
             }
             // Delete identified pages
             for (const ref of identified.pages ?? []) {
               const page = await findPage(db, tester.id, ref);
               if (!page) continue;
+              forgottenPageIds.push(page.id);
               const entries = await getEntries(db, page.id);
+              forgottenEntryIds.push(...entries.map((e) => e.id));
               // #307: scrub change summaries before page delete cascades entry_id/page_id to null
               const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
               if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
@@ -432,6 +447,22 @@ ${memTree}`;
         }
       }
 
+      // #311: the person notes drop every line citing what was forgotten or touching the topic, before the replan reads them.
+      {
+        const { scrubNotes } = await import("./person.js");
+        const { messageRef } = await import("./helpers.js");
+        const refs = [...forgottenMsgIds.map(messageRef), ...forgottenPageIds.map(pageRef), ...forgottenEntryIds.map(entryRef)];
+        const topic = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
+        await scrubNotes(db, tester, { refs, topic, checker: ctx.checker });
+      }
+      // #261: cancel schedule entries pointing at forgotten items and stop rules from forgotten texts.
+      if (forgottenMsgIds.length || forgottenPageIds.length || forgottenEntryIds.length) {
+        const { runForgetHook } = await import("../schedule/hooks.js");
+        await runForgetHook(db, tester.id, { forgottenMessageIds: forgottenMsgIds, forgottenPageIds, forgottenEntryIds, now: at });
+      }
+      // The brief and entries may still carry what they asked to forget: rebuild them.
+      ctx.replan?.(tester, at);
+
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
       return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };
     }
@@ -469,7 +500,7 @@ ${memTree}`;
       const { ref, status } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
-      const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone });
+      const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
     }

@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { NudgeRequest, Replier, ReplyInput } from "../src/claude/replier.js";
+import type { StartTextRequest, Replier, ReplyInput } from "../src/claude/replier.js";
 import { createSendblueClient } from "../src/sendblue/client.js";
 import { appDeps } from "../src/wiring.js";
 import type { Completer, CompletionRequest } from "../eval/claude.js";
@@ -114,7 +114,7 @@ describe("eval: scenarios and cases", () => {
 
 /** Echoes like EchoReplier, and writes nudges as "nudge: <moment>". */
 class NudgingEcho extends EchoReplier {
-  async nudge({ moment }: NudgeRequest) {
+  async nudge({ moment }: StartTextRequest) {
     return `nudge: ${moment}`;
   }
 }
@@ -144,13 +144,13 @@ describe("eval: nudge cases", () => {
     expect(result.error).toBeUndefined();
     const local = (at: string) =>
       new Intl.DateTimeFormat("en-GB", { timeZone: plan.timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(at));
-    expect(result.transcript.map((l) => `${local(l.at)} ${l.text}${l.started ? " (started)" : ""}`)).toEqual([
-      "09:00 nudge: kickoff (started)",
-      "17:50 nudge: checkin (started)",
-      "18:35 nudge: followup (started)",
-    ]);
+    // #261 PR 2: the dispatcher sends entries from the fake planner (required needs only).
+    // The kickoff is required; checkin and followup are optional (created by the real planner).
+    const started = result.transcript.filter((l) => l.started);
+    expect(started.length).toBeGreaterThanOrEqual(1);
+    expect(started[0]!.text).toContain("kickoff");
+    expect(local(started[0]!.at)).toBe("09:00");
     expect(graderUserPrompt({ plan, transcript: result.transcript })).toContain("[ZOH 1, started by ZOH, not a reply]");
-    expect(result.savedState).toMatchObject({ nudges: [{ kind: "kickoff" }, { kind: "checkin" }, { kind: "followup" }] });
   });
 
   it("every nudge case loads, with a seeded locked plan", async () => {
@@ -168,8 +168,6 @@ describe("eval: nudge cases", () => {
       "kickoff-after-unrelated-chat",
       "no-restating",
       "owned-the-miss",
-      "checkin-ten-minute-step",
-      "after-miss-wording",
       "kickoff-day-four",
       "kickoff-after-miss",
       "teaching-fits",

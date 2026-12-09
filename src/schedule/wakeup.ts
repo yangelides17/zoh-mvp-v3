@@ -1,0 +1,190 @@
+/**
+ * #261 PR 2: the wake-up. The coach decides and writes in one pass:
+ * - The entry's purpose, reason, wrong_if and "what's new" go into the goal.
+ * - <!-- rules: wakeup --> is loaded alongside the moment rules.
+ * - #354: the coach ends with one decision: send_this_text (as planned or reworded), skip_this_text or
+ *   move_this_text. No decision after one more try: nothing is sent and the founders are alerted.
+ * - The dispatcher handles sending, retries, and status updates.
+ */
+
+import type { Db } from "../db/client.js";
+import type { ScheduleEntry, Tester } from "../db/schema.js";
+import { THINKING_TOTAL_CHARS, type HeldText, type MovedText, type Replier, type ToolCallRecord } from "../claude/replier.js";
+import type { Logger } from "../pipeline/inbound.js";
+import { LOOKBACK_KIND, momentFor, type StartMoment } from "./moments.js";
+import { recapGiven } from "../coach/week.js";
+import { parseLocalDateTime, serviceDate } from "../time.js";
+import { CHOSE_QUIET, NO_CLEAR_DECISION } from "./planned.js";
+import { withDaySteps } from "../tracker/quiet.js";
+import { newSincePlanned } from "./wakeup-context.js";
+import { changeEntry } from "./store.js";
+import { coachHistory } from "../memory/context.js";
+import { COACH_HISTORY_CAP } from "../coach/coach.js";
+import { toTurns } from "../pipeline/inbound.js";
+import { safeError } from "../errors.js";
+
+export interface WakeUpDeps {
+  db: Db;
+  log: Logger;
+  /** The coach replier — decides and writes through the full voice + status sheet path. */
+  replier?: Replier;
+  /** Override the StartMoment (for eval or entries that know their moment). */
+  momentOverride?: StartMoment;
+}
+
+export interface WakeUpResult {
+  /** The text to send. Null means skip (declined) or move. */
+  text: string | null;
+  /** One-line reasoning; with no text and no move, why nothing went (the entry's outcome). */
+  reasoning?: string;
+  /** #354: nothing went and it wasn't ZOH's choice (no clear decision, a move that failed): the founders are alerted. */
+  alert?: boolean;
+  /** If the coach called move_this_text, the new time and reason. */
+  movedTo?: { time: string; reason: string };
+  /** #301: timings collected from the coach call, to store on the outbound message. */
+  timings?: Record<string, string | number>;
+}
+
+/** Moments the coach can't decline (the scheduler already decided to send). */
+const NON_DECLINABLE: readonly StartMoment[] = ["call_first_step"];
+
+/**
+ * Run the wake-up for a group of entries. The coach decides and writes in one call.
+ * Returns the text to send, or null for a decline/move (with details in reasoning/movedTo).
+ */
+export async function runWakeUp(
+  deps: WakeUpDeps,
+  tester: Tester,
+  entries: ScheduleEntry[],
+  now: Date,
+): Promise<WakeUpResult> {
+  const { db, log, replier } = deps;
+  if (!replier?.startText) return { text: null, reasoning: "no replier configured" };
+
+  const entry = entries[0]!;
+  const fresh = await newSincePlanned(db, tester, entry);
+  const moment = deps.momentOverride ?? await momentFor(db, entry);
+  const canDecline = !NON_DECLINABLE.includes(moment);
+  // One recap a week: a look-back text after the recap was given today (in a reply, or an earlier text) never goes.
+  if (moment === LOOKBACK_KIND && entries.length === 1 && (await recapGiven(db, tester, serviceDate(now, await withDaySteps(db, tester, now))))) {
+    return { text: null, reasoning: "the week's recap was already given today" };
+  }
+
+  // Build the goal: everything the coach needs to decide and write.
+  const goalParts = [
+    `Purpose: ${entry.purpose}`,
+    entry.why ? `Why: ${entry.why}` : "",
+    entry.wrongIf ? `Wrong if: ${entry.wrongIf}` : "",
+    fresh ? `What's new since planned: ${fresh}` : "",
+    !canDecline ? "This text must go out (the scheduler already decided to send it)" : "",
+    // #354: each one's own condition and whether they asked for it, so a decision for all of them is made knowing both.
+    entries.length > 1
+      ? `Your one decision covers these too, due now as well: ${entries.slice(1).map((e) => `${e.purpose}${e.wrongIf ? ` (wrong if: ${e.wrongIf})` : ""}${e.testerAsked ? " (they asked for this one)" : ""}`).join("; ")}`
+      : "",
+  ];
+  // #311: the planner's brief isn't added here: it's in the person context every reply and text reads.
+  const goal = goalParts.filter(Boolean).join(". ");
+
+  // Load the conversation for the coach.
+  const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
+  const turns = toTurns(history, new Map());
+
+  // #301: collect timings from the coach call for the turn panel.
+  const timings: Record<string, string | number> = {};
+  const collectCall = (c: import("../claude/replier.js").CallRecord) => {
+    timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
+    timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+    if (c.thinking) {
+      const prev = String(timings.thinking ?? "");
+      const sep = prev ? "---\n" : "";
+      timings.thinking = (prev + sep + c.thinking).slice(0, THINKING_TOTAL_CHARS);
+    }
+  };
+  const collectToolCall = (tc: ToolCallRecord) => {
+    const arr: ToolCallRecord[] = timings.tool_calls ? JSON.parse(String(timings.tool_calls)) as ToolCallRecord[] : [];
+    arr.push(tc);
+    timings.tool_calls = JSON.stringify(arr);
+  };
+  try {
+    const result = await replier.startText({
+      tester,
+      turns,
+      now,
+      moment,
+      goal,
+      wakeUp: true,
+      onCall: collectCall,
+      onToolCall: collectToolCall,
+      onStateSheet: (sheet, changed) => {
+        timings.state_sheet = sheet;
+        if (changed) timings.state_sheet_changed = 1;
+      },
+      onUsage: (u) => {
+        timings.claude_input_tokens = Number(timings.claude_input_tokens ?? 0) + u.input;
+        timings.claude_cache_read_tokens = Number(timings.claude_cache_read_tokens ?? 0) + u.cacheRead;
+        timings.claude_cache_write_tokens = Number(timings.claude_cache_write_tokens ?? 0) + u.cacheWrite;
+        timings.claude_output_tokens = Number(timings.claude_output_tokens ?? 0) + u.output;
+      },
+      onSections: (s) => { timings.coach_sections = s.join(","); },
+      onLookup: (l) => {
+        const lines = timings.lookups ? `${timings.lookups}\n${l}` : l;
+        timings.lookups = String(lines).slice(0, 10_000);
+      },
+    });
+
+    // Coach declined.
+    if (result === null) {
+      return { text: null, reasoning: "coach declined (conversation already covered it)", timings };
+    }
+    if (typeof result === "object" && "held" in result) {
+      const held = result as HeldText;
+      // #354: its own reason when it chose quiet; what it wrote instead when it never decided.
+      if (held.undecided) return { text: null, reasoning: `${NO_CLEAR_DECISION}${held.wrote ? `: ${held.wrote.slice(0, 150)}` : ""}`, alert: true, timings };
+      return { text: null, reasoning: `${CHOSE_QUIET}${held.wrote.slice(0, 300)}`, timings };
+    }
+
+    // Coach called move_this_text → execute the move through the store.
+    if (typeof result === "object" && "moved" in result) {
+      const moved = result as MovedText;
+      const newDue = parseLocalDateTime(moved.time, tester.timeZone);
+      const shift = newDue.getTime() - entry.dueAt.getTime();
+      const newTooLate = new Date(entry.tooLateAt.getTime() + shift);
+      if (Number.isNaN(newDue.getTime())) {
+        log.warn({ entryId: entry.id, time: moved.time }, "Wake-up move had no valid time; skipped instead");
+        return { text: null, reasoning: `move failed (no valid time): ${moved.reason}`, alert: true, timings };
+      }
+      // Back to pending at the new time, so the dispatcher sends it then.
+      const storeResult = await changeEntry(db, {
+        entryId: entry.id,
+        dueAt: newDue,
+        tooLateAt: newTooLate,
+        status: "pending",
+        reason: moved.reason,
+        by: "wakeup",
+        now,
+      });
+      if (!storeResult.ok) {
+        log.warn({ entryId: entry.id, error: storeResult.error }, "Wake-up move failed; skipped instead");
+        return { text: null, reasoning: `move failed: ${storeResult.error}`, alert: true, timings };
+      }
+      return { text: null, reasoning: `moved: ${moved.reason}`, movedTo: { time: moved.time, reason: moved.reason }, timings };
+    }
+
+    return { text: result as string, reasoning: `${entry.purpose}`, timings };
+  } catch (err) {
+    log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.startText failed");
+    throw err;
+  }
+}
+
+/**
+ * Create a WakeUpFn compatible with the dispatcher's interface.
+ */
+export function createWakeUpFn(deps: WakeUpDeps): import("./dispatcher.js").WakeUpFn {
+  return async (db, tester, entries, now) => {
+    const result = await runWakeUp({ ...deps, db }, tester, entries, now);
+    if (result.movedTo) return { moved: result.reasoning ?? "moved", timings: result.timings };
+    if (!result.text) return { skipped: result.reasoning ?? "wake-up skipped", ...(result.alert ? { alert: true } : {}) };
+    return { text: result.text, reasoning: result.reasoning, timings: result.timings };
+  };
+}

@@ -16,7 +16,7 @@ import { at, day, plan, state, tester, week } from "./sheet-fixtures.js";
 
 const SUNDAY = { today: "2026-11-15", now: at("2026-11-15T22:00:00Z"), plan: plan({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }) };
 const DONE_WITH_PROOF = { todayRow: day({ status: "done" }), proof: { today: 1, zohTextsSince: 1 } as unknown as CoachState["proof"] };
-const LANDED = { ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "landed" as const, answered: true } };
+const LANDED = { ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "landed" as const } };
 const NEXT_AGREED = { nextRow: day({ date: "2026-11-11", step: "Run 25 minutes", agreedAt: at("2026-11-10T16:00:00Z") }) };
 
 const CASES: { name: string; state: CoachState; effort: "medium" | "high" }[] = [
@@ -24,16 +24,15 @@ const CASES: { name: string; state: CoachState; effort: "medium" | "high" }[] = 
   { name: "planning: agreeing the plan", state: state({ tester: tester({ phase: "planning" }) }), effort: "high" },
   { name: "ZOH on an onboarding call", state: state({ onboardingCall: { notesReady: true } }), effort: "high" },
   { name: "ordinary step-day chat before the step", state: state(), effort: "medium" },
-  { name: "an open reflection", state: state({ ...DONE_WITH_PROOF, reflection: { open: true, answered: true } }), effort: "medium" },
+  { name: "an open reflection", state: state({ ...DONE_WITH_PROOF, reflection: { open: true } }), effort: "medium" },
   { name: "the next step being decided (reflection landed)", state: state(LANDED), effort: "high" },
-  { name: "a reflection that closed on its own still leaves the next step to decide", state: state({ ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "quiet", answered: false } }), effort: "high" },
+  { name: "a reflection that closed on its own still leaves the next step to decide", state: state({ ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "quiet" } }), effort: "high" },
   { name: "the next step already agreed", state: state({ ...LANDED, ...NEXT_AGREED }), effort: "medium" },
   { name: "Sunday before the recap", state: state({ ...SUNDAY, week: week() }), effort: "medium" },
   { name: "Sunday week talk after the recap", state: state({ ...SUNDAY, week: week({ recapped: true }) }), effort: "high" },
   { name: "Sunday week talk once the next step is agreed", state: state({ ...SUNDAY, week: week({ recapped: true }), ...NEXT_AGREED }), effort: "medium" },
   { name: "the 6 pm Sunday recap text", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), effort: "high" },
   { name: "a morning kickoff", state: state({ nudgeMoment: "kickoff" }), effort: "medium" },
-  { name: "Monday's catch-up on a missed recap", state: state({ today: "2026-11-16", now: at("2026-11-16T15:00:00Z"), lastWeek: week({ recapped: true }) }), effort: "medium" },
 ];
 
 describe("effort by moment (#308)", () => {
@@ -42,6 +41,14 @@ describe("effort by moment (#308)", () => {
       expect(effortFor(c.state)).toBe(c.effort);
     });
   }
+});
+
+describe("with the step designer (#312)", () => {
+  it("the plan is the designer's decision, so a planning reply drops to medium; an onboarding call (no designer) stays high", () => {
+    expect(effortFor(state({ tester: tester({ phase: "planning" }) }), true)).toBe("medium");
+    expect(effortFor(state({ onboardingCall: { notesReady: true } }), true)).toBe("high");
+    expect(effortFor(state(LANDED), true)).toBe("medium");
+  });
 });
 
 describe("through the real coach (#308)", () => {

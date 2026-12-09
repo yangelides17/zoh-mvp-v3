@@ -7,8 +7,6 @@ import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../ti
 
 /** The check-in goes this long before step time. */
 export { CHECKIN_LEAD_MS } from "../time.js";
-/** The kickoff can go out this long after quiet hours end (e.g. after a restart). */
-export { KICKOFF_WINDOW_MS } from "../time.js";
 
 const HOUR = 60 * 60_000;
 

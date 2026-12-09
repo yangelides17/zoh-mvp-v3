@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/311-person-notes (rerun at review)</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/311-person-notes (rerun at review)</h1>
+  <div class="meta">Old: origin/dev (6400c61) · New: feature/311-person-notes · 1 case(s) · 2026-12-04 22:43 UTC · cost $0.20 as billed</div>
+</header>
+<section id="memory-texting-tomorrow">
+  <h2>&quot;Are you texting me tomorrow?&quot; gets a plan, never a promise</h2>
+  <div class="meta">memory/texting-tomorrow</div>
+  <p class="about"><b>What to look at:</b> ZOH answers honestly: what's planned for tomorrow, said as a plan (it can change), never a promise of a time. It takes in the late night: offers to move tomorrow's step later or make it smaller, and if Sam agrees, sets it. No reciting the notes.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 5:27 PM</span>10 pages of Dune at 8 on the sofa tonight. You in?</div><div class="line tester"><span class="time">Tester · Mon 5:28 PM</span>in</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>quick q before I read tonight: are you texting me tomorrow? I've got parents evening so I'll be home late</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM</span>Yep, tomorrow's a step day, so I'll be around. Parents evening won't get you out of Dune 😄 Roughly what time do you think you'll be home, so we can set the pages for when you're back?</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>probably about 9:30</div><div class="line zoh"><span class="time">ZOH · Mon 7:31 PM</span>Got it. Tomorrow's step is 10 pages of Dune on the sofa once you're home, around 9:30. That's about 15 minutes, so you're done before 10. Send a photo of the page you stopped on, like usual. Work for you?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, not agreed: 10 pages of Dune on the sofa at 8 pm (about 15 min)
+Step set for 2026-11-03, not agreed: Read 10 pages of Dune on the sofa after parents evening, around 9:30 pm (about 15 min), photo of the page you stopped on
+Style now: no notes</pre></details>
+    <details><summary>Memory</summary><pre>--- At the start of the conversation ---
+(no memory)
+
+Step days on record, newest first: 2026-11-02 open, 2026-11-01 done, 2026-10-31 done
+
+--- At the end ---
+p:3c368f3a Sam [root]
+About: Sam as a whole
+Children:
+  p:9aecc0bd [coaching] Coaching — How they like to be coached
+  p:fe42fbd2 [people] People — Everyone in their life
+  p:7bd2a21f [places] Places — Places that matter to them
+
+p:9aecc0bd Sam &gt; Coaching [coaching]
+About: How they like to be coached
+
+p:fe42fbd2 Sam &gt; People [people]
+About: Everyone in their life
+
+p:7bd2a21f Sam &gt; Places [places]
+About: Places that matter to them
+
+Step days on record, newest first: 2026-11-03 open, 2026-11-02 open, 2026-11-01 done, 2026-10-31 done</pre></details>
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>quick q before I read tonight: are you texting me tomorrow? I've got parents evening so I'll be home late</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM</span>Yes, tomorrow's a step day, Sam, so I'll be around. What time do you think you'll be home? I can set the 10 pages for after you're back, and I'll make sure it fits before quiet hours. Enjoy tonight's chapter 📖</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>probably about 9:30</div><div class="line zoh"><span class="time">ZOH · Mon 7:31 PM</span>Got it. Home at 9:30 means a 9:45 start, 10 pages, done by 10 and before quiet hours. Work for you? Tonight's still 8 on the sofa 📖</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, not agreed: 10 pages of Dune on the sofa at 8 pm (about 15 min)
+Style now: no notes</pre></details>
+    <details><summary>Memory</summary><pre>--- At the start of the conversation ---
+(no memory)
+
+Step days on record, newest first: 2026-11-02 open, 2026-11-01 done, 2026-10-31 done
+
+--- At the end ---
+p:62b94f66 Sam [root]
+About: Sam as a whole
+Children:
+  p:11ddd55f [coaching] Coaching — How they like to be coached
+  p:98955e5e [people] People — Everyone in their life
+  p:2fd151ce [places] Places — Places that matter to them
+
+p:11ddd55f Sam &gt; Coaching [coaching]
+About: How they like to be coached
+
+p:98955e5e Sam &gt; People [people]
+About: Everyone in their life
+
+p:2fd151ce Sam &gt; Places [places]
+About: Places that matter to them
+
+Step days on record, newest first: 2026-11-02 open, 2026-11-01 done, 2026-10-31 done</pre></details>
+  </div>
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:memory/texting-tomorrow --><b>Better</b> (Yanni): it says what's planned plainly, with no "can shift, no promises" caveat; the schedule only changes with what they say or do.<!-- /verdict --></div>
+</section>
+</body>
+</html>

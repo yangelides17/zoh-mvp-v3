@@ -1,8 +1,10 @@
+import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { messages } from "../src/db/schema.js";
 import { NoReplyTextError } from "../src/claude/replier.js";
 import { FALLBACK_REPLY, SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
+import { sniffImageFormat } from "../src/media/images.js";
 import { ME, STRANGER, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
 
 async function allMessages(t: TestApp) {
@@ -168,6 +170,34 @@ describe("POST /webhooks/sendblue", () => {
     expect(lastTurn?.image?.data.length).toBeGreaterThan(100);
     expect(lastTurn?.text).toBe("[Sent a photo]");
     expect(inbound?.timings.image_format).toBe("png");
+  });
+
+  it("keeps an iPhone HEIC photo as a JPEG, which Chrome can show, and still shows it to Claude", async () => {
+    const heic = new Uint8Array(await readFile(new URL("./fixtures/tiny.heic", import.meta.url)));
+    await t.close();
+    t = await makeApp({ fetchMedia: async () => ({ bytes: heic, contentType: "image/heic" }) });
+    await postWebhook(t, inboundEvent({ content: "", media_url: "https://cdn.sendblue.test/photos/IMG_0002.heic" }));
+    await t.queue.idle();
+    const [inbound] = await allMessages(t);
+    expect(inbound?.mediaKey).toMatch(/^media\/19085550100\/.+\.jpg$/);
+    expect(inbound?.mediaContentType).toBe("image/jpeg");
+    const stored = t.media.objects.get(inbound!.mediaKey!);
+    expect(stored?.contentType).toBe("image/jpeg");
+    expect(sniffImageFormat(stored!.bytes)).toBe("jpeg");
+    expect(t.replier.received[0]?.at(-1)?.image?.mediaType).toBe("image/jpeg");
+  });
+
+  it("keeps the HEIC as it came when it can't be turned into a JPEG", async () => {
+    const broken = new Uint8Array([0, 0, 0, 0x18, ...new TextEncoder().encode("ftypheic"), 1, 2, 3, 4]);
+    await t.close();
+    t = await makeApp({ fetchMedia: async () => ({ bytes: broken, contentType: "image/heic" }) });
+    await postWebhook(t, inboundEvent({ content: "", media_url: "https://cdn.sendblue.test/photos/IMG_0003.heic" }));
+    await t.queue.idle();
+    const [inbound] = await allMessages(t);
+    expect(inbound?.mediaKey).toMatch(/\.heic$/);
+    expect(inbound?.mediaContentType).toBe("image/heic");
+    expect(t.media.objects.get(inbound!.mediaKey!)?.bytes).toEqual(broken);
+    expect(inbound?.timings.heic_to_jpeg_error).toBeTruthy();
   });
 
   it("recognizes a photo even when the CDN doesn't label it as one", async () => {

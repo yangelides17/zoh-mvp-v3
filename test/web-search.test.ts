@@ -2,7 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readBlocks } from "../src/claude/replier.js";
-import { createCoach, MAX_ROUNDS, SHEET_LABEL } from "../src/coach/coach.js";
+import { createCoach, MAX_ROUNDS } from "../src/coach/coach.js";
 import { MAX_WATCHES, PAGE_MAX_TOKENS } from "../src/coach/web.js";
 import { lookupLine } from "../src/console/views/threads.js";
 import { messages } from "../src/db/schema.js";
@@ -173,10 +173,14 @@ describe("caps per reply", () => {
     model.script({ web: five, tools: [{ name: "save_name", input: { name: "Sam" } }] }, { web: [{ fetch: "https://site1.com/a" }], text: "Done." });
     await text("I'm Sam, teach me cold calls");
     expect(webToolOf(0, "web_search")).toMatchObject({ max_uses: 5 });
-    expect(webToolOf(1, "web_search")).toBeUndefined();
-    expect(webToolOf(1, "web_fetch")).toMatchObject({ max_uses: 5 });
-    // The tool list changes only when a cap goes down: a round that didn't search keeps it as it was.
+    // #309: the tool list stays as sent; the spent search is withdrawn by an app note after the round's results.
     expect(model.requests).toHaveLength(2);
+    expect(model.requests[1]!.tools).toEqual(model.requests[0]!.tools);
+    const note = model.requests[1]!.messages.at(-1)!;
+    expect(note.role).toBe("system");
+    expect(note.content).toEqual(expect.arrayContaining([{ type: "tool_removal", tool: { type: "tool_reference", name: "web_search" } }]));
+    // Pages keep their own cap: not withdrawn.
+    expect(JSON.stringify(note.content)).not.toContain("web_fetch");
   });
 
   it("records searches, pages and watches with the message, and the console shows them with a rough cost", async () => {
@@ -210,15 +214,16 @@ describe("a paused search (pause_turn)", () => {
     const { db } = await makeDb();
     await t.close();
     model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model, sheetInMessage: true }) });
+    t = await makeApp({ replier: createCoach({ db, model }) });
     model.script({ web: [{ search: "q1", results: ["https://a.com/1"] }], pause: true }, { web: [{ search: "q2", results: ["https://b.com/2"] }], text: "Both: https://a.com/1 and https://b.com/2" });
     await text("research this for me");
     expect(model.requests).toHaveLength(2);
     const resumed = model.requests[1]!;
     expect(resumed.messages.at(-1)!.role).toBe("assistant");
-    expect(JSON.stringify(resumed.messages).split(SHEET_LABEL)).toHaveLength(2);
-    // Its first part's search counts: 4 left.
-    expect(webToolOf(1, "web_search")).toMatchObject({ max_uses: 4 });
+    // #309: the same request, its first part added, and no new sheet; the tools as first sent.
+    expect(resumed.messages.slice(0, -1)).toEqual(model.requests[0]!.messages);
+    expect(model.notesOf(1)).toHaveLength(1);
+    expect(resumed.tools).toEqual(model.requests[0]!.tools);
     expect(replies()).toEqual(["Both: https://a.com/1 and https://b.com/2"]);
   });
 
@@ -229,7 +234,8 @@ describe("a paused search (pause_turn)", () => {
     // The first call and two continuations; the round then has no text, so it's asked again as the next round.
     expect(model.requests[1]!.messages.at(-1)!.role).toBe("assistant");
     expect(model.requests[2]!.messages.at(-1)!.role).toBe("assistant");
-    expect(model.requests[3]!.messages.at(-1)!.role).toBe("user");
+    // #309: the round asked again ends, as the first did, on its opening app note.
+    expect(model.requests[3]!.messages).toEqual(model.requests[0]!.messages);
     expect(replies()).toEqual(["Here's what I found so far."]);
     expect(await lookups()).toContain("search still paused after 2 continuations");
   });

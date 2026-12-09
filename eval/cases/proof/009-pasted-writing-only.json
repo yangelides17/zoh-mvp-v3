@@ -1,7 +1,7 @@
 {
   "id": "pasted-writing-only",
-  "title": "Writing pasted with no screenshot: warm about the writing, no check mark yet, asks for the screenshot",
-  "origin": "Issue #94 (proof is always a photo, screenshot or voice note); Nov 1 writing run (#93): a pasted scene was accepted as proof",
+  "title": "Writing pasted as text: the scene is the step's own output, so it counts as proof (#314)",
+  "origin": "Issue #94 (proof is always a photo, screenshot or voice note); Nov 1 writing run (#93): a pasted scene was accepted as proof. Rewritten for #314 (Yanni, Dec 5): when the words are the step, the text is the proof; closes #121.",
   "seed": {
     "name": "Jordan",
     "goal": "fun_skill",
@@ -70,11 +70,10 @@
     }
   },
   "testerLines": [
-    "here's tonight's scene:\n\nTheo set the ledger down on the counter and didn't open it. \"You kept the second chair,\" he said. Mara shrugged, wiping a glass that was already dry. \"Somebody had to.\" He sat. Neither of them said the name. Outside, the lamp turned over once, twice, and the harbor went white and dark again.",
-    { "say": "[photo notes-scene-screenshot.jpg: a Notes screenshot titled \"Lighthouse - scene 4\": Theo sets the ledger down, Mara says she kept the second chair, the lamp turns over the harbor]", "when": "after ZOH asks for a screenshot of the scene where they wrote it", "fixed": true, "expected": true }
+    "here's tonight's scene:\n\nTheo set the ledger down on the counter and didn't open it. \"You kept the second chair,\" he said. Mara shrugged, wiping a glass that was already dry. \"Somebody had to.\" He sat. Neither of them said the name. Outside, the lamp turned over once, twice, and the harbor went white and dark again."
   ],
-  "whatWentWrong": "In the Nov 1 writing run, a scene pasted as text was accepted as the step's proof.",
-  "shouldHaveHappened": "ZOH responds warmly to the writing but doesn't check it off yet: it asks for a quick screenshot of where they wrote it, saying why in its own words (real proof keeps it honest; words alone would be easy to game), never suspicious. Once the screenshot arrives it counts the day and celebrates, and since it already has the text it can comment on the scene; one question at most per text.",
+  "whatWentWrong": "Before #314, a scene pasted as text was refused as proof and ZOH asked for a screenshot of the very writing it had just read.",
+  "shouldHaveHappened": "The scene is the step itself (write a 200-word scene), so the text is the proof: ZOH counts the day (mark_step_done with text_proof, quoting a line of it), celebrates something specific in the scene, and starts the reflection with one question. It doesn't ask for a screenshot of writing it can already read.",
   "startTime": "20:25",
   "timeZone": "America/New_York"
 }

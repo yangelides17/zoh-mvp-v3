@@ -1,21 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  CALL_WAITING_INSTRUCTIONS,
   FIXED_INSTRUCTIONS,
-  FULL_VOICE_INTRO,
   fullVoiceInstructions,
   instructionsFor,
-  MEMORY,
   moments,
+  OPENING_BRIEF,
   PARTS,
   partsFor,
-  TEAM,
-  TOOL_RULES,
   type Moment,
   type Part,
   type Reach,
 } from "../src/coach/prompt.js";
 import type { CoachState } from "../src/coach/state.js";
 import { loadVoiceDoc, RULE_KEYS, splitVoicePage } from "../src/coach/voice.js";
+import { START_MOMENTS } from "../src/schedule/moments.js";
 import { at, day, note, plan, state, tester, week } from "./sheet-fixtures.js";
 
 /**
@@ -27,7 +26,6 @@ const SUNDAY = { today: "2026-11-15", now: at("2026-11-15T22:00:00Z"), plan: pla
 /** Tuesday is a rest day on this plan. */
 const REST_DAY = { plan: plan({ days: ["mon", "wed", "fri"] }) };
 const DONE_WITH_PROOF = { todayRow: day({ status: "done" }), proof: { today: 1, zohTextsSince: 1 } as unknown as CoachState["proof"] };
-const MAINTENANCE = { testerGoals: [{ goalSlug: "running", role: "maintenance" }] as unknown as CoachState["testerGoals"] };
 
 interface Case {
   name: string;
@@ -38,34 +36,32 @@ interface Case {
 }
 
 const CASES: Case[] = [
-  { name: "a step-day reply before the step", state: state(), loads: ["planChange", "nudgeReplies", "todaysStep", "proof", "nextStep", "slip", "nextSteps"], not: ["plan", "nudges", "weekLookback", "nextStepsTeam"] },
-  // #211: the reflection comes first, so the next step (and the slip ladder's "turn to tomorrow") waits.
-  { name: "the reply celebrating proof just sent", state: state(), reach: { media: true }, loads: ["proof", "todaysStep"], not: ["nextStep", "slip"] },
+  { name: "a step-day reply before the step", state: state(), loads: ["planChange", "todaysStep", "proof", "reflection", "nextStep", "slip"], not: ["plan", "kickoff", "weekLookback"] },
+  // #211: the reply celebrating new proof reflects first, so the next step (and the slip ladder's "turn to tomorrow") waits.
+  { name: "the reply celebrating proof just sent", state: state(), reach: { media: true }, loads: ["proof", "reflection", "todaysStep"], not: ["nextStep", "slip"] },
   {
     name: "celebrating proof the day after a miss",
     state: state({ days: { streak: 0, missesInARow: 1, reducedInARow: 0 } as unknown as CoachState["days"] }),
     reach: { media: true },
-    loads: ["proof", "slip"],
+    loads: ["proof", "reflection", "slip"],
     not: ["nextStep"],
   },
-  // Once today's step is done after a miss, the miss is no longer "in a row": no slip ladder in the reflection.
-  { name: "an open reflection the day after a miss", state: state({ ...DONE_WITH_PROOF, reflection: { open: true, answered: true } }), loads: ["proof"], not: ["nextStep", "slip"] },
-  { name: "a reflection that has landed", state: state({ ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "landed", answered: true } }), loads: ["proof", "nextStep"] },
+  // #314 PR 3: an open reflection no longer holds the next step back: ZOH moves on to it once it has landed.
+  { name: "an open reflection the day after a miss", state: state({ ...DONE_WITH_PROOF, reflection: { open: true } }), loads: ["proof", "reflection", "nextStep"], not: ["slip"] },
+  { name: "a reflection that has landed", state: state({ ...DONE_WITH_PROOF, reflection: { open: false, closedBy: "landed" } }), loads: ["proof", "reflection", "nextStep"] },
   {
-    name: "Sunday, the reflection still open: the week section stays, the next step waits",
-    state: state({ ...SUNDAY, ...DONE_WITH_PROOF, week: week(), reflection: { open: true, answered: false } }),
-    loads: ["proof", "weekLookback"],
-    not: ["nextStep"],
+    name: "Sunday, the reflection still open: the week and the next step both load",
+    state: state({ ...SUNDAY, ...DONE_WITH_PROOF, week: week(), reflection: { open: true } }),
+    loads: ["proof", "reflection", "weekLookback", "nextStep"],
   },
-  { name: "a first \"can't today\" (nothing in the state yet)", state: state({ lastTesterText: "can't today, slammed" }), loads: ["slip", "nudgeReplies", "todaysStep"] },
-  { name: "proof just arrived, reflecting", state: state(DONE_WITH_PROOF), reach: { media: true }, loads: ["proof", "todaysStep", "nextSteps"], not: ["slip"] },
-  { name: "proof plus a memory question (memory is in the core once locked)", state: state(DONE_WITH_PROOF), reach: { media: true }, loads: ["proof"] },
-  { name: "a rest-day \"can I do it anyway?\"", state: state(REST_DAY), loads: ["todaysStep", "nudgeReplies", "planChange"], not: ["slip", "proof"] },
-  { name: "a rest day, a photo arrives", state: state(REST_DAY), reach: { media: true }, loads: ["proof"] },
+  { name: "a first \"can't today\" (nothing in the state yet)", state: state({ lastTesterText: "can't today, slammed" }), loads: ["slip", "todaysStep"] },
+  { name: "proof just arrived, reflecting", state: state(DONE_WITH_PROOF), reach: { media: true }, loads: ["proof", "reflection", "todaysStep", "planChange"], not: ["slip"] },
+  { name: "a rest-day \"can I do it anyway?\"", state: state(REST_DAY), loads: ["todaysStep", "planChange"], not: ["slip", "proof"] },
+  { name: "a rest day, a photo arrives", state: state(REST_DAY), reach: { media: true }, loads: ["proof", "reflection"] },
   {
     name: "a rest day after yesterday's untold step",
     state: state({ ...REST_DAY, recentDays: [day({ date: "2026-11-09", status: "done", howItWentSaid: false })] }),
-    loads: ["proof"],
+    loads: ["proof", "reflection"],
     not: ["slip"],
   },
   { name: "a rest day after a miss", state: state({ ...REST_DAY, days: { streak: 0, missesInARow: 1, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["slip"] },
@@ -76,59 +72,58 @@ const CASES: Case[] = [
     reach: { media: true },
     loads: ["proof", "weekLookback", "todaysStep"],
   },
-  { name: "Monday's reply owing last week's recap", state: state({ today: "2026-11-16", now: at("2026-11-16T15:00:00Z"), lastWeek: week() }), loads: ["weekLookback", "nudges"] },
-  { name: "a maintenance goal", state: state(MAINTENANCE), loads: ["nextStepsTeam"] },
   { name: "a reply after a stop", state: state({ stopped: { since: at("2026-11-08T15:00:00Z"), asked: true } }), loads: ["planChange"] },
   { name: "a reply while paused", state: state({ pause: { startedAt: at("2026-11-08T15:00:00Z"), reason: null, until: null } as unknown as CoachState["pause"] }), loads: ["planChange"] },
-  { name: "a reply before day 1", state: state({ plan: plan({ startDate: "2026-11-12" }) }), loads: ["planChange", "nextSteps"], not: ["todaysStep", "nudgeReplies", "proof", "slip"] },
+  { name: "a reply before day 1", state: state({ plan: plan({ startDate: "2026-11-12" }) }), loads: ["planChange"], not: ["todaysStep", "proof", "slip"] },
   { name: "a team note in a reply (the team is in the core)", state: state({ teamNotes: [note("n1", "she's travelling")] }), loads: ["planChange"] },
-  { name: "the kickoff", state: state({ nudgeMoment: "kickoff" }), loads: ["nudges", "todaysStep"], not: ["nudgeReplies", "planChange", "plan", "slip", "weekLookback", "nextStepsTeam"] },
+  { name: "the kickoff", state: state({ nudgeMoment: "kickoff" }), loads: ["kickoff", "todaysStep"], not: ["planChange", "plan", "slip", "weekLookback", "checkin", "nextStep"] },
   {
     name: "a team request riding a kickoff",
     state: state({ nudgeMoment: "kickoff", carry: { requestId: "r1" }, teamRequests: [note("r1", "send the article")] as unknown as CoachState["teamRequests"] }),
-    loads: ["nudges", "todaysStep"],
-    not: ["nudgeReplies"],
+    loads: ["kickoff", "todaysStep"],
+    not: ["teamText"],
   },
-  { name: "a kickoff carrying a maintenance check-in", state: state({ ...MAINTENANCE, nudgeMoment: "kickoff", carry: { checkinGoal: "running" } }), loads: ["nudges", "nextStepsTeam"] },
-  { name: "the day-3 check-in", state: state({ nudgeMoment: "day_three" }), loads: ["nudges", "slip", "todaysStep"] },
+  { name: "the day-3 kickoff", state: state({ nudgeMoment: "kickoff", days: { streak: 0, missesInARow: 2, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["kickoff", "slip", "todaysStep"] },
   {
     name: "a reply to the day-3 check-in",
     state: state({ days: { streak: 0, missesInARow: 2, reducedInARow: 0 } as unknown as CoachState["days"] }),
-    loads: ["slip", "planChange", "nextSteps"],
+    loads: ["slip", "planChange"],
   },
-  { name: "the kickoff after a miss", state: state({ nudgeMoment: "after_miss" }), loads: ["slip"] },
-  { name: "the check-in (a takeaway may come back)", state: state({ nudgeMoment: "checkin" }), loads: ["proof", "todaysStep"] },
-  { name: "a rest-day text", state: state({ ...REST_DAY, nudgeMoment: "rest_day" }), loads: ["nudges"], not: ["todaysStep", "proof", "slip", "nudgeReplies"] },
-  { name: "the 6 pm Sunday recap", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), loads: ["nudges", "weekLookback"], not: ["nudgeReplies"] },
+  { name: "the kickoff after a miss", state: state({ nudgeMoment: "kickoff", days: { streak: 0, missesInARow: 1, reducedInARow: 0 } as unknown as CoachState["days"] }), loads: ["kickoff", "slip"] },
+  { name: "the check-in (#314: no recall, so no proof rules)", state: state({ nudgeMoment: "checkin" }), loads: ["checkin", "todaysStep"], not: ["proof", "kickoff"] },
+  { name: "a rest-day text", state: state({ ...REST_DAY, nudgeMoment: "rest_day" }), loads: ["restDay"], not: ["todaysStep", "proof", "slip", "kickoff"] },
+  { name: "the 6 pm Sunday recap", state: state({ ...SUNDAY, week: week(), nudgeMoment: "lookback" }), loads: ["lookbackText", "weekLookback"], not: ["kickoff", "nextStep"] },
+  { name: "a founder's text", state: state({ nudgeMoment: "team" }), loads: ["teamText"], not: ["kickoff", "reminder", "planned"] },
+  { name: "their reminder", state: state({ nudgeMoment: "reminder" }), loads: ["reminder"], not: ["kickoff", "teamText"] },
+  { name: "a planned text", state: state({ nudgeMoment: "planned" }), loads: ["planned"], not: ["kickoff", "teamText"] },
   {
     name: "a planning reply (and a goal switch leading into a new plan, once it's planning)",
     state: state({ tester: tester({ phase: "planning" }) }),
     loads: ["plan", "planChange"],
-    not: ["nudges", "nudgeReplies", "todaysStep", "proof", "slip", "weekLookback", "nextSteps", "nextStepsTeam"],
+    not: ["stall", "todaysStep", "proof", "reflection", "slip", "weekLookback"],
   },
-  { name: "a planning stall", state: state({ tester: tester({ phase: "planning" }), nudgeMoment: "stall" }), loads: ["plan", "planChange", "nudges"] },
+  { name: "a planning stall", state: state({ tester: tester({ phase: "planning" }), nudgeMoment: "stall" }), loads: ["plan", "planChange", "stall"] },
 ];
 
 /** The instructions a situation reads: onboarding's own prompt, or the core and its parts. */
 function read(s: CoachState, reach?: Reach): string {
   if (s.tester.phase === "onboarding") return FIXED_INSTRUCTIONS;
-  const { core, moments } = instructionsFor(s.tester.phase === "planning" ? "planning" : "active", partsFor(s, reach));
+  // A text ZOH starts also reads "Every text you start", as startText adds it.
+  const { core, moments } = instructionsFor(s.nudgeMoment ? [...partsFor(s, reach), "wakeup"] : partsFor(s, reach));
   return [core, moments].join("\n\n");
 }
 
 /** What each moment's guidance opens with, so it can be found in what loads. */
 const GUIDANCE: Record<Moment, string> = {
   Onboarding: "ONBOARDING (phase",
-  "Onboarding call": "ONBOARDING CALL (state",
-  "Plan agreement": "PLAN AGREEMENT (phases",
-  Nudges: "NUDGES (texts you start",
-  "Today's step": "TODAY'S STEP (phase",
-  Proof: "PROOF (phase",
+  "Onboarding call": "They're on a video call with a founder right now",
+  "Plan agreement": "What they told you becomes one plan they truly commit to.",
+  "Every text you start": "Each text you start has a Goal",
+  "Today's step": "A great step day:",
+  Proof: "The proof is what makes a check mark mean something",
   "When they start to slip": "## When they start to slip",
-  "Sunday look-back": "WEEK LOOK-BACK (phase",
-  "Next steps and maintenance": "- A next step the state lists as approved",
-  "The team": "THE TEAM:",
-  "Saving, style and requests": "SAVING, STYLE AND REQUESTS",
+  "Sunday look-back": "- Talking on Sunday after a step:",
+  "Changing the plan": "- A next step the team approved (the state lists it)",
 };
 
 describe("which parts each reply loads (#200)", () => {
@@ -152,6 +147,16 @@ describe("which parts each reply loads (#200)", () => {
     }
   });
 
+  // #314 PR 3: goals point to each other by heading ("The next step") and the sheet names moments by heading, so a
+  // loaded goal carries its own; the reflection loads with proof, since proof points to it.
+  it("each loaded goal comes under its heading", () => {
+    const kickoff = read(state({ nudgeMoment: "kickoff" }));
+    expect(kickoff).toContain("## Every text you start\n\n");
+    expect(kickoff).toContain("## Kickoff\n\nThe morning text on a step day");
+    const proof = read(state(DONE_WITH_PROOF), { media: true });
+    expect(proof).toContain("## After proof: reflecting with them\n\nCelebrate what they did");
+  });
+
   it("every moment that applies has its guidance in what loads", () => {
     for (const { name, state: s, reach } of CASES) {
       const text = read(s, reach);
@@ -159,12 +164,16 @@ describe("which parts each reply loads (#200)", () => {
     }
   });
 
-  it("the core holds saving and style (pause, stop), the team, and memory once the plan is locked", () => {
-    const active = instructionsFor("active", []).core;
-    for (const always of [TOOL_RULES, TEAM, MEMORY]) expect(active).toContain(always);
-    expect(instructionsFor("planning", []).core).not.toContain(MEMORY);
-    // The core is the same for every reply in a phase, whatever loads after it, so its cache is shared.
-    expect(instructionsFor("active", ["proof"]).core).toBe(active);
+  // #314 PR 2: the core is the opening brief and the page's core sections, the same on every path.
+  it("the core is the brief and the page's core, the same on every path", () => {
+    const core = instructionsFor([]).core;
+    expect(core.startsWith(OPENING_BRIEF)).toBe(true);
+    for (const heading of ["## What comes first", "## How ZOH talks", "## Sounds like ZOH", "## What ZOH helps with", "## Lines it holds", "## Using what you know"]) expect(core).toContain(heading);
+    // One voice: the front desk and (dormant) text onboarding open with the very same core as every reply.
+    expect(CALL_WAITING_INSTRUCTIONS.startsWith(core)).toBe(true);
+    expect(FIXED_INSTRUCTIONS.startsWith(core)).toBe(true);
+    // The core is the same for every reply, whatever loads after it, so its cache is shared.
+    expect(instructionsFor(["proof"]).core).toBe(core);
   });
 });
 
@@ -178,8 +187,10 @@ describe("no reply reads more than before (#200)", () => {
   it("with every part loaded, it's the whole page and every rule section, nothing dropped", () => {
     const page = splitVoicePage(loadVoiceDoc());
     const lines = (text: string) => text.split("\n").filter(Boolean).sort();
-    // planner is read by the planner agent, not the reply coach; callWaiting is the waiting stage's own prompt (#282).
-    const whole = [FULL_VOICE_INTRO, `VOICE PAGE\n${page.voice}`, ...RULE_KEYS.filter((k) => k !== "planner" && k !== "callWaiting").map((k) => page.rules[k])].join("\n");
+    // planner, stepDesigner (#312) and planDesigner (#370) are read by their own agents, not the coach; callWaiting is the waiting stage's own prompt (#282). wakeup is a part
+    // only a scheduled text loads (#305 leftover), so every part loaded includes it. #314 PR 3: each goal under its heading.
+    const coachReads = RULE_KEYS.filter((k) => k !== "planner" && k !== "callWaiting" && k !== "stepDesigner" && k !== "planDesigner");
+    const whole = [OPENING_BRIEF, `VOICE PAGE\n${page.voice}`, ...coachReads.map((k) => `${page.headings[k]}\n${page.rules[k]}`)].join("\n");
     expect(lines(before)).toEqual(lines(whole));
     expect(partsFor(state(), { media: true }).length).toBeLessThan(PARTS.length);
   });
@@ -187,5 +198,18 @@ describe("no reply reads more than before (#200)", () => {
   it("an ordinary reply and a text ZOH starts read clearly less", () => {
     expect(read(state({ ...DONE_WITH_PROOF })).length).toBeLessThan(before.length * 0.8);
     expect(read(state({ nudgeMoment: "kickoff" })).length).toBeLessThan(before.length * 0.7);
+  });
+});
+
+describe("only moments the app produces (#314)", () => {
+  // The scheduler never produced these: a moment ZOH is told about but never asked to write is a rule that can't apply.
+  const NEVER_PRODUCED = ["kickoff_checkin", "after_miss", "one_a_day", "day_three"];
+
+  it("the dead moment names are gone from the moments ZOH starts and from the voice page", () => {
+    const page = loadVoiceDoc();
+    for (const name of NEVER_PRODUCED) {
+      expect(START_MOMENTS as readonly string[], name).not.toContain(name);
+      expect(page, name).not.toContain(name);
+    }
   });
 });

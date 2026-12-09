@@ -28,8 +28,8 @@ Never in parallel:
 worktree. The agent **never pushes**; only the orchestrating session pushes, after verifying the work (step 7). The
 agent prompt includes the issue number, the full plan text, branch name and worktree path. The orchestrator keeps
 labels and PRs straight and reports once all are done. They're reviewed and merged one at a time: after each merge,
-the next branch rebases on `dev` and reruns `npm run check`; if two changed what ZOH says, rerun the touched eval
-cases once both are on `dev`.
+the next branch rebases on `dev` and reruns `npm run check`; if two changed what ZOH says, the second reruns its
+side-by-side once the first is on `dev`.
 
 1. `gh issue view $ARGUMENTS --comments`. It must be labeled `plan-approved` and have a `## Plan (approved by Yanni...)`
    comment; if not, stop and say `/plan` comes first. The spec and plan are the contract.
@@ -57,27 +57,18 @@ cases once both are on `dev`.
    - **Post, label, keep building** for smaller deviations that still change behavior, the fixture format or what gets
      written to the DB: add `needs-signoff` (`gh issue edit $ARGUMENTS --add-label needs-signoff`).
    - Purely internal choices (a variable name, a loop vs. map) need neither.
-6. **Eval** (only if ZOH's words change). First follow "How to change what ZOH says" in the voice page's people-only
-   header (cases before the wording); the PR lists the principle, the placement, conflicts found and fixed, and the
-   new cases. Then test as in "How to test a change to ZOH's words" in `eval/README.md`: run only
-   the cases this change touches, adding one in `eval/cases/<feature>/` when none covers it (a new behavior's cases
-   are `"suite": "capability"`). While iterating, `npm run eval -- <feature> --case <id>` (one run, cheap); when done,
-   one comparison of those cases for the PR, one run each: `--case <id>... --compare`. Then rerun only the cases the
-   report says did worse, with the command it prints (`--runs 3 --compare --store-baseline`), and commit
-   `eval/baselines/`. More cases beat more runs (Yanni, Nov 15, cost). If it stops because the baseline was graded with different checks or voice page, run the
-   `--regrade-baseline` command it prints first. Check cost first with `--dry-run` (free). A full run (no `--case`)
-   only for changes that affect every conversation, and only with Yanni's OK; never `--over-budget` without it. In a
-   group, compare every issue's cases together once the prompt changes are in. Fix causes in the coach's
-   instructions, not one-off cases; never tune against `replay` cases. A group or regression case flagged worse
-   beyond noise is fixed or explained in the PR. If the budget runs out before the target, stop and report honestly.
-   **Inside a worktree session** (after `EnterWorktree`), the session guard refuses any command containing the word
-   "eval" (it guards against the shell's `eval`), so `npm run eval` is blocked; don't wrap it in a script to get
-   around that. Instead leave with `ExitWorktree` (`keep`) and run it against the worktree's folder:
-   `cd .claude/worktrees/<slug> && npm run eval -- ...` (it finds the main folder's `.env` itself). Re-enter with
-   `EnterWorktree` (`path`) to keep editing.
-   **Real replays** (free, read-only; skip if `DATABASE_URL` for production isn't available): `npm run real -- list`
-   for real conversations in the feature's moment, and `npm run real -- replay <last 4> <ZOH text id> <feature>` for
-   one or two worth keeping; read each case before committing it, and include them in the comparison (reported apart).
+6. **Side-by-side** (optional, #310; only if ZOH's words or the coach's behavior change). If ZOH's words change,
+   write them as `CLAUDE.md`'s "Writing and changing ZOH's prompts" says (a briefing with reasons and examples, no
+   longer than before); the PR says what the change is for, what was cut and any conflicts fixed. If the plan recommends a side-by-side and you choose to run it (say
+   in the PR either way), run the plan's cases once the change is in: `npm run side -- <feature>/<case id>...`
+   (check the cost first with `--dry-run`, free; never `--over-budget` without Yanni's OK). Old ZOH (`dev`) and new
+   ZOH (this branch) each play every case once; it writes a page in `eval/side-by-side/` and records the spend
+   against the branch's budget. Then skim the page **for broken runs only**, never to judge quality (that's Yanni's,
+   at `/review`): a case that errored or couldn't run, an empty column, or a line ZOH never got to because the change
+   took it off track. Fix the cause and rerun only those cases (the command lists them), within the budget; if the
+   budget runs out, stop and say so. Commit the page (the last one, plus any earlier you want kept) and link it from
+   the PR. In a group, one run at the end covers every issue's cases. The old graded eval (`npm run eval`) is paused:
+   don't run it.
 7. **Before pushing or opening the PR:**
    - `npm run check` green, rebased on the latest `dev`, and `git merge-base --is-ancestor origin/dev HEAD` passes
      (if not, stop: the branch isn't based on `dev`).
@@ -87,5 +78,5 @@ cases once both are on `dev`.
      reports "No schema changes, nothing to migrate"; otherwise regenerate before pushing.
 8. Fill in the PR description from the template (for a group, a short section per issue), mark it ready
    (`gh pr ready`), and `gh issue edit $ARGUMENTS --add-label in-review --remove-label building`.
-9. Finish with one line for Yanni, plus anything he should know now (a stop, an over-budget eval, an issue taken out
+9. Finish with one line for Yanni, plus anything he should know now (a stop, an over-budget side-by-side, an issue taken out
    of the group): "Ready for review: `/review $ARGUMENTS` in a fresh session."

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "./client.js";
 import { messages, type Message, type NewMessage } from "./schema.js";
 
@@ -81,7 +81,8 @@ export async function updateStatusByHandle(
   return updated.length;
 }
 
-/** The latest messages with one contact, oldest first; none from before `since` (the tester's context start). */
+/** The latest messages with one contact, oldest first; none from before `since` (the tester's context start).
+ *  Command messages (stop, reset, checkpoint, env) are excluded so they don't appear in the coach's context. */
 export async function recentConversation(
   db: Db,
   contactNumber: string,
@@ -92,7 +93,11 @@ export async function recentConversation(
     .select()
     .from(messages)
     .where(
-      and(eq(messages.contactNumber, contactNumber), since ? gte(messages.createdAt, since) : undefined),
+      and(
+        eq(messages.contactNumber, contactNumber),
+        since ? gte(messages.createdAt, since) : undefined,
+        isNull(sql`${messages.timings}->>'command'`),
+      ),
     )
     .orderBy(desc(messages.createdAt), desc(messages.id))
     .limit(limit);
@@ -102,4 +107,59 @@ export async function recentConversation(
 export async function getMessage(db: Db, id: string): Promise<Message | undefined> {
   const rows = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
   return rows[0];
+}
+
+/** Every status that means an inbound text's handling finished, with or without a reply. */
+const FINISHED = ["REPLIED", "REPLIED_WITH_ERRORS", "REPLY_DROPPED", "RECEIVED_NOT_ALLOWED", "RECEIVED_OTHER_APP"];
+const unfinished = or(isNull(messages.status), notInArray(messages.status, FINISHED));
+
+/**
+ * #381: texts the app accepted but never finished handling, oldest first (one person's, or everyone's). Only
+ * texts stored since this shipped carry the mark, so nothing from older history is ever picked up.
+ */
+export async function unansweredInbound(db: Db, contactNumber?: string): Promise<Message[]> {
+  return db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.direction, "inbound"),
+        sql`${messages.timings}->>'resumable' = '1'`,
+        unfinished,
+        contactNumber ? eq(messages.contactNumber, contactNumber) : undefined,
+      ),
+    )
+    .orderBy(asc(messages.createdAt), asc(messages.id));
+}
+
+/**
+ * #381: takes an unanswered text for one more reply, in one step, so it's taken once however many sweeps or new
+ * texts reach for it, and never if it finished meanwhile or its reply may already have gone out. Returns the
+ * text as it stands, or nothing when it wasn't there to take.
+ */
+export async function claimUnanswered(db: Db, id: string, at: Date): Promise<Message | undefined> {
+  const [row] = await db
+    .update(messages)
+    .set({ timings: sql`${messages.timings} || ${JSON.stringify({ resumed_at: at.toISOString() })}::jsonb`, updatedAt: new Date() })
+    .where(and(eq(messages.id, id), unfinished, sql`${messages.timings}->>'resumed_at' is null`, sql`${messages.timings}->>'reply_sending_at' is null`))
+    .returning();
+  return row;
+}
+
+/** #381: a later text of theirs that got its reply (commands aside): that reply had this one in view. */
+export async function answeredLater(db: Db, text: Message): Promise<Message | undefined> {
+  const [row] = await db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        eq(messages.direction, "inbound"),
+        eq(messages.contactNumber, text.contactNumber),
+        gt(messages.createdAt, text.createdAt),
+        eq(messages.status, "REPLIED"),
+        sql`${messages.timings}->>'command' is null`,
+      ),
+    )
+    .limit(1);
+  return row;
 }

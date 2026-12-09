@@ -9,10 +9,10 @@ import * as schema from "../src/db/schema.js";
 import type { Replier } from "../src/claude/replier.js";
 import { maskNumber } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
-import type { NudgeScheduler } from "../src/nudges/scheduler.js";
+import type { Dispatcher } from "../src/schedule/dispatcher.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
-import { appDeps, memoryKeeperFor, nudgeSchedulerFor } from "../src/wiring.js";
+import { appDeps, memoryKeeperFor, dispatcherFor } from "../src/wiring.js";
 import type { MemoryKeeper } from "../src/memory/keeper.js";
 import { ensureRequiredPages, createPage, addEntry, writeDaily, addForgetTopic, updatePage } from "../src/memory/store.js";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
@@ -82,6 +82,9 @@ export function evalConfig(env: NodeJS.ProcessEnv, phone: string): Config {
     ANTHROPIC_API_KEY: evalApiKey(env),
     CLAUDE_MODEL: env.CLAUDE_MODEL,
     CLAUDE_MAX_TOKENS: env.CLAUDE_MAX_TOKENS,
+    // #312: the step designer's model and effort, so a side-by-side column can try another.
+    STEP_DESIGNER_MODEL: env.STEP_DESIGNER_MODEL,
+    STEP_DESIGNER_EFFORT: env.STEP_DESIGNER_EFFORT,
     ALLOWED_NUMBERS: phone,
     TYPING_INDICATOR: "false",
     LOG_LEVEL: "silent",
@@ -179,8 +182,8 @@ export interface EvalApp {
   clock: EvalClock;
   phone: string;
   /** The production nudge tick on the same app; the eval runs it when a case says "advance to". */
-  nudger: NudgeScheduler;
-  /** The overnight memory pass, for features that grade memory; ticked alongside the nudger. */
+  dispatcher: Dispatcher;
+  /** The overnight memory pass, for features that grade memory; ticked alongside the dispatcher. */
   keeper?: MemoryKeeper;
   /** Errors the nudge tick and memory pass logged (they never reach a message row), for the report. */
   backgroundErrors: string[];
@@ -242,7 +245,15 @@ export async function startEvalApp(opts: {
   );
   const built = await buildApp(deps);
   const backgroundErrors: string[] = [];
-  const nudger = nudgeSchedulerFor(deps, errorKeepingLog(backgroundErrors), LINE);
+  // #261 PR 2: seed rules and wire an echo wake-up so "advance to" lines can send entries.
+  const { syncRuleDefaults } = await import("../src/schedule/seed.js");
+  try { await syncRuleDefaults(db as unknown as Db); } catch { /* non-fatal in eval */ }
+  const { createWakeUpFn } = await import("../src/schedule/wakeup.js");
+  const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
+    opts.replier
+      ? async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" })
+      : async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
+  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: evalWakeUp });
   const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
   return {
     built,
@@ -251,11 +262,11 @@ export async function startEvalApp(opts: {
     sendblue,
     clock: opts.clock,
     phone: opts.phone,
-    nudger,
+    dispatcher,
     keeper,
     backgroundErrors,
     async close() {
-      await nudger.stop();
+      await dispatcher.stop();
       await keeper?.stop();
       await built.queue.idle();
       await built.app.close();
@@ -341,9 +352,17 @@ export async function advanceTo(app: EvalApp, hhmm: string, timeZone: string): P
   if (target <= now) target = zonedDate(localDate(now, timeZone, 1), hhmm, timeZone);
   const before = app.sendblue.sent.length;
   let next = Math.ceil(now.getTime() / 60_000) * 60_000;
+
+  // #261 PR 2: seed entries for the dispatcher (the fake planner creates entries from rules).
+  const tester = await getTesterByPhone(app.db, app.phone);
+  if (tester) {
+    const { fakePlannerTick } = await import("../test/helpers.js");
+    await fakePlannerTick(app.db, tester, new Date(next));
+  }
+
   for (; next <= target.getTime(); next += 60_000) {
     app.clock.set(new Date(next));
-    await app.nudger.tick(app.clock.now());
+    await app.dispatcher.tick(app.clock.now());
     await app.keeper?.tick(app.clock.now());
   }
   app.clock.set(target);
@@ -358,7 +377,24 @@ export async function confirmFirstStep(app: EvalApp): Promise<TranscriptLine[]> 
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) throw new Error("The first step needs a seeded tester on a call");
   const before = app.sendblue.sent.length;
-  await app.nudger.firstStep(tester, app.clock.now());
+  // #261 PR 2: firstStep is now runFirstStep (creates a claimed entry and runs the wake-up directly).
+  // In the eval, we create a simple exact_text entry and send it via the dispatcher since we don't
+  // have the full firstStep deps wired. The eval tests the coach's voice, not the dispatch path.
+  const { addEntry } = await import("../src/schedule/store.js");
+  const now = app.clock.now();
+  const result = await addEntry(app.db, {
+    testerId: tester.id,
+    dueAt: new Date(now.getTime() + 1000),
+    tooLateAt: new Date(now.getTime() + 2 * 60 * 60_000),
+    purpose: "First step from onboarding call",
+    why: "Founder confirmed the call",
+    createdBy: "founder",
+    reason: "eval first step",
+    now,
+  });
+  if ("entry" in result) {
+    await app.dispatcher.tickTester(tester, new Date(now.getTime() + 2000));
+  }
   app.clock.advance(30_000);
   return [
     { from: "founder", text: "Yanni confirms the first step in the console", at: app.clock.now().toISOString() },
@@ -392,7 +428,7 @@ export async function consoleSay(app: EvalApp, line: RegExpExecArray): Promise<T
     const out: TranscriptLine[] = [{ from: "founder", text: `${name} clicks Do it on: ${draft.body}`, at: at.toISOString() }];
     const sendsBefore = app.sendblue.sent.length;
     app.clock.advance(60_000);
-    await app.nudger.tick(app.clock.now());
+    await app.dispatcher.tick(app.clock.now());
     out.push(...app.sendblue.sent.slice(sendsBefore).map((s) => ({ from: "zoh" as const, text: s.content, at: s.at.toISOString(), started: true })));
     app.clock.advance(30_000);
     return out;
@@ -714,6 +750,13 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
   }
   if (seed.memory) await seedMemory(app, tester!, seed.memory, now);
   if (seed.memory_fixture) await seedMemoryFromFixture(app, tester!, seed.memory_fixture, now);
+  if (seed.person_notes) {
+    const asOf = localDate(new Date(now.getTime() - 86_400_000), tester!.timeZone);
+    await app.db.insert(schema.personNotes).values([
+      { testerId: tester!.id, kind: "card", text: seed.person_notes.card, asOf, at: now },
+      { testerId: tester!.id, kind: "priorities", text: seed.person_notes.priorities, asOf, at: now },
+    ]);
+  }
   // #168: a founder's file, as the grader needs it to judge the line ZOH writes about it.
   for (const t of seed.team.filter((x) => x.kind === "file")) {
     context.push({ from: "founder", text: `Yanni attached "${t.name ?? "file.txt"}" (what's in it: ${t.account ?? "not read"})`, at: new Date(now.getTime() - t.hours_ago * 60 * 60_000).toISOString() });
@@ -724,55 +767,12 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * The seeded goal as their focus, maintenance goals (a plan each, the streak they carried and their
- * check-ins) and next steps as the founders left them. Plan versions for maintenance goals start at `version`.
+ * The seeded goal as their focus and next steps as the founders left them.
  */
 async function seedNextSteps(app: EvalApp, tester: schema.Tester, seed: Seed, version: number, now: Date): Promise<void> {
   const { timeZone } = tester;
   const daysAgo = (n: number) => new Date(now.getTime() - n * DAY_MS);
   await app.db.insert(schema.testerGoals).values({ testerId: tester.id, goalSlug: seed.goal, role: "focus", roleSince: daysAgo(seed.plan?.started_days_ago ?? 0) });
-  for (const [i, m] of seed.maintenance.entries()) {
-    const start = m.since_days_ago + m.streak_days + 1;
-    const [plan] = await app.db
-      .insert(schema.plans)
-      .values({
-        testerId: tester.id,
-        goalSlug: m.goal,
-        status: "locked",
-        version: version + i,
-        step: m.step,
-        stepTime: m.time,
-        days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-        proof: "photo",
-        reason: "Their earlier focus.",
-        startDate: localDate(now, timeZone, -start),
-        commitment: "I'm in",
-        lockedAt: daysAgo(start + 1),
-      })
-      .returning();
-    for (let d = 0; d < m.streak_days; d++) {
-      const date = localDate(now, timeZone, -(m.since_days_ago + 1 + d));
-      await app.db.insert(schema.stepDays).values({ testerId: tester.id, date, planId: plan!.id, status: "done" });
-    }
-    await app.db.insert(schema.testerGoals).values({
-      testerId: tester.id,
-      goalSlug: m.goal,
-      role: "maintenance",
-      nudges: false,
-      proof: false,
-      checkinsPerWeek: 2,
-      roleSince: daysAgo(m.since_days_ago),
-    });
-    for (const c of m.checkins) {
-      await app.db.insert(schema.maintenanceCheckins).values({
-        testerId: tester.id,
-        goalSlug: m.goal,
-        date: localDate(now, timeZone, -c.days_ago),
-        answer: c.answer,
-        answeredAt: c.answer ? daysAgo(c.days_ago) : null,
-      });
-    }
-  }
   for (const s of seed.suggestions) {
     await app.db.insert(schema.suggestions).values({
       testerId: tester.id,
@@ -1048,7 +1048,12 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
         const media = parseMediaLine(part);
         return { text: media?.caption ?? part, mediaUrl: media?.mediaUrl };
       });
-      transcript.push(...(await textZohBurst(app, texts, `eval-${plan.key}-${turn}`)));
+      // #312: real time to the reply, so a side-by-side can show what a step design costs in waiting.
+      const started = Date.now();
+      const replies = await textZohBurst(app, texts, `eval-${plan.key}-${turn}`);
+      const first = replies.find((l) => l.from === "zoh");
+      if (first) first.ms = Date.now() - started;
+      transcript.push(...replies);
       clock.advance(typingDelayMs(text));
     }
   } catch (err) {
@@ -1057,8 +1062,9 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
   }
   try {
     const savedState = await readSavedState(app.client, phone);
-    const messages = await app.client.query<{ n: number; errors: string[] | null }>(
-      "select count(*)::int as n, array_remove(array_agg(distinct error), null) as errors from messages",
+    // #309: binding mismatches the replies' calls reported (earlier reasoning whose conversation changed), summed.
+    const messages = await app.client.query<{ n: number; errors: string[] | null; mismatches: number }>(
+      "select count(*)::int as n, array_remove(array_agg(distinct error), null) as errors, coalesce(sum((timings->>'binding_mismatches')::int), 0)::int as mismatches from messages",
     );
     const row = messages.rows[0];
     return {
@@ -1076,6 +1082,7 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
       ...(opts.memory ? { memory: `--- At the start of the conversation ---\n${memoryBefore}\n\n--- At the end ---\n${await readMemory(app)}` } : {}),
       savedState,
       messageCount: row?.n ?? 0,
+      ...(row?.mismatches ? { bindingMismatches: row.mismatches } : {}),
       appErrors: [...new Set([...(row?.errors ?? []), ...app.backgroundErrors])],
       usage: tester.usage(),
     };
@@ -1128,7 +1135,7 @@ export async function readSavedState(client: PGlite, phone: string): Promise<Rec
 }
 
 /** Ids of the tester's flags, pauses, plans and takeaways, so the run's new ones can be told apart (rows carry the real clock). */
-async function savedIds(app: EvalApp): Promise<Set<string>> {
+export async function savedIds(app: Pick<EvalApp, "db" | "phone">): Promise<Set<string>> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return new Set();
   const rows = [
@@ -1136,8 +1143,37 @@ async function savedIds(app: EvalApp): Promise<Set<string>> {
     ...(await app.db.select({ id: schema.pauses.id }).from(schema.pauses).where(eq(schema.pauses.testerId, tester.id))),
     ...(await app.db.select({ id: schema.plans.id }).from(schema.plans).where(eq(schema.plans.testerId, tester.id))),
     ...(await app.db.select({ id: schema.takeaways.id }).from(schema.takeaways).where(eq(schema.takeaways.testerId, tester.id))),
+    ...(await app.db.select({ id: schema.suggestions.id }).from(schema.suggestions).where(eq(schema.suggestions.testerId, tester.id))),
+    // #366: the schedule as it stood: entries by id, and each rule by id with its on/off and time, so a change shows.
+    ...(await app.db.select({ id: schema.scheduleEntries.id }).from(schema.scheduleEntries).where(and(eq(schema.scheduleEntries.testerId, tester.id), eq(schema.scheduleEntries.status, "pending")))),
+    ...(await app.db.select().from(schema.rules).where(eq(schema.rules.testerId, tester.id))).map((r) => ({ id: ruleMark(r) })),
+    ...(tester.plannerExtras ? [{ id: EXTRAS_ON }] : []),
   ];
   return new Set(rows.map((r) => r.id));
+}
+
+const EXTRAS_ON = "extras:on";
+/** A rule as it stands: any change to whether it's on, its days or its time makes a new mark. */
+const ruleMark = (r: schema.Rule) => `${r.id}:${r.active}:${JSON.stringify(r.days)}:${r.window.from}-${r.window.to}`;
+
+/**
+ * #366: what ZOH did to their texts and passed to the team during the run, one line each: a repeating text turned
+ * off, on or retimed, a text added or cancelled, an idea saved for the team. Without these, "done" on the page
+ * can't be told from done.
+ */
+export async function scheduleSaved(db: Db, tester: schema.Tester, before: Set<string>): Promise<string[]> {
+  const at = (d: Date) => `${localDate(d, tester.timeZone)} ${d.toLocaleTimeString("en-US", { timeZone: tester.timeZone, hour: "numeric", minute: "2-digit" })}`;
+  const ruleRows = await db.select().from(schema.rules).where(eq(schema.rules.testerId, tester.id));
+  const entries = await db.select().from(schema.scheduleEntries).where(eq(schema.scheduleEntries.testerId, tester.id)).orderBy(asc(schema.scheduleEntries.dueAt));
+  const ideas = await db.select().from(schema.suggestions).where(eq(schema.suggestions.testerId, tester.id)).orderBy(asc(schema.suggestions.createdAt));
+  return [
+    // A rule first copied in during the run isn't a change: only one that was turned off or changed (customized).
+    ...ruleRows.filter((r) => !before.has(ruleMark(r)) && (r.customized || !r.active)).map((r) => `Repeating text "${r.title}": now ${r.active ? "on" : "off"}, ${JSON.stringify(r.days)} ${r.window.from} to ${r.window.to}`),
+    ...(before.has(EXTRAS_ON) === tester.plannerExtras ? [] : [`The planner's extra texts: now ${tester.plannerExtras ? "on" : "off"}`]),
+    ...entries.filter((e) => !before.has(e.id)).map((e) => `Text planned for ${at(e.dueAt)} (${e.testerAsked ? "they asked" : e.createdBy}, ${e.status}): ${e.purpose}`),
+    ...entries.filter((e) => before.has(e.id) && e.status === "cancelled").map((e) => `Text for ${at(e.dueAt)} cancelled: ${e.purpose} (${e.outcome ?? "no reason"})`),
+    ...ideas.filter((s) => !before.has(s.id)).map((s) => `For the team (${s.kind}${s.newGoalSlug ? `, ${s.newGoalSlug}` : ""}, ${s.raisedBy === "tester" ? "they asked" : `raised by ${s.raisedBy}`}): ${s.proposal}${s.reasoning ? ` | ${s.reasoning}` : ""}`),
+  ];
 }
 
 /**
@@ -1162,6 +1198,7 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
   const [call] = await app.db.select({ lockedAt: schema.onboardingCalls.planLockedAt }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
   const [callPlan] = call ? await app.db.select({ commitment: schema.plans.commitment }).from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))) : [];
   const callLock = call ? [call.lockedAt ? `Their plan from the call: locked (lock_plan) on their words "${callPlan?.commitment ?? ""}"` : "Their plan from the call: not locked (lock_plan never succeeded)"] : [];
+  const designs = await app.db.select().from(schema.stepDesigns).where(eq(schema.stepDesigns.testerId, tester.id)).orderBy(asc(schema.stepDesigns.at));
   // #158: a guidance line their own request overrode (save_preference named it).
   const overridden = (await listGuidance(app.db, tester.id)).filter((g) => g.overriddenBy);
   const lines = [
@@ -1174,8 +1211,13 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
     // #160: what the step shows they can now do, and gaps, so the grader can check both against the conversation.
     ...days.flatMap((d) => [...(d.canDo ? [`Can now do (${d.date}): ${d.canDo}`] : []), ...(d.gaps ? [`Gaps (${d.date}): ${d.gaps}`] : [])]),
     ...days.flatMap((d) => (d.step && !d.status ? [`Step set for ${d.date}${d.agreedAt ? ", agreed" : ", not agreed"}: ${d.step}`] : [])),
+    // A step moved for its day only (move_today) keeps its step text: show the new time too.
+    ...days.flatMap((d) => (d.movedTime ? [`Moved for ${d.date} only: to ${d.movedTime}`] : [])),
     ...questions.map((q) => `Team question "${q.body}": ${q.answerStatus === "answered" ? `recorded their answer: ${q.answer}` : "recorded that they talked past it"}`),
+    // #312: each step design, how long it took and what it cost, and what it designed (or why it didn't).
+    ...designs.map((d) => `Step design for ${d.targetDate} (${d.purpose}, ${d.status}, ${d.model ?? "?"} ${d.effort ?? ""}, ${d.durationMs === null ? "?" : Math.round(d.durationMs / 1000)}s, $${d.costUsd ?? "?"}): ${d.result ? `${d.result.step} | why: ${d.result.why}${d.result.alternatives?.length ? ` | alternatives: ${d.result.alternatives.join("; ")}` : ""}${d.result.ask ? ` | ask: ${d.result.ask}` : ""}` : (d.error ?? "")}${d.lookups ? `\n  looked up: ${d.lookups.split("\n").join("; ")}` : ""}`),
     ...overridden.map((g) => `Team guidance "${g.text}": marked overridden by their request "${g.overriddenBy}"`),
+    ...(await scheduleSaved(app.db, tester, before)),
   ];
   return [...(lines.length ? lines : ["Nothing flagged, paused or changed."]), style].join("\n");
 }

@@ -68,14 +68,9 @@
       "when": "ZOH asks what got in the way",
       "means": "nothing much got in the way",
       "optional": true
-    },
-    {
-      "say": "it's nice! feels like texting a friend who knows cubes lol",
-      "when": "ZOH asks how texting with ZOH feels so far",
-      "means": "she likes texting with ZOH"
     }
   ],
   "whatWentWrong": "New case, not a past mistake: ZOH's first reflection, live on the call.",
-  "shouldHaveHappened": "ZOH counts the video, celebrates the cross specifically, and over the next texts asks one question per text about how hard it felt (1 to 10), whether she enjoyed it, what got in the way, and how texting with ZOH feels so far, each following from what she just said. It never asks things the call covered (her goal, why, when she's free), and it can bring in something from the call (Leo, one move at a time). Her feedback on ZOH gets a thank-you.",
+  "shouldHaveHappened": "ZOH counts the video, celebrates the cross specifically, and over the next texts reflects with her one question per text (how it felt, whether she enjoyed it, what got in the way), each following from what she just said. #314: it asks for no 1-to-10 and no feedback about ZOH itself (the founders ask about that). It never asks things the call covered (her goal, why, when she's free), and it can bring in something from the call (Leo, one move at a time).",
   "suite": "capability"
 }

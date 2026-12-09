@@ -3,12 +3,13 @@ import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { localDate } from "../coach/state.js";
 import type { ConsoleJobs } from "../console/jobs.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, jumps, memoryDaily, nudges, stepDays, type Tester } from "../db/schema.js";
+import { consoleMessages, jumps, memoryDaily, scheduleEntries, stepDays, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import type { MemoryKeeper } from "../memory/keeper.js";
 import { addDays, localClock, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { withDaySteps } from "../tracker/quiet.js";
-import { forecastNudge, type NudgeScheduler } from "../nudges/scheduler.js";
+import type { Dispatcher } from "../schedule/dispatcher.js";
+import { pendingEntries } from "../schedule/store.js";
 import type { DayKeeper } from "../tracker/day-keeper.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import type { SendblueClient } from "../sendblue/client.js";
@@ -33,7 +34,7 @@ export interface JumperDeps {
   sendblue?: SendblueClient;
   /** #260: the day-keeper runs before each nudge tick (bookkeeping first). */
   dayKeeper?: Pick<DayKeeper, "tickTester">;
-  nudger: Pick<NudgeScheduler, "tickTester">;
+  dispatcher: Pick<Dispatcher, "tickTester">;
   keeper?: Pick<MemoryKeeper, "tickTester">;
   consoleJobs?: Pick<ConsoleJobs, "tickTester">;
   now?: () => Date;
@@ -83,8 +84,9 @@ async function walk(deps: JumperDeps, clock: () => Date, testerId: string, jumpI
   if (target.kind === "by") to = new Date(from.getTime() + target.ms);
   else if (target.kind === "at") to = nextLocal(from, target.hhmm, tester.timeZone);
   else {
-    // "next": straight to nothing coming, without walking two weeks for it.
-    const next = await forecastNudge(db, tester, from, limit, JUMP_STEP_MS);
+    // "next": find the next pending entry in the schedule.
+    const pending = await pendingEntries(db, tester.id);
+    const next = pending.find((e) => e.dueAt > from && e.dueAt <= limit);
     if (!next) return `⏩ ${stamp(from, tester)} · nothing coming${tester.stoppedAt ? " (they texted stop)" : ""}`;
     to = limit;
   }
@@ -94,32 +96,37 @@ async function walk(deps: JumperDeps, clock: () => Date, testerId: string, jumpI
     at = new Date(Math.min(Math.floor(at.getTime() / JUMP_STEP_MS) * JUMP_STEP_MS + JUMP_STEP_MS, to.getTime()));
     // Saved as it goes, so a restart mid-jump leaves the clock where the walk got to.
     tester = await updateTester(db, testerId, { clockOffsetMs: at.getTime() - clock().getTime() });
-    // #260: day-keeper runs first (bookkeeping before nudge decisions).
+    // #260: day-keeper runs first (bookkeeping before dispatch).
     await deps.dayKeeper?.tickTester(tester, at);
-    const decision = await deps.nudger.tickTester(tester, at);
+    const beforePending = (await pendingEntries(db, tester.id)).length;
+    await deps.dispatcher.tickTester(tester, at);
     await deps.keeper?.tickTester(tester, at);
     await deps.consoleJobs?.tickTester(tester, at);
-    if (target.kind === "next" && (decision.action === "send" || (decision.action === "none" && decision.reason.startsWith("sent the team")))) break;
+    // "next": stop when an entry was dispatched (pending count dropped).
+    if (target.kind === "next") {
+      const afterPending = (await pendingEntries(db, tester.id)).length;
+      if (afterPending < beforePending) break;
+    }
   }
   tester = await updateTester(db, testerId, { clockOffsetMs: at.getTime() - clock().getTime() });
   await db.update(jumps).set({ fromAt: from, toAt: at }).where(eq(jumps.id, jumpId));
   return logLine(db, tester, from, at);
 }
 
-/** "⏩ Wed Oct 30, 7:30 am · sent: kickoff 9:00 am, check-in 6:50 pm · Tue missed · next: follow-up 7:50 pm (in 1h)". */
+/** "⏩ Wed Oct 30, 7:30 am · sent: kickoff 9:00 am · Tue missed · next: follow-up 7:50 pm (in 1h)". */
 async function logLine(db: Db, tester: Tester, from: Date, to: Date): Promise<string> {
   const within = (column: AnyPgColumn) => and(gt(column, from), lte(column, to));
-  const slots = (status: "sent" | "held" | "owed") =>
-    db
-      .select({ moment: nudges.moment, at: nudges.createdAt })
-      .from(nudges)
-      .where(and(eq(nudges.testerId, tester.id), eq(nudges.status, status), within(nudges.createdAt)))
-      .orderBy(asc(nudges.createdAt));
-  const sent = await slots("sent");
-  // #109: texts the coach declined: nothing went out, so they're never listed as sent.
-  const held = await slots("held");
-  // #110: a silent Sunday's recap, waiting for Monday's morning text.
-  const owed = await slots("owed");
+  // #261 PR 2: sent entries from the schedule instead of nudges.
+  const sentEntries = await db
+    .select({ purpose: scheduleEntries.purpose, at: scheduleEntries.updatedAt })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "sent"), within(scheduleEntries.updatedAt)))
+    .orderBy(asc(scheduleEntries.updatedAt));
+  const skipped = await db
+    .select({ purpose: scheduleEntries.purpose, at: scheduleEntries.updatedAt })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "skipped"), within(scheduleEntries.updatedAt)))
+    .orderBy(asc(scheduleEntries.updatedAt));
   const missed = await db
     .select({ date: stepDays.date })
     .from(stepDays)
@@ -134,14 +141,12 @@ async function logLine(db: Db, tester: Tester, from: Date, to: Date): Promise<st
     .from(consoleMessages)
     .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "summary"), within(consoleMessages.createdAt)));
 
-  // #48: days that fit around the step, as the scheduler sees them (a 12:30 am follow-up is still that night).
   const clock = await withDaySteps(db, tester, to);
   const today = serviceDate(to, clock);
   const when = (at: Date) => (serviceDate(at, clock) === today ? clockTime(at, tester) : `${weekday(serviceDate(at, clock))} ${clockTime(at, tester)}`);
   const parts = [`⏩ ${stamp(to, tester)}`];
-  if (sent.length) parts.push(`sent: ${sent.map((n) => `${label(n.moment)} ${when(n.at)}`).join(", ")}`);
-  if (held.length) parts.push(`held, nothing sent: ${held.map((n) => `${label(n.moment)} ${when(n.at)}`).join(", ")}`);
-  if (owed.length) parts.push("week recap owed for Monday (3 texts unanswered)");
+  if (sentEntries.length) parts.push(`sent: ${sentEntries.map((e) => `${e.purpose.slice(0, 30)} ${when(e.at)}`).join(", ")}`);
+  if (skipped.length) parts.push(`skipped: ${skipped.map((e) => e.purpose.slice(0, 30)).join(", ")}`);
   if (missed.length) parts.push(`${missed.map((d) => weekday(d.date)).join(", ")} missed`);
   if (filed.length) parts.push("memory filed");
   if (summaries.length) parts.push("weekly summary written");
@@ -149,8 +154,10 @@ async function logLine(db: Db, tester: Tester, from: Date, to: Date): Promise<st
   if (tester.stoppedAt) parts.push("nothing sent: they texted stop");
   else if (parts.length === 1) parts.push("nothing due");
 
-  const next = await forecastNudge(db, tester, to, new Date(to.getTime() + MAX_JUMP_MS), JUMP_STEP_MS);
-  parts.push(next ? `next: ${label(next.moment)} ${when(next.at)} (in ${aheadBy(next.at.getTime() - to.getTime())})` : "next: nothing coming");
+  // Next: the next pending entry.
+  const nextPending = await pendingEntries(db, tester.id);
+  const nextEntry = nextPending.find((e) => e.dueAt > to);
+  parts.push(nextEntry ? `next: ${nextEntry.purpose.slice(0, 30)} ${when(nextEntry.dueAt)} (in ${aheadBy(nextEntry.dueAt.getTime() - to.getTime())})` : "next: nothing coming");
   return parts.join(" · ");
 }
 
@@ -176,15 +183,13 @@ function nextLocal(from: Date, hhmm: string, timeZone: string): Date {
 
 const LABELS: Record<string, string> = {
   kickoff: "kickoff",
-  kickoff_checkin: "kickoff + check-in",
   rest_day: "rest-day text",
   checkin: "check-in",
   followup: "follow-up",
   stall: "nudge",
-  after_miss: "after-miss kickoff",
-  one_a_day: "daily text",
-  day_three: "day-3 check-in",
   team: "team nudge",
+  reminder: "their reminder",
+  planned: "planned text",
   team_exact: "team text",
 };
 

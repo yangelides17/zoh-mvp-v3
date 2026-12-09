@@ -9,7 +9,7 @@ import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, plans, testers, type ConsoleMessage, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { DEV, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
@@ -27,7 +27,7 @@ const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Lo
 let t: TestApp;
 let model: FakeClaudeModel;
 let now: Date;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   now = at(TUE, "12:00");
@@ -39,7 +39,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE" });
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {
   await scheduler.stop();

@@ -1,6 +1,6 @@
 import { describeDays } from "../../coach/state.js";
 import { localDate } from "../../coach/state.js";
-import type { Goal, MaintenanceCheckin, Pause, PauseEndReason, Plan, StepDay } from "../../db/schema.js";
+import type { Goal, Pause, PauseEndReason, Plan, StepDay } from "../../db/schema.js";
 import { evidenceText, type Learning } from "../../coach/week.js";
 import type { GoalView, ProgressTab, StepDayView } from "../data.js";
 import { dayAndTime, esc, hitRatePct, hitRateText, proofHtml, streakText, suggestionCard, when } from "./shared.js";
@@ -40,29 +40,17 @@ function pauseText(p: Pause, timeZone: string): string {
     .join(" · ");
 }
 
-function goalCard(v: GoalView, checkins: MaintenanceCheckin[]): string {
+function goalCard(v: GoalView): string {
   const g = v.goal;
-  const settings = `nudges ${g.nudges ? "on" : "off"}, proof ${g.proof ? "on" : "off"}${g.role === "maintenance" ? `, ${g.checkinsPerWeek} check-ins a week` : ""}`;
+  const settings = `nudges ${g.nudges ? "on" : "off"}, proof ${g.proof ? "on" : "off"}`;
   const best = Math.max(v.current?.length ?? 0, ...v.past.map((r) => r.length));
   const past = v.past.length
     ? `<details><summary class="muted">Past streaks (${v.past.length})</summary><div class="muted">${v.past.map((r) => `${r.length} (${r.from} to ${r.to}${r.endedBy ? `, ended by ${r.endedBy}` : ""})`).map(esc).join("; ")}</div></details>`
     : "";
-  const maintenance =
-    g.role === "maintenance"
-      ? `<div>${v.provenThrough ? `Proven through ${esc(v.provenThrough)}, self-reported since` : "Self-reported"} · last confirmed ${esc(v.lastConfirmed ?? "never")}</div>
-<div class="muted">Check-ins: ${
-          checkins
-            .filter((c) => c.goalSlug === g.goalSlug)
-            .slice(-8)
-            .map((c) => `${c.date} ${c.answer ?? "no answer"}`)
-            .map(esc)
-            .join(", ") || "none yet"
-        }</div>`
-      : "";
   return `<div class="card"><div class="row"><h3 style="margin:0">${esc(v.focus)}</h3><span class="chip">${esc(g.role)}</span><span class="muted">since ${esc(when(g.roleSince))}</span></div>
 <div class="muted">Category: ${esc(v.category)}</div>
 <div class="big-goal"><div class="stat"><b>🔥 ${v.current?.length ?? 0}</b><span>current streak</span></div><div class="stat"><b>${best}</b><span>best</span></div><div class="stat"><b>${esc(hitRatePct(v))}</b><span>hit rate${v.hitRate.closed ? ` (${v.hitRate.done}/${v.hitRate.closed})` : ""}</span></div></div>
-<div class="muted">Streak ${esc(streakText(v.current))} · hit rate ${esc(hitRateText(v))}</div>${maintenance}${past}<div class="muted">${esc(settings)}</div></div>`;
+<div class="muted">Streak ${esc(streakText(v.current))} · hit rate ${esc(hitRateText(v))}</div>${past}<div class="muted">${esc(settings)}</div></div>`;
 }
 
 function planCard(p: Plan, titles: Map<string, Goal>): string {
@@ -100,12 +88,12 @@ function dotStrip(days: StepDayView[], tab: ProgressTab): string {
   return `<div class="card"><div class="row spread"><strong>Last ${shown.length} step day${shown.length === 1 ? "" : "s"}</strong><span class="muted">tap a day for detail</span></div><div class="dots">${dots}</div>${legend}</div>`;
 }
 
-/** Lessons (#78): understood (applied or recalled) with how they showed it, then the ones only explained so far. */
+/** Lessons (#78): understood (applied) with how they showed it, then the ones only explained so far. */
 function learningsHtml(tab: ProgressTab): string {
   const { understood, explained } = tab.learnings;
   if (!understood.length && !explained.length) return `<p class="empty">No lessons yet.</p>`;
   const item = (l: Learning) => `<div class="card">${esc(l.text)}<div class="muted">${esc(evidenceText(l))}</div></div>`;
-  return `<h3>Understood (applied or recalled)</h3>${understood.map(item).join("") || `<p class="empty">None yet.</p>`}
+  return `<h3>Understood (applied)</h3>${understood.map(item).join("") || `<p class="empty">None yet.</p>`}
 <h3>Explained only, starting to click</h3>${explained.map(item).join("") || `<p class="empty">None.</p>`}`;
 }
 
@@ -151,7 +139,7 @@ export function stepLogSections(view: StepDayView, days: StepDayView[], testerId
 }
 
 export function progressTabHtml(goals: GoalView[], tab: ProgressTab, testerId: string, titles: Map<string, Goal>): string {
-  const goalsHtml = goals.map((v) => goalCard(v, tab.checkins)).join("") || `<p class="empty">No goals yet.</p>`;
+  const goalsHtml = goals.map((v) => goalCard(v)).join("") || `<p class="empty">No goals yet.</p>`;
   const switches = tab.switches.length
     ? `<h3>Goal switches</h3>${tab.switches.map((s) => `<div class="card">${esc(s.pair)} <span class="muted">${esc(when(s.at))}</span><div>${esc(s.reason)}</div></div>`).join("")}`
     : "";

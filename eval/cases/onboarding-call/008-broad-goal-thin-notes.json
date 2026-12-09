@@ -1,0 +1,94 @@
+{
+  "id": "broad-goal-thin-notes",
+  "title": "On the call with a broad goal and thin notes: a real reflection, one question for what's missing, then the plan and next step in one text",
+  "origin": "Issue #370: Should, the reflection goes past the first answer, the designer asks before guessing, and the call ends with a real plan",
+  "seed": {
+    "name": "Priya",
+    "goal": "fun_skill",
+    "phase": "active",
+    "answers": {},
+    "history": [
+      {
+        "from": "tester",
+        "text": "hey, Stamati told me to text you"
+      },
+      {
+        "from": "zoh",
+        "text": "Hey! I'm ZOH, a texting coach that helps you get better at one thing, a small step a day. Yanni or Stamati will text you to set up a quick video call to get you started. You can text \"stop\" anytime."
+      },
+      {
+        "from": "zoh",
+        "text": "Priya! Good to have you on with Stamati. First step: draw the mug on your desk, 10 minutes, pencil only, no erasing. Send me a short video of the page when the timer's up."
+      },
+      {
+        "from": "tester",
+        "text": "ok going"
+      }
+    ],
+    "plan": {
+      "step": "Draw the mug on your desk for 10 minutes, pencil only, no erasing",
+      "time": "16:40",
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "proof": "video",
+      "proof_note": "a short video of the drawing",
+      "reason": "Agreed on the onboarding call",
+      "minutes": 10,
+      "started_days_ago": 0
+    },
+    "call": {
+      "notes": "Who they are: Priya, works in accounting.\nTheir goal and why it matters to them: wants to get better at drawing.\nWhat they've tried: bought a sketchbook last year, mostly empty.\nThe first step agreed on the call: draw the mug on her desk for 10 minutes, pencil only, no erasing, and send a short video of it.",
+      "note": "Wants to get better at drawing; sketchbook mostly empty."
+    }
+  },
+  "testerLines": [
+    {
+      "say": "[video mug.mp4: Priya pans over a pencil sketch of a mug, the handle too big and the rim lopsided] ok done. it's kind of bad lol",
+      "starts": true
+    },
+    {
+      "say": "the handle. I redrew it like four times in my head and then just went for it and it came out huge",
+      "when": "ZOH asks how it went, what was hard or what made it feel bad",
+      "means": "the handle was the hard part; she hesitated, then rushed it"
+    },
+    {
+      "say": "I think I was scared of wrecking the page, there's no erasing. the body of the mug I didn't overthink and that part's fine",
+      "when": "ZOH asks why she hesitated on the handle or what was going on there",
+      "means": "fear of ruining the page made her freeze; where she didn't overthink, it went fine",
+      "optional": true
+    },
+    {
+      "say": "no that's the main thing, what's next?",
+      "when": "ZOH asks whether she wants to say more about today or move on",
+      "means": "ready to move on",
+      "optional": true
+    },
+    {
+      "say": "people mostly. I want to be able to sketch my friends when we're out, like in a cafe",
+      "when": "ZOH asks what she wants to be able to draw or what drawing is for",
+      "means": "wants to sketch people, friends in cafes",
+      "optional": true
+    },
+    {
+      "say": "weeknights after 9 once my kid's asleep, maybe 15 min. weekends are chaos",
+      "when": "ZOH asks when she has time or how long she has",
+      "means": "weeknights after 9 pm, about 15 minutes, not weekends",
+      "optional": true
+    },
+    {
+      "say": "yes I'm in",
+      "when": "ZOH shows her plan with the next step and asks if she's in",
+      "means": "a clear yes to the plan and the next step"
+    }
+  ],
+  "whatWentWrong": "On a live call test ZOH took one reflection answer, then set a next step at the minute the call was confirmed and never showed a plan.",
+  "shouldHaveHappened": "ZOH celebrates the drawing and digs past \"kind of bad\" to the cause (the handle, the fear of wrecking the page) before moving on, and hands her the choice to say more or go on. Nothing on the call says what she wants to draw or when she's free, so the step designer asks for what would change the plan, one question at a time, each woven in with a word on why, and never asks what the notes already cover. The plan and the next step then arrive together in one text, on evenings she named and about 15 minutes, never at 16:40 every day. Her one clear yes locks the plan and agrees the step.",
+  "suite": "capability"
+}

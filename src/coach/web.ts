@@ -23,10 +23,12 @@ export interface WebBudget {
   searches: number;
   fetches: number;
   watches: number;
+  /** #312: the caps, a reply's by default; the step designer has its own. */
+  caps: { searches: number; pages: number; watches: number };
 }
 
-export function webBudget(): WebBudget {
-  return { searches: 0, fetches: 0, watches: 0 };
+export function webBudget(caps: WebBudget["caps"] = { searches: MAX_WEB_SEARCHES, pages: MAX_PAGES, watches: MAX_WATCHES }): WebBudget {
+  return { searches: 0, fetches: 0, watches: 0, caps };
 }
 
 /**
@@ -34,8 +36,8 @@ export function webBudget(): WebBudget {
  * makes several). A spent one is left out, so the next call can't use it.
  */
 export function webTools(budget: WebBudget): ModelTool[] {
-  const searches = MAX_WEB_SEARCHES - budget.searches;
-  const pages = MAX_PAGES - budget.fetches;
+  const searches = budget.caps.searches - budget.searches;
+  const pages = budget.caps.pages - budget.fetches;
   return [
     ...(searches > 0 ? [{ type: "web_search_20260209" as const, name: "web_search" as const, max_uses: searches }] : []),
     ...(pages > 0 ? [{ type: "web_fetch_20260209" as const, name: "web_fetch" as const, max_uses: pages, max_content_tokens: PAGE_MAX_TOKENS }] : []),
@@ -44,7 +46,7 @@ export function webTools(budget: WebBudget): ModelTool[] {
 
 export const WATCH_VIDEO_TOOL: Anthropic.Tool = {
   name: "watch_video",
-  description: `YouTube links only (any other page: web_fetch). Watch a video (a link they sent, or one your search or an opened page turned up) and get an account of what it actually shows and teaches, answering your question. Before you recommend, sum up or answer about any video. At most ${MAX_WATCHES} a reply.`,
+  description: `Watch a video (a link they sent, or one your search or an opened page turned up) and get an account of what it actually shows and teaches, answering your question, so what you recommend or say about it is what's in it. YouTube links only (any other page: web_fetch). At most ${MAX_WATCHES} a reply.`,
   input_schema: {
     type: "object",
     properties: { url: { type: "string" }, question: { type: "string", description: "What you need from it (their question, or whether it fits their step)" } },
@@ -69,7 +71,7 @@ export async function runWatchVideo(
   if (!youtubeId(url)) return { ok: false, error: "Only YouTube links can be watched." };
   const key = linkKey(url);
   if (!ctx.allowed.seen.has(key)) return { ok: false, error: "Only a link they sent or your search or a page turned up can be watched." };
-  if (ctx.budget.watches >= MAX_WATCHES) return { ok: false, error: `Video limit reached for this reply (${MAX_WATCHES}): answer with what you have.` };
+  if (ctx.budget.watches >= ctx.budget.caps.watches) return { ok: false, error: `Video limit reached (${ctx.budget.caps.watches}): answer with what you have.` };
   ctx.budget.watches += 1;
   ctx.onActivity?.("watching");
   try {

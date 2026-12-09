@@ -169,6 +169,7 @@ export const SORTS = {
   fact: "a plain fact, kept (maybe reworded)",
   "fact + guidance": "a fact kept on the sheet; how to act on it moved to its section, with its reason",
   "in code": "already enforced by code (a tool's result or refusal), so dropped",
+  removed: "the feature it described is gone, so dropped",
 } as const;
 
 export interface Resorted {
@@ -226,7 +227,8 @@ export function kindOf(f: Found): string {
       return "status sheet";
     case "src/coach/coach.ts":
       // The trail of tool outcomes goes into an error message if no text comes back.
-      if (last === "error") return "tool error";
+      // #386: what a tool call that broke comes back as.
+      if (last === "error" || top === "TOOL_BROKE") return "tool error";
       return f.text.includes("no blocks") ? "not read by ZOH" : "coach note";
     case "src/coach/web.ts":
       if (top === "WATCH_VIDEO_TOOL") return "tool description";
@@ -236,7 +238,7 @@ export function kindOf(f: Found): string {
       if (/^alert/.test(top)) return "not read by ZOH";
       if (/DEFINITIONS$|^planProperties$|^schemas$/.test(top)) return "tool description";
       // Refusals built in helpers and returned as the tool's error.
-      if (last === "error" || ["clock", "mergePlan"].includes(top)) return "tool error";
+      if (last === "error" || ["clock", "mergePlan", "quietRefusal", "NO_REMINDER", "NO_RULE"].includes(top)) return "tool error";
       return "tool result";
     case "src/memory/context.ts":
     case "src/memory/render.ts":

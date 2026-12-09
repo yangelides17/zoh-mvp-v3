@@ -406,6 +406,7 @@ export function renderMarkdown(r: ReportData): string {
     if (conv.error) lines.push(`**Run error:** ${conv.error}`, "");
     if (conv.gradeError) lines.push(`**Not graded:** ${conv.gradeError}`, "");
     if (conv.appErrors.length) lines.push(`**App errors:** ${conv.appErrors.join("; ")}`, "");
+    if (conv.bindingMismatches) lines.push(`**Binding mismatches:** ${conv.bindingMismatches} (#309: earlier reasoning whose conversation changed)`, "");
     if (conv.grade) lines.push(`Grader: ${conv.grade.summary}`, "");
     lines.push("<details><summary>Transcript and checks</summary>", "");
     let n = 0;

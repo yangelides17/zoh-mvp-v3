@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-// Names the Claude Code session after the flow command typed into it and what it's working on, e.g.
-// "/build 316" → "build Prompt architecture cleanup (Phase 3) #316", and for a group "/build 80 90 120" →
-// "build <a short name Haiku gives the group> #80 #90 #120", so each terminal running a spec, plan, build or review
-// is easy to tell apart. Issue titles come from `gh`; if a lookup fails it falls back to the bare numbers, and if the
-// group name fails, to the first title plus "+2". Anything other than issue numbers (a /spec idea, "the nudges one")
-// is used as typed. A command with issue numbers inside a sentence counts too ("post the spec and /plan 312 when
-// ready" → "plan <title> #312"). Wired up as a UserPromptSubmit hook in .claude/settings.json. Any other prompt leaves the name
-// as it is. It never blocks a prompt.
+// Names the Claude Code session after the flow command it runs: "<command> <title> (#<n>)", e.g. "/build 316" →
+// "build Prompt architecture cleanup (Phase 3) (#316)", and for a group "/build 80 90 120" → "build <one short name
+// Haiku gives the group> (#80 #90 #120)", so each terminal running a spec, plan, build or review is easy to tell apart.
+// Issue titles come from `gh`; if a lookup fails it falls back to the bare numbers, and if the group name fails, to the
+// first title plus "+2". Anything other than issue numbers (a /spec idea, "the nudges one") gets a short name from
+// Haiku too, or its first few words. A command with issue numbers inside a sentence counts ("post the spec and /plan
+// 312 when ready").
+//
+// Two hooks in .claude/settings.json run it. UserPromptSubmit names the session from a command typed into the prompt.
+// When Claude starts a command itself (the Skill tool), PreToolUse notes it, since only UserPromptSubmit and
+// SessionStart hooks may set a session's title; the next prompt then names the session from it. Any other prompt
+// leaves the name as it is. It never blocks a prompt or a tool.
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv, promisify } from "node:util";
 
@@ -17,21 +22,29 @@ const run = promisify(execFile);
 
 const COMMANDS = ["spec", "plan", "build", "review"];
 const MAX_CHARS = 80;
-const GROUP_MODEL = "claude-haiku-5-5";
+const NAME_MODEL = "claude-haiku-5-5";
+// Tests set this so the hook never calls GitHub or Claude.
+const OFFLINE = process.env.SESSION_TITLE_OFFLINE === "1";
+const PENDING_DIR = process.env.SESSION_TITLE_DIR || join(tmpdir(), "zoh-session-titles");
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, Math.max(max - 1, 0)).trimEnd()}…` : text);
+const firstWords = (text) => clip(text.split(" ").slice(0, 6).join(" "), 40);
 
 /**
- * The session title for a prompt, or null when it isn't one of the flow commands.
- * `deps.issueTitle(n)` gives an issue's title (or null); `deps.groupName(titles)` one short name for several.
+ * The session title for a prompt, or null when it isn't one of the flow commands. `deps.issueTitle(n)` gives an
+ * issue's title (or null); `deps.groupName(titles)` one short name for several; `deps.shortName(text)` one for an idea.
  */
 export async function titleFor(prompt, deps) {
   const parsed = parseCommand(prompt ?? "");
   if (!parsed) return null;
   const { command, args, numbers } = parsed;
-  if (numbers.length === 0) return clip(`${command} ${args}`.trim(), MAX_CHARS);
+  if (numbers.length === 0) {
+    if (!args) return command;
+    const name = (await deps.shortName(args).catch(() => null)) ?? firstWords(args);
+    return clip(`${command} ${name}`, MAX_CHARS);
+  }
 
-  const tags = numbers.map((n) => `#${n}`).join(" ");
+  const tags = `(${numbers.map((n) => `#${n}`).join(" ")})`;
   const titles = await Promise.all(numbers.map((n) => deps.issueTitle(n).catch(() => null)));
   let name = null;
   if (titles.every(Boolean)) {
@@ -64,6 +77,7 @@ function parseCommand(prompt) {
 
 /** An issue's title from GitHub, or null. */
 async function issueTitle(n, cwd) {
+  if (OFFLINE) return null;
   const { stdout } = await run("gh", ["issue", "view", n, "--json", "title", "-q", ".title"], { cwd, timeout: 8000 });
   return stdout.trim() || null;
 }
@@ -91,22 +105,18 @@ async function apiKey(cwd) {
   return null;
 }
 
-/** One short name covering several issue titles, from Haiku, or null. */
-async function groupName(titles, cwd) {
+/** A short name (at most 6 words) from Haiku for what `ask` describes, or null. */
+async function haikuName(ask, cwd) {
+  if (OFFLINE) return null;
   const key = await apiKey(cwd);
   if (!key) return null;
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
-      model: GROUP_MODEL,
+      model: NAME_MODEL,
       max_tokens: 40,
-      messages: [
-        {
-          role: "user",
-          content: `These issues are being built together:\n${titles.map((t) => `- ${t}`).join("\n")}\n\nGive one short name (at most 6 words) that covers them all, in sentence case. Reply with the name only.`,
-        },
-      ],
+      messages: [{ role: "user", content: `${ask}\n\nGive one short name (at most 6 words) for it, in sentence case. Reply with the name only.` }],
     }),
     signal: AbortSignal.timeout(8000),
   });
@@ -116,22 +126,48 @@ async function groupName(titles, cwd) {
   return text.trim().split("\n")[0].replace(/^["'*]+|["'.*]+$/g, "").trim() || null;
 }
 
+const pendingFile = (sessionId) => join(PENDING_DIR, `${String(sessionId).replace(/[^\w-]/g, "")}.json`);
+
+/** The command Claude started in this session since the last prompt, as a prompt ("/spec an idea"), or null. Clears it. */
+function takePending(sessionId) {
+  if (!sessionId) return null;
+  const file = pendingFile(sessionId);
+  try {
+    return JSON.parse(readFileSync(file, "utf8")).prompt ?? null;
+  } catch {
+    return null;
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
 async function main() {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
-  let prompt = "";
-  let cwd = process.cwd();
+  let hook;
   try {
-    const parsed = JSON.parse(input);
-    prompt = parsed.prompt ?? "";
-    if (parsed.cwd) cwd = parsed.cwd;
+    hook = JSON.parse(input);
   } catch {
     return;
   }
-  const title = await titleFor(prompt, {
+  const cwd = hook.cwd || process.cwd();
+
+  if (hook.hook_event_name === "PreToolUse") {
+    const skill = String(hook.tool_input?.skill ?? "").replace(/^\//, "");
+    if (hook.tool_name !== "Skill" || !COMMANDS.includes(skill) || !hook.session_id) return;
+    mkdirSync(PENDING_DIR, { recursive: true });
+    writeFileSync(pendingFile(hook.session_id), JSON.stringify({ prompt: `/${skill} ${hook.tool_input?.args ?? ""}` }));
+    return;
+  }
+
+  const deps = {
     issueTitle: (n) => issueTitle(n, cwd),
-    groupName: (titles) => groupName(titles, cwd),
-  }).catch(() => null);
+    groupName: (titles) => haikuName(`These issues are being worked on together:\n${titles.map((t) => `- ${t}`).join("\n")}`, cwd),
+    shortName: (text) => haikuName(`Someone is starting work on this:\n${text}`, cwd),
+  };
+  const pending = takePending(hook.session_id);
+  const title =
+    (await titleFor(hook.prompt ?? "", deps).catch(() => null)) ?? (pending ? await titleFor(pending, deps).catch(() => null) : null);
   if (title) {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: title } }));
   }

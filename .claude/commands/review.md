@@ -36,6 +36,9 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
      hides a failure. Each finding: the line, and what a tester would experience. Fold the real ones into your review.
      On a risky PR, before you say **fix first** over a problem you found (not failing tests or `needs-signoff`), have
      a second agent check that finding on its own, told to refute it when unsure; drop what it refutes.
+   - **Text-sending and tester-data paths:** for changes that send texts or change a tester's data, reproduce the
+     risky paths with throwaway tests through the real wiring (counting texts sent), and run an independent
+     silent-failures pass. Review against the spec and plan, not a list of things to confirm.
    - **The design held up:** it still works the way the plan's "How it works" says, and each risk in "Where it could
      break" got its guard. If the plan or spec now looks wrong, say so plainly.
    - **Simplicity:** nothing is more complicated than the spec needs (the rules in `CLAUDE.md`); unrelated code wasn't
@@ -44,27 +47,32 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
      verdict is **fix first**: list the unsigned decisions and stop until a founder removes the label.
    - The `CLAUDE.md` rules hold: no secrets or full phone numbers, one generated migration at most, the webhook stays
      fast, replies only to allowed numbers, `docs/reference.md` updated if needed.
-   - Read the eval results in the PR; don't rerun the eval. They should be a 3-run comparison with the stored baseline
-     (`--compare`), with `eval/baselines/` updated for those cases; if there's no comparison, ask for it. Anything
-     flagged worse beyond noise must be fixed or explained.
+   - **Side-by-side** (#310; optional, so its absence isn't a fault, but the PR says why). Don't rerun it. If there's a
+     page in `eval/side-by-side/`, open it for Yanni (`open <page>`), with one line per case on what to look at, and
+     ask for his verdict on each: better, same or worse, and a line on why. Write them into the page (replace the
+     `<i>(Yanni's, at /review)</i>` after that case's `<!-- verdict:<feature>/<id> -->`) and into the PR, and commit
+     the page. A "worse" he won't ship is **fix first**: back to the build with his reason; it reruns only those cases.
+     A broken run left on the page (errored, empty column) is **fix first** too. The old graded eval is paused: don't
+     ask for it.
+   - **When the change replaces a system,** no file, field, name or comment of the old one remains, except what's
+     listed with a reason and a removal date.
 3. Fix small problems yourself (push to the PR branch). For bigger ones, list them and don't merge.
 4. **Tell Yanni**, in plain words, and post the same as a PR comment:
    - **Verdict:** merge or fix first, and why in a line.
    - **Different from the plan:** only what changed and why; "As planned" if nothing did.
    - **Decisions worth knowing:** only those that affect testers or the design.
    - **Tests:** "All N Must tests pass", or what failed.
-   - **How the words changed** (if ZOH's words changed): the PR lists the principle, the placement, conflicts found and
-     fixed, and the new cases ("How to change what ZOH says" in the voice page's people-only header); say what's
-     missing.
-   - **Eval** (if ZOH's words changed): the comparison's verdict in a line (what got better or worse beyond noise, by
-     group) and what went well. For anything worse, or a check below target, more detail: the weakness, the pattern
-     behind it, one real reply showing it, and whether the build fixed the cause.
-   - **What ZOH will say differently:** the instruction change in a sentence or two, and one or two real exchanges
-     from the eval.
+   - **How the words changed** (if ZOH's words changed): does the new text read as a briefing, with the purpose, a
+     reason for each instruction and examples where they help, rather than new bare rules? What was cut, and is the
+     prompt no longer than before? Was the section's "patches since" bumped, and was a fourth patch made a rewrite? Conflicts fixed? ("Writing and changing ZOH's prompts" in `CLAUDE.md`.)
+   - **Side-by-side** (if there was one): Yanni's verdicts in a line (how many better, same, worse), the page, and the
+     spend against the budget.
+   - **What ZOH will say differently:** the instruction change in a sentence or two, and one or two exchanges from
+     the side-by-side.
    - **Live checks:** the Watch list ranked by where the build is least sure, each of the top one or two with a reason.
    - **Extra review** (risky PRs only): "Extra review: <what it found that was real> / nothing real".
-   - **A rule that would have caught it** (only when the review found a real problem): the `CLAUDE.md` line to sharpen,
-     or one new line, that would have stopped it during the build. Yanni decides; `/quick` adds it.
+   - **A rule that would have caught it** (only when the review found a real problem): the `CLAUDE.md` line to sharpen
+     (or, failing that, one new line) that would have stopped it during the build. Yanni decides; `/quick` adds it.
 5. **Only when Yanni says merge:** `gh pr merge <pr> --merge --delete-branch`; `ExitWorktree` (`keep`) to get back to
    the main folder, then remove this issue's worktrees (`git worktree list`, `git worktree remove --force <path>` with
    the path as listed, relative: `.claude/worktrees/<name>`, or `../zoh-worktrees/<name>` for older ones, `git worktree prune`); bring the main folder up to date
@@ -75,4 +83,5 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
 6. **Leave the Live checks on the issue:** `gh issue comment $ARGUMENTS` with "**Live checks** (try on staging after
    texting `env staging`, before the next release):" and the ranked list as `- [ ]` checkboxes, the top ones marked
    **(most important)** with their reason. Done doesn't wait for these.
-7. A live check that goes wrong becomes a `bug` issue and, for the coach, a regression case in `eval/cases/`.
+7. A live check that goes wrong becomes a `bug` issue (for the coach, a case in `eval/cases/` only when the moment is
+   worth reading in future side-by-sides).

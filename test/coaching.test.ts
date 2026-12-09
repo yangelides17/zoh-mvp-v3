@@ -76,11 +76,11 @@ async function seed(phase: Tester["phase"] = "active"): Promise<Tester> {
 }
 
 const fresh = async (tester: Tester) => (await getTester(t.db, tester.id))!;
-async function sheet(tester: Tester, opts: { now?: Date; nudge?: boolean } = {}): Promise<string> {
+async function sheet(tester: Tester, opts: { now?: Date; startText?: boolean } = {}): Promise<string> {
   const state = await loadCoachState(t.db, await fresh(tester), {
     now: opts.now ?? now,
     isFirstText: false,
-    ...(opts.nudge ? { nudgeMoment: "kickoff" as const } : {}),
+    ...(opts.startText ? { nudgeMoment: "kickoff" as const } : {}),
   });
   return buildStateBlock(state);
 }
@@ -102,7 +102,7 @@ describe("team guidance on the Coaching card", () => {
       const res = await post(`/console/testers/${tester.id}/coaching/guidance`, { text: "More curious with her: ask what she noticed" }, "Stamati");
       expect(res.statusCode).toBe(303);
       expect(await sheet(tester)).toContain("More curious with her: ask what she noticed");
-      if (phase === "active") expect(await sheet(tester, { nudge: true })).toContain("More curious with her: ask what she noticed");
+      if (phase === "active") expect(await sheet(tester, { startText: true })).toContain("More curious with her: ask what she noticed");
       expect(await coachingHistory(t.db, tester.id)).toMatchObject([{ area: "guidance", action: "add", to: "More curious with her: ask what she noticed", by: "Stamati" }]);
     }
   });

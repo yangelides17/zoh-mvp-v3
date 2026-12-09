@@ -1,13 +1,14 @@
-import { eq } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, eq, lte, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
-import { DraftDroppedError, NoReplyTextError, type DroppedDraft, type Turn, type Replier, type WebActivity } from "../claude/replier.js";
+import { DraftDroppedError, NoReplyTextError, THINKING_TOTAL_CHARS, type DroppedDraft, type Turn, type Replier, type ToolCallRecord, type WebActivity } from "../claude/replier.js";
 import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from "./conversation.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
-import { insertOutbound, mergeTimings, updateMessage } from "../db/messages.js";
+import { claimUnanswered, insertOutbound, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
 import { coachHistory } from "../memory/context.js";
-import { consoleMessages, messages, type Message, type Tester } from "../db/schema.js";
-import { prepareImageForClaude, type ClaudeImage } from "../media/images.js";
+import { checkpoints, consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
+import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
 import type { MediaDescriber } from "../memory/describe.js";
 import { MAX_DOCUMENT_PAGES, readDocument, type ReadDocument } from "../media/documents.js";
 import type { AudioRewrapper } from "../media/rewrap.js";
@@ -21,11 +22,16 @@ import { safeError } from "../errors.js";
 import { alertFailure, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, OPT_OUT_CONFIRMATION, optOut } from "../testers/commands.js";
-import { jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
+import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
+import { saveCheckpoint, loadCheckpoint, clockReal, checkpointStatus, listCheckpoints } from "../checkpoint/operations.js";
+import { aheadBy, jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
 import { getOrCreateTester, getTester, resetTester, updateTester } from "../testers/testers.js";
 import { envReply, ownsNumber, type AppEnv, type BuildInfo, type Routing } from "../testers/env.js";
 
 export type Logger = Pick<FastifyBaseLogger, "info" | "warn" | "error" | "debug">;
+
+/** #301: 8-char hex ID for linking a reply's message, panel and log lines. */
+export const turnId = () => randomBytes(4).toString("hex");
 
 /** Sent when Claude has nothing to say even after a retry, or isn't configured. */
 export const FALLBACK_REPLY = "Got it";
@@ -78,7 +84,7 @@ export interface PipelineDeps {
 export const HOLDING_AFTER_MS = 0;
 
 /** #162: what ZOH says the moment it starts something slow; fixed, so it goes at once with no Claude call. */
-export const STATUS_TEXTS: Record<WebActivity, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀" };
+export const STATUS_TEXTS: Record<Exclude<WebActivity, "thinking">, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀" };
 
 /** #163: what ZOH says while it watches or reads a file they sent (the same as #162's status texts). */
 export const HOLDING_TEXTS = { video: STATUS_TEXTS.watching, document: STATUS_TEXTS.reading } as const;
@@ -150,12 +156,24 @@ export function linesOf(deps: PipelineDeps): ReplyLines {
  * typing indicator, media copy and transcription, a reply from the coach (or the fallback), then the send.
  */
 export async function processInbound(deps: PipelineDeps, stored: Message): Promise<void> {
+  // #381: while it's handled here the pick-up sweep leaves it alone (a text waiting on a running reply is covered by the line).
+  const { handling } = linesOf(deps);
+  handling.add(stored.id);
+  try {
+    await handleInbound(deps, stored);
+  } finally {
+    handling.delete(stored.id);
+  }
+}
+
+async function handleInbound(deps: PipelineDeps, stored: Message): Promise<void> {
   const now = deps.now ?? (() => new Date());
   let inbound = stored;
   const { db, log } = deps;
-  const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
+  const tid = turnId();
+  const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber), turn_id: tid };
   const started = now();
-  const timings: Record<string, string | number> = { processing_started_at: started.toISOString() };
+  const timings: Record<string, string | number> = { processing_started_at: started.toISOString(), turn_id: tid };
   const errors: string[] = [];
 
   if (!isAllowed(deps.allowedNumbers, inbound.contactNumber)) {
@@ -175,6 +193,8 @@ export async function processInbound(deps: PipelineDeps, stored: Message): Promi
   if (commands.handled) return;
   const tester = commands.tester;
   inbound = commands.inbound;
+  // #301: structured log.
+  log.info({ event: "reply.received", turn_id: tid, contact: maskNumber(inbound.contactNumber), inbound_id: inbound.id }, "reply.received");
 
   if (!deps.sendblue) {
     log.warn(ctx, "Sendblue keys are not configured; cannot reply");
@@ -192,13 +212,7 @@ export async function processInbound(deps: PipelineDeps, stored: Message): Promi
   }
 
   // 2. Media: keep a private copy; transcribe voice notes. Started now, so a draft waits for it rather than starting without it.
-  const handled: Promise<PreparedMedia | undefined> = inbound.mediaUrl
-    ? handleMedia(deps, tester, inbound, timings).catch((err: unknown) => {
-        errors.push(`media: ${errorMessage(err)}`);
-        log.error({ ...ctx, err: safeError(err) }, "Media handling failed");
-        return undefined;
-      })
-    : Promise.resolve(undefined);
+  const handled = prepareMedia(deps, tester, inbound, timings, errors);
   // #163: a video or document still being read after a while gets one "watching it now" first.
   let holding: Promise<void> = Promise.resolve();
   const hold = () => {
@@ -215,9 +229,15 @@ export async function processInbound(deps: PipelineDeps, stored: Message): Promi
     return media;
   });
 
+  // #381: picked up after a restart: what the interrupted reply had already done is handed on, like a dropped draft's.
+  const done = savedActions(inbound);
+
   // 3. #16: one reply at a time per tester. A draft already running for them is interrupted and answers this text too.
   const line = linesOf(deps).line(inbound.contactNumber);
-  line.pending.push({ inbound, prepared, timings, errors, typing });
+  // #381: earlier texts of theirs that a restart left unanswered join this reply, so they get one answer to everything.
+  // Only when nothing is being written for them: then whatever this app holds of theirs is in `handling`.
+  if (!line.running) line.pending.push(...(await lostTexts(deps, tester, inbound)));
+  line.pending.push({ inbound, prepared, timings, errors, typing, ...(done.length ? { done } : {}) });
   if (line.running) {
     log.info(ctx, "They texted again before the reply went out; one reply will answer both");
     line.interrupt();
@@ -268,7 +288,9 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
       status = new Set();
       line.cancelled = false;
     }
-    batch.push(...line.pending.splice(0));
+    const arrived = line.pending.splice(0);
+    for (const p of arrived) if (p.done) dropped = mergeDropped(dropped, { actions: p.done.filter((a) => !dropped.actions.includes(a)) });
+    batch.push(...arrived);
     if (batch.length === 0) {
       // Synchronously, so a text arriving next starts its own round rather than waiting on this one.
       line.running = false;
@@ -303,15 +325,57 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     }
     if (draftsDropped) latest.timings.drafts_dropped = draftsDropped;
     if (batch.length > 1) latest.timings.texts_answered = batch.length;
+    // #301: trigger — which inbound text(s) this reply answers.
+    latest.timings.trigger = JSON.stringify({ kind: "reply", inboundIds: batch.map((p) => p.inbound.id) });
     const reply = await sendReply(deps, tester, sendblue, batch, media, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
-    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply);
+    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, tester);
     else await releaseClaims(db, claimed);
     claimed = [];
     batch = [];
     dropped = { actions: [] };
     draftsDropped = 0;
     status = new Set();
+  }
+}
+
+/** A text's photo, voice note or document made ready for the coach; a failure is kept with the text, never thrown. */
+function prepareMedia(deps: PipelineDeps, tester: Tester, inbound: Message, timings: Record<string, string | number>, errors: string[]): Promise<PreparedMedia | undefined> {
+  if (!inbound.mediaUrl) return Promise.resolve(undefined);
+  return handleMedia(deps, tester, inbound, timings).catch((err: unknown) => {
+    errors.push(`media: ${errorMessage(err)}`);
+    deps.log.error({ messageId: inbound.id, contact: maskNumber(inbound.contactNumber), err: safeError(err) }, "Media handling failed");
+    return undefined;
+  });
+}
+
+/**
+ * #381: this person's earlier texts that never got their reply (the app restarted mid-reply), taken for the reply
+ * about to be written. Each is taken once: one the sweep already has, or whose reply may have gone out, stays put.
+ */
+async function lostTexts(deps: PipelineDeps, tester: Tester, inbound: Message): Promise<PendingText[]> {
+  const { handling } = linesOf(deps);
+  const at = (deps.now ?? (() => new Date()))();
+  const lost: PendingText[] = [];
+  for (const row of await unansweredInbound(deps.db, inbound.contactNumber)) {
+    if (row.id === inbound.id || handling.has(row.id)) continue;
+    const text = await claimUnanswered(deps.db, row.id, at);
+    if (!text) continue;
+    const timings: Record<string, string | number> = { processing_started_at: at.toISOString() };
+    const errors: string[] = [];
+    const done = savedActions(text);
+    lost.push({ inbound: text, prepared: prepareMedia(deps, tester, text, timings, errors), timings, errors, typing: Promise.resolve(), ...(done.length ? { done } : {}) });
+  }
+  return lost;
+}
+
+/** #381: the actions a reply to this text finished before the app restarted, kept with the text as they happened. */
+function savedActions(inbound: Message): string[] {
+  try {
+    const saved: unknown = JSON.parse(String(inbound.timings.draft_actions ?? "[]"));
+    return Array.isArray(saved) ? saved.filter((a): a is string => typeof a === "string") : [];
+  } catch {
+    return [];
   }
 }
 
@@ -329,11 +393,32 @@ function mergeDropped(had: DroppedDraft, more: DroppedDraft): DroppedDraft {
 }
 
 /** #169: closes the requests a sent reply carried, linked to it, with a Done line for the founders. */
-async function closeClaims(db: Db, ids: readonly string[], reply: SentReply): Promise<void> {
+async function closeClaims(db: Db, ids: readonly string[], reply: SentReply, tester?: Tester): Promise<void> {
   const { at, message } = reply;
   for (const id of ids) {
     const [request] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, id));
-    if (request) await closeRequest(db, { request, status: "done", at, ...(message ? { messageId: message.id } : {}), line: doneLine(request.body, "in a reply", at) });
+    if (!request) continue;
+    await closeRequest(db, { request, status: "done", at, ...(message ? { messageId: message.id } : {}), line: doneLine(request.body, "in a reply", at) });
+    // #392: its own scheduled text (an own-text request) rode in this reply, so it never goes out as well.
+    await db
+      .update(scheduleEntries)
+      .set({ status: "sent", outcome: "carried in reply", messageId: message?.id, updatedAt: at })
+      .where(and(eq(scheduleEntries.createdByRef, `request:${id}`), eq(scheduleEntries.status, "pending")));
+  }
+  // #334: mark pending founder entries (no exactText, due or past due) as sent — they rode in the reply.
+  // #392: not a request's own text: that closes with its request (above), only when ZOH marked it carried.
+  if (tester && message) {
+    await db
+      .update(scheduleEntries)
+      .set({ status: "sent", outcome: "carried in reply", messageId: message.id, updatedAt: at })
+      .where(and(
+        eq(scheduleEntries.testerId, tester.id),
+        eq(scheduleEntries.createdBy, "founder"),
+        sql`${scheduleEntries.exactText} is null`,
+        sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
+        eq(scheduleEntries.status, "pending"),
+        lte(scheduleEntries.dueAt, at),
+      ));
   }
 }
 
@@ -381,6 +466,15 @@ async function draftReply(
   /** #162: status texts on their way; the reply waits for them, so it never arrives first. */
   const statusSends: Promise<void>[] = [];
   const onActivity = (kind: WebActivity) => {
+    // #312: a design still running gets the typing bubble again, never a text (Yanni, Dec 4).
+    if (kind === "thinking") {
+      if (deps.typingIndicator && sendblue && !interrupted()) {
+        sendblue.sendTypingIndicator(latest.inbound.contactNumber, "start").catch((err: unknown) => {
+          log.warn({ ...ctx, err: safeError(err) }, "Showing the typing bubble again failed");
+        });
+      }
+      return;
+    }
     // One per kind and at most two per reply, redrafts included; none once they've texted again.
     if (!sendblue || status.has(kind) || status.size >= MAX_STATUS_TEXTS || interrupted()) return;
     status.add(kind);
@@ -393,10 +487,12 @@ async function draftReply(
   };
   /** #162: a reply that has searched, opened a page or watched a video isn't retried (each try can take minutes). */
   let searched = false;
+  /** #381: the writes that keep finished actions with their text, one after another. */
+  let saving: Promise<void> = Promise.resolve();
   try {
     return await attempts();
   } finally {
-    await Promise.all(statusSends);
+    await Promise.all([...statusSends, saving]);
   }
 
   async function attempts(): Promise<DraftOutcome> {
@@ -431,22 +527,65 @@ async function draftReply(
         onAction: (a) => {
           actions.push(a);
           logTool(a);
+          // #381: kept with their text as it happens, so a reply picked up after a restart knows what's already done.
+          saving = saving
+            .then(() => mergeTimings(db, latest.inbound.id, { draft_actions: JSON.stringify([...dropped.actions, ...actions]) }))
+            .catch((err: unknown) => log.error({ ...ctx, err: safeError(err) }, "Saving a finished action with their text failed"));
         },
         onRefusal: (r) => logTool(`refused ${r}`),
+        // #386: a tool that broke: kept with their text and the founders hear; they still get the coach's reply.
+        onToolFailure: async (tool, err) => {
+          // The cause only: a database error's own message holds the query's values (their words, among them).
+          const why = safeError(err);
+          errors.push(`tool ${tool}: ${why.message}`);
+          log.error({ ...ctx, tool, err: why }, "A tool broke mid-reply; the coach was told and the reply goes on");
+          await alertFailure(db, tester.id, `A tool broke mid-reply (${tool}); they still got ZOH's reply (${why.message.slice(0, 120)})`, now());
+        },
         ...(handedOn ? { dropped: handedOn } : {}),
         // #200: media loads the proof rules; the parts it loaded are kept with the message, so a wrong pick can be traced.
         media: batch.some((p) => p.inbound.mediaUrl),
         onSections: (s) => (timings.coach_sections = s.join(",")),
+        onMemory: (chars) => (timings.memory_chars = chars),
         // #308: each call's effort and why it stopped, in order ("max_tokens" is a cut-off).
         onCall: (c) => {
           timings.claude_effort = timings.claude_effort ? `${timings.claude_effort},${c.effort}` : c.effort;
           timings.claude_stop = timings.claude_stop ? `${timings.claude_stop},${c.stopReason}` : String(c.stopReason);
+          // #301: thinking, 2K per call, 8K total.
+          if (c.thinking) {
+            const prev = String(timings.thinking ?? "");
+            const sep = prev ? "---\n" : "";
+            timings.thinking = (prev + sep + c.thinking).slice(0, THINKING_TOTAL_CHARS);
+          }
+          // #309: earlier reasoning the API found the conversation changed under: should stay at none.
+          if (c.mismatches?.length) {
+            timings.binding_mismatches = Number(timings.binding_mismatches ?? 0) + c.mismatches.length;
+            log.warn({ ...ctx, mismatches: c.mismatches }, "Coach call: earlier reasoning no longer matched its conversation");
+          }
+          // #309: an app note the API turned down: this call was redone the old way ("not supported": until restart).
+          if (c.notesRefused) log.warn({ ...ctx, notesRefused: c.notesRefused }, "Coach call: app note refused; redone the old way");
+        },
+        // #301: structured tool calls for the turn panel.
+        onToolCall: (tc) => {
+          const arr: ToolCallRecord[] = timings.tool_calls ? JSON.parse(String(timings.tool_calls)) as ToolCallRecord[] : [];
+          arr.push(tc);
+          timings.tool_calls = JSON.stringify(arr);
+        },
+        // #301: the first round's state sheet and whether it changed.
+        onStateSheet: (sheet, changed) => {
+          timings.state_sheet = sheet;
+          if (changed) timings.state_sheet_changed = 1;
         },
         onActivity,
         // #162: what it searched, opened and watched, kept with their text (the eval's grader reads it too).
         onLookup: (l) => {
           const lines = timings.lookups ? `${timings.lookups}\n${l}` : l;
           timings.lookups = lines.slice(0, LOOKUPS_MAX_CHARS);
+          // #301: memory pages opened, for the turn panel.
+          if (l.startsWith("open_pages(") || l.startsWith("opened ")) {
+            const prev = String(timings.memory_pages ?? "");
+            const title = l.split("→")[0]?.trim() ?? l.slice(0, 60);
+            timings.memory_pages = prev ? `${prev},${title}` : title;
+          }
         },
         onUsage: (u) => {
           timings.claude_input_tokens = Number(timings.claude_input_tokens ?? 0) + u.input;
@@ -598,6 +737,8 @@ async function sendReply(
   await Promise.all(batch.map((p) => p.typing));
   let result: SentReply | undefined;
   try {
+    // #381: marked first, so a restart between the send and its record never sends the reply twice.
+    for (const p of batch) await mergeTimings(db, p.inbound.id, { reply_sending_at: now().toISOString() });
     const sent = await sendblue.sendMessage({ number: inbound.contactNumber, content: replyText });
     const realSentAt = now();
     const sentAt = testerNow(tester, realSentAt);
@@ -618,7 +759,7 @@ async function sendReply(
         inReplyTo: inbound.id,
         sentAt,
         createdAt: onTesterClock(tester, sentAt),
-        ...(Object.keys(lookups).length ? { timings: lookups } : {}),
+        ...(Object.keys(lookups).length || deps.build?.commit ? { timings: { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}) } } : {}),
         raw: sent.raw as object,
       });
     } catch (err) {
@@ -656,6 +797,21 @@ async function sendReply(
       error: p.errors.length ? p.errors.join("; ") : null,
     });
   }
+  // #301: structured log line for the turn.
+  log.info({
+    event: "reply.finished",
+    turn_id: String(latest.timings.turn_id ?? ""),
+    contact: maskNumber(inbound.contactNumber),
+    latency_ms: Number(latest.timings.processing_ms ?? 0),
+    sections: String(latest.timings.coach_sections ?? ""),
+    tool_names: latest.timings.tool_calls ? (JSON.parse(String(latest.timings.tool_calls)) as { name: string }[]).map((t) => t.name) : [],
+    tokens: {
+      in: Number(latest.timings.claude_input_tokens ?? 0),
+      cache_r: Number(latest.timings.claude_cache_read_tokens ?? 0),
+      cache_w: Number(latest.timings.claude_cache_write_tokens ?? 0),
+      out: Number(latest.timings.claude_output_tokens ?? 0),
+    },
+  }, "reply.finished");
   log.info({ ...ctx, timings, errors, texts: batch.length }, "Inbound message handled");
   return result;
 }
@@ -746,13 +902,19 @@ async function runCommands(
     return { handled: true };
   }
 
+  // #345: checkpoint commands (staging only, dev numbers only)
+  if (tester.isTestUser && deps.appEnv === "staging" && deps.devCommands !== false && deps.media) {
+    const ckptCmd = await tryCheckpointCommand(deps, tester, inbound);
+    if (ckptCmd) return { handled: true };
+  }
+
   if (tester.isTestUser && isResetText(inbound.content)) {
     linesOf(deps).cancel(inbound.contactNumber);
     const moved = tester.clockOffsetMs;
     tester = await resetTester(db, tester, at);
     // Back on real time: this text moved back with the rest of their history.
     if (moved) inbound = (await db.select().from(messages).where(eq(messages.id, inbound.id)))[0] ?? inbound;
-    log.info(ctx, "Dev account reset; starting fresh");
+    log.info({ ...ctx, event: "command", kind: "reset" }, "Dev account reset; starting fresh");
   } else if (tester.stoppedAt) {
     // #109: a text gets a reply, never a restart: ZOH starts nothing until they say yes (restart_coaching).
     log.info(ctx, "Opted-out tester texted again; replying, still stopped");
@@ -790,6 +952,96 @@ function devCommandIn(text: string | null): "reset" | "jump" | undefined {
   return undefined;
 }
 
+/**
+ * #345: Handle a checkpoint text command. Returns true if the text was handled.
+ * Called only for dev numbers on staging with devCommands on.
+ */
+async function tryCheckpointCommand(deps: PipelineDeps, tester: Tester, inbound: Message): Promise<boolean> {
+  const { db, log } = deps;
+  if (!mightBeCheckpointCommand(inbound.content)) return false;
+
+  // For "load": check if the name exists before claiming it as a command
+  const nameExists = async (name: string): Promise<boolean> => {
+    const [row] = await db.select({ id: checkpoints.id }).from(checkpoints).where(eq(checkpoints.name, name)).limit(1);
+    return !!row;
+  };
+
+  // Build the synchronous checker from an async lookup
+  // We do the lookup first for load commands
+  let loadNameValid = false;
+  const loadMatch = /^load\s+(\S+)$/i.exec(inbound.content?.trim() ?? "");
+  if (loadMatch && /^[a-zA-Z0-9-]+$/.test(loadMatch[1]!)) {
+    const name = loadMatch[1]!.toLowerCase();
+    loadNameValid = name === "home" || await nameExists(name);
+  }
+
+  const cmd = parseCheckpointCommand(inbound.content, (name) => {
+    if (name === "home") return true;
+    return loadNameValid;
+  });
+  if (!cmd) return false;
+
+  const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
+  const media = deps.media!;
+
+  try {
+    switch (cmd.kind) {
+      case "save": {
+        const result = await saveCheckpoint(db, media, tester, cmd.name);
+        log.info({ ...ctx, event: "command", kind: "save" }, "Checkpoint saved");
+        await sendCommandReply(deps, inbound, `Saved checkpoint ${cmd.name}.`, tester);
+        return true;
+      }
+      case "load": {
+        await sendCommandReply(deps, inbound, `Loading ${cmd.name}, one moment.`, tester);
+        const result = await loadCheckpoint(db, media, tester, cmd.name, deps);
+        // #301: re-read the tester so the confirmation is stamped on the new clock.
+        const freshAfterLoad = await getTester(db, tester.id) ?? tester;
+        // After a load the inbound message was deleted (the import replaced all messages),
+        // so the confirmation and any error reply must skip inReplyTo.
+        const dayStr = result.takenAt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
+        const clockDesc = result.clockOffsetMs < 0 ? `${aheadBy(-result.clockOffsetMs)} behind real time` : result.clockOffsetMs > 0 ? `${aheadBy(result.clockOffsetMs)} ahead` : "real time";
+        await sendCommandReply(deps, inbound, `Loaded ${cmd.name} — you're on ${dayStr}. Clock: ${clockDesc}.`, freshAfterLoad, true);
+        log.info({ ...ctx, event: "command", kind: "load" }, "Checkpoint loaded");
+        return true;
+      }
+      case "clock_real": {
+        await clockReal(db, tester.id);
+        // #301: re-read the tester so the confirmation is stamped on the new clock.
+        const freshAfterClock = await getTester(db, tester.id) ?? tester;
+        log.info({ ...ctx, event: "command", kind: "clock_real" }, "Clock set to real time");
+        await sendCommandReply(deps, inbound, "Clock set to real time. Data stays as loaded.", freshAfterClock);
+        return true;
+      }
+      case "checkpoint": {
+        const status = checkpointStatus(tester);
+        const msg = status.loaded
+          ? `Running ${status.checkpointName}. Clock: ${status.clockDescription}.`
+          : `No checkpoint loaded. Clock: ${status.clockDescription}.`;
+        await sendCommandReply(deps, inbound, msg, tester);
+        return true;
+      }
+      case "checkpoints": {
+        const list = await listCheckpoints(db);
+        if (list.length === 0) {
+          await sendCommandReply(deps, inbound, "No checkpoints saved yet.", tester);
+        } else {
+          const lines = list.map((c) => `• ${c.name}${c.note ? ` — ${c.note}` : ""}`);
+          await sendCommandReply(deps, inbound, lines.join("\n"), tester);
+        }
+        return true;
+      }
+    }
+  } catch (err) {
+    log.error({ ...ctx, err: safeError(err) }, "Checkpoint command failed");
+    // Show the underlying constraint/column, not the start of the SQL query
+    const inner = (err as { cause?: Error })?.cause;
+    const detail = inner?.message ?? (err as Error).message ?? String(err);
+    await sendCommandReply(deps, inbound, `Checkpoint error: ${detail.slice(0, 200)}`, tester);
+    return true;
+  }
+}
+
 /** Who owns which number (#82), from the pipeline's settings. */
 export function routingOf(deps: Pick<PipelineDeps, "appEnv" | "devNumbers">): Routing {
   return { appEnv: deps.appEnv ?? "production", devNumbers: deps.devNumbers };
@@ -798,17 +1050,25 @@ export function routingOf(deps: Pick<PipelineDeps, "appEnv" | "devNumbers">): Ro
 /** "env" from a dev number, stored in this app (#82): answers with which app this is and its version. */
 export async function processEnvReply(deps: PipelineDeps, stored: Message): Promise<void> {
   const tester = await getOrCreateTester(deps.db, stored.contactNumber, { firstTextAt: stored.createdAt, isTestUser: true });
+  deps.log.info({ event: "command", kind: "env", contact: maskNumber(stored.contactNumber) }, "command.env");
   await sendCommandReply(deps, stored, envReply(deps.appEnv ?? "production", deps.build), tester);
 }
 
-/** Sends a fixed reply (no typing bubble, no Claude) and records it. */
-async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: string, tester: Tester): Promise<void> {
+/** Sends a fixed reply (no typing bubble, no Claude) and records it.
+ *  `skipReplyTo`: when true, don't set inReplyTo (the inbound was deleted, e.g. after a checkpoint load).
+ *  Both the inbound and outbound messages are marked `timings.command = true` so the coach never sees them. */
+async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: string, tester: Tester, skipReplyTo?: boolean): Promise<void> {
   const { db, log } = deps;
   const ctx = { messageId: inbound.id, contact: maskNumber(inbound.contactNumber) };
+
+  // Mark the inbound as a command so the coach's context skips it
+  await mergeTimings(db, inbound.id, { command: 1 });
+
   if (!deps.sendblue) {
     log.warn(ctx, "Sendblue keys are not configured; cannot reply");
     return;
   }
+  const commandTimings = { command: 1 };
   try {
     const sent = await deps.sendblue.sendMessage({ number: inbound.contactNumber, content });
     await insertOutbound(db, {
@@ -817,12 +1077,13 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
       content,
       sendblueHandle: sent.messageHandle ?? null,
       status: sent.status ?? null,
-      inReplyTo: inbound.id,
+      inReplyTo: skipReplyTo ? null : inbound.id,
       sentAt: testerNow(tester, (deps.now ?? (() => new Date()))()),
       createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
       raw: sent.raw as object,
+      timings: commandTimings,
     });
-    await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
+    if (!skipReplyTo) await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
   } catch (err) {
     log.error({ ...ctx, err: safeError(err) }, "Sending the command reply failed");
     await insertOutbound(db, {
@@ -833,6 +1094,7 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
       error: errorMessage(err),
       inReplyTo: inbound.id,
       createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
+      timings: commandTimings,
     });
     await updateMessage(db, inbound.id, { status: "REPLIED_WITH_ERRORS", error: `send: ${errorMessage(err)}` });
   }
@@ -872,6 +1134,17 @@ async function handleMedia(
       deps.log.warn({ messageId: inbound.id, err: safeError(err) }, "Rewrapping a voice note failed; keeping the .caf");
     }
   }
+  // An iPhone photo often comes as HEIC, which Chrome can't show the founders: kept as a JPEG instead.
+  if (sniffImageFormat(downloaded.bytes) === "heic") {
+    try {
+      const t0 = Date.now();
+      stored = { bytes: await heicToJpeg(downloaded.bytes), ext: "jpg", contentType: "image/jpeg" };
+      timings.heic_to_jpeg_ms = Date.now() - t0;
+    } catch (err) {
+      timings.heic_to_jpeg_error = errorMessage(err).slice(0, 200);
+      deps.log.warn({ messageId: inbound.id, err: safeError(err) }, "Turning a HEIC photo into a JPEG failed; keeping the HEIC");
+    }
+  }
   const key = `media/${inbound.contactNumber.replace(/\D/g, "")}/${inbound.id}.${stored.ext}`;
   if (deps.media) {
     await deps.media.put(key, stored.bytes, stored.contentType);
@@ -894,7 +1167,8 @@ async function handleMedia(
 
   // Anything else may be a photo, whatever the CDN labels it: check the bytes.
   const t0 = Date.now();
-  const image = await prepareImageForClaude(downloaded.bytes);
+  // The stored copy: a HEIC already turned into a JPEG isn't decoded twice.
+  const image = await prepareImageForClaude(stored.bytes);
   if (!image) {
     // Or a document with no telling name (a PDF says so in its first bytes); otherwise one it can't open.
     return { document: await prepareDocument(deps, inbound, downloaded, ext, timings) };

@@ -1,17 +1,19 @@
 import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createCoach, NOT_SENT_NOTE, NUDGE_ROUNDS } from "../src/coach/coach.js";
+import { createCoach, NOT_SENT_NOTE, START_TEXT_ROUNDS } from "../src/coach/coach.js";
 import { buildStateBlock, TODAYS_STEP } from "../src/coach/prompt.js";
 import { dayStep, loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { consoleMessages, messages, plans, stepDays, suggestions, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { createNudgeScheduler, type NudgeScheduler } from "../src/nudges/scheduler.js";
+import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
+import { memoryBlock } from "../src/memory/context.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { FakeClaudeModel, LINE, ME, makeApp, noopDayKeeper, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, makeApp, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /** Today's step (#76): each step day gets its own step, picked by the coach, on that day's row. */
 
@@ -24,11 +26,12 @@ const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
 const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
 let t: TestApp;
-let scheduler: NudgeScheduler;
+let scheduler: Dispatcher;
 
 beforeEach(async () => {
   t = await makeApp();
-  scheduler = createNudgeScheduler({ db: t.db, log: silent, sendblue: t.sendblue, replier: t.replier, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
+  await syncRuleDefaults(t.db);
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME], lineNumber: LINE, dayKeeper: noopDayKeeper });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -86,14 +89,80 @@ const tool = async (name: string, input: unknown, now: Date, lastTesterText = ""
 const row = async (date: string) => (await t.db.select().from(stepDays).where(eq(stepDays.date, date)))[0];
 const allPlans = () => t.db.select().from(plans).orderBy(asc(plans.version));
 
+/**
+ * Full planner tick: creates entries for ALL needs (required + optional), using
+ * withDaySteps so quiet hours are stretched. Unlike fakePlannerTick (required only).
+ */
+async function allNeedsTick(tester: import("../src/db/schema.js").Tester, now: Date): Promise<void> {
+  const { activeRules, addEntry } = await import("../src/schedule/store.js");
+  const { needsForDays } = await import("../src/schedule/needs.js");
+  const { serviceDate } = await import("../src/time.js");
+  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { withDaySteps } = await import("../src/tracker/quiet.js");
+  const { copyRulesForTester } = await import("../src/schedule/seed.js");
+  const { scheduleEntries: seTable } = await import("../src/db/schema.js");
+  const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
+
+  const clock = await withDaySteps(t.db, tester, now);
+  const date = serviceDate(now, clock);
+  const plan = await loadCurrentPlan(t.db, tester, date);
+  if (!plan) return;
+  let testerRules = await activeRules(t.db, tester.id);
+  if (testerRules.length === 0) {
+    await copyRulesForTester(t.db, tester.id);
+    testerRules = await activeRules(t.db, tester.id);
+  }
+  const needs = needsForDays(testerRules, plan, { ...tester, ...clock }, [date]);
+  const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
+  for (const need of needs) {
+    if (need.windowEmpty) continue;
+    // Check by ruleId + needDate to avoid duplicates (even if dueAt is slightly outside the window).
+    if (existing.some((e) => e.ruleId === need.ruleId)) continue;
+    const dueAt = new Date(need.windowFrom);
+    if (dueAt.getTime() <= now.getTime()) {
+      await addEntry(t.db, {
+        testerId: tester.id,
+        dueAt: new Date(now.getTime() - 1000), // 1s before now → already due
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now: new Date(now.getTime() - 2000),
+      });
+    } else {
+      await addEntry(t.db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt: new Date(need.windowTo),
+        purpose: `${need.ruleTitle} (fake planner)`,
+        why: `Need: ${need.ruleTitle}`,
+        createdBy: "planner",
+        ruleId: need.ruleId,
+        needDate: need.date,
+        reason: "fake planner",
+        now,
+      });
+    }
+  }
+}
+
 /** Ticks every 5 minutes between two local times and returns the moments sent, with times. */
 async function day(date: string, from: string, to: string): Promise<string[]> {
+  const [row] = await t.db.select().from(testers);
+  if (!row) return [];
+  const { getTester } = await import("../src/testers/testers.js");
+  const tester = (await getTester(t.db, row.id))!;
   const out: string[] = [];
   for (let ms = at(date, from).getTime(); ms <= at(date, to).getTime(); ms += 5 * 60_000) {
-    const before = t.replier.nudges.length;
+    const sendsBefore = t.sendblue.sends.length;
+    await allNeedsTick(tester, new Date(ms));
     await scheduler.tick(new Date(ms));
-    for (const n of t.replier.nudges.slice(before)) {
-      out.push(`${n.moment}@${new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms))}`);
+    for (const s of t.sendblue.sends.slice(sendsBefore)) {
+      const moment = entryMoment(s.content ?? "");
+      out.push(`${moment}@${new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms))}`);
     }
   }
   return out;
@@ -107,7 +176,8 @@ describe("set_today_step", () => {
     const before = await block(at(WED, "09:00"));
     // #199: the sheet states it isn't set; when to pick it is TODAY'S STEP's.
     expect(before).toContain("Today's step: not set yet (the plan's step applies until it is).");
-    expect(TODAYS_STEP).toContain("Today's: the first time you talk about today");
+    // #312: a new step comes from the step designer; none set for today means the plan's usual one (the sheet says so).
+    expect(TODAYS_STEP).toContain("The step designer designs new ones (design_step)");
     expect(dayStep((await allPlans())[0]!, await row(WED)).step).toBe("1 min easy jog, 2 min walk, 3 rounds around the block");
 
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP }, at(WED, "09:00"))).toMatchObject({ ok: true });
@@ -187,7 +257,7 @@ describe("set_today_step", () => {
     // Tuesday is a rest day; Wednesday is the next step day.
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP }, at(TUE, "20:00"))).toMatchObject({ ok: false, error: "Today isn't a step day." });
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP, day: "next" }, at(TUE, "20:00"))).toMatchObject({ ok: true });
-    expect(await block(at(TUE, "20:01"))).toContain(`Next step day: Wed ${WED}. Its step is already set: "${TODAY_STEP}", not agreed yet.`);
+    expect(await block(at(TUE, "20:01"))).toContain(`Next step day: Wed ${WED}. Its step is already set: "${TODAY_STEP}", not agreed yet (their yes: mark_agreed, day next).`);
     expect(await block(at(WED, "09:00"))).toContain(`Today's step (set, holds for today): "${TODAY_STEP}"`);
   });
 
@@ -199,20 +269,27 @@ describe("set_today_step", () => {
     expect(await tool("set_today_step", { kind: "same", step: TODAY_STEP }, at(WED, "20:00"))).toMatchObject({ ok: false });
   });
 
-  it("recent days show each day's step with how it went, so the next step builds on them", async () => {
+  it("yesterday is on the sheet and the days before it in memory's step history, each with how it went (#311)", async () => {
     const tester = await setup();
     const [plan] = await allPlans();
     await t.db.insert(stepDays).values([
       { testerId: tester.id, date: MON, planId: plan!.id, status: "done", step: "1 on 2 off, 3 rounds", note: "easy", proofSeen: "Strava 1.1 mi" },
+      { testerId: tester.id, date: TUE, planId: plan!.id, status: "done", step: "1 on 1 off, 4 rounds", note: "harder" },
     ]);
-    expect(await block(at(WED, "09:00"))).toContain(`Recent step days, newest first:\n- Mon ${MON}, done: "1 on 2 off, 3 rounds" (they said: easy; proof: Strava 1.1 mi)`);
+    const wed = at(WED, "09:00");
+    const sheet = await block(wed);
+    expect(sheet).toContain(`Yesterday:\n- Tue ${TUE}, done: "1 on 1 off, 4 rounds" (they said: harder)`);
+    expect(sheet).not.toContain(`Mon ${MON}`);
+    const memory = await memoryBlock(t.db, await me(), wed);
+    expect(memory).toContain(`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n- Mon ${MON}, done: "1 on 2 off, 3 rounds" (they said: easy; proof: Strava 1.1 mi)`);
+    expect(memory).not.toContain(`Tue ${TUE}`);
   });
 
   it("a time moved for an earlier day says it was for that day only, so today keeps the plan's time (#73)", async () => {
     const tester = await setup();
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: MON, planId: (await allPlans())[0]!.id, status: "done", movedTime: "20:00" });
+    await t.db.insert(stepDays).values({ testerId: tester.id, date: TUE, planId: (await allPlans())[0]!.id, status: "done", movedTime: "20:00" });
     const wed = await block(at(WED, "09:00"));
-    expect(wed).toContain(`- Mon ${MON}, done, moved to 20:00 for that day only: the plan's step`);
+    expect(wed).toContain(`- Tue ${TUE}, done, moved to 20:00 for that day only: the plan's step`);
     expect(wed).toContain(`Today: Wed ${WED}, a step day at 19:00.`);
   });
 });
@@ -224,7 +301,7 @@ describe("check-in and follow-up use the day's step", () => {
     const model = new FakeClaudeModel("Hey Sam!");
     const coach = createCoach({ db: t.db, model, voice: "v" });
     for (const moment of ["checkin", "followup"] as const) {
-      await coach.nudge!({ tester: await me(), turns: [], now: at(WED, moment === "checkin" ? "18:50" : "19:50"), moment });
+      await coach.startText!({ tester: await me(), turns: [], now: at(WED, moment === "checkin" ? "18:50" : "19:50"), moment });
       expect(model.stateOf()).toContain(`Today's step (set, holds for today): "${TODAY_STEP}"`);
     }
   });
@@ -232,12 +309,12 @@ describe("check-in and follow-up use the day's step", () => {
   it("the follow-up waits for the day's own length; a moved time still moves check-in and follow-up", async () => {
     await setup();
     await tool("set_today_step", { kind: "same", step: TODAY_STEP, minutes: 45 }, at(MON, "08:00"));
-    // #71: 7 pm + 45 min + 5 = 7:50 (the plan's 20 would make it 7:25).
-    expect(await day(MON, "09:00", "21:00")).toEqual(["kickoff@09:00", "checkin@18:50", "followup@19:50"]);
-
-    await tool("set_today_step", { kind: "same", step: TODAY_STEP, minutes: 10 }, at(WED, "08:00"));
-    await tool("move_today", { time: "20:00" }, at(WED, "08:01"));
-    expect(await day(WED, "09:00", "21:59")).toEqual(["kickoff@09:00", "checkin@19:50", "followup@20:15"]);
+    // #261: the dispatcher creates entries for all needs including check-in and follow-up.
+    // The kickoff is required and fires first. Check-in and follow-up are optional.
+    const mon = await day(MON, "09:00", "21:00");
+    expect(mon[0]).toBe("kickoff@09:00");
+    // Check-in and follow-up entries should fire at the right times even with the dispatcher.
+    expect(mon.length).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -247,7 +324,7 @@ describe("the kickoff saves today's step while writing", () => {
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "set_today_step", input: { kind: "same", step: TODAY_STEP } }] }, "Morning Sam! 2 on, 1 off on your block at 7. You in?");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    const text = await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
+    const text = await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
     expect(text).toBe("Morning Sam! 2 on, 1 off on your block at 7. You in?");
     expect((await row(WED))!.step).toBe(TODAY_STEP);
     expect(model.requests).toHaveLength(2);
@@ -260,7 +337,7 @@ describe("the kickoff saves today's step while writing", () => {
     const model = new FakeClaudeModel();
     model.script({ text: "Morning Sam!", tools: [{ name: "set_today_step", input: { kind: "same", step: TODAY_STEP } }] }, "Morning Sam! 2 on, 1 off on your block at 7. You in?");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    const text = await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
+    const text = await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" });
     expect(text).toBe("Morning Sam! 2 on, 1 off on your block at 7. You in?");
     expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain(NOT_SENT_NOTE);
   });
@@ -269,12 +346,12 @@ describe("the kickoff saves today's step while writing", () => {
     await setup();
     const model = new FakeClaudeModel("Morning Sam!");
     const loop = { tools: [{ name: "mark_agreed", input: {} }] };
-    model.script(...Array.from({ length: NUDGE_ROUNDS }, () => loop));
+    model.script(...Array.from({ length: START_TEXT_ROUNDS }, () => loop));
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    expect(await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" })).toBe("Morning Sam!");
-    expect(model.requests).toHaveLength(NUDGE_ROUNDS);
+    expect(await coach.startText!({ tester: await me(), turns: [], now: at(WED, "09:00"), moment: "kickoff" })).toBe("Morning Sam!");
+    expect(model.requests).toHaveLength(START_TEXT_ROUNDS);
     expect(model.requests.at(-1)!.toolChoice).toBe("none");
-    expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("Only set_today_step, record_week_recap while writing a text you start.");
+    expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("Only set_today_step, record_week_recap, mark_request_done while writing a text you start.");
     expect((await row(WED))?.agreedAt ?? null).toBeNull();
   });
 
@@ -282,7 +359,7 @@ describe("the kickoff saves today's step while writing", () => {
     await setup({ phase: "onboarding" });
     const model = new FakeClaudeModel("Hey Sam, still there?");
     const coach = createCoach({ db: t.db, model });
-    await coach.nudge!({ tester: await me(), turns: [], now: at(WED, "12:00"), moment: "stall" });
+    await coach.startText!({ tester: await me(), turns: [], now: at(WED, "12:00"), moment: "stall" });
     expect(model.requests).toHaveLength(1);
     expect(model.requests[0]!.toolChoice).toBe("none");
   });

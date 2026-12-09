@@ -214,7 +214,7 @@ export async function weekNumbers(db: Db, tester: Tester, sunday: string): Promi
   out.streak = (await goalMetrics(db, tester.id, tester.goalSlug, to)).current?.length ?? 0;
   const current = goalPlans.filter((p) => p.startDate && p.startDate <= to).sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
   if (current?.destination) out.destination = current.destination;
-  // The same "understood" as the coach's Sunday look-back: applied or recalled this week.
+  // The same "understood" as the coach's Sunday look-back: applied this week.
   const lessons = await db
     .select()
     .from(takeaways)
@@ -234,7 +234,7 @@ export async function weeklySummary(db: Db, tester: Tester, sunday: string, now:
     `streak ${n.streak}`,
   ].join(", ");
   // Progress as understanding (#78): the destination and the week's learnings with their evidence.
-  const progress = [`Headed for: ${n.destination ?? "no destination yet"}.`, ...(n.learnings.length ? n.learnings : ["No lessons applied or recalled this week."])].join("\n");
+  const progress = [`Headed for: ${n.destination ?? "no destination yet"}.`, ...(n.learnings.length ? n.learnings : ["No lessons applied this week."])].join("\n");
   const facts = `${numbers}.\n${progress}`;
   if (!model) return facts;
   const record = await weekRecord(db, tester, n);
