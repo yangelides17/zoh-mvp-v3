@@ -5784,6 +5784,13 @@
       "change": "unchanged"
     },
     {
+      "text": "Page ${i + 1}",
+      "file": "src/pipeline/inbound.ts",
+      "where": "ingestFile > heading",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
       "text": "Couldn't take them off Sendblue's opt-out list (${errorMessage(err).slice(0, 120)})",
       "file": "src/pipeline/inbound.ts",
       "where": "runCommands",
