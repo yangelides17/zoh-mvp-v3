@@ -1,5 +1,5 @@
 {
-  "id": "64a8216f-da10-40fd-9312-5cd193ed600f",
+  "id": "09f925cc-b5bb-49a5-8cc9-dfacd8d17f92",
   "prevId": "f5881982-857a-4525-b8f6-1a3a9664c1c7",
   "version": "7",
   "dialect": "postgresql",
@@ -922,7 +922,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         },
         "files_call_id_onboarding_calls_id_fk": {
@@ -935,7 +935,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -1485,6 +1485,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "memory_daily_summary_gin": {
+          "name": "memory_daily_summary_gin",
+          "columns": [
+            {
+              "expression": "to_tsvector('english', \"summary\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -1669,6 +1684,21 @@
           "isUnique": false,
           "concurrently": false,
           "method": "btree",
+          "with": {}
+        },
+        "memory_entries_text_gin": {
+          "name": "memory_entries_text_gin",
+          "columns": [
+            {
+              "expression": "to_tsvector('english', \"text\" || ' ' || coalesce(\"detail\", ''))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
           "with": {}
         }
       },
@@ -2390,6 +2420,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "memory_pages_text_gin": {
+          "name": "memory_pages_text_gin",
+          "columns": [
+            {
+              "expression": "to_tsvector('english', \"title\" || ' ' || coalesce(\"about\", ''))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -2611,6 +2656,21 @@
           "isUnique": false,
           "concurrently": false,
           "method": "btree",
+          "with": {}
+        },
+        "messages_text_gin": {
+          "name": "messages_text_gin",
+          "columns": [
+            {
+              "expression": "to_tsvector('english', coalesce(\"content\", '') || ' ' || coalesce(\"transcript\", '') || ' ' || coalesce(\"description\", ''))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
           "with": {}
         }
       },

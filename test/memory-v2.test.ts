@@ -607,6 +607,7 @@ describe("nightly writer tools", () => {
         forgetTopics: [] as string[],
         checklistItems: overrides.checklistItems ?? [],
         accountedItems: new Set<number>(),
+        dismissedItems: new Set<number>(),
         designRunIds: new Set<string>(),
       },
       root, coaching, people, places,
@@ -815,9 +816,11 @@ describe("writeDay", () => {
     const { root } = await ensureRequiredPages(db, tester, at);
     const rootRef = `p:${root.id.slice(0, 8)}`;
 
-    // The writer model: first round opens root, writes the daily summary
+    // The writer model: first the extraction checklist, then rounds of tool calls
     const writer = new FakeClaudeModel();
     writer.script(
+      // Extraction checklist response
+      "[]",
       // Round 1: open root
       { tools: [{ name: "open_pages", input: { pages: [rootRef] } }] },
       // Round 2: write daily summary
@@ -868,7 +871,8 @@ describe("keeper integration", () => {
     });
 
     const model = new FakeClaudeModel();
-    // V2 pass: write_daily_summary
+    // #410: first call is the extraction checklist, then write_daily_summary
+    model.script("[]"); // extraction checklist returns empty array
     model.script(
       { tools: [{ name: "write_daily_summary", input: { text: "V2 tester texted about their day." } }] },
     );
@@ -1237,7 +1241,7 @@ describe("#410 progress, extraction, tools", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), designRunIds: new Set<string>(),
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // write_daily_summary should be blocked
     const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
@@ -1264,7 +1268,7 @@ describe("#410 progress, extraction, tools", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), designRunIds: new Set<string>(),
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // Dismiss items 1 and 3, leaving 2
     const result = await runWriterTool(ctx, "dismiss_items", { items: [1, 3], reason: "Tracker holds it" });
@@ -1396,7 +1400,7 @@ describe("#410 progress, extraction, tools", () => {
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
       checklistItems: [] as import("../src/memory/writer.js").ChecklistItem[],
-      accountedItems: new Set<number>(), designRunIds: new Set<string>(),
+      accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     const result = await runWriterTool(ctx, "add_entry", {
       page: pageRef(root.id), type: "result", text: "Section 3 score",
@@ -1595,5 +1599,166 @@ describe("#412 search improvements", () => {
     expect(searchTool).toBeDefined();
     expect(searchTool!.description).toContain("quoted phrases");
     expect(searchTool!.description).toContain("OR");
+  });
+});
+
+// ─── Fix tests: busy day, two-score, forgotten photo ──────────────────
+
+describe("fix tests", () => {
+  it("checklist: add_entry with explicit items field marks only those items", async () => {
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "22/36 61%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "score", text: "30/40 75%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 3, kind: "fact", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // File one result covering only item 1
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 1: 22/36",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 22, out_of: 36, unit: "questions", items: [1],
+    });
+    expect(r1.ok).toBe(true);
+    // Item 1 should be accounted, items 2 and 3 should not
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(false);
+    expect(ctx.accountedItems.has(3)).toBe(false);
+
+    // File second result covering only item 2
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 2: 30/40",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 30, out_of: 40, unit: "questions", items: [2],
+    });
+    expect(r2.ok).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(true);
+    expect(ctx.accountedItems.has(3)).toBe(false);
+  });
+
+  it("extraction checklist throws on unparseable response (not silent [])", async () => {
+    const { runExtractionChecklist } = await import("../src/memory/writer.js");
+    const badModel = new FakeClaudeModel("This is not JSON at all");
+    await expect(runExtractionChecklist(badModel, "Hey coach", [])).rejects.toThrow();
+  });
+
+  it("forgotten photo removes its file and chunks, entries filed from it, no orphaned sources", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const { createFile, createChunk, getTesterFiles } = await import("../src/memory/files.js");
+    const { memoryEntrySources } = await import("../src/db/schema.js");
+    const { addEntrySource } = await import("../src/memory/store.js");
+
+    // 1. A photo message → file + chunk
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "Study notes" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Description", text: "Photo of chemistry notes" }, at);
+
+    // 2. An entry filed from the photo (citing its file and setting sourceMessageId to the photo's message)
+    const entry = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Chemistry study notes (4 chapters, 24 topics)",
+      sourceMessageId: msgId, learnedOn: "2025-10-06",
+    }, at);
+    await addEntrySource(db, entry.id, tester.id, "file", file.id, { note: "full TOC" });
+
+    // 3. Forget the photo's text
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    // The checker: identification step → empty JSON, then sensitive check → "No notable events."
+    const checker = new FakeClaudeModel("No notable events.");
+    checker.script(JSON.stringify({ entries: [], pages: [], summaries: [] }));
+    const result = await runMemoryTool(db, tester, "forget", {
+      facts: [entryRef(entry.id)],
+      note: "study notes",
+    }, { at, budget, checker, sourceMessageId: msgId });
+    expect(result.ok).toBe(true);
+
+    // The entry should be gone
+    const remaining = await getEntries(db, root.id);
+    expect(remaining.find((e) => e.text.includes("Chemistry study notes"))).toBeUndefined();
+
+    // The file and chunks should be gone (via deleteFilesByMessage)
+    const filesLeft = await getTesterFiles(db, tester.id);
+    expect(filesLeft.find((f) => f.id === file.id)).toBeUndefined();
+
+    // No orphaned memory_entry_sources rows
+    const sources = await db.select().from(memoryEntrySources).where(eq(memoryEntrySources.testerId, tester.id));
+    expect(sources).toHaveLength(0);
+  });
+
+  it("two scores from one text filed as two separate results with explicit items", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "Section 1: 22/36 61%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "score", text: "Section 2: 30/40 75%", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+
+    // File first score (item 1)
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 1 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 22, out_of: 36, items: [1],
+    });
+    // File second score (item 2)
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 2 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 30, out_of: 40, items: [2],
+    });
+
+    // Both entries should exist
+    const entries = await getEntries(db, root.id);
+    const results = entries.filter((e) => e.type === "result");
+    expect(results).toHaveLength(2);
+    expect(results[0]!.value).toBe("22");
+    expect(results[1]!.value).toBe("30");
+
+    // Both checklist items should be accounted
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(true);
+  });
+
+  it("busy day with more than 10 extracted items all get accounted", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const items: import("../src/memory/writer.js").ChecklistItem[] = Array.from({ length: 12 }, (_, i) => ({
+      index: i + 1,
+      kind: "fact" as const,
+      text: `Item ${i + 1} from today`,
+      source: `m:${msgId.slice(0, 8)}`,
+    }));
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+
+    // File items 1-5 as entries
+    for (let i = 1; i <= 5; i++) {
+      await runWriterTool(ctx, "add_entry", {
+        page: pageRef(root.id), type: "fact", text: `Filed item ${i}`,
+        source: `m:${msgId.slice(0, 8)}`, items: [i],
+      });
+    }
+    // Dismiss items 6-12
+    await runWriterTool(ctx, "dismiss_items", { items: [6, 7, 8, 9, 10, 11, 12], reason: "Already in memory" });
+
+    // All 12 should be accounted
+    expect(ctx.accountedItems.size).toBe(12);
+    // write_daily_summary should now be allowed
+    const result = await runWriterTool(ctx, "write_daily_summary", { text: "Busy day." });
+    expect(result.ok).toBe(true);
   });
 });

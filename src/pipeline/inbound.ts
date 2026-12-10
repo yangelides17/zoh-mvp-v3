@@ -68,6 +68,8 @@ export interface PipelineDeps {
   fetchMedia: MediaFetcher;
   /** Describes photos as they arrive, for coach memory; missing when Claude isn't configured. */
   describer?: MediaDescriber;
+  /** #411: full photo reader for file chunks; missing when Claude isn't configured. */
+  fileReader?: import("../media/reader.js").FileReader;
   now?: () => Date;
   /** Defaults to RETRY_DELAYS_MS; tests pass zeros. */
   retryDelaysMs?: number[];
@@ -851,6 +853,86 @@ async function describeMedia(
     if (description) await updateMessage(deps.db, inbound.id, { description });
   } catch (err) {
     deps.log.error({ messageId: inbound.id, contact: maskNumber(inbound.contactNumber), err: safeError(err) }, "Describing media failed");
+  }
+
+  // #411: create file and chunk rows for every inbound media, after the description.
+  try {
+    const { getTesterByPhone } = await import("../testers/testers.js");
+    const tester = await getTesterByPhone(deps.db, inbound.contactNumber);
+    if (!tester) return;
+    await ingestFile(deps, inbound, tester, prepared, kind);
+  } catch (err) {
+    deps.log.error({ messageId: inbound.id, err: safeError(err) }, "File ingest failed");
+  }
+}
+
+/** #411: create a file row and searchable chunks for an inbound media message. */
+async function ingestFile(
+  deps: PipelineDeps,
+  inbound: Message,
+  tester: { id: string },
+  prepared: PreparedMedia | undefined,
+  kind: string,
+): Promise<void> {
+  const { createFile, createChunk } = await import("../memory/files.js");
+  const now = deps.now?.() ?? new Date();
+  const summary = inbound.description ?? inbound.transcript?.slice(0, 100) ?? undefined;
+  const doc = prepared?.document;
+  const pageCount = doc?.kind === "pdf" ? doc.pages : doc?.kind === "text" ? doc.pages : undefined;
+
+  const file = await createFile(deps.db, {
+    testerId: tester.id,
+    messageId: inbound.id,
+    kind,
+    name: undefined,
+    pages: pageCount,
+    summary,
+  }, now);
+
+  if (kind === "image" && prepared?.image && deps.fileReader) {
+    // Full photo reading with retry on cutoff
+    const { files: filesTable } = await import("../db/schema.js");
+    const { eq: eqOp } = await import("drizzle-orm");
+    let result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined);
+    if (result.cutOff) {
+      // Retry once — a cut-off reading is flagged and retried in parts
+      await deps.db.update(filesTable).set({ status: "flagged", updatedAt: now }).where(eqOp(filesTable.id, file.id));
+      result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined);
+    }
+    if (result.transcription) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcription", text: result.transcription }, now);
+    }
+    if (result.description) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, now);
+    }
+  } else if (doc?.kind === "pdf") {
+    // PDF: one chunk per page
+    const { extractText } = await import("unpdf");
+    const bytes = inbound.mediaKey && deps.media ? (await deps.media.get(inbound.mediaKey))?.bytes : undefined;
+    if (bytes) {
+      const { totalPages, text: fullText } = await extractText(bytes, { mergePages: false });
+      const pages = typeof fullText === "string" ? [fullText] : fullText;
+      for (let i = 0; i < pages.length; i++) {
+        const pageText = pages[i]?.trim();
+        if (pageText) {
+          await createChunk(deps.db, { fileId: file.id, testerId: tester.id, pageFrom: i + 1, pageTo: i + 1, heading: `Page ${i + 1}`, text: pageText }, now);
+        }
+      }
+    } else if (doc.text) {
+      // Fallback: merged text as one chunk
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: doc.pages, text: doc.text }, now);
+    }
+  } else if (doc?.kind === "text" && doc.text) {
+    await createChunk(deps.db, { fileId: file.id, testerId: tester.id, text: doc.text }, now);
+  } else if (kind === "audio" && inbound.transcript) {
+    // Voice notes: chunked by time (simple: one chunk with the full transcript)
+    await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcript", text: inbound.transcript }, now);
+  } else if (kind === "video") {
+    const watched = prepared?.video;
+    const transcript = watched && "account" in watched ? watched.account : inbound.transcript;
+    if (transcript) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcript", text: transcript }, now);
+    }
   }
 }
 

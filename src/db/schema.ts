@@ -59,8 +59,8 @@ export const messages = pgTable(
   (t) => [
     index("messages_contact_created_idx").on(t.contactNumber, t.createdAt),
     check("messages_direction_check", sql`${t.direction} in ('inbound', 'outbound')`),
-    // #412: GIN index for full-text search on messages
-    index("messages_text_gin").using("gin", sql`to_tsvector('english', coalesce(${t.content}, '') || ' ' || coalesce(${t.transcript}, ''))`),
+    // #412: GIN index for full-text search on messages (matches the searchMemory query expression)
+    index("messages_text_gin").using("gin", sql`to_tsvector('english', coalesce(${t.content}, '') || ' ' || coalesce(${t.transcript}, '') || ' ' || coalesce(${t.description}, ''))`),
   ],
 );
 
@@ -942,9 +942,9 @@ export const files = pgTable(
       .notNull()
       .references(() => testers.id, { onDelete: "cascade" }),
     /** The inbound message this file came from (photos, documents, voice notes, videos). */
-    messageId: uuid("message_id").references(() => messages.id, { onDelete: "set null" }),
+    messageId: uuid("message_id").references(() => messages.id, { onDelete: "cascade" }),
     /** Or the onboarding call (call recordings). */
-    callId: uuid("call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "set null" }),
+    callId: uuid("call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
     /** photo, document, audio, video. */
     kind: text("kind").notNull(),
     name: text("name"),

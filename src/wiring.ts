@@ -80,6 +80,7 @@ export function appDeps(
       rewrapper: pick("rewrapper", () => createFfmpegRewrapper()),
       holdingAfterMs: pick("holdingAfterMs", () => HOLDING_AFTER_MS),
       describer: pick("describer", () => makeDescriber(config)),
+      fileReader: pick("fileReader", () => makeFileReader(config)),
     },
     webhookSecret: config.sendblue.webhookSecret,
     console: config.console,
@@ -293,6 +294,29 @@ function makeDescriber(config: Config) {
   return config.claude.apiKey
     ? createMediaDescriber(createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: 1000, effort: "low" }))
     : undefined;
+}
+
+/** #411: full photo reader for file chunks (Sonnet at higher max_tokens than the describer). */
+function makeFileReader(config: Config) {
+  if (!config.claude.apiKey) return undefined;
+  // Lazy-imported to avoid circular dependencies at startup.
+  let reader: import("./media/reader.js").FileReader | undefined;
+  return {
+    async readPhoto(...args: Parameters<import("./media/reader.js").FileReader["readPhoto"]>) {
+      if (!reader) {
+        const { createFileReader } = await import("./media/reader.js");
+        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 4000, effort: "low", timeoutMs: 60_000 }));
+      }
+      return reader.readPhoto(...args);
+    },
+    async readDocumentPage(...args: Parameters<import("./media/reader.js").FileReader["readDocumentPage"]>) {
+      if (!reader) {
+        const { createFileReader } = await import("./media/reader.js");
+        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 4000, effort: "low", timeoutMs: 60_000 }));
+      }
+      return reader.readDocumentPage(...args);
+    },
+  } satisfies import("./media/reader.js").FileReader;
 }
 
 function makeSendblue(config: Config) {

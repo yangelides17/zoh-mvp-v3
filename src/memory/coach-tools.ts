@@ -310,6 +310,9 @@ export async function runMemoryTool(
 
       if (everything) {
         await deleteMemory(db, tester.id);
+        // #411: delete all files and chunks
+        const { deleteFiles } = await import("./files.js");
+        await deleteFiles(db, tester.id);
         await clearForgetTopics(db, tester.id);
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
         // #410: styleNotes no longer written (Coaching entries are the single source).
@@ -480,6 +483,11 @@ ${memTree}`;
         }
       }
 
+      // #411: delete files and chunks for forgotten messages
+      if (forgottenMsgIds.length) {
+        const { deleteFilesByMessage } = await import("./files.js");
+        await deleteFilesByMessage(db, tester.id, forgottenMsgIds);
+      }
       // #311: the person notes drop every line citing what was forgotten or touching the topic, before the replan reads them.
       {
         const { scrubNotes } = await import("./person.js");

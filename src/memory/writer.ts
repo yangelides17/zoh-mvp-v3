@@ -144,6 +144,7 @@ const schemas = {
     value: z.number().optional(),
     out_of: z.number().optional(),
     unit: text(20).optional(),
+    items: z.array(z.number().int().min(1)).max(10).optional(),
   }).strict(),
   correct_entry: z.object({
     entry: ref,
@@ -199,6 +200,7 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
       value: { type: "number", description: "result only: the number (68 for 68%)" },
       out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
       unit: { type: "string", description: "result only: unit (%, questions, pages)" },
+      items: { type: "array", items: { type: "integer" }, description: "Checklist item numbers this entry covers" },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
@@ -270,6 +272,8 @@ interface WriterDayContext {
   checklistItems: ChecklistItem[];
   /** #410: checklist item indices that have been filed or dismissed. */
   accountedItems: Set<number>;
+  /** #410: checklist item indices that were dismissed (subset of accountedItems). */
+  dismissedItems: Set<number>;
   /** #410: design run IDs available as inferred sources (dr: refs). */
   designRunIds: Set<string>;
 }
@@ -369,10 +373,12 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (src.designRunId) {
         await addEntrySource(ctx.db, entry.id, ctx.tester.id, "design_run", src.designRunId);
       }
-      // #410: mark matching checklist items as accounted when filing
-      for (const item of ctx.checklistItems) {
-        if (!ctx.accountedItems.has(item.index) && item.source === input.source) {
-          ctx.accountedItems.add(item.index);
+      // #410: mark explicitly named checklist items as accounted
+      if (input.items?.length) {
+        for (const idx of input.items) {
+          if (ctx.checklistItems.some((i) => i.index === idx)) {
+            ctx.accountedItems.add(idx);
+          }
         }
       }
       const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
@@ -506,6 +512,7 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         const item = ctx.checklistItems.find((i) => i.index === idx);
         if (!item) { invalid.push(idx); continue; }
         ctx.accountedItems.add(idx);
+        ctx.dismissedItems.add(idx);
         dismissed.push(idx);
       }
       const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
@@ -811,37 +818,43 @@ Do not include: ZOH's words, one-day reactions that belong in a daily summary, a
 Return a JSON array only, no other text. If nothing to extract, return [].`;
 
 /**
- * #410: runs before the writer each night. A Sonnet call that reads the day's texts and design runs,
- * returns a structured list of items for the writer to file or dismiss.
+ * #410: runs before the writer each night. A Sonnet call that reads the day's texts, design runs,
+ * and new file chunks, returns a structured list of items for the writer to file or dismiss.
+ * Uses the writer model (Sonnet), not the checker (Haiku 256 tokens), because a busy day's
+ * JSON can easily exceed 256 tokens. Throws on unparseable response.
  */
 export async function runExtractionChecklist(
-  checker: ClaudeModel,
+  model: ClaudeModel,
   transcript: string,
   designRuns: { id: string; purpose: string; step: string; why: string }[],
+  fileChunkTexts?: { ref: string; heading: string; text: string }[],
 ): Promise<ChecklistItem[]> {
-  const designContext = designRuns.length > 0
-    ? `\n\nSTEP DESIGNS TODAY:\n${designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`).join("\n")}\n\nAlso extract durable insights from the designer's reasoning (what it learned about the tester's pace, capacity, or approach). Use the dr: ref as source for these.`
-    : "";
-  const response = await checker.create({
-    system: [{ type: "text", text: EXTRACTION_PROMPT + designContext }],
+  const extra: string[] = [];
+  if (designRuns.length > 0) {
+    extra.push(`STEP DESIGNS TODAY:\n${designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`).join("\n")}\nAlso extract durable insights from the designer's reasoning. Use the dr: ref as source.`);
+  }
+  if (fileChunkTexts?.length) {
+    extra.push(`NEW FILE CHUNKS TODAY:\n${fileChunkTexts.map((c) => `${c.ref} [${c.heading}]: ${c.text.slice(0, 300)}`).join("\n")}\nFor files, extract structure (sections, counts), not every line.`);
+  }
+  const systemText = EXTRACTION_PROMPT + (extra.length ? "\n\n" + extra.join("\n\n") : "");
+  const response = await model.create({
+    system: [{ type: "text", text: systemText }],
     messages: [{ role: "user", content: transcript }],
     tools: [],
     toolChoice: "none",
   });
-  const text = response.content.find((b) => b.type === "text")?.text ?? "[]";
+  const text = response.content.find((b) => b.type === "text")?.text ?? "";
+  if (response.stopReason !== "end_turn") throw new Error("Extraction checklist response was cut off");
   const jsonStr = text.replace(/^```json?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
-  try {
-    const raw = JSON.parse(jsonStr) as { kind: string; text: string; source: string }[];
-    if (!Array.isArray(raw)) return [];
-    return raw.map((item, i) => ({
-      index: i + 1,
-      kind: (["score", "count", "completion", "decision", "milestone", "fact", "file_structure"].includes(item.kind) ? item.kind : "fact") as ChecklistItem["kind"],
-      text: String(item.text ?? "").slice(0, 500),
-      source: String(item.source ?? "").slice(0, 40),
-    }));
-  } catch {
-    return [];
-  }
+  if (!jsonStr) return [];
+  const raw = JSON.parse(jsonStr) as unknown;
+  if (!Array.isArray(raw)) throw new Error(`Extraction checklist returned non-array: ${typeof raw}`);
+  return (raw as { kind: string; text: string; source: string }[]).map((item, i) => ({
+    index: i + 1,
+    kind: (["score", "count", "completion", "decision", "milestone", "fact", "file_structure"].includes(item.kind) ? item.kind : "fact") as ChecklistItem["kind"],
+    text: String(item.text ?? "").slice(0, 500),
+    source: String(item.source ?? "").slice(0, 40),
+  }));
 }
 
 // ─── Main writeDay ──────────────────────────────────────────────────────
@@ -892,7 +905,7 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
-    checklistItems: [], accountedItems: new Set(), designRunIds: new Set(),
+    checklistItems: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(),
   };
 }
 
@@ -951,17 +964,29 @@ export async function writeDay(
     .orderBy(desc(plannerBriefs.at)).limit(1);
   const briefForDay = briefRow && localDate(briefRow.at, tester.timeZone) === date ? briefRow.brief : undefined;
 
-  // #410: run extraction checklist
+  // #410: run extraction checklist (uses the writer model — Sonnet — not Haiku)
   const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
+
+  // #411: fetch new file chunks from today for the checklist
+  const { fileChunks: fileChunksTable, files: filesTable } = await import("../db/schema.js");
+  const { gte: gteOp, eq: eqDate } = await import("drizzle-orm");
+  const dayStart = addDays(date, 0); // just the date string
+  const todayChunks = await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+    .from(fileChunksTable)
+    .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+    .where(and(eq(fileChunksTable.testerId, tester.id), gteOp(filesTable.createdAt, new Date(date + "T00:00:00Z"))))
+    .limit(20);
+  const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
+
   let checklistItems: ChecklistItem[] = [];
   try {
-    checklistItems = await runExtractionChecklist(checker, transcript, designRuns);
+    checklistItems = await runExtractionChecklist(writerModel, transcript, designRuns, fileChunkTexts);
   } catch (err) {
-    // Retry once
+    // Retry once on parse failure or cutoff
     try {
-      checklistItems = await runExtractionChecklist(checker, transcript, designRuns);
-    } catch {
-      log?.error({ contact: maskNumber(tester.phone), date, err: err instanceof Error ? err.message : String(err) }, "Extraction checklist failed after retry");
+      checklistItems = await runExtractionChecklist(writerModel, transcript, designRuns, fileChunkTexts);
+    } catch (retryErr) {
+      log?.error({ contact: maskNumber(tester.phone), date, err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Extraction checklist failed after retry");
       throw new Error("Extraction checklist failed after retry");
     }
   }
@@ -970,7 +995,7 @@ export async function writeDay(
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
-    checklistItems, accountedItems: new Set(), designRunIds,
+    checklistItems, accountedItems: new Set(), dismissedItems: new Set(), designRunIds,
   };
 
   const contextOpts: WriterContextOpts = { checklistItems, designRuns, plannerBrief: briefForDay };
@@ -1017,6 +1042,14 @@ export async function writeDay(
     const theirs = texts.filter((m) => m.direction === "inbound").length;
     const allMsgIds = await allMessageIdsOn(db, tester, date);
     await writeDaily(db, tester.id, date, `${theirs} text${theirs === 1 ? "" : "s"} from them; no summary written.`, allMsgIds, at);
+  }
+
+  // #410: record checklist counts per night
+  const extractedCount = ctx.checklistItems.length;
+  const dismissedCount = ctx.dismissedItems.size;
+  const filedCount = ctx.accountedItems.size - dismissedCount;
+  if (extractedCount > 0) {
+    log?.info({ contact: maskNumber(tester.phone), date, extracted: extractedCount, filed: filedCount, dismissed: dismissedCount }, "checklist.counts");
   }
 
   return true;
@@ -1133,23 +1166,23 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
   const headline = (doc: ReturnType<typeof sql>) => sql<string>`ts_headline('english', ${doc}, ${qSql}, 'MaxFragments=2,MaxWords=40')`;
 
   async function runSearch(matchFn: typeof match, rankFn: typeof rank, headlineFn: typeof headline) {
-    // 1. Entries (current/open)
-    const entryDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '') || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    // 1. Entries: match on text+detail (covered by GIN index), join page for context
+    const entryIndexDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '')`;
     const entryRows = await db
-      .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rankFn(entryDoc), snippet: headlineFn(sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '')`) })
+      .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rankFn(entryIndexDoc), snippet: headlineFn(entryIndexDoc) })
       .from(memoryEntries)
       .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
-      .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), matchFn(entryDoc)))
-      .orderBy(desc(rankFn(entryDoc)))
+      .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), matchFn(entryIndexDoc)))
+      .orderBy(desc(rankFn(entryIndexDoc)))
       .limit(limit);
 
-    // 2. Pages
-    const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    // 2. Pages: match on title+about (covered by GIN index)
+    const pageIndexDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '')`;
     const pageRows = await db
-      .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rankFn(pageDoc), snippet: headlineFn(pageDoc) })
+      .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rankFn(pageIndexDoc), snippet: headlineFn(pageIndexDoc) })
       .from(memoryPages)
-      .where(andOp(eqOp(memoryPages.testerId, tester.id), matchFn(pageDoc)))
-      .orderBy(desc(rankFn(pageDoc)))
+      .where(andOp(eqOp(memoryPages.testerId, tester.id), matchFn(pageIndexDoc)))
+      .orderBy(desc(rankFn(pageIndexDoc)))
       .limit(limit);
 
     // 3. Daily summaries

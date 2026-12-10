@@ -87,42 +87,39 @@ export async function searchFiles(
   limit: number,
 ): Promise<{ fileId: string; chunkId: string; kind: string; pageFrom: number | null; pageTo: number | null; secondsFrom: string | null; secondsTo: string | null; headline: string; score: number }[]> {
   const start = memoryStart(tester);
-  // Build the tsquery — plainto_tsquery to avoid syntax errors
-  const q = sql`plainto_tsquery('english', ${query})`;
+  // #412: websearch_to_tsquery with sanitized input, OR fallback
+  const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
+  if (!sanitized) return [];
+
   const doc = sql`${fileChunks.text}`;
-  const match = sql`to_tsvector('english', ${doc}) @@ ${q}`;
-  const rank = sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
-  const headline = sql<string>`ts_headline('english', ${doc}, ${q}, 'MaxFragments=2,MaxWords=40')`;
-
-  // Exclude chunks from files whose message is forgotten
   const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+  const baseWhere = and(
+    eq(fileChunks.testerId, tester.id),
+    gte(files.createdAt, start),
+    sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
+  );
 
-  const rows = await db
-    .select({
-      fileId: files.id,
-      chunkId: fileChunks.id,
-      kind: files.kind,
-      pageFrom: fileChunks.pageFrom,
-      pageTo: fileChunks.pageTo,
-      secondsFrom: fileChunks.secondsFrom,
-      secondsTo: fileChunks.secondsTo,
-      headline,
-      score: rank,
-    })
-    .from(fileChunks)
-    .innerJoin(files, eq(files.id, fileChunks.fileId))
-    .where(
-      and(
-        eq(fileChunks.testerId, tester.id),
-        gte(files.createdAt, start),
-        match,
-        // Exclude files from forgotten messages
-        sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
-      ),
-    )
-    .orderBy(desc(rank))
-    .limit(limit);
+  async function run(q: ReturnType<typeof sql>) {
+    const match = sql`to_tsvector('english', ${doc}) @@ ${q}`;
+    const rank = sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
+    const hl = sql<string>`ts_headline('english', ${doc}, ${q}, 'MaxFragments=2,MaxWords=40')`;
+    return db
+      .select({ fileId: files.id, chunkId: fileChunks.id, kind: files.kind, pageFrom: fileChunks.pageFrom, pageTo: fileChunks.pageTo, secondsFrom: fileChunks.secondsFrom, secondsTo: fileChunks.secondsTo, headline: hl, score: rank })
+      .from(fileChunks)
+      .innerJoin(files, eq(files.id, fileChunks.fileId))
+      .where(and(baseWhere, match))
+      .orderBy(desc(rank))
+      .limit(limit);
+  }
 
+  let rows = await run(sql`websearch_to_tsquery('english', ${sanitized})`);
+  // OR fallback when AND finds nothing
+  if (rows.length === 0) {
+    const words = sanitized.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      rows = await run(sql`websearch_to_tsquery('english', ${words.join(" OR ")})`);
+    }
+  }
   return rows;
 }
 
@@ -133,8 +130,10 @@ export async function readFileChunks(
   fileId: string,
   opts?: { pageFrom?: number; pageTo?: number },
 ): Promise<{ heading: string | null; text: string; pageFrom: number | null; pageTo: number | null }[]> {
+  const { lte } = await import("drizzle-orm");
   const conditions = [eq(fileChunks.fileId, fileId), eq(fileChunks.testerId, testerId)];
   if (opts?.pageFrom != null) conditions.push(gte(fileChunks.pageFrom, opts.pageFrom));
+  if (opts?.pageTo != null) conditions.push(lte(fileChunks.pageTo, opts.pageTo));
 
   return db
     .select({ heading: fileChunks.heading, text: fileChunks.text, pageFrom: fileChunks.pageFrom, pageTo: fileChunks.pageTo })
