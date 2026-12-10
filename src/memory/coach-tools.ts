@@ -2,8 +2,8 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
-import { clearCoaching, dropStyleNote, markOverridden } from "../coaching/coaching.js";
-import { memoryForgotten, type Message, type Tester } from "../db/schema.js";
+import { clearCoaching, markOverridden } from "../coaching/coaching.js";
+import { memoryEntries, memoryForgotten, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
@@ -26,6 +26,7 @@ import {
   getEntries,
   getForgetTopics,
   deleteEntryWithHistory,
+  replaceEntry,
   updateDailySummary,
   entryRef,
   pageRef,
@@ -183,25 +184,12 @@ export async function runMemoryTool(
   switch (name as MemoryToolName) {
     case "save_preference": {
       const { preference, replaces, overrides_guidance } = parsed.data as z.infer<typeof schemas.save_preference>;
-      // Drop learned entries being replaced
-      const dropped: string[] = [];
-      for (const ref of replaces ?? []) {
-        const entry = await findEntry(db, tester.id, ref);
-        if (entry) {
-          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone }, ctx.scheduleHook);
-          if (result.ok) dropped.push(entry.text);
-        }
-      }
-      // Also kept on the tester for the state block, which every phase reads.
-      const notes = tester.styleNotes ? `${tester.styleNotes}; ${preference}` : preference;
-      const updated = await updateTester(db, tester.id, { styleNotes: notes });
       // #158: their word beats the team's guidance; the line is marked and the founders are told.
       const clashed: string[] = [];
       for (const ref of overrides_guidance ?? []) {
         const line = await markOverridden(db, tester, ref, preference, at);
         if (line) clashed.push(line.text);
       }
-      // Save the preference as an entry on Coaching.
       // The source message is the text being answered, or the tester's most recent text.
       const sourceId = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
       if (!sourceId) {
@@ -211,29 +199,41 @@ export async function runMemoryTool(
       const { coaching } = await ensureRequiredPages(db, tester, at);
       const fTopics = await getForgetTopics(db, tester.id);
       const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, preference, fTopics) : null;
+      const entryData = {
+        pageId: coaching.id, testerId: tester.id, type: "note" as const,
+        sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
+      };
       if (rejection) {
         const { classifyPreference } = await import("./writer.js");
         const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
         if (classification) {
-          await addEntry(db, {
-            pageId: coaching.id, testerId: tester.id, type: "note",
-            text: classification.neutral,
-            sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-          }, at, { timeZone: tester.timeZone });
+          await addEntry(db, { ...entryData, text: classification.neutral }, at, { timeZone: tester.timeZone });
           await addForgetTopic(db, tester.id, classification.topic, at);
         }
       } else {
-        await addEntry(db, {
-          pageId: coaching.id, testerId: tester.id, type: "note",
-          text: preference,
-          sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-        }, at, { timeZone: tester.timeZone });
+        // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
+        // stays un-forgotten). Extra replaced entries are expired directly.
+        const replaced: string[] = [];
+        let firstOld: import("../db/schema.js").MemoryEntry | undefined;
+        for (const ref of replaces ?? []) {
+          const entry = await findEntry(db, tester.id, ref);
+          if (entry) {
+            if (!firstOld) { firstOld = entry; }
+            else {
+              await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
+            }
+            replaced.push(entry.text);
+          }
+        }
+        if (firstOld) {
+          await replaceEntry(db, firstOld, { ...entryData, text: preference }, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
+        } else {
+          await addEntry(db, { ...entryData, text: preference }, at, { timeZone: tester.timeZone });
+        }
       }
-      const extra = [
-        dropped.length ? ` Dropped the learned preference it overrides: ${dropped.join("; ")}.` : "",
-        clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "",
-      ].join("");
-      return { ok: true, message: `Preference saved: ${preference}.${extra}`, tester: updated, memoryChanged: true };
+      // #410: styleNotes no longer written. Coaching entries are the single source for stated preferences.
+      const extra = clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "";
+      return { ok: true, message: `Preference saved: ${preference}.${extra}`, tester, memoryChanged: true };
     }
 
     case "open_pages": {
@@ -280,7 +280,8 @@ export async function runMemoryTool(
         await deleteMemory(db, tester.id);
         await clearForgetTopics(db, tester.id);
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-        const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
+        // #410: styleNotes no longer written (Coaching entries are the single source).
+        const updated = await updateTester(db, tester.id, { memorySince: at });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
         // #261: cancel all pending schedule entries, stop the rules that came from their texts, rebuild the plan.
         const { runForgetHook } = await import("../schedule/hooks.js");
