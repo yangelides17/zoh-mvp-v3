@@ -344,6 +344,13 @@
       "when": 1796935986324,
       "tag": "0048_glossy_spencer_smythe",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796940152899,
+      "tag": "0049_thin_alex_power",
+      "breakpoints": true
     }
   ]
 }

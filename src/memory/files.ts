@@ -1,0 +1,156 @@
+import { and, desc, eq, gte, sql } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import { fileChunks, files, memoryForgotten, type File, type FileChunk } from "../db/schema.js";
+import { memoryStart } from "./helpers.js";
+import type { Tester } from "../db/schema.js";
+
+/**
+ * #411: file and chunk data layer. Every file the tester sends gets a row in `files` and
+ * one or more searchable chunks in `file_chunks`. The search tools query these.
+ */
+
+export interface CreateFileInput {
+  testerId: string;
+  messageId?: string;
+  callId?: string;
+  kind: string;
+  name?: string;
+  pages?: number;
+  summary?: string;
+}
+
+export async function createFile(db: Db, input: CreateFileInput, at: Date): Promise<File> {
+  const [row] = await db.insert(files).values({
+    testerId: input.testerId,
+    messageId: input.messageId ?? null,
+    callId: input.callId ?? null,
+    kind: input.kind,
+    name: input.name ?? null,
+    pages: input.pages ?? null,
+    summary: input.summary ?? null,
+    status: "ready",
+    createdAt: at,
+    updatedAt: at,
+  }).returning();
+  if (!row) throw new Error("createFile returned no row");
+  return row;
+}
+
+export interface CreateChunkInput {
+  fileId: string;
+  testerId: string;
+  pageFrom?: number;
+  pageTo?: number;
+  secondsFrom?: string;
+  secondsTo?: string;
+  heading?: string;
+  text: string;
+}
+
+export async function createChunk(db: Db, input: CreateChunkInput, at: Date): Promise<FileChunk> {
+  const [row] = await db.insert(fileChunks).values({
+    fileId: input.fileId,
+    testerId: input.testerId,
+    pageFrom: input.pageFrom ?? null,
+    pageTo: input.pageTo ?? null,
+    secondsFrom: input.secondsFrom ?? null,
+    secondsTo: input.secondsTo ?? null,
+    heading: input.heading ?? null,
+    text: input.text,
+    createdAt: at,
+  }).returning();
+  if (!row) throw new Error("createChunk returned no row");
+  return row;
+}
+
+/** Get a file by ID. */
+export async function getFile(db: Db, fileId: string): Promise<File | undefined> {
+  const [row] = await db.select().from(files).where(eq(files.id, fileId)).limit(1);
+  return row;
+}
+
+/** Get chunks for a file. */
+export async function getFileChunks(db: Db, fileId: string): Promise<FileChunk[]> {
+  return db.select().from(fileChunks).where(eq(fileChunks.fileId, fileId)).orderBy(fileChunks.pageFrom, fileChunks.secondsFrom);
+}
+
+/** Get files for a tester, newest first. */
+export async function getTesterFiles(db: Db, testerId: string, limit = 20): Promise<File[]> {
+  return db.select().from(files).where(eq(files.testerId, testerId)).orderBy(desc(files.createdAt)).limit(limit);
+}
+
+/** #411: search file chunks with full-text search. Respects memoryStart and forgotten texts. */
+export async function searchFiles(
+  db: Db,
+  tester: Tester,
+  query: string,
+  limit: number,
+): Promise<{ fileId: string; chunkId: string; kind: string; pageFrom: number | null; pageTo: number | null; secondsFrom: string | null; secondsTo: string | null; headline: string; score: number }[]> {
+  const start = memoryStart(tester);
+  // Build the tsquery — plainto_tsquery to avoid syntax errors
+  const q = sql`plainto_tsquery('english', ${query})`;
+  const doc = sql`${fileChunks.text}`;
+  const match = sql`to_tsvector('english', ${doc}) @@ ${q}`;
+  const rank = sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
+  const headline = sql<string>`ts_headline('english', ${doc}, ${q}, 'MaxFragments=2,MaxWords=40')`;
+
+  // Exclude chunks from files whose message is forgotten
+  const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+
+  const rows = await db
+    .select({
+      fileId: files.id,
+      chunkId: fileChunks.id,
+      kind: files.kind,
+      pageFrom: fileChunks.pageFrom,
+      pageTo: fileChunks.pageTo,
+      secondsFrom: fileChunks.secondsFrom,
+      secondsTo: fileChunks.secondsTo,
+      headline,
+      score: rank,
+    })
+    .from(fileChunks)
+    .innerJoin(files, eq(files.id, fileChunks.fileId))
+    .where(
+      and(
+        eq(fileChunks.testerId, tester.id),
+        gte(files.createdAt, start),
+        match,
+        // Exclude files from forgotten messages
+        sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
+      ),
+    )
+    .orderBy(desc(rank))
+    .limit(limit);
+
+  return rows;
+}
+
+/** #411: read a file's chunks (for read_file tool). */
+export async function readFileChunks(
+  db: Db,
+  testerId: string,
+  fileId: string,
+  opts?: { pageFrom?: number; pageTo?: number },
+): Promise<{ heading: string | null; text: string; pageFrom: number | null; pageTo: number | null }[]> {
+  const conditions = [eq(fileChunks.fileId, fileId), eq(fileChunks.testerId, testerId)];
+  if (opts?.pageFrom != null) conditions.push(gte(fileChunks.pageFrom, opts.pageFrom));
+
+  return db
+    .select({ heading: fileChunks.heading, text: fileChunks.text, pageFrom: fileChunks.pageFrom, pageTo: fileChunks.pageTo })
+    .from(fileChunks)
+    .where(and(...conditions))
+    .orderBy(fileChunks.pageFrom, fileChunks.secondsFrom);
+}
+
+/** #411: delete files and chunks for a tester (forget everything). */
+export async function deleteFiles(db: Db, testerId: string): Promise<void> {
+  await db.delete(files).where(eq(files.testerId, testerId));
+}
+
+/** #411: delete files and chunks for specific messages (forget a text). */
+export async function deleteFilesByMessage(db: Db, testerId: string, messageIds: string[]): Promise<void> {
+  if (messageIds.length === 0) return;
+  const { inArray } = await import("drizzle-orm");
+  await db.delete(files).where(and(eq(files.testerId, testerId), inArray(files.messageId, messageIds)));
+}

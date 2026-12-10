@@ -51,6 +51,8 @@ export const TESTER_ID_TABLES = new Map<
   [schema.onboardingCalls, { tableName: "onboarding_calls", testerIdColumn: "tester_id" }],
   [schema.stepDesigns, { tableName: "step_designs", testerIdColumn: "tester_id" }],
   [schema.memoryEntrySources, { tableName: "memory_entry_sources", testerIdColumn: "tester_id" }],
+  [schema.files, { tableName: "files", testerIdColumn: "tester_id" }],
+  [schema.fileChunks, { tableName: "file_chunks", testerIdColumn: "tester_id" }],
 ]);
 
 /**
@@ -268,6 +270,8 @@ export const INSERT_ORDER: string[] = [
   "memory_pages",
   "memory_entries",
   "memory_entry_sources",
+  "files",
+  "file_chunks",
   "memory_daily",
   "memory_forget_topics",
   "memory_changes",

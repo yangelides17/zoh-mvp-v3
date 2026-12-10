@@ -924,6 +924,72 @@ export const memoryEntrySources = pgTable(
   ],
 );
 
+/** #411: media files the tester has sent, stored with searchable chunks. */
+export const FILE_STATUSES = ["ready", "reading", "flagged", "error"] as const;
+export type FileStatus = (typeof FILE_STATUSES)[number];
+
+export const files = pgTable(
+  "files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** The inbound message this file came from (photos, documents, voice notes, videos). */
+    messageId: uuid("message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** Or the onboarding call (call recordings). */
+    callId: uuid("call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "set null" }),
+    /** photo, document, audio, video. */
+    kind: text("kind").notNull(),
+    name: text("name"),
+    /** Number of pages (documents) or null. */
+    pages: integer("pages"),
+    /** One-line summary (the old description; kept for file lists). */
+    summary: text("summary"),
+    status: text("status", { enum: FILE_STATUSES }).notNull().default("ready"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("files_tester_idx").on(t.testerId),
+    index("files_message_idx").on(t.messageId),
+    // Exactly one of messageId or callId must be set
+    check("files_source_check", sql`(${t.messageId} is not null) <> (${t.callId} is not null)`),
+  ],
+);
+export type File = typeof files.$inferSelect;
+
+/** #411: searchable chunks of a file. */
+export const fileChunks = pgTable(
+  "file_chunks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    fileId: uuid("file_id")
+      .notNull()
+      .references(() => files.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** For documents: page range start. */
+    pageFrom: integer("page_from"),
+    /** For documents: page range end. */
+    pageTo: integer("page_to"),
+    /** For audio/video: seconds start. */
+    secondsFrom: numeric("seconds_from"),
+    /** For audio/video: seconds end. */
+    secondsTo: numeric("seconds_to"),
+    heading: text("heading"),
+    text: text("text").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("file_chunks_file_idx").on(t.fileId),
+    index("file_chunks_tester_idx").on(t.testerId),
+    index("file_chunks_tsv_idx").using("gin", sql`to_tsvector('english', ${t.text})`),
+  ],
+);
+export type FileChunk = typeof fileChunks.$inferSelect;
+
 export const MEMORY_LINK_KINDS = ["related", "leads_to"] as const;
 export type MemoryLinkKind = (typeof MEMORY_LINK_KINDS)[number];
 

@@ -66,6 +66,9 @@ const schemas = {
   open_items: z.object({}).strict(),
   results: z.object({ goal: text(40) }).strict(),
   history: z.object({ entry: text(40) }).strict(),
+  // #411: file search tools
+  search_files: z.object({ query: text(120) }).strict(),
+  read_file: z.object({ file: text(40), page: z.number().int().optional() }).strict(),
 };
 
 export type MemoryToolName = keyof typeof schemas;
@@ -162,6 +165,16 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
     name: "history",
     description: "An entry's replacement chain: what it replaced and what replaced it. entry: the e: ref.",
     input_schema: { type: "object", properties: { entry: { type: "string", description: "e: ref" } }, required: ["entry"] },
+  },
+  {
+    name: "search_files",
+    description: "Search inside files they've sent (photos, documents, voice notes, videos) by their text content. Returns matching chunks with a snippet. Counts as a search.",
+    input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  },
+  {
+    name: "read_file",
+    description: "Read a file's chunks: its full text, page by page or in time order. file: the f: ref from search_files or the file index. page: optional page number for documents. Counts as a lookup.",
+    input_schema: { type: "object", properties: { file: { type: "string", description: "f: ref" }, page: { type: "integer", description: "Optional page number" } }, required: ["file"] },
   },
 ];
 
@@ -564,6 +577,41 @@ ${memTree}`;
       if (chain.length === 0) return { ok: true, message: `${entryRef(entry.id)} has no replacement history.`, tester };
       const lines = chain.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
       return { ok: true, message: `History for ${entryRef(entry.id)}:\n${lines.join("\n")}`, tester };
+    }
+
+    case "search_files": {
+      const { query } = parsed.data as z.infer<typeof schemas.search_files>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS) || budget.searches + 1 > (budget.maxSearches ?? MAX_SEARCHES)) return { ok: false, error: spent };
+      budget.lookups += 1;
+      budget.searches += 1;
+      const { searchFiles } = await import("./files.js");
+      const hits = await searchFiles(db, tester, query, 8);
+      if (hits.length === 0) return { ok: true, message: `No files match "${query}".`, tester };
+      const lines = hits.map((h) => {
+        const loc = h.pageFrom != null ? ` p.${h.pageFrom}${h.pageTo && h.pageTo !== h.pageFrom ? `-${h.pageTo}` : ""}` : h.secondsFrom != null ? ` ${h.secondsFrom}s` : "";
+        return `f:${h.fileId.slice(0, 8)} [${h.kind}${loc}]: ${h.headline}`;
+      });
+      return { ok: true, message: lines.join("\n"), tester };
+    }
+
+    case "read_file": {
+      const { file: ref, page } = parsed.data as z.infer<typeof schemas.read_file>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: spent };
+      budget.lookups += 1;
+      const { getFile, readFileChunks } = await import("./files.js");
+      const prefix = ref.trim().toLowerCase().replace(/^f:/, "");
+      const { files: filesTable } = await import("../db/schema.js");
+      const { sql: sqlTag, and: andOp } = await import("drizzle-orm");
+      const [row] = await db.select().from(filesTable).where(andOp(eq(filesTable.testerId, tester.id), sqlTag`${filesTable.id}::text like ${`${prefix}%`}`)).limit(1);
+      if (!row) return { ok: false, error: `No file ${ref} for this tester.` };
+      const chunks = await readFileChunks(db, tester.id, row.id, page != null ? { pageFrom: page } : undefined);
+      if (chunks.length === 0) return { ok: true, message: `File ${ref} has no readable content.`, tester };
+      const lines = chunks.map((c) => {
+        const loc = c.pageFrom != null ? `[p.${c.pageFrom}] ` : "";
+        const head = c.heading ? `${c.heading}: ` : "";
+        return `${loc}${head}${c.text}`;
+      });
+      return { ok: true, message: `${row.kind} "${row.name ?? row.summary ?? "file"}":\n${lines.join("\n\n")}`, tester };
     }
   }
 }

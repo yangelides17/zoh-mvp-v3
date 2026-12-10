@@ -1450,3 +1450,100 @@ describe("#410 progress, extraction, tools", () => {
     expect(t!.styleNotes).toBe("");
   });
 });
+
+// ─── #411 files and chunks ───────────────────────────────────────────
+
+describe("#411 files and chunks", () => {
+  it("file row created with message source, check constraint works", async () => {
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "A photo of notes" }, at);
+    expect(file.kind).toBe("photo");
+    expect(file.messageId).toBe(msgId);
+    expect(file.callId).toBeNull();
+
+    // Check constraint: neither messageId nor callId → should fail
+    const { files: filesTable } = await import("../src/db/schema.js");
+    await expect(db.insert(filesTable).values({
+      testerId: tester.id, kind: "photo", status: "ready",
+    })).rejects.toThrow();
+  });
+
+  it("chunk rows with text are created and searchable", async () => {
+    const { createFile, createChunk, searchFiles } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", pages: 3, summary: "Study guide" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: 1, heading: "Chapter 1", text: "Introduction to organic chemistry" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 2, pageTo: 2, heading: "Chapter 2", text: "Molecular structure and bonding" }, at);
+
+    // Search should find the chunks
+    const hits = await searchFiles(db, tester, "organic chemistry", 10);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]!.kind).toBe("document");
+    expect(hits[0]!.pageFrom).toBe(1);
+  });
+
+  it("search_files respects forgotten texts", async () => {
+    const { createFile, createChunk, searchFiles } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "Notes" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Advanced calculus formulas" }, at);
+
+    // Before forget: should find
+    const before = await searchFiles(db, tester, "calculus", 10);
+    expect(before.length).toBeGreaterThan(0);
+
+    // Mark the message as forgotten
+    await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: msgId }).onConflictDoNothing();
+    const after = await searchFiles(db, tester, "calculus", 10);
+    expect(after.length).toBe(0);
+  });
+
+  it("read_file returns chunks for a file", async () => {
+    const { createFile, createChunk, readFileChunks } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", pages: 2 }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: 1, heading: "Page 1", text: "First page content" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 2, pageTo: 2, heading: "Page 2", text: "Second page content" }, at);
+
+    const chunks = await readFileChunks(db, tester.id, file.id);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]!.heading).toBe("Page 1");
+  });
+
+  it("search_files and read_file tools work through runMemoryTool", async () => {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", name: "Study guide", summary: "Chemistry study guide" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: 1, text: "Organic chemistry fundamentals and reactions" }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+
+    // search_files
+    const searchResult = await runMemoryTool(db, tester, "search_files", { query: "organic chemistry" }, { at, budget });
+    expect(searchResult.ok).toBe(true);
+    if (searchResult.ok) expect(searchResult.message).toContain("document");
+
+    // read_file
+    const readResult = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    expect(readResult.ok).toBe(true);
+    if (readResult.ok) {
+      expect(readResult.message).toContain("Organic chemistry");
+      expect(readResult.message).toContain("Study guide");
+    }
+  });
+
+  it("deleteFiles removes files and chunks (forget everything)", async () => {
+    const { createFile, createChunk, deleteFiles, getTesterFiles } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Some notes" }, at);
+
+    await deleteFiles(db, tester.id);
+    const remaining = await getTesterFiles(db, tester.id);
+    expect(remaining).toHaveLength(0);
+  });
+
+  it("checkpoint registry includes files and file_chunks", async () => {
+    const { TESTER_ID_TABLES, INSERT_ORDER } = await import("../src/checkpoint/registry.js");
+    const { files: filesTable, fileChunks: fileChunksTable } = await import("../src/db/schema.js");
+    expect(TESTER_ID_TABLES.has(filesTable)).toBe(true);
+    expect(TESTER_ID_TABLES.has(fileChunksTable)).toBe(true);
+    expect(INSERT_ORDER).toContain("files");
+    expect(INSERT_ORDER).toContain("file_chunks");
+  });
+});
