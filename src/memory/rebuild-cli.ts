@@ -275,7 +275,7 @@ try {
     if (snapshotsDir) {
       // Dynamic import from eval/ (outside src/ rootDir): hide the path from tsc so it doesn't follow it.
       const snapshotPath = ["../../eval/memory-lab/snapshot", ".js"].join("");
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dynamic path hides eval/ from tsc rootDir
       const { takeSnapshot, saveSnapshot } = await import(/* @vite-ignore */ snapshotPath) as any;
       const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
