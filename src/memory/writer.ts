@@ -451,8 +451,16 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
 
 // ─── Page rendering ─────────────────────────────────────────────────────
 
-/** Render a page in full for the writer (About, entries with refs, children, links). */
-async function renderPageFull(db: Db, tester: Tester, page: MemoryPage): Promise<string> {
+/** Format an entry's source for the dump. */
+function entrySource(e: { sourceMessageId: string | null; sourceCallId: string | null }): string {
+  if (e.sourceMessageId) return messageRef(e.sourceMessageId);
+  if (e.sourceCallId) return `call:${e.sourceCallId.slice(0, 8)}`;
+  return "no source";
+}
+
+/** Render a page in full for the writer (About, entries with refs, children, links).
+ *  dump: when true, show source refs on entries and full history (for memory:dump). */
+async function renderPageFull(db: Db, tester: Tester, page: MemoryPage, opts?: { dump?: boolean }): Promise<string> {
   const path = await pagePath(db, page);
   const lines = [`${pageRef(page.id)} ${path} [${page.kind}${page.status !== "active" ? `, ${page.status}` : ""}]`];
   if (page.otherNames.length > 0) lines.push(`Also known as: ${page.otherNames.join(", ")}`);
@@ -462,20 +470,28 @@ async function renderPageFull(db: Db, tester: Tester, page: MemoryPage): Promise
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
-  if (current.length > 0) {
-    for (const e of current) {
-      const people = await getEntryPeople(db, e.id);
-      const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
-      const when = e.when ? ` (${e.when})` : "";
-      // Only show as_of if the entry text doesn't already contain it
-      const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
-      lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
-      if (e.detail) lines.push(`  Detail: ${e.detail}`);
-    }
+  for (const e of current) {
+    const people = await getEntryPeople(db, e.id);
+    const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
+    const when = e.when ? ` (${e.when})` : "";
+    // Only show as_of if the entry text doesn't already contain it
+    const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
+    const src = opts?.dump ? ` [source: ${entrySource(e)}]` : "";
+    lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}${src}`);
+    if (e.detail) lines.push(`  Detail: ${e.detail}`);
   }
 
   if (history.length > 0) {
-    lines.push(`History (${history.length} entries): ${history.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text.slice(0, 60)}`).join("; ")}`);
+    if (opts?.dump) {
+      lines.push("History:");
+      for (const e of history) {
+        const when = e.when ? ` (${e.when})` : "";
+        const replaced = e.replacesId ? ` replaces ${entryRef(e.replacesId)}` : "";
+        lines.push(`  - ${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}${when}${replaced} [source: ${entrySource(e)}]`);
+      }
+    } else {
+      lines.push(`History (${history.length} entries): ${history.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text.slice(0, 60)}`).join("; ")}`);
+    }
   }
 
   const children = await getChildren(db, page.id);
@@ -781,13 +797,14 @@ export async function writeDay(
 
 // ─── Render for snapshots ────────────────────────────────────────────
 
-/** Render all memory as text for lab snapshots and debugging. */
-export async function renderMemory(db: Db, tester: Tester): Promise<string> {
+/** Render all memory as text for lab snapshots and debugging.
+ *  dump: when true, show sources and full history (for memory:dump). */
+export async function renderMemory(db: Db, tester: Tester, opts?: { dump?: boolean }): Promise<string> {
   const pages = await getPages(db, tester.id);
   const sections: string[] = [];
 
   for (const page of pages) {
-    sections.push(await renderPageFull(db, tester, page));
+    sections.push(await renderPageFull(db, tester, page, opts));
   }
 
   const dailies = await getDailies(db, tester.id, 100);

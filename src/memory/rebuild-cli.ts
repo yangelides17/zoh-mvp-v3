@@ -2,7 +2,7 @@
 /**
  * Rebuild one tester's memory from their saved texts (#250, #268).
  *
- * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
+ * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--production] [--snapshots <folder>]
  *
  * Deletes their memory rows (keeping forget topics and memory_forgotten), replays texts
  * day by day through the nightly writer.
@@ -36,7 +36,7 @@ const WRITER_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 
 function usage(): never {
-  console.error("Usage: DATABASE_URL=... ANTHROPIC_API_KEY=... npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--snapshots <folder>]");
+  console.error("Usage: DATABASE_URL=... ANTHROPIC_API_KEY=... npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--production] [--snapshots <folder>]");
   process.exit(1);
 }
 
@@ -166,8 +166,17 @@ try {
   let tester: Tester = found[0]!;
   console.log(`Found: ${tester.name ?? "(no name)"} ${maskNumber(tester.phone)}`);
 
-  // Check owns
+  // #409: refuse to run on production unless --production is explicitly passed.
+  // RAILWAY_ENVIRONMENT defaults to "production" when unset, so an unset variable also refuses.
   const appEnv = (process.env.RAILWAY_ENVIRONMENT ?? "production") as "staging" | "production";
+  const productionFlag = process.argv.includes("--production");
+  if (appEnv === "production" && !productionFlag) {
+    console.error("Refusing to run on production without --production flag.");
+    console.error("To rebuild on production: npm run memory:rebuild -- <last 4> --all --production");
+    process.exit(1);
+  }
+
+  // Check owns
   const routing: Routing = {
     appEnv,
     devNumbers: (process.env.DEV_NUMBERS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
