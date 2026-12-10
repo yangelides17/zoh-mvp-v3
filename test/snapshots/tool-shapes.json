@@ -852,6 +852,72 @@
     }
   },
   {
+    "name": "open_items",
+    "input_schema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "results",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal"
+      ]
+    }
+  },
+  {
+    "name": "history",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry"
+      ]
+    }
+  },
+  {
+    "name": "search_files",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "read_file",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file"
+      ]
+    }
+  },
+  {
     "name": "watch_video",
     "input_schema": {
       "type": "object",
