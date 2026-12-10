@@ -1,10 +1,12 @@
 #!/usr/bin/env tsx
 /**
- * Dump one tester's memory to stdout: `npm run memory:dump -- <last 4 digits>`.
+ * Dump one tester's memory to stdout.
+ *
+ * Local:   npm run memory:dump -- <last 4 digits>
+ * Railway: railway ssh -e <env> -s app -- node dist/memory/dump-cli.js <last 4> > ~/zoh-audits/dump-<last4>.txt
  *
  * Shows the full tree with entries (sources, history), daily summaries, and
- * (once #410 lands) nightly checklist logs. Designed for the founder to pipe
- * locally: `railway ssh -e <env> -s app -- npm run memory:dump -- <last 4> > ~/zoh-audits/dump.txt`
+ * (once #410 lands) nightly checklist logs.
  *
  * Never prints full phone numbers. Output is readable text, not JSON.
  */

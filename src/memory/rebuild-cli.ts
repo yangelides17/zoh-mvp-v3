@@ -2,7 +2,8 @@
 /**
  * Rebuild one tester's memory from their saved texts (#250, #268).
  *
- * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--production] [--snapshots <folder>]
+ * Local:   npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--production] [--snapshots <folder>]
+ * Railway: railway ssh -e <env> -s app -- node dist/memory/rebuild-cli.js <last 4> --all [--production]
  *
  * Deletes their memory rows (keeping forget topics and memory_forgotten), replays texts
  * day by day through the nightly writer.
@@ -10,6 +11,7 @@
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
  *        broke, and runs the planner once for active testers.
+ * --production: required when RAILWAY_ENVIRONMENT is "production" (or unset).
  * --cleanup-only: skip the rebuild; only cancel pending schedule entries with broken
  *        pointers and run the planner for active testers.
  * --snapshots <folder>: write night-NN.json, night-NN.txt and report.json.
@@ -271,7 +273,10 @@ try {
 
     // Write snapshot if requested (dynamic import: eval/ is outside src/ rootDir)
     if (snapshotsDir) {
-      const { takeSnapshot, saveSnapshot } = await import("../../eval/memory-lab/snapshot.js");
+      // Dynamic import from eval/ (outside src/ rootDir): hide the path from tsc so it doesn't follow it.
+      const snapshotPath = ["../../eval/memory-lab/snapshot", ".js"].join("");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { takeSnapshot, saveSnapshot } = await import(/* @vite-ignore */ snapshotPath) as any;
       const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
       saveSnapshot(snapshotsDir, dayNumber, snapshot, rendered);
