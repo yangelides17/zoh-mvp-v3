@@ -7,6 +7,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   text,
   timestamp,
@@ -799,13 +800,13 @@ export const memoryPages = pgTable(
     uniqueIndex("memory_pages_one_goal_idx").on(t.testerId, t.goalSlug).where(sql`${t.kind} = 'goal'`),
     check("memory_pages_kind_check", sql`${t.kind} in ('root', 'coaching', 'people', 'places', 'area', 'project', 'goal', 'person', 'place')`),
     check("memory_pages_status_check", sql`${t.status} in ('active', 'paused', 'done', 'past')`),
-    check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 2`),
+    check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 4`),
     // Root has no parent; everyone else does
     check("memory_pages_parent_check", sql`(${t.kind} = 'root' and ${t.parentId} is null) or (${t.kind} != 'root' and ${t.parentId} is not null)`),
   ],
 );
 
-export const MEMORY_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup"] as const;
+export const MEMORY_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"] as const;
 export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
 export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
@@ -835,7 +836,11 @@ export const memoryEntries = pgTable(
     /** The date the fact was true as of. */
     asOf: date("as_of", { mode: "string" }),
     origin: text("origin", { enum: MEMORY_ORIGINS }).notNull().default("stated"),
-    /** The tester's own text this came from. Exactly one of this and `sourceCallId` is set. */
+    /** #410: result entries: optional structured value (e.g. 68 out of 100, unit "%"). */
+    value: numeric("value"),
+    outOf: numeric("out_of"),
+    unit: text("unit"),
+    /** The tester's own text this came from. Null only when the sole source is a design run or step day. */
     sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
     /** #284: or their onboarding call, filed from its transcripts once a founder approved its summary card. */
     sourceCallId: uuid("source_call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
@@ -849,21 +854,23 @@ export const memoryEntries = pgTable(
   (t) => [
     index("memory_entries_page_idx").on(t.pageId),
     index("memory_entries_tester_idx").on(t.testerId),
-    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup')`),
+    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone')`),
     check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped')`),
-    // Valid type/status pairs: fact/note/unsure → current|expired; todo/event/followup → open|done|dropped
+    // Valid type/status pairs: fact/note/unsure/result/decision → current|expired; todo/event/followup/milestone → open|done|dropped
     check(
       "memory_entries_type_status_check",
-      sql`(${t.type} in ('fact', 'note', 'unsure') and ${t.status} in ('current', 'expired'))
-          or (${t.type} in ('todo', 'event', 'followup') and ${t.status} in ('open', 'done', 'dropped'))`,
+      sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision') and ${t.status} in ('current', 'expired'))
+          or (${t.type} in ('todo', 'event', 'followup', 'milestone') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
-    // Dated types require a when
+    // Dated types require a when: todo/event/followup/result/decision/milestone all need it
     check(
       "memory_entries_when_check",
       sql`${t.type} in ('fact', 'note', 'unsure') or ${t.when} is not null`,
     ),
     check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
-    check("memory_entries_source_check", sql`(${t.sourceMessageId} is null) <> (${t.sourceCallId} is null)`),
+    // #410: source check dropped. sourceMessageId/sourceCallId stay for message/call sources (forget reads them).
+    // file/step_day/design_run sources go in memory_entry_sources. Application code enforces at least one source
+    // across the columns and the sources table.
   ],
 );
 
@@ -882,6 +889,38 @@ export const memoryEntryPeople = pgTable(
   (t) => [
     unique("memory_entry_people_unique").on(t.entryId, t.pageId),
     index("memory_entry_people_entry_idx").on(t.entryId),
+  ],
+);
+
+/** #410: additional sources for entries that cite files, step days, or design runs.
+ *  Message/call sources stay on the entry's own columns (forget and schedule hooks read them).
+ *  When an entry cites a file, sourceMessageId is also set to the file's message for forget coverage. */
+export const MEMORY_SOURCE_KINDS = ["file", "step_day", "design_run"] as const;
+export type MemorySourceKind = (typeof MEMORY_SOURCE_KINDS)[number];
+
+export const memoryEntrySources = pgTable(
+  "memory_entry_sources",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    entryId: uuid("entry_id")
+      .notNull()
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: MEMORY_SOURCE_KINDS }).notNull(),
+    /** The id of the referenced row (file id, step_day id, step_designs id). */
+    refId: text("ref_id").notNull(),
+    /** For file sources: page range (e.g. "12-18"). */
+    pages: text("pages"),
+    /** Short note: "what's there" for file pointers shown in memory. */
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("memory_entry_sources_entry_idx").on(t.entryId),
+    index("memory_entry_sources_tester_idx").on(t.testerId),
+    check("memory_entry_sources_kind_check", sql`${t.kind} in ('file', 'step_day', 'design_run')`),
   ],
 );
 

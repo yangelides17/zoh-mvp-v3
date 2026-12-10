@@ -337,6 +337,13 @@
       "when": 1796751370847,
       "tag": "0047_peaceful_aaron_stack",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796935986324,
+      "tag": "0048_glossy_spencer_smythe",
+      "breakpoints": true
     }
   ]
 }

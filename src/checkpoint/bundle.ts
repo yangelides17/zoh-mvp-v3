@@ -24,6 +24,7 @@ import {
   JSON_ID_REWRITERS,
   JSON_NO_IDS,
   SCHEDULE_POINTER_KINDS,
+  MEMORY_SOURCE_POINTER_KINDS,
   INSERT_ORDER,
   DEFERRED_FK_COLUMNS,
 } from "./registry.js";
@@ -523,10 +524,12 @@ function rewriteRow(
     if (textId.table === tableName) {
       const camelCol = textId.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
       const val = (result[camelCol] ?? result[textId.column]) as string | undefined;
-      if (val && textId.referencesTable === "_dynamic" && tableName === "schedule_pointers") {
+      if (val && textId.referencesTable === "_dynamic") {
         // Dynamic: look up what kind of pointer this is
         const kind = (result.kind ?? result.kind) as string;
-        const targetTable = SCHEDULE_POINTER_KINDS[kind];
+        const kindMap = tableName === "schedule_pointers" ? SCHEDULE_POINTER_KINDS
+          : tableName === "memory_entry_sources" ? MEMORY_SOURCE_POINTER_KINDS : undefined;
+        const targetTable = kindMap?.[kind];
         if (targetTable && targetTable !== "goals") {
           // goals refs are slugs, not UUIDs — don't rewrite
           if (idMap.has(val)) {

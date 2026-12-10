@@ -50,6 +50,7 @@ export const TESTER_ID_TABLES = new Map<
   [schema.personNoteRuns, { tableName: "person_note_runs", testerIdColumn: "tester_id" }],
   [schema.onboardingCalls, { tableName: "onboarding_calls", testerIdColumn: "tester_id" }],
   [schema.stepDesigns, { tableName: "step_designs", testerIdColumn: "tester_id" }],
+  [schema.memoryEntrySources, { tableName: "memory_entry_sources", testerIdColumn: "tester_id" }],
 ]);
 
 /**
@@ -132,9 +133,10 @@ export interface JsonIdRewriter {
   rewrite: (value: unknown, idMap: Map<string, string>) => unknown;
 }
 
-/** schedule_pointers.ref is a text column (not JSON) containing an ID — handled as a soft pointer. */
+/** Text columns containing IDs — handled as soft pointers. "_dynamic" means the target table depends on a kind column. */
 export const TEXT_ID_COLUMNS: { table: string; column: string; referencesTable: string }[] = [
   { table: "schedule_pointers", column: "ref", referencesTable: "_dynamic" },
+  { table: "memory_entry_sources", column: "ref_id", referencesTable: "_dynamic" },
 ];
 
 /**
@@ -195,6 +197,13 @@ export const SCHEDULE_POINTER_KINDS: Record<string, string> = {
   message: "messages",
   plan: "plans",
   goal: "goals", // shared table — ref is a slug, not a UUID; skip rewrite
+};
+
+/** #410: memory_entry_sources.ref_id target depends on kind. */
+export const MEMORY_SOURCE_POINTER_KINDS: Record<string, string> = {
+  file: "files",        // will exist after #411
+  step_day: "step_days",
+  design_run: "step_designs",
 };
 
 // ---- Self-referencing and forward-referencing FKs ----
@@ -258,6 +267,7 @@ export const INSERT_ORDER: string[] = [
   "memory_forgotten",
   "memory_pages",
   "memory_entries",
+  "memory_entry_sources",
   "memory_daily",
   "memory_forget_topics",
   "memory_changes",

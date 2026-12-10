@@ -92,10 +92,14 @@ describe("schema constraints", () => {
     ).rejects.toThrow();
   });
 
-  it("rejects a page with tier 3", async () => {
+  it("accepts tiers 0–4 and rejects tier 5 (#410)", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
+    // Tier 3 and 4 are now allowed
+    await db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 3, kind: "area", title: "Tier 3" });
+    await db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 4, kind: "area", title: "Tier 4" });
+    // Tier 5 is rejected
     await expect(
-      db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 3, kind: "area", title: "Too deep" }),
+      db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 5, kind: "area", title: "Too deep" }),
     ).rejects.toThrow();
   });
 
@@ -144,6 +148,69 @@ describe("schema constraints", () => {
     await expect(
       db.insert(memoryPages).values({ testerId: tester.id, tier: 1, kind: "area", title: "Orphan" }),
     ).rejects.toThrow();
+  });
+
+  it("result and decision are dated and never open (#410)", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // result with when → accepted (status current)
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "result", status: "current",
+      text: "68% on section 3", when: "2025-10-07", sourceMessageId: msgId,
+      value: "68", outOf: "100", unit: "%",
+    });
+    // decision with when → accepted
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "decision", status: "current",
+      text: "Focus on section 3 next", when: "2025-10-07", sourceMessageId: msgId,
+    });
+    // result without when → rejected
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "result", status: "current",
+      text: "No date", sourceMessageId: msgId,
+    })).rejects.toThrow();
+    // result with open status → rejected (result → current|expired only)
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "result", status: "open",
+      text: "Bad status", when: "2025-10-07", sourceMessageId: msgId,
+    })).rejects.toThrow();
+  });
+
+  it("milestone is dated and goes open → done/dropped (#410)", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // milestone open → accepted
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "open",
+      text: "Finish module 1", when: "2025-11-01", sourceMessageId: msgId,
+    });
+    // milestone done → accepted
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "done",
+      text: "Finished module 1", when: "2025-11-01", sourceMessageId: msgId,
+    });
+    // milestone current → rejected (not a valid status for milestone)
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "current",
+      text: "Bad status", when: "2025-10-07", sourceMessageId: msgId,
+    })).rejects.toThrow();
+    // milestone without when → rejected
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "open",
+      text: "No date", sourceMessageId: msgId,
+    })).rejects.toThrow();
+  });
+
+  it("entries with only a sources-table row (no sourceMessageId) are allowed (#410)", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // An inferred note citing a design run: no sourceMessageId, source is in memory_entry_sources
+    const [entry] = await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "note", status: "current",
+      text: "Each section has ~35 questions", origin: "inferred",
+    }).returning();
+    // Add a source row for the design run
+    const { memoryEntrySources } = await import("../src/db/schema.js");
+    await db.insert(memoryEntrySources).values({
+      entryId: entry!.id, testerId: tester.id, kind: "design_run", refId: "some-design-id",
+    });
   });
 });
 
