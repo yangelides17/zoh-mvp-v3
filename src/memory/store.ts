@@ -7,6 +7,7 @@ import {
   memoryDaily,
   memoryEntries,
   memoryEntryPeople,
+  memoryEntrySources,
   memoryForgetTopics,
   memoryLinks,
   memoryPages,
@@ -22,6 +23,7 @@ import {
   type MemoryPage,
   type MemoryPageKind,
   type MemoryPageStatus,
+  type MemorySourceKind,
   type Message,
   type Tester,
 } from "../db/schema.js";
@@ -325,6 +327,10 @@ export interface CreateEntryInput {
   replacesId?: string;
   learnedOn?: string;
   people?: string[]; // person page IDs
+  /** #410: result entries: optional structured value. */
+  value?: string;
+  outOf?: string;
+  unit?: string;
 }
 
 /** Optional context for recording a changelog row (#261). */
@@ -333,7 +339,7 @@ export interface ChangelogCtx {
 }
 
 export async function addEntry(db: Db, input: CreateEntryInput, at: Date, changelog?: ChangelogCtx): Promise<MemoryEntry> {
-  const status: MemoryEntryStatus = ["todo", "event", "followup"].includes(input.type) ? "open" : "current";
+  const status: MemoryEntryStatus = ["todo", "event", "followup", "milestone"].includes(input.type) ? "open" : "current";
   const [entry] = await db
     .insert(memoryEntries)
     .values({
@@ -350,6 +356,9 @@ export async function addEntry(db: Db, input: CreateEntryInput, at: Date, change
       sourceCallId: input.sourceCallId,
       replacesId: input.replacesId,
       learnedOn: input.learnedOn,
+      value: input.value ?? null,
+      outOf: input.outOf ?? null,
+      unit: input.unit ?? null,
       createdAt: at,
       updatedAt: at,
     })
@@ -367,6 +376,30 @@ export async function addEntry(db: Db, input: CreateEntryInput, at: Date, change
     await recordChange(db, input.testerId, changelog.timeZone, kind, input.text.slice(0, 200), at, { entryId: entry.id, pageId: input.pageId });
   }
   return entry;
+}
+
+/** #410: add an extra source row for file, step_day, or design_run citations. */
+export async function addEntrySource(
+  db: Db,
+  entryId: string,
+  testerId: string,
+  kind: MemorySourceKind,
+  refId: string,
+  opts?: { pages?: string; note?: string },
+): Promise<void> {
+  await db.insert(memoryEntrySources).values({
+    entryId,
+    testerId,
+    kind,
+    refId,
+    pages: opts?.pages ?? null,
+    note: opts?.note ?? null,
+  });
+}
+
+/** #410: get source rows for an entry. */
+export async function getEntrySources(db: Db, entryId: string): Promise<(typeof memoryEntrySources.$inferSelect)[]> {
+  return db.select().from(memoryEntrySources).where(eq(memoryEntrySources.entryId, entryId));
 }
 
 /** Correct an entry in place (the entry was wrong, e.g. "Anna not Ana"). No history kept. */
@@ -482,6 +515,84 @@ export async function getOpenDated(db: Db, testerId: string): Promise<(MemoryEnt
   const pages = pageIds.length > 0 ? await db.select().from(memoryPages).where(inArray(memoryPages.id, pageIds)) : [];
   const pageMap = new Map(pages.map((p) => [p.id, p]));
   return entries.map((e) => ({ ...e, pagePath: pageMap.get(e.pageId)?.title ?? "unknown" }));
+}
+
+/** #410: all open items grouped by urgency (overdue, today, this-week, undated). Includes milestones. */
+export async function getOpenItems(db: Db, testerId: string, today: string): Promise<{ overdue: (MemoryEntry & { pagePath: string })[]; today: (MemoryEntry & { pagePath: string })[]; thisWeek: (MemoryEntry & { pagePath: string })[]; undated: (MemoryEntry & { pagePath: string })[] }> {
+  const entries = await db
+    .select()
+    .from(memoryEntries)
+    .where(
+      and(
+        eq(memoryEntries.testerId, testerId),
+        inArray(memoryEntries.type, ["todo", "event", "followup", "milestone"]),
+        eq(memoryEntries.status, "open"),
+      ),
+    )
+    .orderBy(asc(memoryEntries.when));
+  const pageIds = [...new Set(entries.map((e) => e.pageId))];
+  const pages = pageIds.length > 0 ? await db.select().from(memoryPages).where(inArray(memoryPages.id, pageIds)) : [];
+  const pageMap = new Map(pages.map((p) => [p.id, p]));
+  const withPath = entries.map((e) => ({ ...e, pagePath: pageMap.get(e.pageId)?.title ?? "unknown" }));
+
+  const { addDays: add } = await import("../time.js");
+  const weekEnd = add(today, 7);
+  return {
+    overdue: withPath.filter((e) => e.when && e.when < today),
+    today: withPath.filter((e) => e.when === today),
+    thisWeek: withPath.filter((e) => e.when && e.when > today && e.when <= weekEnd),
+    undated: withPath.filter((e) => !e.when),
+  };
+}
+
+/** #410: result entries combined with step_days for a goal, by date. */
+export async function getResults(
+  db: Db,
+  testerId: string,
+  goalSlug: string,
+): Promise<{ date: string; kind: "result" | "step_day"; text: string; source: string }[]> {
+  const { stepDays, plans } = await import("../db/schema.js");
+  // Get the goal page and its subpages
+  const goalPage = await getGoalPage(db, testerId, goalSlug);
+  const goalPageIds = goalPage ? [goalPage.id, ...(await getChildren(db, goalPage.id)).map((c) => c.id)] : [];
+
+  // Result entries on the goal page and subpages
+  const resultEntries = goalPageIds.length > 0
+    ? await db.select().from(memoryEntries)
+        .where(and(inArray(memoryEntries.pageId, goalPageIds), eq(memoryEntries.type, "result"), eq(memoryEntries.status, "current")))
+        .orderBy(desc(memoryEntries.when))
+    : [];
+
+  // Step days for plans with this goal slug
+  const goalPlans = await db.select({ id: plans.id }).from(plans)
+    .where(and(eq(plans.testerId, testerId), eq(plans.goalSlug, goalSlug)));
+  const planIds = goalPlans.map((p) => p.id);
+  const days = planIds.length > 0
+    ? await db.select().from(stepDays)
+        .where(and(eq(stepDays.testerId, testerId), inArray(stepDays.planId, planIds)))
+        .orderBy(desc(stepDays.date))
+        .limit(30)
+    : [];
+
+  const results: { date: string; kind: "result" | "step_day"; text: string; source: string }[] = [];
+  for (const e of resultEntries) {
+    const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
+    results.push({ date: e.when ?? e.learnedOn ?? "", kind: "result", text: `${e.text}${val ? ` (${val})` : ""}`, source: entryRef(e.id) });
+  }
+  for (const d of days) {
+    if (!d.status) continue;
+    const how = d.note ? ` — ${d.note}` : "";
+    results.push({ date: d.date, kind: "step_day", text: `${d.step ?? "step"}: ${d.status}${how}`, source: `sd:${d.id.slice(0, 8)}` });
+  }
+  results.sort((a, b) => b.date.localeCompare(a.date));
+  return results.slice(0, 50);
+}
+
+/** #410: an entry's replacement chain (history tool). */
+export async function getEntryHistory(db: Db, testerId: string, entryId: string): Promise<MemoryEntry[]> {
+  const chain = await getReplacesChain(db, entryId);
+  if (chain.length === 0) return [];
+  return db.select().from(memoryEntries).where(and(eq(memoryEntries.testerId, testerId), inArray(memoryEntries.id, chain))).orderBy(asc(memoryEntries.createdAt));
 }
 
 /** People (person pages) linked to an entry. */

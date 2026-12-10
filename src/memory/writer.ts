@@ -1,9 +1,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryPages, stepDays, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -11,6 +11,7 @@ import { messageTime } from "./helpers.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
   addEntry,
+  addEntrySource,
   deleteEntryWithHistory,
   REF_LENGTH,
   addLink,
@@ -132,13 +133,17 @@ const schemas = {
   open_pages: z.object({ pages: z.array(ref).min(1).max(5) }).strict(),
   add_entry: z.object({
     page: ref,
-    type: z.enum(["fact", "note", "unsure", "todo", "event", "followup"]),
+    type: z.enum(["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"]),
     text: text(500),
     detail: text(1000).optional(),
     when: text(10).optional(),
     as_of: text(10).optional(),
     people: z.array(ref).max(5).optional(),
     source: ref,
+    origin: z.enum(["stated", "inferred"]).optional(),
+    value: z.number().optional(),
+    out_of: z.number().optional(),
+    unit: text(20).optional(),
   }).strict(),
   correct_entry: z.object({
     entry: ref,
@@ -170,7 +175,12 @@ const schemas = {
   correct_title: z.object({ page: ref, title: text(100) }).strict(),
   correct_about: z.object({ page: ref, about: text(500) }).strict(),
   write_daily_summary: z.object({ text: text(2000) }).strict(),
+  dismiss_items: z.object({ items: z.array(z.number().int().min(1)).min(1).max(50), reason: text(300) }).strict(),
   delete_entry: z.object({ entry: ref, why: text(300) }).strict(),
+  // #410: read-only query tools (shared with coach, designer, planner)
+  open_items: z.object({}).strict(),
+  results: z.object({ goal: text(40) }).strict(),
+  history: z.object({ entry: ref }).strict(),
 };
 
 type WriterToolName = keyof typeof schemas;
@@ -179,12 +189,16 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "open_pages", description: "Read pages in full (p: refs). Must open a page before writing to it.", input_schema: obj({ pages: { type: "array", items: str("p: ref") } }, ["pages"]) },
   {
     name: "add_entry",
-    description: "Add an entry to an opened page. type: fact/note/unsure/todo/event/followup. Dated types (todo/event/followup) need a 'when' date (YYYY-MM-DD). source: the m: ref of the tester's text it came from.",
+    description: "Add an entry to an opened page. type: fact/note/unsure/todo/event/followup/result/decision/milestone. Dated types (todo/event/followup/result/decision/milestone) need a 'when' date (YYYY-MM-DD). result: a score, count, or completion (optional value/out_of/unit, e.g. 68 out of 100 unit '%'). decision: a choice they made. milestone: a finish line to track (open → done/dropped). source: m: ref for stated entries, dr: ref for inferred insights from a design run. origin: 'inferred' only for insights from design runs (default stated).",
     input_schema: obj({
-      page: str("p: ref"), type: { type: "string", enum: ["fact", "note", "unsure", "todo", "event", "followup"] },
+      page: str("p: ref"), type: { type: "string", enum: ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"] },
       text: str(), detail: str("Optional longer note"), when: str("YYYY-MM-DD, required for dated types"),
       as_of: str("Date the fact was true as of"), people: { type: "array", items: str("p: ref of a person page") },
-      source: str("m: ref"),
+      source: str("m: ref or dr: ref"),
+      origin: { type: "string", enum: ["stated", "inferred"], description: "Default stated; inferred only for insights from design runs" },
+      value: { type: "number", description: "result only: the number (68 for 68%)" },
+      out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
+      unit: { type: "string", description: "result only: unit (%, questions, pages)" },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
@@ -202,7 +216,11 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "add_other_name", description: "Add an alternate name to a page (Ana for Anna).", input_schema: obj({ page: str("p: ref"), name: str() }, ["page", "name"]) },
   { name: "correct_title", description: "Fix a page title (corrections only: 'Ana' → 'Anna', 'Daughter' → 'Emma'). Keeps the old title as an other_name.", input_schema: obj({ page: str("p: ref"), title: str("The correct title") }, ["page", "title"]) },
   { name: "correct_about", description: "Correct a page's About (corrections only, not updates for new information).", input_schema: obj({ page: str("p: ref"), about: str("1-3 sentences") }, ["page", "about"]) },
-  { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
+  { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all checklist items are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
+  { name: "dismiss_items", description: "Dismiss checklist items you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
+  { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency: overdue, today, this week, undated.", input_schema: obj({}, []) },
+  { name: "results", description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first.", input_schema: obj({ goal: str("goal slug") }, ["goal"]) },
+  { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 
 /** #284: the onboarding call's passes. No daily summary (the call isn't a day of texts). */
@@ -222,6 +240,14 @@ function obj(properties: Record<string, unknown>, required: string[]): Anthropic
 
 // ─── Writer context ─────────────────────────────────────────────────────
 
+/** #410: an item from the extraction checklist, to be filed or dismissed by the writer. */
+export interface ChecklistItem {
+  index: number;
+  kind: "score" | "count" | "completion" | "decision" | "milestone" | "fact" | "file_structure";
+  text: string;
+  source: string;
+}
+
 interface WriterDayContext {
   db: Db;
   tester: Tester;
@@ -240,6 +266,12 @@ interface WriterDayContext {
   forgetTopics: string[];
   /** #284: filing their onboarding call: sources cite it (c: ref), and there's no daily summary. */
   callId?: string;
+  /** #410: extraction checklist items to account for. */
+  checklistItems: ChecklistItem[];
+  /** #410: checklist item indices that have been filed or dismissed. */
+  accountedItems: Set<number>;
+  /** #410: design run IDs available as inferred sources (dr: refs). */
+  designRunIds: Set<string>;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
@@ -252,11 +284,19 @@ function isWritable(ctx: WriterDayContext, pageId: string): boolean {
 /** #284: how the writer cites the onboarding call as a source. */
 export const callRef = (id: string) => `c:${id.slice(0, REF_LENGTH)}`;
 
-/** Validate a source ref is from an inbound message on this day, or (#284) the call being filed. */
-async function validateSource(ctx: WriterDayContext, sourceRef: string): Promise<{ ok: true; messageId?: string; callId?: string } | { ok: false; error: string }> {
+/** Validate a source ref is from an inbound message on this day, or (#284) the call being filed, or (#410) a design run. */
+async function validateSource(ctx: WriterDayContext, sourceRef: string, origin?: "stated" | "inferred"): Promise<{ ok: true; messageId?: string; callId?: string; designRunId?: string } | { ok: false; error: string }> {
   if (ctx.callId) {
     if (sourceRef.trim().toLowerCase() === callRef(ctx.callId)) return { ok: true, callId: ctx.callId };
     return { ok: false, error: `${sourceRef} isn't this call: cite it as ${callRef(ctx.callId)}.` };
+  }
+  // #410: design run refs for inferred entries
+  if (origin === "inferred" && sourceRef.trim().toLowerCase().startsWith("dr:")) {
+    const prefix = sourceRef.trim().toLowerCase().replace(/^dr:/, "");
+    for (const id of ctx.designRunIds) {
+      if (id.startsWith(prefix)) return { ok: true, designRunId: id };
+    }
+    return { ok: false, error: `${sourceRef} is not a design run from today.` };
   }
   const prefix = sourceRef.trim().toLowerCase().replace(/^m:/, "");
   // Check if any day message ID starts with this prefix
@@ -302,12 +342,12 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
       if (!isWritable(ctx, page.id)) return { ok: false, error: `Page ${input.page} hasn't been opened this pass. Call open_pages first.` };
+      const origin = input.origin ?? "stated";
       // Source validation
-      const src = await validateSource(ctx, input.source);
+      const src = await validateSource(ctx, input.source, origin);
       if (!src.ok) return { ok: false, error: src.error };
-      // No inferences in the nightly pass
       // Dated types need a when
-      if (["todo", "event", "followup"].includes(input.type) && !input.when) {
+      if (["todo", "event", "followup", "result", "decision", "milestone"].includes(input.type) && !input.when) {
         return { ok: false, error: `${input.type} entries require a 'when' date.` };
       }
       // Sensitive check
@@ -319,10 +359,25 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const cl = { timeZone: ctx.tester.timeZone };
       const entry = await addEntry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
-        detail: input.detail, when: input.when, asOf: input.as_of, origin: "stated",
+        detail: input.detail, when: input.when, asOf: input.as_of, origin,
         sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
+        value: input.value != null ? String(input.value) : undefined,
+        outOf: input.out_of != null ? String(input.out_of) : undefined,
+        unit: input.unit,
       }, ctx.at, cl);
-      return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}` };
+      // #410: design run source → memory_entry_sources row
+      if (src.designRunId) {
+        await addEntrySource(ctx.db, entry.id, ctx.tester.id, "design_run", src.designRunId);
+      }
+      // #410: mark matching checklist items as accounted when filing
+      for (const item of ctx.checklistItems) {
+        if (!ctx.accountedItems.has(item.index) && item.source === input.source) {
+          ctx.accountedItems.add(item.index);
+        }
+      }
+      const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const extra = remaining > 0 ? ` (${remaining} checklist item(s) remaining)` : "";
+      return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}${extra}` };
     }
 
     case "correct_entry": {
@@ -427,6 +482,13 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.write_daily_summary>;
       if (ctx.callId) return { ok: false, error: "No daily summary for the onboarding call." };
       if (ctx.wroteDaily) return { ok: false, error: "Today's daily summary is already written." };
+      // #410: guard: all checklist items must be accounted for before the summary
+      if (ctx.checklistItems.length > 0) {
+        const unaccounted = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index));
+        if (unaccounted.length > 0) {
+          return { ok: false, error: `${unaccounted.length} checklist item(s) still unaccounted: ${unaccounted.map((i) => `#${i.index}`).join(", ")}. File or dismiss them first.` };
+        }
+      }
       // Sensitive check
       const rejection = await sensitiveCheck(ctx.checker, input.text, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
@@ -434,6 +496,23 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       await writeDaily(ctx.db, ctx.tester.id, ctx.date, input.text, allMsgIds, ctx.at);
       ctx.wroteDaily = true;
       return { ok: true, message: "Daily summary saved. Stop now unless something is still unfiled." };
+    }
+
+    case "dismiss_items": {
+      const input = parsed.data as z.infer<typeof schemas.dismiss_items>;
+      const dismissed: number[] = [];
+      const invalid: number[] = [];
+      for (const idx of input.items) {
+        const item = ctx.checklistItems.find((i) => i.index === idx);
+        if (!item) { invalid.push(idx); continue; }
+        ctx.accountedItems.add(idx);
+        dismissed.push(idx);
+      }
+      const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const parts = [`Dismissed ${dismissed.length} item(s).`];
+      if (invalid.length) parts.push(`Unknown items: ${invalid.join(", ")}.`);
+      parts.push(`${remaining} checklist item(s) remaining.`);
+      return { ok: true, message: parts.join(" ") };
     }
 
     case "delete_entry": {
@@ -445,6 +524,42 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       await deleteEntryWithHistory(ctx.db, ctx.tester.id, entry.id);
       return { ok: true, message: `Deleted ${entryRef(entry.id)}: ${entry.text}` };
+    }
+
+    // #410: read-only query tools (same logic as coach-tools.ts, without the budget)
+    case "open_items": {
+      const { getOpenItems } = await import("./store.js");
+      const { localDate: ld } = await import("../coach/state.js");
+      const today = ld(ctx.at, ctx.tester.timeZone);
+      const items = await getOpenItems(ctx.db, ctx.tester.id, today);
+      const lines: string[] = [];
+      const render = (e: { id: string; type: string; text: string; when: string | null; pagePath: string }) =>
+        `${entryRef(e.id)} [${e.type}] ${e.text}${e.when ? ` (${e.when})` : ""} on ${e.pagePath}`;
+      if (items.overdue.length) lines.push("OVERDUE", ...items.overdue.map(render));
+      if (items.today.length) lines.push("TODAY", ...items.today.map(render));
+      if (items.thisWeek.length) lines.push("THIS WEEK", ...items.thisWeek.map(render));
+      if (items.undated.length) lines.push("UNDATED", ...items.undated.map(render));
+      return { ok: true, message: lines.length ? lines.join("\n") : "No open items." };
+    }
+
+    case "results": {
+      const { goal } = parsed.data as z.infer<typeof schemas.results>;
+      const { getResults } = await import("./store.js");
+      const rows = await getResults(ctx.db, ctx.tester.id, goal);
+      if (rows.length === 0) return { ok: true, message: `No results for goal "${goal}".` };
+      const lines = rows.map((r) => `${r.date} [${r.kind}] ${r.text} (${r.source})`);
+      return { ok: true, message: lines.join("\n") };
+    }
+
+    case "history": {
+      const { entry: ref } = parsed.data as z.infer<typeof schemas.history>;
+      const { getEntryHistory } = await import("./store.js");
+      const entry = await findEntry(ctx.db, ctx.tester.id, ref);
+      if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      const chain = await getEntryHistory(ctx.db, ctx.tester.id, entry.id);
+      if (chain.length === 0) return { ok: true, message: `${entryRef(entry.id)} has no replacement history.` };
+      const lines = chain.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
+      return { ok: true, message: `History for ${entryRef(entry.id)}:\n${lines.join("\n")}` };
     }
   }
 }
@@ -539,6 +654,8 @@ export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach.
 - Tier 0: Root (the person as a whole)
 - Tier 1: Coaching (how to coach them), People, Places, and areas of life (Work, Running, etc.)
 - Tier 2: Specific people, places, goals, projects under their tier-1 parent
+- Tier 3: Subpages under a goal or project (e.g. "Exam materials" under a study goal)
+- Tier 4: Detail pages under tier 3 (rare)
 
 ## How to file
 1. **Read before write:** open_pages any page you need to write to. Writes to unopened pages are rejected.
@@ -553,8 +670,16 @@ export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach.
 ## Root page
 Facts about the whole person go here: job and what it involves, schedule, where they live, why they're here in their own words. Test: if you can name a page the fact is about, it goes there instead. When a fact changes (new territory, moved city), replace the old entry — don't create a new event.
 
-## Tracker data — do not copy
-The day's tracker records (THE STEP THAT DAY) are already recorded by the app. Never file them as entries: no events for planned or completed steps, no notes about the plan details, no facts about times, distances, or proof results. Only file **durable meaning the tester expressed**: why the goal matters, what works and what doesn't ("big batch on Sunday", "easier with someone"), a reason for a miss in their words. One day's reactions ("lungs on fire", "gas station hot dog", "read 5 pages") go in the daily summary, never on a page.
+## Progress the tester reports
+The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as entries. But progress the tester reports in their own words — scores, counts, completions, what was hard, what material they're working through — belongs in memory as result, fact, or decision entries on the goal page or a subpage, citing their text. The tracker records one step per day; memory holds everything around it.
+- result: a score, count, or completion with an optional structured value (value/out_of/unit, e.g. 68 out of 100 unit "%"). Always dated, never status "open".
+- decision: a choice they made ("switching to morning sessions"). Always dated.
+- milestone: a finish line to track ("finish section 1"). Open until done or dropped.
+Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
+One day's reactions ("lungs on fire", "gas station hot dog", "read 5 pages") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
+
+## Extraction checklist
+Before you start, you receive a numbered CHECKLIST of items extracted from today's texts (and design runs, if any). Every item must be accounted for before you write the daily summary: file it as an entry (citing its source) or dismiss it with dismiss_items and a reason (already in memory, too vague, a passing mention, the tracker holds it). You can dismiss in bulk.
 
 ## People
 Anyone the tester names in their life gets a person page under People — a sister, a roommate, a work friend. People are never passing mentions. Use the name once known ("Emma", not "Daughter"). Passing details about them (a hotel pool, someone's cake) go in the daily summary, not on the person page.
@@ -596,7 +721,16 @@ write_daily_summary exactly once (required). Describe the person's day only: wha
 
 // ─── Context building ───────────────────────────────────────────────────
 
-async function writerContextBlock(db: Db, tester: Tester, date: string): Promise<string> {
+/** #410: ref for a design run (dr:shortId). */
+export const designRunRef = (id: string) => `dr:${id.slice(0, REF_LENGTH)}`;
+
+interface WriterContextOpts {
+  checklistItems?: ChecklistItem[];
+  designRuns?: { id: string; purpose: string; step: string; why: string }[];
+  plannerBrief?: string;
+}
+
+async function writerContextBlock(db: Db, tester: Tester, date: string, opts: WriterContextOpts = {}): Promise<string> {
   const pages = await getPages(db, tester.id);
   // Build tree map: each page's path, title, kind, status, About (no entries)
   const treeLines: string[] = [];
@@ -626,13 +760,30 @@ async function writerContextBlock(db: Db, tester: Tester, date: string): Promise
     goalInfos.push(`${slug} "${title ?? slug}" (role: ${goalRows.find((r) => r.goalSlug === slug)?.role ?? "unknown"}${hasPage ? ", has goal page" : ", needs goal page"})`);
   }
 
-  return [
+  const sections = [
     `TESTER: ${tester.name ?? "(name not given)"}, phase ${tester.phase}. Today you're filing ${weekdayOf(date)} ${date} (their time).`,
     goalInfos.length > 0 ? `TRACKER GOALS (use the slug as goal_slug when creating a goal page)\n${goalInfos.join("\n")}` : "",
     `TREE MAP (every page's path, kind, status, About — no entries; use open_pages to read)\n${treeLines.join("\n") || "(no pages yet)"}`,
-    openDated.length > 0 ? `OPEN DATED ITEMS (todos, events, follow-ups)\n${datedLines.join("\n")}` : "",
+    openDated.length > 0 ? `OPEN DATED ITEMS (todos, events, follow-ups, milestones)\n${datedLines.join("\n")}` : "",
     dailies.length > 0 ? `LAST ${dailies.length} DAILY SUMMARIES\n${dailyLines.join("\n")}` : "",
-  ].filter(Boolean).join("\n\n");
+  ];
+
+  // #410: design runs and planner briefs from today, so the writer can file durable insights
+  if (opts.designRuns?.length) {
+    const lines = opts.designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`);
+    sections.push(`STEP DESIGNS TODAY (cite as dr: ref for inferred entries)\n${lines.join("\n")}`);
+  }
+  if (opts.plannerBrief) {
+    sections.push(`PLANNER BRIEF\n${opts.plannerBrief}`);
+  }
+
+  // #410: extraction checklist items
+  if (opts.checklistItems?.length) {
+    const lines = opts.checklistItems.map((i) => `#${i.index} [${i.kind}] ${i.text} (source: ${i.source})`);
+    sections.push(`EXTRACTION CHECKLIST (file each as an entry or dismiss with dismiss_items; write_daily_summary is blocked until all are accounted for)\n${lines.join("\n")}`);
+  }
+
+  return sections.filter(Boolean).join("\n\n");
 }
 
 // ─── Goal page check (end of pass) ─────────────────────────────────────
@@ -644,6 +795,53 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
   const trackerSlugs = testerGoalRows.map((r) => r.goalSlug);
   const existingSlugs = await getGoalSlugs(db, tester.id);
   return trackerSlugs.filter((s) => !existingSlugs.includes(s));
+}
+
+// ─── Extraction checklist (#410) ──────────────────────────────────────
+
+const EXTRACTION_PROMPT = `Extract every item from today's texts that memory should consider filing. For each, return a JSON object with:
+- kind: one of "score", "count", "completion", "decision", "milestone", "fact", "file_structure"
+- text: a short description of the item
+- source: the m: ref of the tester's text it came from
+
+Include: scores and test results, counts (questions done, pages read), completions ("finished section 1"), decisions ("switching to mornings"), milestones ("pass the exam"), and anything new about their life, plans, wants, or people. For files they sent, describe the structure (sections, counts), not every line.
+
+Do not include: ZOH's words, one-day reactions that belong in a daily summary, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
+
+Return a JSON array only, no other text. If nothing to extract, return [].`;
+
+/**
+ * #410: runs before the writer each night. A Sonnet call that reads the day's texts and design runs,
+ * returns a structured list of items for the writer to file or dismiss.
+ */
+export async function runExtractionChecklist(
+  checker: ClaudeModel,
+  transcript: string,
+  designRuns: { id: string; purpose: string; step: string; why: string }[],
+): Promise<ChecklistItem[]> {
+  const designContext = designRuns.length > 0
+    ? `\n\nSTEP DESIGNS TODAY:\n${designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`).join("\n")}\n\nAlso extract durable insights from the designer's reasoning (what it learned about the tester's pace, capacity, or approach). Use the dr: ref as source for these.`
+    : "";
+  const response = await checker.create({
+    system: [{ type: "text", text: EXTRACTION_PROMPT + designContext }],
+    messages: [{ role: "user", content: transcript }],
+    tools: [],
+    toolChoice: "none",
+  });
+  const text = response.content.find((b) => b.type === "text")?.text ?? "[]";
+  const jsonStr = text.replace(/^```json?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
+  try {
+    const raw = JSON.parse(jsonStr) as { kind: string; text: string; source: string }[];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((item, i) => ({
+      index: i + 1,
+      kind: (["score", "count", "completion", "decision", "milestone", "fact", "file_structure"].includes(item.kind) ? item.kind : "fact") as ChecklistItem["kind"],
+      text: String(item.text ?? "").slice(0, 500),
+      source: String(item.source ?? "").slice(0, 40),
+    }));
+  } catch {
+    return [];
+  }
 }
 
 // ─── Main writeDay ──────────────────────────────────────────────────────
@@ -694,6 +892,7 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
+    checklistItems: [], accountedItems: new Set(), designRunIds: new Set(),
   };
 }
 
@@ -740,17 +939,45 @@ export async function writeDay(
   // Collect inbound message IDs for source validation
   const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
 
+  // #410: fetch design runs and planner briefs from today
+  const designRows = await db.select().from(stepDesigns).where(and(eq(stepDesigns.testerId, tester.id), eq(stepDesigns.day, date)));
+  const designRuns = designRows
+    .filter((d) => d.result?.step)
+    .map((d) => ({ id: d.id, purpose: d.purpose, step: d.result!.step, why: d.result!.why }));
+  const designRunIds = new Set(designRows.map((d) => d.id));
+
+  const [briefRow] = await db.select().from(plannerBriefs)
+    .where(eq(plannerBriefs.testerId, tester.id))
+    .orderBy(desc(plannerBriefs.at)).limit(1);
+  const briefForDay = briefRow && localDate(briefRow.at, tester.timeZone) === date ? briefRow.brief : undefined;
+
+  // #410: run extraction checklist
+  const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
+  let checklistItems: ChecklistItem[] = [];
+  try {
+    checklistItems = await runExtractionChecklist(checker, transcript, designRuns);
+  } catch (err) {
+    // Retry once
+    try {
+      checklistItems = await runExtractionChecklist(checker, transcript, designRuns);
+    } catch {
+      log?.error({ contact: maskNumber(tester.phone), date, err: err instanceof Error ? err.message : String(err) }, "Extraction checklist failed after retry");
+      throw new Error("Extraction checklist failed after retry");
+    }
+  }
+
   const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
+    checklistItems, accountedItems: new Set(), designRunIds,
   };
 
+  const contextOpts: WriterContextOpts = { checklistItems, designRuns, plannerBrief: briefForDay };
   const system: Anthropic.TextBlockParam[] = [
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await writerContextBlock(db, tester, date) },
+    { type: "text", text: await writerContextBlock(db, tester, date, contextOpts) },
   ];
-  const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
   const claudeMessages: Anthropic.MessageParam[] = [
     { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
   ];

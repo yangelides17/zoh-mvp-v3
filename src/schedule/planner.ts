@@ -134,6 +134,9 @@ export async function runPlanner(
   const discoveryTools: Anthropic.Tool[] = [
     { name: "open_pages", description: "Read memory pages in full (p: refs). Shows every entry with its e: ref.", input_schema: { type: "object", properties: { pages: { type: "array", items: { type: "string" } } }, required: ["pages"] } },
     { name: "search_memory", description: "Search the person's memory.", input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
+    { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency.", input_schema: { type: "object", properties: {} } },
+    { name: "results", description: "A goal's progress: step days and reported scores, newest first.", input_schema: { type: "object", properties: { goal: { type: "string" } }, required: ["goal"] } },
+    { name: "history", description: "An entry's replacement chain.", input_schema: { type: "object", properties: { entry: { type: "string" } }, required: ["entry"] } },
     { name: "read_texts", description: "Read texts between two dates in the tester's local time (YYYY-MM-DDTHH:MM). Shows m: refs and local timestamps.", input_schema: { type: "object", properties: { from: { type: "string", description: "Start in tester's local time: YYYY-MM-DDTHH:MM" }, to: { type: "string", description: "End in tester's local time: YYYY-MM-DDTHH:MM" } }, required: ["from", "to"] } },
     { name: "tracker_history", description: "Step day history for the last N days.", input_schema: { type: "object", properties: { days: { type: "number" } }, required: ["days"] } },
     { name: "past_entries", description: "Past schedule entries for the last N days.", input_schema: { type: "object", properties: { days: { type: "number" } }, required: ["days"] } },

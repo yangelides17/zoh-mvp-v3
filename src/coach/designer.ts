@@ -139,7 +139,7 @@ const designInput = z.object({
 });
 
 /** The memory tools it can use: looking up, never saving or forgetting (that's the reply's, on their word). */
-const LOOKUP_TOOLS = ["open_pages", "search_memory", "open_file"];
+const LOOKUP_TOOLS = ["open_pages", "search_memory", "open_file", "open_items", "results", "history"];
 
 const WHY: Record<DesignPurpose, string> = {
   next_step: "Their step's reflection has landed: design the next step.",
@@ -323,6 +323,7 @@ function requestText(req: DesignRequest, history: string[], questionsUsed = fals
     `THE STATUS SHEET (live facts; they win over anything older)\n${req.sheet}`,
     ...(texts ? [`THEIR RECENT TEXTS (oldest first)\n${texts}`] : []),
     history.length ? `STEPS YOU DESIGNED BEFORE (newest first) AND WHAT BECAME OF THEM\n${history.join("\n")}` : "STEPS YOU DESIGNED BEFORE: none yet.",
+    "Before designing, read the results tool for each active goal to see their reported scores and step history: a step built on what they've done beats a good generic one.",
     `YOUR ROOM: up to ${DESIGNER_LIMITS.searches} memory searches and ${DESIGNER_LIMITS.lookups} lookups in all, ${DESIGNER_LIMITS.webSearches} web searches, ${DESIGNER_LIMITS.pages} pages and ${DESIGNER_LIMITS.watches} videos, and about ${Math.round(DESIGN_RESEARCH_MS / 60_000)} minutes: ceilings, not targets.`,
   ].join("\n\n");
 }

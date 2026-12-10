@@ -591,7 +591,7 @@ describe("nightly writer tools", () => {
   }
 
   /** Build a WriterDayContext for tool tests. */
-  async function makeCtx(overrides: { checker?: FakeClaudeModel } = {}) {
+  async function makeCtx(overrides: { checker?: FakeClaudeModel; checklistItems?: import("../src/memory/writer.js").ChecklistItem[] } = {}) {
     const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
     const checker = overrides.checker ?? safeChecker();
     // We need a context object matching WriterDayContext. It's not exported, so we build it inline.
@@ -607,6 +607,9 @@ describe("nightly writer tools", () => {
         dayMessageIds: new Set([msgId]),
         checker,
         forgetTopics: [] as string[],
+        checklistItems: overrides.checklistItems ?? [],
+        accountedItems: new Set<number>(),
+        designRunIds: new Set<string>(),
       },
       root, coaching, people, places,
     };
@@ -1211,5 +1214,239 @@ describe("save_preference avoidance detection", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("source message");
+  });
+
+});
+
+// ─── #410 progress, checklist, tools ───────────────────────────────────
+
+describe("#410 progress, extraction, tools", () => {
+  it("writer prompt no longer contains 'Tracker data — do not copy'", async () => {
+    const { WRITER_INSTRUCTIONS } = await import("../src/memory/writer.js");
+    expect(WRITER_INSTRUCTIONS).not.toContain("Tracker data — do not copy");
+    expect(WRITER_INSTRUCTIONS).toContain("Extraction checklist");
+    expect(WRITER_INSTRUCTIONS).toContain("Progress the tester reports");
+  });
+
+  it("extraction checklist blocks write_daily_summary until all items accounted", async () => {
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "68% on section 3", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "fact", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // write_daily_summary should be blocked
+    const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error).toContain("checklist");
+
+    // Dismiss all items
+    const dismissed = await runWriterTool(ctx, "dismiss_items", { items: [1, 2], reason: "Already in memory" });
+    expect(dismissed.ok).toBe(true);
+
+    // Now write_daily_summary should work
+    const success = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(success.ok).toBe(true);
+  });
+
+  it("dismiss_items handles bulk dismissal and reports remaining", async () => {
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "Item 1", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "fact", text: "Item 2", source: `m:${msgId.slice(0, 8)}` },
+      { index: 3, kind: "decision", text: "Item 3", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // Dismiss items 1 and 3, leaving 2
+    const result = await runWriterTool(ctx, "dismiss_items", { items: [1, 3], reason: "Tracker holds it" });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Dismissed 2 item(s)");
+      expect(result.message).toContain("1 checklist item(s) remaining");
+    }
+  });
+
+  it("open_items returns open entries grouped by urgency", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "todo", text: "Overdue task", when: "2025-10-01", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "todo", text: "Today task", when: "2025-10-07", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "milestone", text: "This week milestone", when: "2025-10-10", sourceMessageId: msgId }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "open_items", {}, { at, budget });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("OVERDUE");
+      expect(result.message).toContain("Overdue task");
+      expect(result.message).toContain("TODAY");
+      expect(result.message).toContain("Today task");
+      expect(result.message).toContain("THIS WEEK");
+      expect(result.message).toContain("This week milestone");
+    }
+  });
+
+  it("results tool returns goal results", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await db.insert(goals).values({ slug: "study", title: "Study for exam", description: "Study", sortOrder: 1, planQuestions: [] }).onConflictDoNothing();
+    await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "study", role: "focus" }).onConflictDoNothing();
+    const area = await createPage(db, tester.id, { kind: "area", title: "School", parentId: root.id }, at);
+    if (!area.ok) throw new Error(area.error);
+    const goalPage = await createPage(db, tester.id, { kind: "goal", title: "Study", parentId: area.value.id, goalSlug: "study" }, at);
+    if (!goalPage.ok) throw new Error(goalPage.error);
+
+    await addEntry(db, {
+      pageId: goalPage.value.id, testerId: tester.id, type: "result",
+      text: "Section 3 score", when: "2025-10-06", sourceMessageId: msgId,
+      value: "68", outOf: "100", unit: "%",
+    }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "results", { goal: "study" }, { at, budget });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Section 3 score");
+      expect(result.message).toContain("68/100%");
+    }
+  });
+
+  it("history tool returns replacement chain", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const m2 = await say(tester, "Update");
+    const e1 = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Heading to Clemson", sourceMessageId: msgId }, at);
+    const e2 = await replaceEntry(db, e1, { pageId: root.id, testerId: tester.id, type: "fact", text: "Chose Clemson", sourceMessageId: m2.id }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "history", { entry: entryRef(e2.id) }, { at, budget });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Heading to Clemson");
+    }
+  });
+
+  it("goal section shows Results and Milestones", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await db.insert(goals).values({ slug: "run", title: "Run a 5K", description: "Running", sortOrder: 1, planQuestions: [] }).onConflictDoNothing();
+    await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "run", role: "focus" }).onConflictDoNothing();
+    const updated = await db.update(testers).set({ goalSlug: "run" }).where(eq(testers.id, tester.id)).returning();
+    const updatedTester = updated[0]!;
+
+    const area = await createPage(db, updatedTester.id, { kind: "area", title: "Fitness", parentId: root.id }, at);
+    if (!area.ok) throw new Error(area.error);
+    const goalPage = await createPage(db, updatedTester.id, { kind: "goal", title: "Run a 5K", parentId: area.value.id, goalSlug: "run" }, at);
+    if (!goalPage.ok) throw new Error(goalPage.error);
+
+    await addEntry(db, {
+      pageId: goalPage.value.id, testerId: updatedTester.id, type: "result",
+      text: "Ran 2.5 miles", when: "2025-10-05", sourceMessageId: msgId,
+    }, at);
+    await addEntry(db, {
+      pageId: goalPage.value.id, testerId: updatedTester.id, type: "milestone",
+      text: "Complete first 5K", when: "2025-11-15", sourceMessageId: msgId,
+    }, at);
+
+    const { memoryBlock } = await import("../src/memory/context.js");
+    const block = await memoryBlock(db, updatedTester, at);
+    expect(block).toContain("Results:");
+    expect(block).toContain("Ran 2.5 miles");
+    expect(block).toContain("Milestones:");
+    expect(block).toContain("Complete first 5K");
+  });
+
+  it("save_preference replaces via replacesId, source text not forgotten", async () => {
+    const { coaching } = await ensureRequiredPages(db, tester, at);
+    const budget1: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "save_preference", { preference: "fewer emojis" }, { at, budget: budget1, sourceMessageId: msgId });
+    const entries1 = await getEntries(db, coaching.id);
+    const old = entries1.find((e) => e.text === "fewer emojis");
+    expect(old).toBeDefined();
+
+    const budget2: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "save_preference", {
+      preference: "shorter texts",
+      replaces: [entryRef(old!.id)],
+    }, { at, budget: budget2, sourceMessageId: msgId });
+
+    const entries2 = await getEntries(db, coaching.id);
+    const newPref = entries2.find((e) => e.text === "shorter texts" && e.status === "current");
+    const oldExpired = entries2.find((e) => e.text === "fewer emojis" && e.status === "expired");
+    expect(newPref).toBeDefined();
+    expect(oldExpired).toBeDefined();
+    expect(newPref!.replacesId).toBe(old!.id);
+
+    // The source message should NOT be in memory_forgotten
+    const forgotten = await db.select().from(memoryForgotten).where(eq(memoryForgotten.messageId, msgId));
+    expect(forgotten).toHaveLength(0);
+  });
+
+  it("add_entry with result type stores value/outOf/unit", async () => {
+    await ensureRequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: [] as import("../src/memory/writer.js").ChecklistItem[],
+      accountedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 3 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 68, out_of: 100, unit: "%",
+    });
+    expect(result.ok).toBe(true);
+
+    const entries = await getEntries(db, root.id);
+    const filed = entries.find((e) => e.text === "Section 3 score");
+    expect(filed).toBeDefined();
+    expect(filed!.value).toBe("68");
+    expect(filed!.outOf).toBe("100");
+    expect(filed!.unit).toBe("%");
+  });
+
+  it("overnight ordering: stepDesign runs after writeDay", async () => {
+    const order: string[] = [];
+    const fakeModel = new FakeClaudeModel("I will write a summary.");
+    const keeper = createMemoryKeeper({
+      db,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger,
+      model: fakeModel,
+      checker: new FakeClaudeModel("SAFE"),
+      allowedNumbers: [PHONE],
+      stepDesign: async () => { order.push("stepDesign"); },
+      afterMemoryPass: async () => { order.push("afterMemoryPass"); },
+    });
+
+    const dayAt = zonedTime("2025-10-08", "03:00", TZ);
+    await db.update(testers).set({ memoryThrough: "2025-10-06" }).where(eq(testers.id, tester.id));
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Day 7 text",
+      sentAt: zonedTime("2025-10-07", "10:00", TZ), createdAt: zonedTime("2025-10-07", "10:00", TZ),
+    });
+
+    await keeper.tick(dayAt);
+    expect(order).toContain("stepDesign");
+    expect(order).toContain("afterMemoryPass");
+    expect(order.indexOf("stepDesign")).toBeLessThan(order.indexOf("afterMemoryPass"));
+  });
+
+  it("styleNotes not read or written by save_preference", async () => {
+    await ensureRequiredPages(db, tester, at);
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "save_preference", { preference: "no emojis" }, { at, budget, sourceMessageId: msgId });
+    const [t] = await db.select().from(testers).where(eq(testers.id, tester.id));
+    // styleNotes defaults to "" (the column is NOT NULL with default ""); confirm it stays empty
+    expect(t!.styleNotes).toBe("");
   });
 });

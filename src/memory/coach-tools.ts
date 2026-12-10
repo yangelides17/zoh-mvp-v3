@@ -62,6 +62,10 @@ const schemas = {
     .strict(),
   add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional() }).strict(),
   close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
+  // #410: read-only query tools
+  open_items: z.object({}).strict(),
+  results: z.object({ goal: text(40) }).strict(),
+  history: z.object({ entry: text(40) }).strict(),
 };
 
 export type MemoryToolName = keyof typeof schemas;
@@ -143,6 +147,21 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
       properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] } },
       required: ["ref", "status"],
     },
+  },
+  {
+    name: "open_items",
+    description: "All open items (todos, events, follow-ups, milestones) grouped: overdue, today, this week, and undated. A quick check before designing a step or replying about what's pending.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "results",
+    description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first. goal: the goal's slug.",
+    input_schema: { type: "object", properties: { goal: { type: "string", description: "The goal slug" } }, required: ["goal"] },
+  },
+  {
+    name: "history",
+    description: "An entry's replacement chain: what it replaced and what replaced it. entry: the e: ref.",
+    input_schema: { type: "object", properties: { entry: { type: "string", description: "e: ref" } }, required: ["entry"] },
   },
 ];
 
@@ -504,6 +523,47 @@ ${memTree}`;
       const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+    }
+
+    case "open_items": {
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: "Lookup limit reached for this reply: answer with what you have." };
+      budget.lookups += 1;
+      const { getOpenItems } = await import("./store.js");
+      const { localDate } = await import("../coach/state.js");
+      const today = localDate(at, tester.timeZone);
+      const items = await getOpenItems(db, tester.id, today);
+      const lines: string[] = [];
+      const render = (e: { type: string; text: string; when: string | null; pagePath: string }, ref: string) =>
+        `${ref} [${e.type}] ${e.text}${e.when ? ` (${e.when})` : ""} on ${e.pagePath}`;
+      if (items.overdue.length) lines.push("OVERDUE", ...items.overdue.map((e) => render(e, entryRef(e.id))));
+      if (items.today.length) lines.push("TODAY", ...items.today.map((e) => render(e, entryRef(e.id))));
+      if (items.thisWeek.length) lines.push("THIS WEEK", ...items.thisWeek.map((e) => render(e, entryRef(e.id))));
+      if (items.undated.length) lines.push("UNDATED", ...items.undated.map((e) => render(e, entryRef(e.id))));
+      return { ok: true, message: lines.length ? lines.join("\n") : "No open items.", tester };
+    }
+
+    case "results": {
+      const { goal } = parsed.data as z.infer<typeof schemas.results>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: "Lookup limit reached for this reply: answer with what you have." };
+      budget.lookups += 1;
+      const { getResults } = await import("./store.js");
+      const rows = await getResults(db, tester.id, goal);
+      if (rows.length === 0) return { ok: true, message: `No results for goal "${goal}".`, tester };
+      const lines = rows.map((r) => `${r.date} [${r.kind}] ${r.text} (${r.source})`);
+      return { ok: true, message: lines.join("\n"), tester };
+    }
+
+    case "history": {
+      const { entry: ref } = parsed.data as z.infer<typeof schemas.history>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: "Lookup limit reached for this reply: answer with what you have." };
+      budget.lookups += 1;
+      const { getEntryHistory } = await import("./store.js");
+      const entry = await findEntry(db, tester.id, ref);
+      if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      const chain = await getEntryHistory(db, tester.id, entry.id);
+      if (chain.length === 0) return { ok: true, message: `${entryRef(entry.id)} has no replacement history.`, tester };
+      const lines = chain.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
+      return { ok: true, message: `History for ${entryRef(entry.id)}:\n${lines.join("\n")}`, tester };
     }
   }
 }
