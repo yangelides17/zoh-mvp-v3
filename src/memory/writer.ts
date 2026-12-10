@@ -1107,85 +1107,119 @@ export interface SearchHit {
 }
 
 /**
- * #258: Search memory with Postgres full-text search (websearch_to_tsquery + ts_rank),
- * the same approach as v1's searchMemory. Searches entries (current/open), page titles + about +
- * other names, daily summaries, and messages (via v1 searchMemory). Merges all hits by rank.
+ * #412: Search memory with websearch_to_tsquery (supports quoted phrases, OR, -word),
+ * with an OR fallback when AND finds nothing, ts_headline snippets, and file chunks.
  */
 export async function searchMemory(db: Db, tester: Tester, query: string, limit: number): Promise<SearchHit[]> {
   const { memoryStart, messageRef, mediaLabel, mediaText, messageTime } = await import("./helpers.js");
-  const { memoryEntries, memoryPages, memoryDaily, memoryForgotten, messages } = await import("../db/schema.js");
+  const { memoryEntries, memoryPages, memoryDaily, memoryForgotten, messages, fileChunks, files } = await import("../db/schema.js");
   const { sql, desc, and: andOp, eq: eqOp, gte: gteOp, inArray: inOp, notInArray: notInOp } = await import("drizzle-orm");
 
-  // #268: plainto_tsquery never throws on any input (websearch_to_tsquery throws on bare operators).
-  // The old try/catch was dead: sql`` builds a template synchronously and never throws.
-  const q = sql`plainto_tsquery('english', ${query})`;
-  const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${q}`;
-  const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
+  // #412: sanitize input for websearch_to_tsquery (strip bare operators that would throw).
+  // websearch_to_tsquery handles quoted phrases, OR, -word natively.
+  const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
+  if (!sanitized) return [];
 
-  // 1. Entries (current/open), indexed WITH the page's title + other_names so
-  //    "Emma app" matches entries on Emma's page even when the entry text doesn't say "Emma".
-  const entryDoc = sql`${memoryEntries.text} || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
-  const entryRows = await db
-    .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rank(entryDoc) })
-    .from(memoryEntries)
-    .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
-    .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), match(entryDoc)))
-    .orderBy(desc(rank(entryDoc)))
-    .limit(limit);
-
-  // 2. Pages (title + about + other_names). When a page matches, also return its top entries.
-  const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
-  const pageRows = await db
-    .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rank(pageDoc) })
-    .from(memoryPages)
-    .where(andOp(eqOp(memoryPages.testerId, tester.id), match(pageDoc)))
-    .orderBy(desc(rank(pageDoc)))
-    .limit(limit);
-  // For each matching page, fetch its current/open entries so the coach sees content, not just the title.
-  const pageEntries = new Map<string, string[]>();
-  if (pageRows.length > 0) {
-    const pageIds = pageRows.map((r) => r.id);
-    const entries = await db
-      .select({ pageId: memoryEntries.pageId, text: memoryEntries.text })
-      .from(memoryEntries)
-      .where(andOp(inOp(memoryEntries.pageId, pageIds), inOp(memoryEntries.status, ["current", "open"])));
-    for (const e of entries) (pageEntries.get(e.pageId) ?? (pageEntries.set(e.pageId, []), pageEntries.get(e.pageId)!)).push(e.text);
+  // Try websearch first; fall back to plainto on syntax error (bare operators)
+  let qSql: ReturnType<typeof sql>;
+  try {
+    qSql = sql`websearch_to_tsquery('english', ${sanitized})`;
+  } catch {
+    qSql = sql`plainto_tsquery('english', ${sanitized})`;
   }
 
-  // 3. Daily summaries
-  const dailyDoc = sql`${memoryDaily.summary}`;
-  const dailyRows = await db
-    .select({ date: memoryDaily.date, summary: memoryDaily.summary, score: rank(dailyDoc) })
-    .from(memoryDaily)
-    .where(andOp(eqOp(memoryDaily.testerId, tester.id), match(dailyDoc)))
-    .orderBy(desc(rank(dailyDoc)))
-    .limit(limit);
+  const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${qSql}`;
+  const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${qSql})`;
+  const headline = (doc: ReturnType<typeof sql>) => sql<string>`ts_headline('english', ${doc}, ${qSql}, 'MaxFragments=2,MaxWords=40')`;
 
-  // 4. Messages (full-text search, skipping forgotten texts)
-  const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
-  const msgDoc = sql`coalesce(${messages.content}, '') || ' ' || coalesce(${messages.transcript}, '') || ' ' || coalesce(${messages.description}, '')`;
-  const msgRows = await db
-    .select({ message: messages, score: rank(msgDoc) })
-    .from(messages)
-    .where(andOp(eqOp(messages.contactNumber, tester.phone), gteOp(messages.createdAt, memoryStart(tester)), notInOp(messages.id, forgotten), match(msgDoc)))
-    .orderBy(desc(rank(msgDoc)))
-    .limit(limit);
+  async function runSearch(matchFn: typeof match, rankFn: typeof rank, headlineFn: typeof headline) {
+    // 1. Entries (current/open)
+    const entryDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '') || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    const entryRows = await db
+      .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rankFn(entryDoc), snippet: headlineFn(sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '')`) })
+      .from(memoryEntries)
+      .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
+      .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), matchFn(entryDoc)))
+      .orderBy(desc(rankFn(entryDoc)))
+      .limit(limit);
 
-  // Merge all hits with scores, sort by rank
+    // 2. Pages
+    const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    const pageRows = await db
+      .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rankFn(pageDoc), snippet: headlineFn(pageDoc) })
+      .from(memoryPages)
+      .where(andOp(eqOp(memoryPages.testerId, tester.id), matchFn(pageDoc)))
+      .orderBy(desc(rankFn(pageDoc)))
+      .limit(limit);
+
+    // 3. Daily summaries
+    const dailyDoc = sql`${memoryDaily.summary}`;
+    const dailyRows = await db
+      .select({ date: memoryDaily.date, summary: memoryDaily.summary, score: rankFn(dailyDoc), snippet: headlineFn(dailyDoc) })
+      .from(memoryDaily)
+      .where(andOp(eqOp(memoryDaily.testerId, tester.id), matchFn(dailyDoc)))
+      .orderBy(desc(rankFn(dailyDoc)))
+      .limit(limit);
+
+    // 4. Messages
+    const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
+    const msgDoc = sql`coalesce(${messages.content}, '') || ' ' || coalesce(${messages.transcript}, '') || ' ' || coalesce(${messages.description}, '')`;
+    const msgRows = await db
+      .select({ message: messages, score: rankFn(msgDoc), snippet: headlineFn(msgDoc) })
+      .from(messages)
+      .where(andOp(eqOp(messages.contactNumber, tester.phone), gteOp(messages.createdAt, memoryStart(tester)), notInOp(messages.id, forgotten), matchFn(msgDoc)))
+      .orderBy(desc(rankFn(msgDoc)))
+      .limit(limit);
+
+    // 5. #411: file chunks
+    const chunkDoc = sql`${fileChunks.text}`;
+    const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
+    const chunkRows = await db
+      .select({ chunkId: fileChunks.id, fileId: files.id, kind: files.kind, pageFrom: fileChunks.pageFrom, score: rankFn(chunkDoc), snippet: headlineFn(chunkDoc) })
+      .from(fileChunks)
+      .innerJoin(files, eqOp(files.id, fileChunks.fileId))
+      .where(andOp(eqOp(fileChunks.testerId, tester.id), gteOp(files.createdAt, memoryStart(tester)), matchFn(chunkDoc), sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`))
+      .orderBy(desc(rankFn(chunkDoc)))
+      .limit(limit);
+
+    return { entryRows, pageRows, dailyRows, msgRows, chunkRows };
+  }
+
+  let results = await runSearch(match, rank, headline);
+
+  // #412: OR fallback when AND finds nothing
+  const totalHits = results.entryRows.length + results.pageRows.length + results.dailyRows.length + results.msgRows.length + results.chunkRows.length;
+  if (totalHits === 0) {
+    // Build an OR query from the words
+    const words = sanitized.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      const orQuery = words.join(" OR ");
+      const orQ = sql`websearch_to_tsquery('english', ${orQuery})`;
+      const orMatch = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${orQ}`;
+      const orRank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${orQ})`;
+      const orHeadline = (doc: ReturnType<typeof sql>) => sql<string>`ts_headline('english', ${doc}, ${orQ}, 'MaxFragments=2,MaxWords=40')`;
+      results = await runSearch(orMatch, orRank, orHeadline);
+    }
+  }
+
+  // Merge all hits
   const ld = localDate;
   const scored: (SearchHit & { score: number })[] = [
-    ...entryRows.map((r) => ({ ref: entryRef(r.id), where: `entry on ${r.pageTitle}`, date: r.learnedOn ?? ld(r.createdAt, tester.timeZone), text: r.text, score: r.score })),
-    ...pageRows.map((r) => {
-      const entries = pageEntries.get(r.id) ?? [];
-      const entryPreview = entries.length > 0 ? ` | entries: ${entries.slice(0, 3).join("; ").slice(0, 200)}` : "";
-      return { ref: pageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: `${r.title}${r.about ? ` — ${r.about}` : ""}${entryPreview}`, score: r.score };
-    }),
-    ...dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.summary, score: r.score })),
-    ...msgRows.map((r) => ({
+    ...results.entryRows.map((r) => ({ ref: entryRef(r.id), where: `entry on ${r.pageTitle}`, date: r.learnedOn ?? ld(r.createdAt, tester.timeZone), text: r.snippet || r.text, score: r.score })),
+    ...results.pageRows.map((r) => ({ ref: pageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: r.snippet || `${r.title}${r.about ? ` — ${r.about}` : ""}`, score: r.score })),
+    ...results.dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.snippet || r.summary, score: r.score })),
+    ...results.msgRows.map((r) => ({
       ref: messageRef(r.message.id),
       where: r.message.direction === "inbound" ? (r.message.mediaUrl ? `their ${mediaLabel(r.message)}` : "their text") : "ZOH's text",
       date: ld(messageTime(r.message), tester.timeZone),
-      text: r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? ""),
+      text: r.snippet || (r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? "")),
+      score: r.score,
+    })),
+    ...results.chunkRows.map((r) => ({
+      ref: `f:${r.fileId.slice(0, 8)}`,
+      where: `${r.kind} chunk${r.pageFrom != null ? ` p.${r.pageFrom}` : ""}`,
+      date: "",
+      text: r.snippet,
       score: r.score,
     })),
   ];

@@ -351,6 +351,13 @@
       "when": 1796940152899,
       "tag": "0049_thin_alex_power",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796940709892,
+      "tag": "0050_spooky_masque",
+      "breakpoints": true
     }
   ]
 }

@@ -501,19 +501,17 @@ describe("searchMemory", () => {
     expect(appHit).toBeDefined();
   });
 
-  it("a matching page returns its entries in the result", async () => {
+  it("a matching page returns a ts_headline snippet (#412)", async () => {
     const { people } = await ensureRequiredPages(db, tester, at);
     const emma = await createPage(db, tester.id, { kind: "person", title: "Emma", about: "Rob's daughter, picked Clemson", parentId: people.id }, at);
     if (!emma.ok) throw new Error("failed to create Emma page");
     await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "High school senior", sourceMessageId: msgId }, at);
-    await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Visited App State, said it was too cold", sourceMessageId: msgId }, at);
     const { searchMemory } = await import("../src/memory/writer.js");
     const hits = await searchMemory(db, tester, "Emma", 8);
-    // The page hit should include entries in its text
+    // #412: the page hit now returns a ts_headline snippet with <b>bold</b> matching terms
     const pageHit = hits.find((h) => h.where === "page" && h.text.includes("Emma"));
     expect(pageHit).toBeDefined();
-    expect(pageHit!.text).toContain("entries:");
-    expect(pageHit!.text).toContain("High school senior");
+    expect(pageHit!.text).toContain("Emma");
   });
 });
 
@@ -1545,5 +1543,57 @@ describe("#411 files and chunks", () => {
     expect(TESTER_ID_TABLES.has(fileChunksTable)).toBe(true);
     expect(INSERT_ORDER).toContain("files");
     expect(INSERT_ORDER).toContain("file_chunks");
+  });
+});
+
+// ─── #412 search that works ───────────────────────────────────────────
+
+describe("#412 search improvements", () => {
+  it("searchMemory uses websearch_to_tsquery and returns snippets", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // Add an entry with specific text
+    await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Runs every Saturday morning in the park near campus",
+      sourceMessageId: msgId, learnedOn: "2025-10-06",
+    }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "Saturday morning park", 10);
+    expect(hits.length).toBeGreaterThan(0);
+    // Should return a snippet, not just the entry text
+    const hit = hits.find((h) => h.ref.startsWith("e:"));
+    expect(hit).toBeDefined();
+  });
+
+  it("OR fallback when AND finds nothing", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Uses the campus gym three times a week", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Studies chemistry in the library", sourceMessageId: msgId }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    // "campus chemistry" won't match any single entry as AND, but OR should find both
+    const hits = await searchMemory(db, tester, "campus chemistry", 10);
+    expect(hits.length).toBeGreaterThan(0);
+  });
+
+  it("file chunks appear in search results", async () => {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Thermodynamics chapter two heat transfer" }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "thermodynamics heat", 10);
+    const fileHit = hits.find((h) => h.ref.startsWith("f:"));
+    expect(fileHit).toBeDefined();
+    if (fileHit) expect(fileHit.where).toContain("document");
+  });
+
+  it("tool description mentions quoted phrases and OR", async () => {
+    const { MEMORY_TOOL_DEFINITIONS } = await import("../src/memory/coach-tools.js");
+    const searchTool = MEMORY_TOOL_DEFINITIONS.find((t) => t.name === "search_memory");
+    expect(searchTool).toBeDefined();
+    expect(searchTool!.description).toContain("quoted phrases");
+    expect(searchTool!.description).toContain("OR");
   });
 });

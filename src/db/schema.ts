@@ -59,6 +59,8 @@ export const messages = pgTable(
   (t) => [
     index("messages_contact_created_idx").on(t.contactNumber, t.createdAt),
     check("messages_direction_check", sql`${t.direction} in ('inbound', 'outbound')`),
+    // #412: GIN index for full-text search on messages
+    index("messages_text_gin").using("gin", sql`to_tsvector('english', coalesce(${t.content}, '') || ' ' || coalesce(${t.transcript}, ''))`),
   ],
 );
 
@@ -803,6 +805,8 @@ export const memoryPages = pgTable(
     check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 4`),
     // Root has no parent; everyone else does
     check("memory_pages_parent_check", sql`(${t.kind} = 'root' and ${t.parentId} is null) or (${t.kind} != 'root' and ${t.parentId} is not null)`),
+    // #412: GIN index for full-text search on pages (title + about; other_names searched via the query, not the index)
+    index("memory_pages_text_gin").using("gin", sql`to_tsvector('english', ${t.title} || ' ' || coalesce(${t.about}, ''))`),
   ],
 );
 
@@ -871,6 +875,8 @@ export const memoryEntries = pgTable(
     // #410: source check dropped. sourceMessageId/sourceCallId stay for message/call sources (forget reads them).
     // file/step_day/design_run sources go in memory_entry_sources. Application code enforces at least one source
     // across the columns and the sources table.
+    // #412: GIN index for full-text search on entries
+    index("memory_entries_text_gin").using("gin", sql`to_tsvector('english', ${t.text} || ' ' || coalesce(${t.detail}, ''))`),
   ],
 );
 
@@ -1034,6 +1040,8 @@ export const memoryDaily = pgTable(
   (t) => [
     unique("memory_daily_tester_date_unique").on(t.testerId, t.date),
     index("memory_daily_tester_idx").on(t.testerId),
+    // #412: GIN index for full-text search on daily summaries
+    index("memory_daily_summary_gin").using("gin", sql`to_tsvector('english', ${t.summary})`),
   ],
 );
 

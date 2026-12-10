@@ -103,7 +103,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "search_memory",
-    description: `Search everything they've shared (entries, page titles, daily summaries, and every older text, photo, voice note and document by its words) to connect what they say now with weeks ago, when it echoes something the tree doesn't route: a name, a place, an old struggle. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
+    description: `Search everything they've shared (entries, page titles, daily summaries, every older text, file chunks by their words) to connect what they say now with weeks ago. Supports quoted phrases ("sister's wedding"), OR (wedding OR birthday), and -word to exclude. Falls back to OR of words when AND finds nothing. At most ${MAX_SEARCHES} a reply.`,
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   },
   {
