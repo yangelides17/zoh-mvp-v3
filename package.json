@@ -23,6 +23,7 @@
     "side": "tsx eval/side.ts",
     "schedule-eval": "tsx eval/schedule-eval.ts",
     "memory": "tsx src/memory/show-cli.ts",
+    "memory:dump": "tsx src/memory/dump-cli.ts",
     "memory:rebuild": "tsx src/memory/rebuild-cli.ts",
     "load-scenario": "tsx src/synthetic/load-cli.ts",
     "lab:replay": "tsx eval/memory-lab/replay-cli.ts",

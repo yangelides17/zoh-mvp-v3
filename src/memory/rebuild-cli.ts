@@ -2,7 +2,8 @@
 /**
  * Rebuild one tester's memory from their saved texts (#250, #268).
  *
- * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
+ * Local:   npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--production] [--snapshots <folder>]
+ * Railway: railway ssh -e <env> -s app -- node dist/memory/rebuild-cli.js <last 4> --all [--production]
  *
  * Deletes their memory rows (keeping forget topics and memory_forgotten), replays texts
  * day by day through the nightly writer.
@@ -10,6 +11,7 @@
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
  *        broke, and runs the planner once for active testers.
+ * --production: required when RAILWAY_ENVIRONMENT is "production" (or unset).
  * --cleanup-only: skip the rebuild; only cancel pending schedule entries with broken
  *        pointers and run the planner for active testers.
  * --snapshots <folder>: write night-NN.json, night-NN.txt and report.json.
@@ -36,7 +38,7 @@ const WRITER_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 
 function usage(): never {
-  console.error("Usage: DATABASE_URL=... ANTHROPIC_API_KEY=... npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--snapshots <folder>]");
+  console.error("Usage: DATABASE_URL=... ANTHROPIC_API_KEY=... npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--production] [--snapshots <folder>]");
   process.exit(1);
 }
 
@@ -166,8 +168,17 @@ try {
   let tester: Tester = found[0]!;
   console.log(`Found: ${tester.name ?? "(no name)"} ${maskNumber(tester.phone)}`);
 
-  // Check owns
+  // #409: refuse to run on production unless --production is explicitly passed.
+  // RAILWAY_ENVIRONMENT defaults to "production" when unset, so an unset variable also refuses.
   const appEnv = (process.env.RAILWAY_ENVIRONMENT ?? "production") as "staging" | "production";
+  const productionFlag = process.argv.includes("--production");
+  if (appEnv === "production" && !productionFlag) {
+    console.error("Refusing to run on production without --production flag.");
+    console.error("To rebuild on production: npm run memory:rebuild -- <last 4> --all --production");
+    process.exit(1);
+  }
+
+  // Check owns
   const routing: Routing = {
     appEnv,
     devNumbers: (process.env.DEV_NUMBERS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
@@ -262,7 +273,10 @@ try {
 
     // Write snapshot if requested (dynamic import: eval/ is outside src/ rootDir)
     if (snapshotsDir) {
-      const { takeSnapshot, saveSnapshot } = await import("../../eval/memory-lab/snapshot.js");
+      // Dynamic import from eval/ (outside src/ rootDir): hide the path from tsc so it doesn't follow it.
+      const snapshotPath = ["../../eval/memory-lab/snapshot", ".js"].join("");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dynamic path hides eval/ from tsc rootDir
+      const { takeSnapshot, saveSnapshot } = await import(/* @vite-ignore */ snapshotPath) as any;
       const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
       saveSnapshot(snapshotsDir, dayNumber, snapshot, rendered);
