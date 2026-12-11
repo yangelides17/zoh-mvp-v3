@@ -79,6 +79,27 @@ export async function getTesterFiles(db: Db, testerId: string, limit = 20): Prom
   return db.select().from(files).where(eq(files.testerId, testerId)).orderBy(desc(files.createdAt)).limit(limit);
 }
 
+/**
+ * #426: the SQL expression for when a file's source arrived (not when the row was made).
+ * Requires left joins on `messages` and `onboardingCalls` in the query.
+ */
+export const fileSourceTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt}, ${onboardingCalls.createdAt})`;
+
+/**
+ * #426: the WHERE clause and JOINs that every file-chunk query needs so forgotten and
+ * pre-reset files never surface. Call `fileChunkPrivacy` for the where, and add the two
+ * left joins (`messages` on `files.messageId`, `onboardingCalls` on `files.callId`).
+ */
+export function fileChunkWhere(db: Db, tester: Tester) {
+  const start = memoryStart(tester);
+  const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+  return and(
+    eq(fileChunks.testerId, tester.id),
+    gte(fileSourceTime, start),
+    sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
+  );
+}
+
 /** #411: search file chunks with full-text search. Respects memoryStart and forgotten texts. */
 export async function searchFiles(
   db: Db,
@@ -86,20 +107,12 @@ export async function searchFiles(
   query: string,
   limit: number,
 ): Promise<{ fileId: string; chunkId: string; kind: string; pageFrom: number | null; pageTo: number | null; secondsFrom: string | null; secondsTo: string | null; headline: string; score: number }[]> {
-  const start = memoryStart(tester);
   // #412: websearch_to_tsquery with sanitized input, OR fallback
   const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
   if (!sanitized) return [];
 
   const doc = sql`${fileChunks.text}`;
-  const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-  // #426: judge by when the source arrived, not when the file row was made
-  const sourceTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt}, ${onboardingCalls.createdAt})`;
-  const baseWhere = and(
-    eq(fileChunks.testerId, tester.id),
-    gte(sourceTime, start),
-    sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
-  );
+  const baseWhere = fileChunkWhere(db, tester);
 
   async function run(q: ReturnType<typeof sql>) {
     const match = sql`to_tsvector('english', ${doc}) @@ ${q}`;

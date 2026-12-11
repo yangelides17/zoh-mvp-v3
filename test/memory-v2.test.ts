@@ -2545,4 +2545,26 @@ describe("#426 forgotten media can't come back through files", () => {
     const readResult = await runMemoryTool(db, reset, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
     expect(readResult.ok).toBe(false);
   });
+
+  it("reset: search_memory returns no chunk from a file whose message predates it", async () => {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const { searchMemory } = await import("../src/memory/writer.js");
+    // File created after reset (simulating a backfill), but message is from before
+    const backfillTime = new Date(at.getTime() + 86_400_000);
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document" }, backfillTime);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Quantum physics lecture notes" }, backfillTime);
+
+    // Before reset: search_memory finds the chunk
+    const before = await searchMemory(db, tester, "quantum physics", 10);
+    const chunkHits = before.filter((h) => h.ref.startsWith("f:"));
+    expect(chunkHits.length).toBeGreaterThan(0);
+
+    // Reset: move contextStartedAt after the message's time
+    const resetTime = new Date(at.getTime() + 60_000);
+    const reset = { ...tester, contextStartedAt: resetTime };
+
+    const after = await searchMemory(db, reset, "quantum physics", 10);
+    const afterChunks = after.filter((h) => h.ref.startsWith("f:"));
+    expect(afterChunks.length).toBe(0);
+  });
 });

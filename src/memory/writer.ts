@@ -1472,14 +1472,17 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
       .orderBy(desc(rankFn(msgDoc)))
       .limit(limit);
 
-    // 5. #411: file chunks
+    // 5. #411: file chunks — #426: use shared source-time filter so pre-reset files don't surface
+    const { fileChunkWhere } = await import("./files.js");
+    const { onboardingCalls } = await import("../db/schema.js");
     const chunkDoc = sql`${fileChunks.text}`;
-    const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
     const chunkRows = await db
       .select({ chunkId: fileChunks.id, fileId: files.id, kind: files.kind, pageFrom: fileChunks.pageFrom, score: rankFn(chunkDoc), snippet: headlineFn(chunkDoc) })
       .from(fileChunks)
       .innerJoin(files, eqOp(files.id, fileChunks.fileId))
-      .where(andOp(eqOp(fileChunks.testerId, tester.id), gteOp(files.createdAt, memoryStart(tester)), matchFn(chunkDoc), sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`))
+      .leftJoin(messages, eqOp(files.messageId, messages.id))
+      .leftJoin(onboardingCalls, eqOp(files.callId, onboardingCalls.id))
+      .where(andOp(fileChunkWhere(db, tester), matchFn(chunkDoc)))
       .orderBy(desc(rankFn(chunkDoc)))
       .limit(limit);
 
