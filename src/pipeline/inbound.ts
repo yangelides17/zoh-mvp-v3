@@ -901,11 +901,16 @@ async function ingestFile(
       result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
     }
     if (result.transcription) {
-      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcription", text: result.transcription }, now);
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
+    }
+    // Keep the whole-image transcription as its own chunk so a bad strip read never loses the readable one
+    if (result.wholeImageTranscription && result.tiled) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
     }
     if (result.description) {
       await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, now);
     }
+    if (result.calls) deps.log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
   } else if (doc?.kind === "pdf") {
     // PDF: one chunk per page
     const { extractText } = await import("unpdf");

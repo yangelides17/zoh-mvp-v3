@@ -5784,6 +5784,20 @@
       "change": "unchanged"
     },
     {
+      "text": "Transcription (strips)",
+      "file": "src/pipeline/inbound.ts",
+      "where": "ingestFile > heading",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
+      "text": "Transcription (whole image)",
+      "file": "src/pipeline/inbound.ts",
+      "where": "ingestFile > heading",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
       "text": "Page ${i + 1}",
       "file": "src/pipeline/inbound.ts",
       "where": "ingestFile > heading",

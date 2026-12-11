@@ -3,31 +3,34 @@ import type { ClaudeImage } from "./images.js";
 
 /**
  * #411: full photo reading — verbatim text transcription plus a description as long as the
- * image warrants. For dense images (many lines of text), reads in overlapping tiles at full
- * resolution and merges the transcriptions.
+ * image warrants. For dense images (many lines of text), reads the EXIF-rotated original in
+ * full-width horizontal strips at full resolution and merges the transcriptions with
+ * overlap-aware deduplication.
  */
 
 export interface FileReader {
-  /** Read a photo in full: verbatim text transcription + description. Never throws. */
   readPhoto(image: ClaudeImage, caption?: string, originalBytes?: Uint8Array): Promise<ReadResult>;
-  /** Read a document page as a chunk. Never throws. */
   readDocumentPage(text: string, page: number): Promise<{ heading: string; text: string }>;
 }
 
 export interface ReadResult {
   /** All readable text, in reading order. */
   transcription: string;
+  /** The whole-image transcription (kept even when strips produced a better one). */
+  wholeImageTranscription?: string;
   /** What the image shows, as long as it needs. */
   description: string;
   /** Whether the reading was cut off (stop_reason !== "end_turn"). */
   cutOff: boolean;
-  /** Whether tiling was used. */
+  /** Whether strip reading was used. */
   tiled?: boolean;
+  /** Number of model calls made. */
+  calls?: number;
 }
 
 const READ_PHOTO_INSTRUCTIONS = `Read this photo in full for a coach's long-term notes about the person who sent it.
 
-1. TRANSCRIPTION: transcribe every line of readable text verbatim, in reading order, preserving structure (headings, numbering, columns, indentation). Do not paraphrase or summarize. Mark any part you cannot read as [unreadable]. If there's no text, say "(no readable text)".
+1. TRANSCRIPTION: transcribe every line of readable text verbatim, in reading order, preserving structure (headings, numbering, columns, indentation). Do not paraphrase or summarize. Mark any part you cannot read as [unreadable]. Never guess at text you cannot see clearly. If there's no text, say "(no readable text)".
 2. DESCRIPTION: what the image shows, in as much detail as it warrants. A simple selfie needs a line; a table of contents, a schedule, or handwritten notes need every item listed.
 
 Return your answer in exactly this format:
@@ -37,14 +40,16 @@ TRANSCRIPTION:
 DESCRIPTION:
 <the description>`;
 
-const READ_TILE_INSTRUCTIONS = `Transcribe every line of readable text in this tile of a larger image, verbatim, in reading order. Preserve structure (headings, numbering, columns). Do not paraphrase or summarize. Mark any part you cannot read as [unreadable]. If there's no text, say "(no readable text)". Return only the transcription, nothing else.`;
+const READ_STRIP_INSTRUCTIONS = `Transcribe every line of readable text in this horizontal strip of a larger image, verbatim, in reading order. Preserve structure (headings, numbering, columns). Do not paraphrase or summarize. Mark any part you cannot read as [unreadable]. Never guess at text you cannot see clearly. If there's no text, say "(no readable text)". Return only the transcription, nothing else.`;
 
-/** How many lines of text in a transcription suggest the image is dense enough to tile. */
+/** How many lines of text in a transcription suggest the image is dense enough to strip-read. */
 const DENSE_LINE_THRESHOLD = 15;
-/** Tile size in pixels (each tile is this × this, overlapping by 25%). */
-const TILE_SIZE = 1200;
-/** Overlap between tiles as a fraction. */
-const TILE_OVERLAP = 0.25;
+/** Height of each horizontal strip in pixels. */
+const STRIP_HEIGHT = 1000;
+/** Vertical overlap between strips as a fraction. */
+const STRIP_OVERLAP = 0.25;
+/** Claude's max image edge: strips wider than this are scaled down. */
+const MAX_EDGE = 1568;
 
 function parseResponse(text: string): { transcription: string; description: string } {
   const transMatch = text.match(/TRANSCRIPTION:\s*([\s\S]*?)(?=\nDESCRIPTION:)/);
@@ -55,18 +60,57 @@ function parseResponse(text: string): { transcription: string; description: stri
   };
 }
 
-/** Count non-empty lines in a transcription to judge density. */
 function lineCount(text: string): number {
   return text.split("\n").filter((l) => l.trim()).length;
 }
 
+/**
+ * Merge strip transcriptions with overlap-aware deduplication.
+ * Only removes lines a strip repeats from the *end* of the previous strip's text.
+ * Does NOT deduplicate globally — a line like "Introduction" appearing in two
+ * different sections must survive.
+ */
+export function mergeStrips(strips: string[]): string {
+  if (strips.length === 0) return "(no readable text)";
+  if (strips.length === 1) return strips[0]!;
+
+  const result: string[] = [];
+  for (let i = 0; i < strips.length; i++) {
+    const lines = strips[i]!.split("\n").filter((l) => l.trim());
+    if (i === 0) {
+      result.push(...lines);
+      continue;
+    }
+    // Find the overlap: lines at the start of this strip that match lines at the end of `result`.
+    // Walk backwards from the end of result to find the longest suffix match.
+    const prevTail = result.slice(-Math.min(result.length, 15)); // look at up to 15 trailing lines
+    let overlapEnd = 0;
+    for (let startAt = 0; startAt < lines.length && startAt < prevTail.length; startAt++) {
+      // Check if lines[0..startAt] matches prevTail[prevTail.length - startAt - 1 ..]
+      let match = true;
+      for (let j = 0; j <= startAt; j++) {
+        if (lines[j]!.trim().toLowerCase() !== prevTail[prevTail.length - startAt - 1 + j]!.trim().toLowerCase()) {
+          match = false;
+          break;
+        }
+      }
+      if (match) overlapEnd = startAt + 1;
+    }
+    // Append only the non-overlapping lines
+    result.push(...lines.slice(overlapEnd));
+  }
+  return result.join("\n") || "(no readable text)";
+}
+
 export function createFileReader(model: ClaudeModel): FileReader {
-  /** Single-image read (the downscaled 1568px version or one tile). */
+  let callCount = 0;
+
   async function readSingle(
     image: ClaudeImage,
     system: string,
     caption?: string,
   ): Promise<{ text: string; cutOff: boolean }> {
+    callCount++;
     const response = await model.create({
       system: [{ type: "text", text: system }],
       messages: [{
@@ -85,96 +129,86 @@ export function createFileReader(model: ClaudeModel): FileReader {
     };
   }
 
-  /** Cut an image into overlapping tiles and read each one. */
-  async function readTiled(originalBytes: Uint8Array, caption?: string): Promise<{ transcription: string; description: string }> {
+  /** Read in full-width horizontal strips, top to bottom, with overlap-aware merge. */
+  async function readStrips(originalBytes: Uint8Array, caption?: string): Promise<string> {
     const sharp = (await import("sharp")).default;
-    const meta = await sharp(Buffer.from(originalBytes)).metadata();
+    // EXIF-rotate first so portrait phone photos are upright
+    const rotated = await sharp(Buffer.from(originalBytes)).rotate().toBuffer();
+    const meta = await sharp(rotated).metadata();
     const w = meta.width ?? 0;
     const h = meta.height ?? 0;
-    if (!w || !h) return { transcription: "(could not read image dimensions)", description: "" };
+    if (!w || !h) return "(could not read image dimensions)";
 
-    const step = Math.round(TILE_SIZE * (1 - TILE_OVERLAP));
-    const tiles: { left: number; top: number; width: number; height: number }[] = [];
+    const step = Math.round(STRIP_HEIGHT * (1 - STRIP_OVERLAP));
+    const stripTexts: string[] = [];
+
     for (let y = 0; y < h; y += step) {
-      for (let x = 0; x < w; x += step) {
-        tiles.push({
-          left: x,
-          top: y,
-          width: Math.min(TILE_SIZE, w - x),
-          height: Math.min(TILE_SIZE, h - y),
-        });
-      }
-    }
+      const stripH = Math.min(STRIP_HEIGHT, h - y);
+      if (stripH < 50) break; // skip tiny residual strips
 
-    const transcriptions: string[] = [];
-    for (const tile of tiles) {
-      const buf = await sharp(Buffer.from(originalBytes))
-        .extract(tile)
-        .jpeg({ quality: 90 })
-        .toBuffer();
+      let buf = await sharp(rotated).extract({ left: 0, top: y, width: w, height: stripH }).jpeg({ quality: 90 }).toBuffer();
+
+      // Scale down if wider than Claude's limit
+      if (w > MAX_EDGE) {
+        buf = await sharp(buf).resize({ width: MAX_EDGE, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      }
+
       const image: ClaudeImage = { mediaType: "image/jpeg", data: buf.toString("base64"), format: "jpeg" };
       try {
-        const { text } = await readSingle(image, READ_TILE_INSTRUCTIONS, caption);
+        const { text } = await readSingle(image, READ_STRIP_INSTRUCTIONS, caption);
         const trimmed = text.trim();
-        if (trimmed && trimmed !== "(no readable text)") transcriptions.push(trimmed);
+        if (trimmed && trimmed !== "(no readable text)") stripTexts.push(trimmed);
       } catch {
-        transcriptions.push("[unreadable tile]");
+        stripTexts.push("[unreadable strip]");
       }
     }
 
-    // Deduplicate overlapping lines (simple: keep unique lines in order)
-    const seen = new Set<string>();
-    const merged: string[] = [];
-    for (const chunk of transcriptions) {
-      for (const line of chunk.split("\n")) {
-        const key = line.trim().toLowerCase();
-        if (key && !seen.has(key)) {
-          seen.add(key);
-          merged.push(line);
-        }
-      }
-    }
-
-    return {
-      transcription: merged.join("\n") || "(no readable text)",
-      description: `Dense image read in ${tiles.length} overlapping tiles at full resolution`,
-    };
+    return mergeStrips(stripTexts);
   }
 
   return {
     async readPhoto(image, caption, originalBytes) {
+      callCount = 0;
       try {
-        // First pass: read the downscaled image
+        // First pass: read the downscaled image (whole-image read)
         const first = await readSingle(image, READ_PHOTO_INSTRUCTIONS, caption);
 
         if (first.cutOff) {
-          // Cut off: retry in tiles if we have the original, not with the same call
+          // Cut off: retry in strips if we have the original, not with the same call
           if (originalBytes) {
-            const tiled = await readTiled(originalBytes, caption);
-            return { ...tiled, cutOff: false, tiled: true };
+            const stripped = await readStrips(originalBytes, caption);
+            const parsed = parseResponse(first.text);
+            return {
+              transcription: stripped,
+              wholeImageTranscription: parsed.transcription || undefined,
+              description: parsed.description,
+              cutOff: false,
+              tiled: true,
+              calls: callCount,
+            };
           }
-          // No original bytes: return what we got, flagged
           const parsed = parseResponse(first.text);
-          return { ...parsed, cutOff: true };
+          return { ...parsed, cutOff: true, calls: callCount };
         }
 
         const parsed = parseResponse(first.text);
 
-        // Dense image: re-read in tiles at full resolution for completeness
+        // Dense image: re-read in strips at full resolution for completeness
         if (originalBytes && lineCount(parsed.transcription) >= DENSE_LINE_THRESHOLD) {
-          const tiled = await readTiled(originalBytes, caption);
-          // Keep the first pass's description (it saw the whole image); use tiled transcription
+          const stripped = await readStrips(originalBytes, caption);
           return {
-            transcription: tiled.transcription,
+            transcription: stripped,
+            wholeImageTranscription: parsed.transcription,
             description: parsed.description,
             cutOff: false,
             tiled: true,
+            calls: callCount,
           };
         }
 
-        return { ...parsed, cutOff: false };
+        return { ...parsed, cutOff: false, calls: callCount };
       } catch {
-        return { transcription: "", description: "", cutOff: false };
+        return { transcription: "", description: "", cutOff: false, calls: callCount };
       }
     },
 

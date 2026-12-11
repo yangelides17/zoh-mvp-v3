@@ -931,7 +931,7 @@ export const memoryEntrySources = pgTable(
 );
 
 /** #411: media files the tester has sent, stored with searchable chunks. */
-export const FILE_STATUSES = ["ready", "reading", "flagged", "error"] as const;
+export const FILE_STATUSES = ["ready", "reading", "flagged", "failed", "error"] as const;
 export type FileStatus = (typeof FILE_STATUSES)[number];
 
 export const files = pgTable(

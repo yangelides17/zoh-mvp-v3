@@ -2,26 +2,29 @@
 /**
  * #411: backfill file and chunk rows for all existing media by re-reading from the bucket.
  *
- * Local:   npx tsx src/media/backfill-cli.ts [--dry-run] [--tester <last 4>]
+ * Local:   npx tsx src/media/backfill-cli.ts [--dry-run] [--tester <last 4>] [--redo]
  * Railway: railway ssh -e staging -s app -- node dist/media/backfill-cli.js [--tester <last 4>]
  *
- * Re-reads every inbound message with media from the bucket:
- * - Photos: fetched from bucket, run through the full reader (with tiling)
- * - PDFs: fetched from bucket, one chunk per page via extractText
- * - Voice notes / videos: their transcript
- * - Onboarding call recordings: transcript pieces from callPieces, like the keeper does
+ * Re-reads every inbound message with media from the bucket. Re-runnable:
+ * - Re-reads files whose only chunks came from the old copy path or that have no chunks
+ * - Retries files marked status "failed" from a previous run
+ * - --redo forces re-reading everything for a tester
  *
- * Skips messages that already have a file row.
+ * Photos: fetched from bucket, run through the full reader (with strip tiling)
+ * PDFs: fetched from bucket, one chunk per page via extractText
+ * Voice notes / videos: their transcript
+ * Onboarding calls: transcript pieces from callPieces (like the keeper)
  */
-import { and, eq, isNotNull, isNull, like } from "drizzle-orm";
+import { and, count, eq, isNotNull, like } from "drizzle-orm";
 import { createDb } from "../db/client.js";
-import { files, messages, onboardingCalls, testers } from "../db/schema.js";
-import { createFile, createChunk } from "../memory/files.js";
+import { fileChunks, files, messages, onboardingCalls, testers } from "../db/schema.js";
+import { createFile, createChunk, getFileChunks as getChunks } from "../memory/files.js";
 import { mediaKind, type MediaStore } from "./storage.js";
 import { prepareImageForClaude } from "./images.js";
 import type { FileReader } from "./reader.js";
 
 const dryRun = process.argv.includes("--dry-run");
+const redo = process.argv.includes("--redo");
 const testerArg = process.argv.indexOf("--tester");
 const testerDigits = testerArg >= 0 ? process.argv[testerArg + 1]?.replace(/\D/g, "") : undefined;
 
@@ -30,11 +33,29 @@ if (!url) { console.error("DATABASE_URL required"); process.exit(1); }
 
 const { db, close } = createDb(url);
 let created = 0;
+let reread = 0;
 let chunks = 0;
+let failed = 0;
 
-// Set up the media store and file reader from env
 let media: MediaStore | undefined;
 let reader: FileReader | undefined;
+
+/** Check if a file needs (re-)reading: no chunks, only old-copy chunks, or status "failed". */
+async function needsRead(fileId: string, fileSummary: string | null): Promise<boolean> {
+  const existing = await getChunks(db, fileId);
+  if (existing.length === 0) return true;
+  // Status "failed" from a previous run
+  const [f] = await db.select({ status: files.status }).from(files).where(eq(files.id, fileId)).limit(1);
+  if (f?.status === "failed") return true;
+  // Only old-copy chunks: a single chunk whose text matches the old one-line description
+  if (existing.length === 1 && fileSummary && existing[0]!.text.trim() === fileSummary.trim()) return true;
+  return false;
+}
+
+/** Delete all chunks for a file (before re-reading). */
+async function clearChunks(fileId: string): Promise<void> {
+  await db.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
+}
 
 try {
   const bucketEndpoint = process.env.BUCKET_ENDPOINT;
@@ -59,7 +80,6 @@ try {
     reader = createFileReader(model);
   }
 
-  // Scope to one tester if --tester given
   const testerFilter = testerDigits ? like(testers.phone, `%${testerDigits}`) : undefined;
 
   // 1. Inbound messages with media
@@ -69,49 +89,54 @@ try {
     .where(and(eq(messages.direction, "inbound"), isNotNull(messages.mediaUrl), ...(testerFilter ? [testerFilter] : [])));
 
   for (const { messages: m, testers: t } of rows) {
-    // Skip if already has a file row
-    const [existing] = await db.select({ id: files.id }).from(files).where(eq(files.messageId, m.id)).limit(1);
-    if (existing) continue;
-
     const kind = mediaKind(m.mediaContentType ?? undefined, m.mediaUrl ?? "");
     const now = new Date();
 
+    // Check for existing file row
+    const [existingFile] = await db.select().from(files).where(eq(files.messageId, m.id)).limit(1);
+
+    if (existingFile && !redo && !(await needsRead(existingFile.id, existingFile.summary))) continue;
+
     if (dryRun) {
-      console.log(`Would create: ${kind} for message ${m.id.slice(0, 8)} (${t.name ?? "?"})`);
+      console.log(`Would ${existingFile ? "re-read" : "create"}: ${kind} for message ${m.id.slice(0, 8)} (${t.name ?? "?"})`);
       created++;
       continue;
     }
 
-    const summary = m.description ?? m.transcript?.slice(0, 100) ?? undefined;
-    const file = await createFile(db, { testerId: t.id, messageId: m.id, kind, summary }, now);
-    created++;
+    // If re-reading, clear old chunks
+    if (existingFile) {
+      await clearChunks(existingFile.id);
+      reread++;
+    }
 
-    // Photos: fetch from bucket, run full reader
-    if (kind === "image" && m.mediaKey && media && reader) {
-      try {
+    const summary = m.description ?? m.transcript?.slice(0, 100) ?? undefined;
+    const file = existingFile ?? await createFile(db, { testerId: t.id, messageId: m.id, kind, summary }, now);
+
+    let success = false;
+    try {
+      if (kind === "image" && m.mediaKey && media && reader) {
         const stored = await media.get(m.mediaKey);
         if (stored) {
           const image = await prepareImageForClaude(stored.bytes);
           if (image) {
             const result = await reader.readPhoto(image, m.content ?? undefined, stored.bytes);
             if (result.transcription) {
-              await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription", text: result.transcription }, now);
+              await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
+              chunks++;
+            }
+            if (result.wholeImageTranscription && result.tiled) {
+              await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
               chunks++;
             }
             if (result.description) {
               await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description }, now);
               chunks++;
             }
-            console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "tiled" : "single"} read, ${result.transcription.split("\n").length} lines`);
+            console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "strips" : "single"}, ${result.calls ?? 1} call(s)`);
+            success = true;
           }
         }
-      } catch (err) {
-        console.error(`  Photo ${m.id.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    // PDFs: fetch from bucket, one chunk per page
-    else if (kind === "document" && m.mediaKey && media) {
-      try {
+      } else if (kind === "document" && m.mediaKey && media) {
         const stored = await media.get(m.mediaKey);
         if (stored) {
           const { extractText } = await import("unpdf");
@@ -125,46 +150,50 @@ try {
             }
           }
           console.log(`  Document ${m.id.slice(0, 8)}: ${pages.length} page(s)`);
+          success = true;
         }
-      } catch (err) {
-        console.error(`  Document ${m.id.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
+      } else if (m.transcript) {
+        await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcript", text: m.transcript }, now);
+        chunks++;
+        success = true;
       }
+    } catch (err) {
+      console.error(`  ${kind} ${m.id.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    // Voice notes / videos: transcript
-    else if (m.transcript) {
-      await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcript", text: m.transcript }, now);
-      chunks++;
-    }
+
+    // Mark status
+    await db.update(files).set({ status: success ? "ready" : "failed", updatedAt: now }).where(eq(files.id, file.id));
+    if (success) created++;
+    else failed++;
   }
 
-  // 2. Onboarding call recordings (transcript pieces, like the keeper does)
-  const callFilter = testerDigits
+  // 2. Onboarding call recordings
+  const callQuery = testerDigits
     ? and(isNotNull(onboardingCalls.filedAt), like(testers.phone, `%${testerDigits}`))
     : isNotNull(onboardingCalls.filedAt);
-  const calls = testerDigits
-    ? await db.select({ call: onboardingCalls, tester: testers })
-        .from(onboardingCalls)
-        .innerJoin(testers, eq(testers.id, onboardingCalls.testerId))
-        .where(and(isNotNull(onboardingCalls.filedAt), like(testers.phone, `%${testerDigits}`)))
-    : await db.select({ call: onboardingCalls, tester: testers })
-        .from(onboardingCalls)
-        .innerJoin(testers, eq(testers.id, onboardingCalls.testerId))
-        .where(isNotNull(onboardingCalls.filedAt));
+  const calls = await db.select({ call: onboardingCalls, tester: testers })
+    .from(onboardingCalls)
+    .innerJoin(testers, eq(testers.id, onboardingCalls.testerId))
+    .where(callQuery);
 
   for (const { call, tester: t } of calls) {
-    const [existing] = await db.select({ id: files.id }).from(files).where(eq(files.callId, call.id)).limit(1);
-    if (existing) continue;
+    const [existingFile] = await db.select().from(files).where(eq(files.callId, call.id)).limit(1);
+    if (existingFile && !redo && !(await needsRead(existingFile.id, existingFile.summary))) continue;
 
     if (dryRun) {
-      console.log(`Would create: call recording for ${call.id.slice(0, 8)} (${t.name ?? "?"})`);
+      console.log(`Would ${existingFile ? "re-read" : "create"}: call recording for ${call.id.slice(0, 8)} (${t.name ?? "?"})`);
       created++;
       continue;
     }
 
-    const file = await createFile(db, { testerId: call.testerId, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, new Date());
-    created++;
+    if (existingFile) {
+      await clearChunks(existingFile.id);
+      reread++;
+    }
 
-    // Use callPieces to get transcript pieces, like the keeper does
+    const file = existingFile ?? await createFile(db, { testerId: call.testerId, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, new Date());
+    let success = false;
+
     try {
       const { callPieces, getCall } = await import("../onboarding/call.js");
       const fullCall = await getCall(db, call.testerId);
@@ -177,13 +206,18 @@ try {
           }
         }
         console.log(`  Call ${call.id.slice(0, 8)}: ${pieces.length} piece(s)`);
+        success = true;
       }
     } catch (err) {
       console.error(`  Call ${call.id.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+
+    await db.update(files).set({ status: success ? "ready" : "failed", updatedAt: new Date() }).where(eq(files.id, file.id));
+    if (success) created++;
+    else failed++;
   }
 
-  console.log(`\n${dryRun ? "Would create" : "Created"} ${created} file(s), ${chunks} chunk(s)`);
+  console.log(`\n${dryRun ? "Would process" : "Processed"}: ${created} succeeded, ${reread} re-read, ${failed} failed, ${chunks} chunk(s)`);
 } finally {
   await close();
 }
