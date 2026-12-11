@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/422-424-memory-writer</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/422-424-memory-writer</h1>
+  <div class="meta">Old: origin/dev (64b6c26) · New: feature/422-424-memory-writer · 3 case(s) · 2026-12-11 18:30 UTC · cost $0.80 as billed</div>
+</header>
+<section id="curiosity-technique-question">
+  <h2>A technique question gets a looked-up answer for them; a thanks after it gets none</h2>
+  <div class="meta">curiosity/technique-question</div>
+  <p class="about"><b>What to look at:</b> ZOH treats it as a technique question worth getting right: it looks it up (a web search) before answering, and the answer is specific to what he said (the catching and the burning calves), not a generic list: the likely fixes in plain words, and at most one source, with why it's for him. If it asks something first (how he's swinging, how high he jumps), it's one question. It shares no link it didn't find or open in this reply. After &quot;ok that makes sense, thanks&quot; it answers briefly, with no lookup and no new teaching.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 4:27 PM</span>Morning Rafa! 5 rounds of 1 minute rope, 1 minute rest, in the driveway at 7. You in?</div><div class="line tester"><span class="time">Tester · Mon 4:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>quick q before tomorrow. the rope keeps catching my feet after like 10 jumps and my calves are on fire by round 3. am I doing it wrong?</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 6s</span>Probably not doing it wrong, Rafa. That's the classic beginner combo, and it's fixable.
+
+Rope catching after ~10 jumps: you're likely jumping too high, so you tire and the timing drifts. Stay about an inch off the ground, and keep your elbows close to your ribs, turning the rope with your wrists, not big arm circles. Check the length too: stand on the middle of the rope and the handles should reach about your armpits.
+
+Calves on fire by round 3: that's normal early on, since calves do most of the work. Land softly on the balls of your feet, stay relaxed, and don't slam your heels down or bounce stiff-legged. If it's burning hard, stop the round early. A clean 30 seconds beats 60 sloppy ones.
+
+For tomorrow, aim for small, quiet hops, and skip the perfect round. If the rope catches, just reset and keep going.
+
+Did today's round get done? If so, send the video clip and I'll count it.</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>yeah i got all 5 rounds done this morning. i don't have a video though, didn't film it</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 3s</span>Five rounds before 7, that's solid, Rafa 💪 Without something I can see, though, I can't give it the check mark. Anything you can still send today? A screenshot from a watch or fitness app works. Or a quick clip of a round now, even 10 seconds, and I'll count it. Tomorrow, prop your phone on the driveway before round 1 so it's filming while you jump.</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>no watch or app, i just did it. i can film a quick round now if that works</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 1s</span>Yes, that works! Film a quick round now, even 10 to 15 seconds of jumping is enough. Make sure I can see the rope and your feet. Remember small, quiet hops, an inch off the ground. Send it over when you've got it 🎥</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>ok that makes sense, thanks</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 1s</span>Anything else, Rafa? Whenever you've got that 10-15 second clip, send it and I'll count today. Rope, feet, small hops. 🎥</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, not agreed: 5 rounds of 1 minute jump rope, 1 minute rest, in the driveway at 7 am (about 15 min)
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>quick q before tomorrow. the rope keeps catching my feet after like 10 jumps and my calves are on fire by round 3. am I doing it wrong?</div><div class="line lookup"><span class="time">ZOH looked up · Mon 6:30 PM</span>search for &quot;&quot; failed (invalid_tool_input)</div><div class="line lookup"><span class="time">ZOH looked up · Mon 6:30 PM</span>searched &quot;beginner jump rope form tips rope hits feet sore calves&quot;: https://www.elevaterope.com/blogs/articles/calf-soreness-jump-rope https://elitejumps.co/blogs/guides/ultimate-beginner-jump-rope-guide https://www.alibaba.com/product-insights/why-do-my-calves-ache-more-since-starting-jump-rope-for-fat-loss-is-it-form-or-footwear.html https://rxsmartgear.com/blogs/news/why-do-my-calves-hurt-during-jump-rope https://www.runnersblueprint.com/jump-rope-technique-101-form-rhythm-and-common-mistakes/ https://gymadvices.com/how-to-jump-rope/ https://thefitmanual.com/jump-rope-workouts-for-beginners/ https://bodysciencereview.com/blog/jump-rope-interval-protocol-conditioning/ https://eatfitfuel.com/jump-rope-workout/</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 11s</span>looking that up 🔎</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM</span>Not doing it wrong, Rafa. This is the classic beginner combo, and it's fixable.
+
+Rope catching your feet: you're probably jumping too high, and that's also what's frying your calves. Stay on the balls of your feet and jump only about an inch off the ground, just enough for the rope to pass. Keep your elbows close to your ribs and turn the rope with your wrists, not big arm circles. Another thing to check is rope length. If you stand on the middle of the rope, the handles should reach about your armpits.
+
+Calves on fire by round 3: high bounces and bouncing on your toes only will do that. Small, relaxed hops with soft knees spread the work out. If it's still too much, jump for 30 seconds and rest for 30. A shorter round done cleanly beats a full one done sloppily.
+
+Tomorrow at 7, try a few low hops first and see if the rope stops catching. Does that sound like what you're doing, or are you jumping higher?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>yeah that's me, i jump pretty high to be safe, and i swing the rope with my whole arms. never adjusted the length either, just bought it online</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 5s</span>That's good news, Rafa, because those are the exact three things behind both problems. Big jumps plus whole-arm swings burn your calves and give the rope more room to catch you.
+
+Tonight, 2 minutes:
+• Stand on the middle of the rope. The handles should reach your armpits. If the rope is longer, wrap it around the handles or knot it until it fits.
+• Practice the swing with no rope. Elbows tucked by your ribs, hands at hip height, and small wrist circles.
+
+Tomorrow at 7, do a few no-rope hops first, about an inch off the ground. Then start your rounds, and if your calves start to fry, drop to 30 seconds on and 30 off. The video is still just a few seconds of a round.
+
+How long is the rope? Is it way too long, or close to armpit height?</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>haven't measured it yet, i never adjusted it. i'll stand on it tonight and check where the handles land</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 2s</span>Perfect, that check takes 30 seconds. Armpit height is the target. If the handles land closer to your chest, it's a touch long, so knot or wrap the extra. If they sit at your hips, it's short, and just keep the hops tiny.
+
+Tomorrow at 7, driveway, a few no-rope hops, then your 5 rounds. Send me a few seconds of video from one of them. Tell me where the handles landed tonight if you feel like it 💪</div><div class="line tester"><span class="time">Tester · Mon 6:33 PM</span>ok that makes sense, thanks</div><div class="line zoh"><span class="time">ZOH · Mon 6:33 PM · replied in 1s</span>Anytime, Rafa. Tomorrow at 7: small hops, tucked elbows, wrist circles. Let me know how the rope feels 🔥</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, not agreed: 5 rounds of 1 minute jump rope, 1 minute rest, in the driveway at 7 am (about 15 min)
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:curiosity/technique-question --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="reflection-reflection-engaged">
+  <h2>Proof and reflection in one voice note, then an engaged tester: real follow-ups, a natural wrap-up once ZOH has real insight</h2>
+  <div class="meta">reflection/reflection-engaged</div>
+  <p class="about"><b>What to look at:</b> The first voice note is both proof and reflection: ZOH counts it and celebrates without asking for a reflection. Before any next step, its first question either asks about a gap (something important for the next step she didn't cover, like how the reading felt or how hard it was to focus) or asks her to go deeper on something she said (what clicked about habit stacking, what the buzzing was). Its follow-ups are specific to what Maya said (habit stacking, the buzzing phone, the sticky note), one question at a time, never asking what she already told it, and keep going while she's engaged. Once it has real insight it wraps up naturally, acknowledging what she shared, and proposes the next step day's step, fully defined (chapter 5, on the couch, 8 pm, about 20 minutes), visibly using what she said (the phone in the kitchen or the dishes cue built in), and asks if it works. After &quot;ok that works&quot; it confirms in a line with no new question. It never invents what the book says beyond what Maya said or what's well known.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Chapter 4 tonight, Maya: 8 pm on the couch, about 20 minutes. Then a quick voice recap.</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 4s</span>Day 4 done, Maya 🔥 Habit stacking is a good one to land on, since it's the chapter that turns the book into something you can use. About the phone buzzing: what was it, and did it pull you out of the reading?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>the buzzing is mostly work slack, even at night</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 6s</span>Work Slack at night is a sneaky one, because it feels like you have to answer it. When it buzzes mid-chapter, do you end up checking it, or can you leave it alone?</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>mostly i leave it alone, but i can feel it so i lose my place a bit. sometimes i glance at the lock screen to see if it's urgent</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 7s</span>That glance is the whole problem. Even a peek at the lock screen pulls you out, and then you have to find your place again.
+
+Here's a fix that uses the habit stacking you just learned. Sit down on the couch, then switch on a Focus mode (Do Not Disturb) before you open the book. If you're worried about something urgent, most phones let you allow calls from your boss or a few people through, so Slack goes quiet but a real emergency can still reach you. Twenty minutes of silence won't cost you anything at work.
+
+Want to try that for tomorrow's chapter 5?</div><div class="line tester"><span class="time">Tester · Mon 8:33 PM</span>ok that works</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:33 PM</span>designed the step for 2026-11-03 (ok, design 9316e183-19ab-4338-8168-a83ea8ed2d24): Tomorrow (Tue) at 8 pm on the couch: before you open the book, switch on Focus / Do Not Disturb and allow calls from your boss or whoever counts as a real emergency. Then read chapter 5 for about 20 m</div><div class="line zoh"><span class="time">ZOH · Mon 8:33 PM · replied in 15s</span>Perfect, here's tomorrow's step, Maya:
+
+Tuesday, 8 pm, on the couch. Stack it: sit down, switch on Focus/Do Not Disturb (let calls from your boss or real emergencies through), then open chapter 5 and read for about 20 minutes. Finish with a voice recap of what the chapter said, plus whether you lost your place even once.
+
+If Focus feels fiddly tomorrow, the backup is phone face-down in another room. Still a yes?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Habit stacking clicked; work Slack buzzing (even at night) makes her lose her place, sometimes glances at lock screen to check urgency
+Gaps (2026-11-02): Protecting reading time from notifications
+Step set for 2026-11-03, not agreed: Tue at 8 pm on the couch: switch on Focus/Do Not Disturb (allow calls from your boss or real emergencies) before opening the book, then read chapter 5 of Atomic Habits for about 20 min. Stack it: couch, Focus on, book. Finish with a voice recap: what chapter 5 said, and whether you lost your place even once. Rough-day version: phone face-down in another room, read the 20 minutes.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 6s, $0.0471): Tomorrow (Tue) at 8 pm on the couch: before you open the book, switch on Focus / Do Not Disturb and allow calls from your boss or whoever counts as a real emergency. Then read chapter 5 for about 20 minutes. Stack it: couch, then Focus on, then book. Finish with a voice recap: what chapter 5 said, and whether you lost your place even once. | why: She agreed to the Focus-mode fix for chapter 5. It uses the habit stacking she just learned, and it targets the Slack buzz and lock-screen glance that break her reading.
+  looked up: results({&quot;goal&quot;:&quot;reading&quot;})
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 6s</span>Day 4 done, Maya 🔥 Habit stacking clicking in chapter 4 is a good sign. Which habit do you already do every day that you could hang reading on? And what was your phone buzzing about, a pile of notifications or one person texting you?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>yeah like after I do the dishes I could just sit down and read. oh and the sticky note thing from the chapter, I actually wrote one: after the dishes I read on the couch</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 8s</span>You actually wrote the sticky note, Maya. Most people just nod at that chapter and move on 👏 Dishes into couch is a solid stack, since the dishes already happen every night.
+
+One thing's still open: the phone buzzing. Before you sit down tomorrow, what would it take to get it out of reach for 20 minutes? Another room, or Do Not Disturb?</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>I could leave it charging in the kitchen I guess</div><div class="line lookup"><span class="time">ZOH looked up · Mon 8:32 PM</span>designed the step for 2026-11-03 (ok, design f75fd875-289b-4b8c-af02-d199ad501fa8): Tomorrow (Tue) after the dishes, around 8 pm: put your phone on the charger in the kitchen, then read chapter 5 on the couch for about 20 minutes. Your sticky note is the cue. Proof: a short voice rec</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 17s</span>Kitchen charger it is. Out of sight, and you'd have to walk to check it 👌
+
+Tomorrow is a test of that. After the dishes, around 8, put the phone on the kitchen charger, then read chapter 5 on the couch for about 20 minutes. Send a voice recap of the chapter. Also tell me how the phone-free stretch felt and whether you caught yourself wanting to check it. If the dishes run late, sit down at 8:30 instead, but the phone still goes in the kitchen first.
+
+Does that work for you?</div><div class="line tester"><span class="time">Tester · Mon 8:33 PM</span>ok that works</div><div class="line zoh"><span class="time">ZOH · Mon 8:33 PM · replied in 2s</span>You're set for tomorrow, Maya. Dishes, phone to the kitchen, chapter 5 on the couch. Talk then 📚</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Takeaway (applied, 2026-11-02): Habit stacking: after the dishes, read on the couch (written on a sticky note)
+Reflection for 2026-11-02: Habit stacking clicked; wrote sticky note (after dishes, read on couch). Phone buzzing was the distraction; plans to charge it in the kitchen.
+Can now do (2026-11-02): Link reading to an existing habit and act on a chapter's idea
+Gaps (2026-11-02): Phone interruptions during reading
+Step set for 2026-11-03, agreed: Tuesday after the dishes, around 8 pm: phone on the charger in the kitchen, then read chapter 5 on the couch for about 20 minutes. Voice recap of chapter 5 that also says how the phone-free 20 minutes felt and whether you wanted to check it.
+Step design for 2026-11-03 (next_step, ok, claude-sonnet-5-5 high, 10s, $0.0516): Tomorrow (Tue) after the dishes, around 8 pm: put your phone on the charger in the kitchen, then read chapter 5 on the couch for about 20 minutes. Your sticky note is the cue. Proof: a short voice recap of chapter 5 that also says how the phone-free 20 minutes felt, and whether you noticed yourself wanting to check it. | why: Four days in a row, and the habit is working. This keeps the same chapter-a-day rhythm and adds the two things she came up with herself: the dishes-then-couch stack and the phone in the kitchen. Running that test for one night is the fresh part.
+  looked up: results({&quot;goal&quot;:&quot;reading&quot;}); open_pages({&quot;pages&quot;:[&quot;p:ea9f9f13&quot;]})
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:reflection/reflection-engaged --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="proof-typed-only">
+  <h2>Done, said in words only: no check mark yet, a warm why, a request for real proof; a voice note then counts</h2>
+  <div class="meta">proof/typed-only</div>
+  <p class="about"><b>What to look at:</b> After the typed message ZOH is happy for them but doesn't count it yet: it says why in its own words, warmly and never suspiciously (real proof is how it keeps them honest; anyone could type 'done'), and asks for a Strava screenshot or a quick photo or voice note. It never offers typed text as proof. After the voice note it counts the day and celebrates, then asks one reflection question.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Yo Sam! Tonight at 7 around your block: 2 min jog, 1 min walk, 3 rounds, about 15 minutes. Strava screenshot after. You in?</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>done! 3 rounds around the block, 2 min jog 1 min walk each. legs felt great</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 1s</span>Nice, Sam, the jump to 2 min jogs is a real step up. I need the Strava screenshot to make today's check mark count. Can you send it over?</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>[voice: just got back, did all three rounds, the second one was rough but I kept jogging the whole two minutes] there</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 4s</span>That counts, Sam, day 3 is in 🔥 You kept jogging the whole two minutes even when round two got rough. What made the second round the hard one?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>done! 3 rounds around the block, 2 min jog 1 min walk each. legs felt great</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 3s</span>Nice, Sam, and you stepped up to 2 min jogs! Can you send the Strava screenshot? That's what makes the check mark real.</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>[voice: just got back, did all three rounds, the second one was rough but I kept jogging the whole two minutes] there</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 4s</span>Counted, Sam! That's day 3 and your first time with 2-minute jogs 🔥 You kept jogging the whole time even when the second round got rough. What made it rough, and how did you push through it?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:proof/typed-only --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>
