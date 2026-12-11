@@ -960,7 +960,7 @@ STEP 3 — Return a JSON array of objects. Each object has:
   disposition: "new" | "partial" | "update" | "held"
   text: the atom text
   source: the m:/dr:/f: ref
-  targetPage: (for "new") p: ref or page name. Place on the most specific page it's about: root for cross-life facts, area for cross-goal domain facts, goal for this-goal items, a subpage for material/results when the goal page has ~15+ entries or the subject will gather 3+ entries.
+  targetPage: (for "new" only, after confirming no existing entry matches) p: ref or page name. Place on the most specific page: root for cross-life, area for cross-goal, goal for this-goal, subpage for material/results at ~15+ entries.
   existingRef: (for "partial"/"update"/"held") e: ref
   citedText: (for "partial"/"update"/"held") the existing entry's text
   note: (for "partial") what's new + "add" or "update"; (for "update") what changed
