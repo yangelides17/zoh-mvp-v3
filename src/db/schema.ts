@@ -1034,6 +1034,8 @@ export const memoryDaily = pgTable(
     summary: text("summary").notNull(),
     /** All message IDs from that day, filled by code (for forget to find affected summaries). */
     sourceMessageIds: text("source_message_ids").array().notNull().default(sql`'{}'::text[]`),
+    /** #421: per-night atom records from the compare step (dispositions, cited entries, counts). */
+    metadata: jsonb("metadata").$type<{ atoms: { index: number; disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]; counts: { total: number; new: number; partial: number; update: number; held: number } }>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

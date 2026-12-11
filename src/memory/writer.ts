@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryDaily, memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -163,6 +163,7 @@ const schemas = {
     as_of: text(10).optional(),
     people: z.array(ref).max(5).optional(),
     source: ref,
+    items: z.array(z.number().int()).max(50).optional(),
   }).strict(),
   close_entry: z.object({ entry: ref, status: z.enum(["done", "dropped"]) }).strict(),
   create_page: z.object({
@@ -201,11 +202,11 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
       value: { type: "number", description: "result only: the number (68 for 68%)" },
       out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
       unit: { type: "string", description: "result only: unit (%, questions, pages)" },
-      items: { type: "array", items: { type: "integer" }, description: "Checklist item numbers this entry covers" },
+      items: { type: "array", items: { type: "integer" }, description: "Atom numbers this entry covers" },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
-  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref") }, ["entry", "text", "source"]) },
+  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref"), items: { type: "array", items: { type: "integer" }, description: "Atom numbers this replacement covers" } }, ["entry", "text", "source"]) },
   { name: "close_entry", description: "Close a dated entry (todo/event/followup): done or dropped.", input_schema: obj({ entry: str("e: ref"), status: { type: "string", enum: ["done", "dropped"] } }, ["entry", "status"]) },
   {
     name: "create_page",
@@ -219,8 +220,8 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "add_other_name", description: "Add an alternate name to a page (Ana for Anna).", input_schema: obj({ page: str("p: ref"), name: str() }, ["page", "name"]) },
   { name: "correct_title", description: "Fix a page title (corrections only: 'Ana' → 'Anna', 'Daughter' → 'Emma'). Keeps the old title as an other_name.", input_schema: obj({ page: str("p: ref"), title: str("The correct title") }, ["page", "title"]) },
   { name: "correct_about", description: "Correct a page's About (corrections only, not updates for new information).", input_schema: obj({ page: str("p: ref"), about: str("1-3 sentences") }, ["page", "about"]) },
-  { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all checklist items are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
-  { name: "dismiss_items", description: "Dismiss checklist items you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
+  { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all atoms are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
+  { name: "dismiss_items", description: "Dismiss atoms you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
   { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency: overdue, today, this week, undated.", input_schema: obj({}, []) },
   { name: "results", description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first.", input_schema: obj({ goal: str("goal slug") }, ["goal"]) },
   { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
@@ -243,12 +244,16 @@ function obj(properties: Record<string, unknown>, required: string[]): Anthropic
 
 // ─── Writer context ─────────────────────────────────────────────────────
 
-/** #410: an item from the extraction checklist, to be filed or dismissed by the writer. */
-export interface ChecklistItem {
+/** #421: an atom from the compare step — one self-contained fact compared against existing memory. */
+export interface Atom {
   index: number;
-  kind: "score" | "count" | "completion" | "decision" | "milestone" | "fact" | "file_structure";
+  disposition: "new" | "partial" | "update" | "held";
   text: string;
-  source: string;
+  source: string;        // m: ref, dr: ref, or f: ref
+  targetPage?: string;   // for new: p: ref or page name
+  existingRef?: string;  // for partial/update/held: e: ref
+  citedText?: string;    // for partial/update/held: the existing entry's text
+  note?: string;         // for partial: what's new + "add" or "update"; for update: what changed
 }
 
 interface WriterDayContext {
@@ -269,11 +274,11 @@ interface WriterDayContext {
   forgetTopics: string[];
   /** #284: filing their onboarding call: sources cite it (c: ref), and there's no daily summary. */
   callId?: string;
-  /** #410: extraction checklist items to account for. */
-  checklistItems: ChecklistItem[];
-  /** #410: checklist item indices that have been filed or dismissed. */
+  /** #421: atoms from the compare step to account for. */
+  atoms: Atom[];
+  /** #421: atom indices that have been filed or dismissed. */
   accountedItems: Set<number>;
-  /** #410: checklist item indices that were dismissed (subset of accountedItems). */
+  /** #421: atom indices that were dismissed (subset of accountedItems). */
   dismissedItems: Set<number>;
   /** #410: design run IDs available as inferred sources (dr: refs). */
   designRunIds: Set<string>;
@@ -360,31 +365,23 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
-      // #415: duplicate check — refuse if a current entry with the same page, type, and source
-      // (or for results, the same value) already exists on this page.
+      // #421: exact-duplicate backstop — refuse only if a current entry has the same type,
+      // same source, AND same text. Two different facts from one text are both filed.
+      // Never mark a refused entry's atoms as accounted (the writer must know it wasn't filed).
       const existing = (await getEntries(ctx.db, page.id)).filter((e) => e.status === "current" || e.status === "open");
       const dup = existing.find((e) => {
         if (e.type !== input.type) return false;
-        // For results: same value on the same date is a duplicate
+        // For results: same value AND same date AND same subject (text match).
+        // "68% on section 3" and "68% on section 1" on the same day are different results.
         if (input.type === "result" && input.value != null) {
-          return e.value === String(input.value) && e.when === input.when;
+          return e.value === String(input.value) && e.when === input.when && e.text.trim().toLowerCase() === input.text.trim().toLowerCase();
         }
-        // For other types: same source message is a duplicate (a text and its screenshot filing the same thing).
-        // Call-sourced entries: each piece is different content, so matching on callId would be too broad;
-        // the card check handles cross-piece duplicates.
-        if (src.messageId && e.sourceMessageId === src.messageId) return true;
+        // For other types: same text AND same source — two different facts from one text pass through
+        if (src.messageId && e.sourceMessageId === src.messageId && e.text.trim().toLowerCase() === input.text.trim().toLowerCase()) return true;
         return false;
       });
       if (dup) {
-        // Mark the checklist items as accounted even though we didn't add a new entry
-        if (input.items?.length) {
-          for (const idx of input.items) {
-            if (ctx.checklistItems.some((i) => i.index === idx)) ctx.accountedItems.add(idx);
-          }
-        }
-        const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
-        const extra = remaining > 0 ? ` (${remaining} checklist item(s) remaining)` : "";
-        return { ok: false, error: `Already filed as ${entryRef(dup.id)} on this page; cite its number in items or dismiss.${extra}` };
+        return { ok: false, error: `Already filed as ${entryRef(dup.id)} on this page (same text).` };
       }
 
       const people = await resolvePersonPages(ctx, input.people);
@@ -401,16 +398,16 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (src.designRunId) {
         await addEntrySource(ctx.db, entry.id, ctx.tester.id, "design_run", src.designRunId);
       }
-      // #410: mark explicitly named checklist items as accounted
+      // #421: mark explicitly named atom indices as accounted
       if (input.items?.length) {
         for (const idx of input.items) {
-          if (ctx.checklistItems.some((i) => i.index === idx)) {
+          if (ctx.atoms.some((i) => i.index === idx)) {
             ctx.accountedItems.add(idx);
           }
         }
       }
-      const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
-      const extra = remaining > 0 ? ` (${remaining} checklist item(s) remaining)` : "";
+      const remaining = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const extra = remaining > 0 ? ` (${remaining} atom(s) remaining)` : "";
       return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}${extra}` };
     }
 
@@ -446,7 +443,17 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
         origin: "stated", sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
       }, ctx.at, { timeZone: ctx.tester.timeZone });
-      return { ok: true, message: `Replaced ${entryRef(entry.id)} → ${entryRef(newEntry.id)}: ${newEntry.text}` };
+      // #421: mark explicitly named atom indices as accounted
+      if (input.items?.length) {
+        for (const idx of input.items) {
+          if (ctx.atoms.some((i) => i.index === idx)) {
+            ctx.accountedItems.add(idx);
+          }
+        }
+      }
+      const remaining = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const extra = remaining > 0 ? ` (${remaining} atom(s) remaining)` : "";
+      return { ok: true, message: `Replaced ${entryRef(entry.id)} → ${entryRef(newEntry.id)}: ${newEntry.text}${extra}` };
     }
 
     case "close_entry": {
@@ -516,11 +523,11 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.write_daily_summary>;
       if (ctx.callId) return { ok: false, error: "No daily summary for the onboarding call." };
       if (ctx.wroteDaily) return { ok: false, error: "Today's daily summary is already written." };
-      // #410: guard: all checklist items must be accounted for before the summary
-      if (ctx.checklistItems.length > 0) {
-        const unaccounted = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index));
+      // #421: guard: all atoms must be accounted for before the summary
+      if (ctx.atoms.length > 0) {
+        const unaccounted = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index));
         if (unaccounted.length > 0) {
-          return { ok: false, error: `${unaccounted.length} checklist item(s) still unaccounted: ${unaccounted.map((i) => `#${i.index}`).join(", ")}. File or dismiss them first.` };
+          return { ok: false, error: `${unaccounted.length} atom(s) still unaccounted: ${unaccounted.map((i) => `#${i.index}`).join(", ")}. File or dismiss them first.` };
         }
       }
       // Sensitive check
@@ -537,16 +544,16 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const dismissed: number[] = [];
       const invalid: number[] = [];
       for (const idx of input.items) {
-        const item = ctx.checklistItems.find((i) => i.index === idx);
+        const item = ctx.atoms.find((i) => i.index === idx);
         if (!item) { invalid.push(idx); continue; }
         ctx.accountedItems.add(idx);
         ctx.dismissedItems.add(idx);
         dismissed.push(idx);
       }
-      const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const remaining = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index)).length;
       const parts = [`Dismissed ${dismissed.length} item(s).`];
       if (invalid.length) parts.push(`Unknown items: ${invalid.join(", ")}.`);
-      parts.push(`${remaining} checklist item(s) remaining.`);
+      parts.push(`${remaining} atom(s) remaining.`);
       return { ok: true, message: parts.join(" ") };
     }
 
@@ -713,8 +720,14 @@ The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as en
 Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
 One day's reactions and venting ("lungs on fire", "gas station hot dog", "i hate mornings") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
 
-## Extraction checklist
-Before you start, you receive a numbered CHECKLIST of items extracted from today's texts (and design runs, if any). Every item must be accounted for before you write the daily summary: file it as an entry (citing its source) or dismiss it with dismiss_items and a reason (already in memory, too vague, a passing mention, the tracker holds it). You can dismiss in bulk.
+## Compare results
+Before you start, you receive numbered COMPARE RESULTS: atoms extracted from today's texts (and design runs, if any), each already compared against current memory. Every atom must be accounted for before you write the daily summary.
+- new → file via add_entry, naming the target page (open it first). cite items:[n].
+- partial → add a new entry or update the cited one, as the compare note says. cite items:[n].
+- update → replace_entry the cited entry (the existing ref). cite items:[n].
+- held → pre-accounted (already in memory). Skip. But if the cited entry doesn't actually contain the detail, un-hold: file it as new with items:[n].
+- Use dismiss_items to dismiss an atom you disagree with (safety valve). You can dismiss in bulk.
+- write_daily_summary is blocked until all atoms are accounted for.
 
 ## People
 Anyone the tester names in their life gets a person page under People — a sister, a roommate, a work friend. People are never passing mentions. Use the name once known ("Emma", not "Daughter"). Passing details about them (a hotel pool, someone's cake) go in the daily summary, not on the person page.
@@ -760,7 +773,7 @@ write_daily_summary exactly once (required). Describe the person's day only: wha
 export const designRunRef = (id: string) => `dr:${id.slice(0, REF_LENGTH)}`;
 
 interface WriterContextOpts {
-  checklistItems?: ChecklistItem[];
+  atoms?: Atom[];
   designRuns?: { id: string; purpose: string; step: string; why: string }[];
   plannerBrief?: string;
 }
@@ -812,10 +825,21 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
     sections.push(`PLANNER BRIEF\n${opts.plannerBrief}`);
   }
 
-  // #410: extraction checklist items
-  if (opts.checklistItems?.length) {
-    const lines = opts.checklistItems.map((i) => `#${i.index} [${i.kind}] ${i.text} (source: ${i.source})`);
-    sections.push(`EXTRACTION CHECKLIST (file each as an entry or dismiss with dismiss_items; write_daily_summary is blocked until all are accounted for)\n${lines.join("\n")}`);
+  // #421: compare results (atoms)
+  if (opts.atoms?.length) {
+    const lines = opts.atoms.map((a) => {
+      const parts = [`#${a.index} [${a.disposition}]`];
+      parts.push(`"${a.text}"`);
+      if (a.disposition === "new" && a.targetPage) parts.push(`→ ${a.targetPage}`);
+      if ((a.disposition === "held" || a.disposition === "partial" || a.disposition === "update") && a.existingRef) {
+        parts.push(`${a.existingRef}`);
+      }
+      if (a.citedText) parts.push(`— cited: "${a.citedText}"`);
+      if (a.note) parts.push(`(${a.note})`);
+      parts.push(`(source: ${a.source})`);
+      return parts.join(" ");
+    });
+    sections.push(`COMPARE RESULTS (file new/partial/update atoms; held are pre-accounted; un-hold by filing with a reason if the cited entry doesn't contain the detail)\n${lines.join("\n")}`);
   }
 
   return sections.filter(Boolean).join("\n\n");
@@ -832,38 +856,57 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
   return trackerSlugs.filter((s) => !existingSlugs.includes(s));
 }
 
-// ─── Extraction checklist (#410) ──────────────────────────────────────
+// ─── Compare step (#421) ──────────────────────────────────────────────
 
-const EXTRACTION_PROMPT = `Extract every item from today's texts that memory should consider filing. For each, return a JSON object with:
-- kind: one of "score", "count", "completion", "decision", "milestone", "fact", "file_structure"
-- text: a short description of the item
-- source: the m: ref of the tester's text it came from
+export const COMPARE_PROMPT = `You atomise one day of texts and compare each atom against the tester's CURRENT ENTRIES.
 
-Include: scores and test results, counts (questions done, pages read), completions ("finished section 1"), decisions that change what they do going forward ("switching to morning runs", "moving bedtime to 10:30"), milestones ("pass the exam"), and anything new about their life, plans, wants, or people. For files they sent, describe the structure (sections, counts), not every line.
+STEP 1 — ATOMISE. Find every self-contained fact, result, decision, milestone, preference, person detail, or plan item. Split compound statements. Merge restatements from the same input. A within-night correction → one atom with the final value.
 
-Kind rules:
-- "score" and "count" are measured or scored things only (a test percentage, questions done out of a total, a timed run). A completion without a score ("finished the first book", "done with week 1") is "completion" or "milestone", not "score".
-- "decision" is a lasting choice that changes what they do ("switching to morning runs", "moving bedtime to 10:30"). A plan for one day ("tomorrow I'll do modules 3 and 4") is NOT a decision — it's a daily-summary line. A coaching preference ("shorter texts") is a "fact", not a "decision".
-- Reactions and venting ("lungs on fire", "i hate mornings") are daily-summary lines, not entries.
+Sources: m: refs (messages), dr: refs (design runs), f: refs (file chunks). ZOH's texts are context, not sources.
 
-Do not include: ZOH's words, one-day reactions or venting, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
+Kind rules (carry forward from the extraction prompt):
+- Scores and counts are measured or scored things only (a test percentage, questions done out of a total, a timed run). A completion without a score ("finished the first book", "done with week 1") is a completion or milestone, not a score.
+- A decision is a lasting choice that changes what they do ("switching to morning runs", "moving bedtime to 10:30"). A plan for one day ("tomorrow I'll do modules 3 and 4") is NOT a decision. A coaching preference ("shorter texts") is a preference, not a decision.
+- Reactions and venting ("lungs on fire", "i hate mornings") are daily-summary lines, not atoms.
+- Do not include: ZOH's words, one-day reactions or venting, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
+- Merge duplicates: if the same fact appears in both a text and its screenshot, return one atom citing the clearest source.
 
-Merge duplicates: if the same fact, score, or decision appears in both a text and its screenshot (or in two texts), return one item, citing the clearest source. Never list the same thing twice.
+STEP 2 — COMPARE each atom against the CURRENT ENTRIES provided. Output one disposition:
+- "new": not in memory at all → name the target page (p: ref or "create under <parent>").
+- "partial": an entry holds part of it → say what's new and whether to "add" a new entry or "update" the cited one.
+- "update": changes or corrects an existing entry (the cited ref) → history kept by replace_entry.
+- "held": already said by a current entry. The existing entry must ACTUALLY CONTAIN this specific detail — not just be on the same topic. "Sister Anna" covers "has a sister named Anna" but NOT "Anna's getting married in June". "Runs at 6 am" covers "morning runner" but NOT "did a 5K on Saturday".
 
-Return a JSON array only, no other text. If nothing to extract, return [].`;
+Examples across varied goals:
+- Atom: "got 68% on section 3" — existing: "studying for the exam" → new (a result, not held by the study fact).
+- Atom: "sister Anna" — existing e:abc "Sister Anna, lives in Boston" → held e:abc (covered).
+- Atom: "Anna's getting married in June" — existing e:abc "Sister Anna, lives in Boston" → new (wedding is not in the entry).
+- Atom: "moved bedtime to 10:30" — existing e:def "Bedtime at 11:00" → update e:def (corrects the time).
+- Atom: "did 2.5 miles today" — existing e:ghi "Ran 2 miles on Tuesday" → new (different run, different day).
+- Atom: "switched to morning runs" — existing e:jkl "Runs in the evening" → update e:jkl.
+
+STEP 3 — Return a JSON array of objects. Each object has:
+  disposition: "new" | "partial" | "update" | "held"
+  text: the atom text
+  source: the m:/dr:/f: ref
+  targetPage: (for "new") p: ref or page name
+  existingRef: (for "partial"/"update"/"held") e: ref
+  citedText: (for "partial"/"update"/"held") the existing entry's text
+  note: (for "partial") what's new + "add" or "update"; (for "update") what changed
+
+Output the JSON array only, no other text. If nothing to extract, return [].`;
 
 /**
- * #410: runs before the writer each night. A Sonnet call that reads the day's texts, design runs,
- * and new file chunks, returns a structured list of items for the writer to file or dismiss.
- * Uses the writer model (Sonnet), not the checker (Haiku 256 tokens), because a busy day's
- * JSON can easily exceed 256 tokens. Throws on unparseable response.
+ * #421: runs before the writer each night. A Sonnet call that reads the day's texts plus the
+ * tester's current entries, returns atoms with dispositions. Throws on unparseable response.
  */
-export async function runExtractionChecklist(
+export async function runCompareStep(
   model: ClaudeModel,
   transcript: string,
   designRuns: { id: string; purpose: string; step: string; why: string }[],
-  fileChunkTexts?: { ref: string; heading: string; text: string }[],
-): Promise<ChecklistItem[]> {
+  fileChunkTexts: { ref: string; heading: string; text: string }[] | undefined,
+  currentEntries: string,
+): Promise<Atom[]> {
   const extra: string[] = [];
   if (designRuns.length > 0) {
     extra.push(`STEP DESIGNS TODAY:\n${designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`).join("\n")}\nAlso extract durable insights from the designer's reasoning. Use the dr: ref as source.`);
@@ -871,25 +914,144 @@ export async function runExtractionChecklist(
   if (fileChunkTexts?.length) {
     extra.push(`NEW FILE CHUNKS TODAY:\n${fileChunkTexts.map((c) => `${c.ref} [${c.heading}]: ${c.text.slice(0, 300)}`).join("\n")}\nFor files, extract structure (sections, counts), not every line.`);
   }
-  const systemText = EXTRACTION_PROMPT + (extra.length ? "\n\n" + extra.join("\n\n") : "");
+  const systemText = COMPARE_PROMPT + (extra.length ? "\n\n" + extra.join("\n\n") : "");
+  const userContent = `${transcript}\n\nCURRENT ENTRIES\n${currentEntries || "(no entries yet)"}`;
   const response = await model.create({
     system: [{ type: "text", text: systemText }],
-    messages: [{ role: "user", content: transcript }],
+    messages: [{ role: "user", content: userContent }],
     tools: [],
     toolChoice: "none",
   });
   const text = response.content.find((b) => b.type === "text")?.text ?? "";
-  if (response.stopReason !== "end_turn") throw new Error("Extraction checklist response was cut off");
+  if (response.stopReason !== "end_turn") throw new Error("Compare step response was cut off");
   const jsonStr = text.replace(/^```json?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
   if (!jsonStr) return [];
   const raw = JSON.parse(jsonStr) as unknown;
-  if (!Array.isArray(raw)) throw new Error(`Extraction checklist returned non-array: ${typeof raw}`);
-  return (raw as { kind: string; text: string; source: string }[]).map((item, i) => ({
+  if (!Array.isArray(raw)) throw new Error(`Compare step returned non-array: ${typeof raw}`);
+  return (raw as { disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]).map((item, i) => ({
     index: i + 1,
-    kind: (["score", "count", "completion", "decision", "milestone", "fact", "file_structure"].includes(item.kind) ? item.kind : "fact") as ChecklistItem["kind"],
+    disposition: (["new", "partial", "update", "held"].includes(item.disposition) ? item.disposition : "new") as Atom["disposition"],
     text: String(item.text ?? "").slice(0, 500),
     source: String(item.source ?? "").slice(0, 40),
+    targetPage: item.targetPage ? String(item.targetPage).slice(0, 100) : undefined,
+    existingRef: item.existingRef ? String(item.existingRef).slice(0, 40) : undefined,
+    citedText: item.citedText ? String(item.citedText).slice(0, 500) : undefined,
+    note: item.note ? String(item.note).slice(0, 300) : undefined,
   }));
+}
+
+/**
+ * #421: build the compact entry listing for the compare step's input. Loads current/open
+ * entries from the tester's memory tree, grouped by page path.
+ */
+export async function buildCompareInput(db: Db, tester: Tester, texts: Message[]): Promise<string> {
+  const pages = await getPages(db, tester.id);
+  const forgetTopics = await getForgetTopics(db, tester.id);
+
+  // Collect inbound texts for name matching
+  const inboundTexts = texts
+    .filter((m) => m.direction === "inbound")
+    .map((m) => (m.content ?? "").toLowerCase())
+    .join(" ");
+
+  // Determine which pages to include
+  const includedPages: typeof pages = [];
+  const peoplePlacesKinds = new Set(["people", "places"]);
+  const personPlaceKinds = new Set(["person", "place"]);
+
+  for (const p of pages) {
+    // Always include: root, coaching, areas, goals, and subpages (tiers 0-4)
+    // Except People/Places root pages at tier 1 — only their children when mentioned
+    if (peoplePlacesKinds.has(p.kind)) {
+      // Include the People/Places root page itself (for tree context)
+      includedPages.push(p);
+    } else if (personPlaceKinds.has(p.kind)) {
+      // Person/place pages: include only if title or otherNames appear in today's texts
+      const names = [p.title, ...p.otherNames].map((n) => n.toLowerCase());
+      if (names.some((n) => inboundTexts.includes(n))) {
+        includedPages.push(p);
+      }
+    } else {
+      // root, coaching, area, goal, project, and any subpages
+      includedPages.push(p);
+    }
+  }
+
+  // Build page path cache
+  const pathCache = new Map<string, string>();
+  for (const p of pages) {
+    const parts = [p.title];
+    let current = p;
+    const seen = new Set([p.id]);
+    while (current.parentId) {
+      const parent = pages.find((pp) => pp.id === current.parentId);
+      if (!parent || seen.has(parent.id)) break;
+      seen.add(parent.id);
+      parts.unshift(parent.title);
+      current = parent;
+    }
+    pathCache.set(p.id, parts.join(" > "));
+  }
+
+  // Gather all entries for included pages
+  type EntryWithPage = { entry: Awaited<ReturnType<typeof getEntries>>[0]; pageId: string; pagePath: string };
+  const allEntries: EntryWithPage[] = [];
+  for (const p of includedPages) {
+    if (peoplePlacesKinds.has(p.kind)) continue; // Don't load entries from People/Places root
+    const entries = await getEntries(db, p.id);
+    const current = entries.filter((e) => e.status === "current" || e.status === "open");
+    for (const e of current) {
+      allEntries.push({ entry: e, pageId: p.id, pagePath: pathCache.get(p.id) ?? p.title });
+    }
+  }
+
+  // Filter out entries touching forget topics
+  const filtered = forgetTopics.length > 0
+    ? allEntries.filter((e) => {
+        const entryText = (e.entry.text + " " + (e.entry.detail ?? "")).toLowerCase();
+        return !forgetTopics.some((t) => entryText.includes(t.toLowerCase()));
+      })
+    : allEntries;
+
+  // Cap at 400 entries, preferring active goal subpages, then root/coaching, then others
+  const CAP = 400;
+  let result: EntryWithPage[];
+  if (filtered.length <= CAP) {
+    result = filtered;
+  } else {
+    console.log(`buildCompareInput: ${filtered.length} entries exceeds cap of ${CAP}, prioritizing`);
+    // Priority 1: entries from active goal pages and subpages
+    const goalPageIds = new Set(pages.filter((p) => p.kind === "goal" && p.status === "active").map((p) => p.id));
+    // Add children of goal pages
+    for (const p of pages) {
+      if (p.parentId && goalPageIds.has(p.parentId)) goalPageIds.add(p.id);
+    }
+    const priority1 = filtered.filter((e) => goalPageIds.has(e.pageId));
+    // Priority 2: root and coaching
+    const rootCoachIds = new Set(pages.filter((p) => p.kind === "root" || p.kind === "coaching").map((p) => p.id));
+    const priority2 = filtered.filter((e) => rootCoachIds.has(e.pageId) && !goalPageIds.has(e.pageId));
+    // Priority 3: everything else
+    const priority3 = filtered.filter((e) => !goalPageIds.has(e.pageId) && !rootCoachIds.has(e.pageId));
+    result = [...priority1, ...priority2, ...priority3].slice(0, CAP);
+  }
+
+  // Group by page path
+  const byPage = new Map<string, EntryWithPage[]>();
+  for (const e of result) {
+    const existing = byPage.get(e.pagePath) ?? [];
+    existing.push(e);
+    byPage.set(e.pagePath, existing);
+  }
+
+  const lines: string[] = [];
+  for (const [path, entries] of byPage) {
+    lines.push(path);
+    for (const e of entries) {
+      lines.push(`  ${entryRef(e.entry.id)} [${e.entry.type}] ${e.entry.text}`);
+    }
+  }
+
+  return lines.join("\n");
 }
 
 // ─── Main writeDay ──────────────────────────────────────────────────────
@@ -940,7 +1102,7 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
-    checklistItems: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(),
+    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(),
   };
 }
 
@@ -999,7 +1161,7 @@ export async function writeDay(
     .orderBy(desc(plannerBriefs.at)).limit(1);
   const briefForDay = briefRow && localDate(briefRow.at, tester.timeZone) === date ? briefRow.brief : undefined;
 
-  // #410: run extraction checklist (uses the writer model — Sonnet — not Haiku)
+  // #421: run compare step (uses the writer model — Sonnet — not Haiku)
   const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
 
   // #411: fetch file chunks for this night's inbound messages (not by date — a backfill
@@ -1015,27 +1177,36 @@ export async function writeDay(
     : [];
   const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
 
-  let checklistItems: ChecklistItem[] = [];
+  // #421: build compare input (current entries for comparison)
+  const currentEntries = await buildCompareInput(db, tester, texts);
+
+  let atoms: Atom[] = [];
   try {
-    checklistItems = await runExtractionChecklist(writerModel, transcript, designRuns, fileChunkTexts);
+    atoms = await runCompareStep(writerModel, transcript, designRuns, fileChunkTexts, currentEntries);
   } catch (err) {
     // Retry once on parse failure or cutoff
     try {
-      checklistItems = await runExtractionChecklist(writerModel, transcript, designRuns, fileChunkTexts);
+      atoms = await runCompareStep(writerModel, transcript, designRuns, fileChunkTexts, currentEntries);
     } catch (retryErr) {
-      log?.error({ contact: maskNumber(tester.phone), date, err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Extraction checklist failed after retry");
-      throw new Error("Extraction checklist failed after retry");
+      log?.error({ contact: maskNumber(tester.phone), date, err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Compare step failed after retry");
+      throw new Error("Compare step failed after retry");
     }
+  }
+
+  // #421: pre-account held atoms
+  const preAccounted = new Set<number>();
+  for (const atom of atoms) {
+    if (atom.disposition === "held") preAccounted.add(atom.index);
   }
 
   const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
-    checklistItems, accountedItems: new Set(), dismissedItems: new Set(), designRunIds,
+    atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds,
   };
 
-  const contextOpts: WriterContextOpts = { checklistItems, designRuns, plannerBrief: briefForDay };
+  const contextOpts: WriterContextOpts = { atoms, designRuns, plannerBrief: briefForDay };
   const system: Anthropic.TextBlockParam[] = [
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
     { type: "text", text: await writerContextBlock(db, tester, date, contextOpts) },
@@ -1081,12 +1252,31 @@ export async function writeDay(
     await writeDaily(db, tester.id, date, `${theirs} text${theirs === 1 ? "" : "s"} from them; no summary written.`, allMsgIds, at);
   }
 
-  // #410: record checklist counts per night
-  const extractedCount = ctx.checklistItems.length;
+  // #421: store atoms and counts in the daily row's metadata
+  if (ctx.atoms.length > 0) {
+    const atomRecords = ctx.atoms.map((a) => ({
+      index: a.index, disposition: a.disposition, text: a.text, source: a.source,
+      targetPage: a.targetPage, existingRef: a.existingRef, citedText: a.citedText, note: a.note,
+    }));
+    const counts = {
+      total: ctx.atoms.length,
+      new: ctx.atoms.filter((a) => a.disposition === "new").length,
+      partial: ctx.atoms.filter((a) => a.disposition === "partial").length,
+      update: ctx.atoms.filter((a) => a.disposition === "update").length,
+      held: ctx.atoms.filter((a) => a.disposition === "held").length,
+    };
+    await db.update(memoryDaily)
+      .set({ metadata: { atoms: atomRecords, counts } })
+      .where(and(eq(memoryDaily.testerId, tester.id), eq(memoryDaily.date, date)));
+  }
+
+  // Record atom counts per night
+  const atomCount = ctx.atoms.length;
   const dismissedCount = ctx.dismissedItems.size;
   const filedCount = ctx.accountedItems.size - dismissedCount;
-  if (extractedCount > 0) {
-    log?.info({ contact: maskNumber(tester.phone), date, extracted: extractedCount, filed: filedCount, dismissed: dismissedCount }, "checklist.counts");
+  if (atomCount > 0) {
+    log?.info({ contact: maskNumber(tester.phone), date, atoms: atomCount, filed: filedCount, dismissed: dismissedCount,
+      held: ctx.atoms.filter((a) => a.disposition === "held").length }, "compare.counts");
   }
 
   return true;
@@ -1106,7 +1296,7 @@ export async function renderMemory(db: Db, tester: Tester, opts?: { dump?: boole
 
   const dailies = await getDailies(db, tester.id, 100);
   if (dailies.length > 0) {
-    // #415: show checklist counts (entries filed per day, by type) in dump mode
+    // #421: show atom counts and details in dump mode
     if (opts?.dump) {
       const allEntries = await getEntriesByTester(db, tester.id);
       const byDate = new Map<string, Map<string, number>>();
@@ -1117,11 +1307,29 @@ export async function renderMemory(db: Db, tester: Tester, opts?: { dump?: boole
         m.set(e.type, (m.get(e.type) ?? 0) + 1);
         byDate.set(d, m);
       }
-      sections.push("DAILY SUMMARIES (with entry counts)");
+      sections.push("DAILY SUMMARIES (with atom counts)");
       for (const d of dailies) {
-        const counts = byDate.get(d.date);
-        const countStr = counts ? ` [filed: ${[...counts.entries()].map(([t, n]) => `${n} ${t}`).join(", ")}]` : "";
-        sections.push(`${d.date}:${countStr} ${d.summary}`);
+        const entryCounts = byDate.get(d.date);
+        const entryStr = entryCounts ? ` [filed: ${[...entryCounts.entries()].map(([t, n]) => `${n} ${t}`).join(", ")}]` : "";
+
+        // #421: show atom metadata if present
+        const meta = d.metadata as { atoms: { index: number; disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]; counts: { total: number; new: number; partial: number; update: number; held: number } } | null;
+        if (meta?.counts) {
+          const c = meta.counts;
+          const atomStr = ` [${c.total} atoms: ${c.new} new, ${c.partial} partial, ${c.update} update, ${c.held} held]`;
+          sections.push(`${d.date}:${atomStr}${entryStr} ${d.summary}`);
+          // Show each atom
+          for (const a of meta.atoms) {
+            const parts = [`  #${a.index} [${a.disposition}] "${a.text}"`];
+            if (a.disposition === "new" && a.targetPage) parts.push(`→ ${a.targetPage}`);
+            if (a.existingRef) parts.push(a.existingRef);
+            if (a.citedText) parts.push(`— cited: "${a.citedText}"`);
+            if (a.note) parts.push(`(${a.note})`);
+            sections.push(parts.join(" "));
+          }
+        } else {
+          sections.push(`${d.date}:${entryStr} ${d.summary}`);
+        }
       }
     } else {
       sections.push("DAILY SUMMARIES");

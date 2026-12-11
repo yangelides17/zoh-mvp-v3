@@ -589,7 +589,7 @@ describe("nightly writer tools", () => {
   }
 
   /** Build a WriterDayContext for tool tests. */
-  async function makeCtx(overrides: { checker?: FakeClaudeModel; checklistItems?: import("../src/memory/writer.js").ChecklistItem[] } = {}) {
+  async function makeCtx(overrides: { checker?: FakeClaudeModel; atoms?: import("../src/memory/writer.js").Atom[] } = {}) {
     const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
     const checker = overrides.checker ?? safeChecker();
     // We need a context object matching WriterDayContext. It's not exported, so we build it inline.
@@ -605,7 +605,7 @@ describe("nightly writer tools", () => {
         dayMessageIds: new Set([msgId]),
         checker,
         forgetTopics: [] as string[],
-        checklistItems: overrides.checklistItems ?? [],
+        atoms: overrides.atoms ?? [],
         accountedItems: new Set<number>(),
         dismissedItems: new Set<number>(),
         designRunIds: new Set<string>(),
@@ -816,10 +816,10 @@ describe("writeDay", () => {
     const { root } = await ensureRequiredPages(db, tester, at);
     const rootRef = `p:${root.id.slice(0, 8)}`;
 
-    // The writer model: first the extraction checklist, then rounds of tool calls
+    // The writer model: first the compare step, then rounds of tool calls
     const writer = new FakeClaudeModel();
     writer.script(
-      // Extraction checklist response
+      // Compare step response (no atoms)
       "[]",
       // Round 1: open root
       { tools: [{ name: "open_pages", input: { pages: [rootRef] } }] },
@@ -871,8 +871,8 @@ describe("keeper integration", () => {
     });
 
     const model = new FakeClaudeModel();
-    // #410: first call is the extraction checklist, then write_daily_summary
-    model.script("[]"); // extraction checklist returns empty array
+    // #421: first call is the compare step, then write_daily_summary
+    model.script("[]"); // compare step returns empty array
     model.script(
       { tools: [{ name: "write_daily_summary", input: { text: "V2 tester texted about their day." } }] },
     );
@@ -1226,14 +1226,14 @@ describe("#410 progress, extraction, tools", () => {
   it("writer prompt no longer contains 'Tracker data — do not copy'", async () => {
     const { WRITER_INSTRUCTIONS } = await import("../src/memory/writer.js");
     expect(WRITER_INSTRUCTIONS).not.toContain("Tracker data — do not copy");
-    expect(WRITER_INSTRUCTIONS).toContain("Extraction checklist");
+    expect(WRITER_INSTRUCTIONS).toContain("Compare results");
     expect(WRITER_INSTRUCTIONS).toContain("Progress the tester reports");
   });
 
-  it("extraction checklist blocks write_daily_summary until all items accounted", async () => {
-    const items: import("../src/memory/writer.js").ChecklistItem[] = [
-      { index: 1, kind: "score", text: "68% on section 3", source: `m:${msgId.slice(0, 8)}` },
-      { index: 2, kind: "fact", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
+  it("atoms block write_daily_summary until all items accounted", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "68% on section 3", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
     ];
     const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
     const ctx = {
@@ -1241,12 +1241,12 @@ describe("#410 progress, extraction, tools", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // write_daily_summary should be blocked
     const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
     expect(blocked.ok).toBe(false);
-    if (!blocked.ok) expect(blocked.error).toContain("checklist");
+    if (!blocked.ok) expect(blocked.error).toContain("atom");
 
     // Dismiss all items
     const dismissed = await runWriterTool(ctx, "dismiss_items", { items: [1, 2], reason: "Already in memory" });
@@ -1258,24 +1258,24 @@ describe("#410 progress, extraction, tools", () => {
   });
 
   it("dismiss_items handles bulk dismissal and reports remaining", async () => {
-    const items: import("../src/memory/writer.js").ChecklistItem[] = [
-      { index: 1, kind: "score", text: "Item 1", source: `m:${msgId.slice(0, 8)}` },
-      { index: 2, kind: "fact", text: "Item 2", source: `m:${msgId.slice(0, 8)}` },
-      { index: 3, kind: "decision", text: "Item 3", source: `m:${msgId.slice(0, 8)}` },
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Item 1", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "Item 2", source: `m:${msgId.slice(0, 8)}` },
+      { index: 3, disposition: "new", text: "Item 3", source: `m:${msgId.slice(0, 8)}` },
     ];
     const ctx = {
       db, tester, date: "2025-10-06", at,
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // Dismiss items 1 and 3, leaving 2
     const result = await runWriterTool(ctx, "dismiss_items", { items: [1, 3], reason: "Tracker holds it" });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.message).toContain("Dismissed 2 item(s)");
-      expect(result.message).toContain("1 checklist item(s) remaining");
+      expect(result.message).toContain("1 atom(s) remaining");
     }
   });
 
@@ -1399,7 +1399,7 @@ describe("#410 progress, extraction, tools", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: [] as import("../src/memory/writer.js").ChecklistItem[],
+      atoms: [] as import("../src/memory/writer.js").Atom[],
       accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     const result = await runWriterTool(ctx, "add_entry", {
@@ -1605,11 +1605,11 @@ describe("#412 search improvements", () => {
 // ─── Fix tests: busy day, two-score, forgotten photo ──────────────────
 
 describe("fix tests", () => {
-  it("checklist: add_entry with explicit items field marks only those items", async () => {
-    const items: import("../src/memory/writer.js").ChecklistItem[] = [
-      { index: 1, kind: "score", text: "22/36 61%", source: `m:${msgId.slice(0, 8)}` },
-      { index: 2, kind: "score", text: "30/40 75%", source: `m:${msgId.slice(0, 8)}` },
-      { index: 3, kind: "fact", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
+  it("add_entry with explicit items field marks only those atoms", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "22/36 61%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "30/40 75%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 3, disposition: "new", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
     ];
     const { root } = await ensureRequiredPages(db, tester, at);
     const ctx = {
@@ -1617,7 +1617,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // File one result covering only item 1
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -1642,10 +1642,10 @@ describe("fix tests", () => {
     expect(ctx.accountedItems.has(3)).toBe(false);
   });
 
-  it("extraction checklist throws on unparseable response (not silent [])", async () => {
-    const { runExtractionChecklist } = await import("../src/memory/writer.js");
+  it("compare step throws on unparseable response (not silent [])", async () => {
+    const { runCompareStep } = await import("../src/memory/writer.js");
     const badModel = new FakeClaudeModel("This is not JSON at all");
-    await expect(runExtractionChecklist(badModel, "Hey coach", [])).rejects.toThrow();
+    await expect(runCompareStep(badModel, "Hey coach", [], undefined, "")).rejects.toThrow();
   });
 
   it("forgotten photo removes its file and chunks, entries filed from it, no orphaned sources", async () => {
@@ -1692,16 +1692,16 @@ describe("fix tests", () => {
 
   it("two scores from one text filed as two separate results with explicit items", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
-    const items: import("../src/memory/writer.js").ChecklistItem[] = [
-      { index: 1, kind: "score", text: "Section 1: 22/36 61%", source: `m:${msgId.slice(0, 8)}` },
-      { index: 2, kind: "score", text: "Section 2: 30/40 75%", source: `m:${msgId.slice(0, 8)}` },
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Section 1: 22/36 61%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "Section 2: 30/40 75%", source: `m:${msgId.slice(0, 8)}` },
     ];
     const ctx = {
       db, tester, date: "2025-10-06", at,
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
 
     // File first score (item 1)
@@ -1724,16 +1724,16 @@ describe("fix tests", () => {
     expect(results[0]!.value).toBe("22");
     expect(results[1]!.value).toBe("30");
 
-    // Both checklist items should be accounted
+    // Both atoms should be accounted
     expect(ctx.accountedItems.has(1)).toBe(true);
     expect(ctx.accountedItems.has(2)).toBe(true);
   });
 
-  it("busy day with more than 10 extracted items all get accounted", async () => {
+  it("busy day with more than 10 atoms all get accounted", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
-    const items: import("../src/memory/writer.js").ChecklistItem[] = Array.from({ length: 12 }, (_, i) => ({
+    const items: import("../src/memory/writer.js").Atom[] = Array.from({ length: 12 }, (_, i) => ({
       index: i + 1,
-      kind: "fact" as const,
+      disposition: "new" as const,
       text: `Item ${i + 1} from today`,
       source: `m:${msgId.slice(0, 8)}`,
     }));
@@ -1742,7 +1742,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
 
     // File items 1-5 as entries
@@ -1985,16 +1985,16 @@ describe("fix tests", () => {
 
   it("#415: duplicate add_entry is refused — same result value and date on the same page", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
-    const items: import("../src/memory/writer.js").ChecklistItem[] = [
-      { index: 1, kind: "score", text: "7 out of 10 km", source: `m:${msgId.slice(0, 8)}` },
-      { index: 2, kind: "score", text: "7 out of 10 km again", source: `m:${msgId.slice(0, 8)}` },
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "7 out of 10 km", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "7 out of 10 km again", source: `m:${msgId.slice(0, 8)}` },
     ];
     const ctx = {
       db, tester, date: "2025-10-06", at,
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // First entry succeeds
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2003,26 +2003,55 @@ describe("fix tests", () => {
       value: 7, out_of: 10, unit: "km", items: [1],
     });
     expect(r1.ok).toBe(true);
-    // Duplicate: same value, same date, same page → refused
+    // Duplicate: same value, same date, same text → refused
     const r2 = await runWriterTool(ctx, "add_entry", {
-      page: pageRef(root.id), type: "result", text: "7 km run",
+      page: pageRef(root.id), type: "result", text: "Ran 7 km",
       when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
       value: 7, out_of: 10, unit: "km", items: [2],
     });
     expect(r2.ok).toBe(false);
     if (!r2.ok) expect(r2.error).toContain("Already filed");
-    // Item 2 is still accounted (not stuck in limbo)
-    expect(ctx.accountedItems.has(2)).toBe(true);
+    // #421: backstop refusal does NOT account atoms
+    expect(ctx.accountedItems.has(2)).toBe(false);
   });
 
-  it("#415: duplicate add_entry with same source message is refused", async () => {
+  it("#421: two results with equal value and date but different subjects → both filed", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
     const ctx = {
       db, tester, date: "2025-10-06", at,
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: [], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: [] as import("../src/memory/writer.js").Atom[], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // 68% on section 3
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "68% on section 3",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`, value: 68, out_of: 100, unit: "%",
+    });
+    expect(r1.ok).toBe(true);
+    // 68% on section 1 — same value, same date, different subject → allowed
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "68% on section 1",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`, value: 68, out_of: 100, unit: "%",
+    });
+    expect(r2.ok).toBe(true);
+    // Same text as first → refused
+    const r3 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "68% on section 3",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`, value: 68, out_of: 100, unit: "%",
+    });
+    expect(r3.ok).toBe(false);
+  });
+
+  it("#421: backstop refuses same text+source but allows two different facts from one text", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: [], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // First fact succeeds
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2030,13 +2059,46 @@ describe("fix tests", () => {
       source: `m:${msgId.slice(0, 8)}`,
     });
     expect(r1.ok).toBe(true);
-    // Same type, same source message → refused
+    // Different text, same source → allowed (two different facts from one text)
     const r2 = await runWriterTool(ctx, "add_entry", {
-      page: pageRef(root.id), type: "fact", text: "Works in the morning",
+      page: pageRef(root.id), type: "fact", text: "Lives in Boston",
       source: `m:${msgId.slice(0, 8)}`,
     });
-    expect(r2.ok).toBe(false);
-    if (!r2.ok) expect(r2.error).toContain("Already filed");
+    expect(r2.ok).toBe(true);
+    // Same text, same source → refused (exact duplicate)
+    const r3 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Works mornings",
+      source: `m:${msgId.slice(0, 8)}`,
+    });
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) expect(r3.error).toContain("Already filed");
+  });
+
+  it("#421: backstop refusal does not mark atoms as accounted", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const atoms: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Works mornings", source: `m:${msgId.slice(0, 8)}`, targetPage: pageRef(root.id) },
+      { index: 2, disposition: "new", text: "Works mornings", source: `m:${msgId.slice(0, 8)}`, targetPage: pageRef(root.id) },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // First entry succeeds, marks atom 1
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Works mornings",
+      source: `m:${msgId.slice(0, 8)}`, items: [1],
+    });
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    // Duplicate refused — atom 2 must NOT be accounted
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Works mornings",
+      source: `m:${msgId.slice(0, 8)}`, items: [2],
+    });
+    expect(ctx.accountedItems.has(2)).toBe(false);
   });
 
   it("#415: photo reader marks empty read as failed", async () => {
@@ -2117,16 +2179,16 @@ describe("fix tests", () => {
       direction: "inbound", contactNumber: PHONE, content: "Screenshot of score",
       sentAt: zonedTime("2025-10-06", "14:05", TZ), createdAt: zonedTime("2025-10-06", "14:05", TZ),
     }).returning();
-    const items: import("../src/memory/writer.js").ChecklistItem[] = [
-      { index: 1, kind: "score", text: "Slept 7.5 hours", source: `m:${msgId.slice(0, 8)}` },
-      { index: 2, kind: "score", text: "7.5 hours sleep from screenshot", source: `m:${msg2!.id.slice(0, 8)}` },
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Slept 7.5 hours", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "7.5 hours sleep from screenshot", source: `m:${msg2!.id.slice(0, 8)}` },
     ];
     const ctx = {
       db, tester, date: "2025-10-06", at,
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId, msg2!.id]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
     };
     // First result from the text → succeeds
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2135,16 +2197,280 @@ describe("fix tests", () => {
       value: 7.5, unit: "hours", items: [1],
     });
     expect(r1.ok).toBe(true);
-    // Same result value from the screenshot → refused (same value + same date)
+    // Same text + same value from the screenshot → refused (exact duplicate)
     const r2 = await runWriterTool(ctx, "add_entry", {
-      page: pageRef(root.id), type: "result", text: "7.5 hours from screenshot",
+      page: pageRef(root.id), type: "result", text: "Slept 7.5 hours",
       when: "2025-10-06", source: `m:${msg2!.id.slice(0, 8)}`,
       value: 7.5, unit: "hours", items: [2],
     });
     expect(r2.ok).toBe(false);
     if (!r2.ok) expect(r2.error).toContain("Already filed");
-    // Both checklist items are accounted
+    // #421: atom 1 accounted (filed), atom 2 NOT accounted (backstop refusal)
     expect(ctx.accountedItems.has(1)).toBe(true);
-    expect(ctx.accountedItems.has(2)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(false);
+  });
+});
+
+// ─── #421 compare step ──────────────────────────────────────────────
+
+describe("#421 compare step", () => {
+  it("compare step parses valid JSON output", async () => {
+    const { runCompareStep } = await import("../src/memory/writer.js");
+    const cannedResponse = JSON.stringify([
+      { disposition: "new", text: "Anna's getting married in June", source: "m:abc12345", targetPage: "People > Anna" },
+      { disposition: "held", text: "Sister Anna", source: "m:abc12345", existingRef: "e:def12345", citedText: "Sister Anna, lives in Boston" },
+      { disposition: "update", text: "Moved bedtime to 10:30", source: "m:xyz12345", existingRef: "e:ghi12345", citedText: "Bedtime at 11:00", note: "time changed" },
+      { disposition: "partial", text: "Doing modules 3 and 4", source: "m:xyz12345", existingRef: "e:jkl12345", citedText: "Working through modules", note: "new detail: modules 3 and 4; add" },
+    ]);
+    const model = new FakeClaudeModel(cannedResponse);
+    const atoms = await runCompareStep(model, "some transcript", [], undefined, "some entries");
+    expect(atoms).toHaveLength(4);
+    expect(atoms[0]!.disposition).toBe("new");
+    expect(atoms[0]!.text).toBe("Anna's getting married in June");
+    expect(atoms[0]!.targetPage).toBe("People > Anna");
+    expect(atoms[1]!.disposition).toBe("held");
+    expect(atoms[1]!.existingRef).toBe("e:def12345");
+    expect(atoms[1]!.citedText).toBe("Sister Anna, lives in Boston");
+    expect(atoms[2]!.disposition).toBe("update");
+    expect(atoms[2]!.note).toBe("time changed");
+    expect(atoms[3]!.disposition).toBe("partial");
+    expect(atoms[3]!.note).toContain("add");
+    // Indices are 1-based
+    expect(atoms[0]!.index).toBe(1);
+    expect(atoms[3]!.index).toBe(4);
+  });
+
+  it("held atoms are pre-accounted before the writer starts", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Wedding in June", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "held", text: "Sister Anna", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:def12345", citedText: "Sister Anna, lives in Boston" },
+      { index: 3, disposition: "held", text: "Runs at 6am", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:ghi12345", citedText: "Morning runner, 6am" },
+    ];
+    // Simulate what writeDay does: pre-account held atoms
+    const preAccounted = new Set<number>();
+    for (const atom of items) {
+      if (atom.disposition === "held") preAccounted.add(atom.index);
+    }
+    expect(preAccounted.has(1)).toBe(false);
+    expect(preAccounted.has(2)).toBe(true);
+    expect(preAccounted.has(3)).toBe(true);
+
+    // The writer context would start with these pre-accounted
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: items, accountedItems: preAccounted, dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // Only atom 1 (new) is unaccounted
+    const unaccounted = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index));
+    expect(unaccounted).toHaveLength(1);
+    expect(unaccounted[0]!.index).toBe(1);
+  });
+
+  it("write_daily_summary blocked until all atoms accounted (same logic, new name)", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Score: 68%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "update", text: "Bedtime changed", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:abc12345" },
+    ];
+    await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // Blocked
+    const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error).toContain("atom");
+    // Account one
+    ctx.accountedItems.add(1);
+    // Still blocked (atom 2 unaccounted)
+    const stillBlocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(stillBlocked.ok).toBe(false);
+    // Account the second
+    ctx.accountedItems.add(2);
+    // Now allowed
+    const ok = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(ok.ok).toBe(true);
+  });
+
+  it("add_entry with items marks atom indices", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Fact A", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "Fact B", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    const r = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Fact A filed",
+      source: `m:${msgId.slice(0, 8)}`, items: [1],
+    });
+    expect(r.ok).toBe(true);
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(false);
+  });
+
+  it("replace_entry with items marks atom indices", async () => {
+    const atoms: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "update", text: "Now runs 4x a week", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:abc12345", citedText: "Runs 3x a week" },
+      { index: 2, disposition: "new", text: "Signed up for 10K", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // Add an entry to replace
+    const original = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Runs 3x a week", sourceMessageId: msgId }, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    const r = await runWriterTool(ctx, "replace_entry", {
+      entry: `e:${original.id.slice(0, 8)}`, text: "Runs 4x a week",
+      source: `m:${msgId.slice(0, 8)}`, items: [1],
+    });
+    expect(r.ok).toBe(true);
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(false);
+    if (r.ok) expect(r.message).toContain("atom(s) remaining");
+  });
+
+  it("dismiss_items overrides a disposition", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Some new fact", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "partial", text: "Partial detail", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:abc12345" },
+    ];
+    await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // Dismiss the "new" atom
+    const result = await runWriterTool(ctx, "dismiss_items", { items: [1], reason: "Too vague" });
+    expect(result.ok).toBe(true);
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.dismissedItems.has(1)).toBe(true);
+    // Atom 2 is still unaccounted
+    expect(ctx.accountedItems.has(2)).toBe(false);
+  });
+
+  it("backstop still works: same-value result duplicate guard still catches", async () => {
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "new", text: "Score 68%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, disposition: "new", text: "Score 68% again", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // File first result
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 3 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 68, out_of: 100, unit: "%", items: [1],
+    });
+    expect(r1.ok).toBe(true);
+    // Duplicate result: same value + date + text → backstop catches it
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 3 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 68, out_of: 100, unit: "%", items: [2],
+    });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error).toContain("Already filed");
+    // #421: backstop refusal does NOT account atoms — the writer must know it wasn't filed
+    expect(ctx.accountedItems.has(2)).toBe(false);
+  });
+
+  it("nothing new: zero filings, counts in metadata", async () => {
+    // All atoms are "held" → zero filings
+    const items: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "held", text: "Sister Anna", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:aaa12345", citedText: "Sister Anna, lives in Boston" },
+      { index: 2, disposition: "held", text: "Runs at 6am", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:bbb12345", citedText: "Morning runner, 6am" },
+    ];
+    // Simulate writeDay's pre-accounting of held atoms
+    const preAccounted = new Set<number>();
+    for (const atom of items) {
+      if (atom.disposition === "held") preAccounted.add(atom.index);
+    }
+    await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: items, accountedItems: preAccounted, dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // All atoms are pre-accounted → write_daily_summary should be allowed
+    const result = await runWriterTool(ctx, "write_daily_summary", { text: "Quiet day." });
+    expect(result.ok).toBe(true);
+    // Check counts
+    expect(ctx.atoms.length).toBe(2);
+    expect(ctx.atoms.filter((a) => a.disposition === "held").length).toBe(2);
+    expect(ctx.atoms.filter((a) => a.disposition === "new").length).toBe(0);
+    // accountedItems has only held items (2), no filings
+    expect(ctx.accountedItems.size).toBe(2);
+    expect(ctx.dismissedItems.size).toBe(0);
+  });
+
+  it("sensitive/forgotten excluded from compare input", async () => {
+    const { buildCompareInput } = await import("../src/memory/writer.js");
+    const { root, coaching } = await ensureRequiredPages(db, tester, at);
+    // Add a normal entry and a sensitive-topic entry
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Works at the hospital", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: coaching.id, testerId: tester.id, type: "fact", text: "Prefers short texts", sourceMessageId: msgId }, at);
+    // Add a forget topic about "hospital"
+    await db.insert(memoryForgetTopics).values({ testerId: tester.id, topic: "hospital", at });
+    // Build compare input
+    const inboundMsg = await say(tester, "Hey coach");
+    const input = await buildCompareInput(db, tester, [inboundMsg]);
+    // The "hospital" entry should be excluded, but "short texts" should remain
+    expect(input).not.toContain("hospital");
+    expect(input).toContain("short texts");
+  });
+
+  it("compare step returns empty array for empty transcript", async () => {
+    const { runCompareStep } = await import("../src/memory/writer.js");
+    const model = new FakeClaudeModel("[]");
+    const atoms = await runCompareStep(model, "", [], undefined, "");
+    expect(atoms).toHaveLength(0);
+  });
+
+  it("buildCompareInput includes person pages mentioned in texts", async () => {
+    const { buildCompareInput } = await import("../src/memory/writer.js");
+    const { people } = await ensureRequiredPages(db, tester, at);
+    // Create person pages
+    const anna = await createPage(db, tester.id, { kind: "person", title: "Anna", parentId: people.id }, at);
+    if (!anna.ok) throw new Error(anna.error);
+    await addEntry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Sister, lives in Boston", sourceMessageId: msgId }, at);
+
+    const emma = await createPage(db, tester.id, { kind: "person", title: "Emma", parentId: people.id }, at);
+    if (!emma.ok) throw new Error(emma.error);
+    await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Friend from work", sourceMessageId: msgId }, at);
+
+    // Create a text mentioning Anna but not Emma
+    const annaMsg = await say(tester, "Anna called me today about the wedding");
+    const input = await buildCompareInput(db, tester, [annaMsg]);
+    // Anna's entries should be included, Emma's should not
+    expect(input).toContain("Sister, lives in Boston");
+    expect(input).not.toContain("Friend from work");
   });
 });
