@@ -120,20 +120,26 @@ try {
           const image = await prepareImageForClaude(stored.bytes);
           if (image) {
             const result = await reader.readPhoto(image, m.content ?? undefined, stored.bytes);
-            if (result.transcription) {
-              await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
-              chunks++;
+            // #417: check for read failure before counting chunks
+            if (result.error) {
+              console.error(`  Photo ${m.id.slice(0, 8)} read failed: ${result.error}`);
+              // success stays false → file marked "failed"
+            } else {
+              if (result.transcription) {
+                await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
+                chunks++;
+              }
+              if (result.wholeImageTranscription && result.tiled) {
+                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
+                chunks++;
+              }
+              if (result.description) {
+                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description }, now);
+                chunks++;
+              }
+              console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "strips" : "single"}, ${result.calls ?? 1} call(s)`);
+              success = true;
             }
-            if (result.wholeImageTranscription && result.tiled) {
-              await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
-              chunks++;
-            }
-            if (result.description) {
-              await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description }, now);
-              chunks++;
-            }
-            console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "strips" : "single"}, ${result.calls ?? 1} call(s)`);
-            success = true;
           }
         }
       } else if (kind === "document" && m.mediaKey && media) {

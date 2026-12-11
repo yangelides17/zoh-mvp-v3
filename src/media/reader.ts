@@ -222,9 +222,10 @@ export function createFileReader(model: ClaudeModel): FileReader {
           };
         }
 
-        // #415: empty transcription + empty description, or diagnostic text → mark as failed
-        if (!parsed.transcription && (!parsed.description || parsed.description.startsWith("[no text block"))) {
-          return { transcription: "", description: "", cutOff: false, calls: callCount, error: `Empty read: stop=${first.cutOff ? "cutoff" : "end_turn"}, raw=${first.text.slice(0, 200)}` };
+        // #417: a read with no usable content is failed. "(no readable text)" from the prompt instructions counts as empty.
+        const useless = (s: string) => !s || s === "(no readable text)" || s.startsWith("[no text block");
+        if (useless(parsed.transcription) && useless(parsed.description)) {
+          return { transcription: "", description: "", cutOff: false, calls: callCount, error: `Empty read: stop=${first.cutOff ? "cutoff" : "end_turn"}, raw=${first.text.slice(0, 500)}` };
         }
         return { ...parsed, cutOff: false, calls: callCount };
       } catch (err) {
