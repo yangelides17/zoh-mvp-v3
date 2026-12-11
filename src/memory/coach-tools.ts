@@ -606,12 +606,14 @@ ${memTree}`;
       const { file: ref, page } = parsed.data as z.infer<typeof schemas.read_file>;
       if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: spent };
       budget.lookups += 1;
-      const { getFile, readFileChunks } = await import("./files.js");
+      const { getFile, readFileChunks, isFileVisible } = await import("./files.js");
       const prefix = ref.trim().toLowerCase().replace(/^f:/, "");
       const { files: filesTable } = await import("../db/schema.js");
       const { sql: sqlTag, and: andOp } = await import("drizzle-orm");
       const [row] = await db.select().from(filesTable).where(andOp(eq(filesTable.testerId, tester.id), sqlTag`${filesTable.id}::text like ${`${prefix}%`}`)).limit(1);
       if (!row) return { ok: false, error: `No file ${ref} for this tester.` };
+      // #426: refuse files whose source is forgotten or before memory start
+      if (!(await isFileVisible(db, tester, row))) return { ok: false, error: `No file ${ref} for this tester.` };
       const chunks = await readFileChunks(db, tester.id, row.id, page != null ? { pageFrom: page } : undefined);
       if (chunks.length === 0) return { ok: true, message: `File ${ref} has no readable content.`, tester };
       const lines = chunks.map((c) => {

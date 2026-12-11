@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { fileChunks, files, memoryForgotten, type File, type FileChunk } from "../db/schema.js";
+import { fileChunks, files, memoryForgotten, messages, onboardingCalls, type File, type FileChunk } from "../db/schema.js";
 import { memoryStart } from "./helpers.js";
 import type { Tester } from "../db/schema.js";
 
@@ -79,6 +79,27 @@ export async function getTesterFiles(db: Db, testerId: string, limit = 20): Prom
   return db.select().from(files).where(eq(files.testerId, testerId)).orderBy(desc(files.createdAt)).limit(limit);
 }
 
+/**
+ * #426: the SQL expression for when a file's source arrived (not when the row was made).
+ * Requires left joins on `messages` and `onboardingCalls` in the query.
+ */
+export const fileSourceTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt}, ${onboardingCalls.createdAt})`;
+
+/**
+ * #426: the WHERE clause and JOINs that every file-chunk query needs so forgotten and
+ * pre-reset files never surface. Call `fileChunkWhere` for the where, and add the two
+ * left joins (`messages` on `files.messageId`, `onboardingCalls` on `files.callId`).
+ */
+export function fileChunkWhere(db: Db, tester: Tester) {
+  const start = memoryStart(tester);
+  const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+  return and(
+    eq(fileChunks.testerId, tester.id),
+    gte(fileSourceTime, start),
+    sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
+  );
+}
+
 /** #411: search file chunks with full-text search. Respects memoryStart and forgotten texts. */
 export async function searchFiles(
   db: Db,
@@ -86,18 +107,12 @@ export async function searchFiles(
   query: string,
   limit: number,
 ): Promise<{ fileId: string; chunkId: string; kind: string; pageFrom: number | null; pageTo: number | null; secondsFrom: string | null; secondsTo: string | null; headline: string; score: number }[]> {
-  const start = memoryStart(tester);
   // #412: websearch_to_tsquery with sanitized input, OR fallback
   const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
   if (!sanitized) return [];
 
   const doc = sql`${fileChunks.text}`;
-  const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-  const baseWhere = and(
-    eq(fileChunks.testerId, tester.id),
-    gte(files.createdAt, start),
-    sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
-  );
+  const baseWhere = fileChunkWhere(db, tester);
 
   async function run(q: ReturnType<typeof sql>) {
     const match = sql`to_tsvector('english', ${doc}) @@ ${q}`;
@@ -107,6 +122,8 @@ export async function searchFiles(
       .select({ fileId: files.id, chunkId: fileChunks.id, kind: files.kind, pageFrom: fileChunks.pageFrom, pageTo: fileChunks.pageTo, secondsFrom: fileChunks.secondsFrom, secondsTo: fileChunks.secondsTo, headline: hl, score: rank })
       .from(fileChunks)
       .innerJoin(files, eq(files.id, fileChunks.fileId))
+      .leftJoin(messages, eq(files.messageId, messages.id))
+      .leftJoin(onboardingCalls, eq(files.callId, onboardingCalls.id))
       .where(and(baseWhere, match))
       .orderBy(desc(rank))
       .limit(limit);
@@ -152,4 +169,22 @@ export async function deleteFilesByMessage(db: Db, testerId: string, messageIds:
   if (messageIds.length === 0) return;
   const { inArray } = await import("drizzle-orm");
   await db.delete(files).where(and(eq(files.testerId, testerId), inArray(files.messageId, messageIds)));
+}
+
+/** #426: check if a file is visible (source time after memoryStart, message not forgotten). */
+export async function isFileVisible(db: Db, tester: Tester, file: File): Promise<boolean> {
+  const start = memoryStart(tester);
+  if (file.messageId) {
+    const [forgotten] = await db.select({ id: memoryForgotten.id }).from(memoryForgotten)
+      .where(and(eq(memoryForgotten.testerId, tester.id), eq(memoryForgotten.messageId, file.messageId))).limit(1);
+    if (forgotten) return false;
+    const [msg] = await db.select({ sentAt: messages.sentAt, createdAt: messages.createdAt })
+      .from(messages).where(eq(messages.id, file.messageId)).limit(1);
+    if (!msg || (msg.sentAt ?? msg.createdAt) < start) return false;
+  } else if (file.callId) {
+    const [call] = await db.select({ createdAt: onboardingCalls.createdAt })
+      .from(onboardingCalls).where(eq(onboardingCalls.id, file.callId)).limit(1);
+    if (!call || call.createdAt < start) return false;
+  }
+  return true;
 }
