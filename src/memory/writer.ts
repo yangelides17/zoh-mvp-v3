@@ -967,15 +967,17 @@ export async function writeDay(
   // #410: run extraction checklist (uses the writer model — Sonnet — not Haiku)
   const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
 
-  // #411: fetch new file chunks from today for the checklist
+  // #411: fetch file chunks for this night's inbound messages (not by date — a backfill
+  // rebuild sets every file's created_at to today, and UTC midnight misaligns with the tester's day).
   const { fileChunks: fileChunksTable, files: filesTable } = await import("../db/schema.js");
-  const { gte: gteOp, eq: eqDate } = await import("drizzle-orm");
-  const dayStart = addDays(date, 0); // just the date string
-  const todayChunks = await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
-    .from(fileChunksTable)
-    .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
-    .where(and(eq(fileChunksTable.testerId, tester.id), gteOp(filesTable.createdAt, new Date(date + "T00:00:00Z"))))
-    .limit(20);
+  const { inArray: inArrayOp } = await import("drizzle-orm");
+  const msgIdList = [...inboundMsgIds];
+  const todayChunks = msgIdList.length > 0
+    ? await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+        .from(fileChunksTable)
+        .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+        .where(and(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, msgIdList)))
+    : [];
   const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
 
   let checklistItems: ChecklistItem[] = [];

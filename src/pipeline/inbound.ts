@@ -900,6 +900,12 @@ async function ingestFile(
       await deps.db.update(filesTable).set({ status: "flagged", updatedAt: now }).where(eqOp(filesTable.id, file.id));
       result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
     }
+    // Mark "failed" if the reader errored — the backfill CLI will retry it
+    if (result.error) {
+      deps.log.error({ messageId: inbound.id, err: result.error }, "photo.read.failed");
+      await deps.db.update(filesTable).set({ status: "failed", updatedAt: now }).where(eqOp(filesTable.id, file.id));
+      return;
+    }
     if (result.transcription) {
       await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
     }
@@ -910,6 +916,7 @@ async function ingestFile(
     if (result.description) {
       await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, now);
     }
+    if (result.stripErrors) deps.log.warn({ messageId: inbound.id, stripErrors: result.stripErrors }, "photo.read.stripErrors");
     if (result.calls) deps.log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
   } else if (doc?.kind === "pdf") {
     // PDF: one chunk per page

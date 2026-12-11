@@ -26,6 +26,10 @@ export interface ReadResult {
   tiled?: boolean;
   /** Number of model calls made. */
   calls?: number;
+  /** Set when the read failed — the caller should mark the file "failed" and log this. */
+  error?: string;
+  /** Number of strip-level errors (logged by the caller). */
+  stripErrors?: number;
 }
 
 const READ_PHOTO_INSTRUCTIONS = `Read this photo in full for a coach's long-term notes about the person who sent it.
@@ -129,6 +133,8 @@ export function createFileReader(model: ClaudeModel): FileReader {
     };
   }
 
+  let stripErrorCount = 0;
+
   /** Read in full-width horizontal strips, top to bottom, with overlap-aware merge. */
   async function readStrips(originalBytes: Uint8Array, caption?: string): Promise<string> {
     const sharp = (await import("sharp")).default;
@@ -159,6 +165,7 @@ export function createFileReader(model: ClaudeModel): FileReader {
         const trimmed = text.trim();
         if (trimmed && trimmed !== "(no readable text)") stripTexts.push(trimmed);
       } catch {
+        stripErrorCount++;
         stripTexts.push("[unreadable strip]");
       }
     }
@@ -169,6 +176,7 @@ export function createFileReader(model: ClaudeModel): FileReader {
   return {
     async readPhoto(image, caption, originalBytes) {
       callCount = 0;
+      stripErrorCount = 0;
       try {
         // First pass: read the downscaled image (whole-image read)
         const first = await readSingle(image, READ_PHOTO_INSTRUCTIONS, caption);
@@ -185,6 +193,7 @@ export function createFileReader(model: ClaudeModel): FileReader {
               cutOff: false,
               tiled: true,
               calls: callCount,
+              stripErrors: stripErrorCount || undefined,
             };
           }
           const parsed = parseResponse(first.text);
@@ -203,12 +212,13 @@ export function createFileReader(model: ClaudeModel): FileReader {
             cutOff: false,
             tiled: true,
             calls: callCount,
+            stripErrors: stripErrorCount || undefined,
           };
         }
 
         return { ...parsed, cutOff: false, calls: callCount };
-      } catch {
-        return { transcription: "", description: "", cutOff: false, calls: callCount };
+      } catch (err) {
+        return { transcription: "", description: "", cutOff: false, calls: callCount, error: err instanceof Error ? err.message : String(err) };
       }
     },
 

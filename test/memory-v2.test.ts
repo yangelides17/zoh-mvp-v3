@@ -1762,6 +1762,47 @@ describe("fix tests", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("two-night replay: each night sees only its own files, not all files", async () => {
+    // Two inbound messages on different days, each with a file and chunk
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const { fileChunks: fileChunksTable, files: filesTable } = await import("../src/db/schema.js");
+    const { inArray: inArrayOp, and: andOp } = await import("drizzle-orm");
+
+    const day1Msg = (await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Day 1 photo",
+      sentAt: zonedTime("2025-10-06", "14:00", TZ), createdAt: zonedTime("2025-10-06", "14:00", TZ),
+    }).returning())[0]!;
+    const day2Msg = (await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Day 2 photo",
+      sentAt: zonedTime("2025-10-07", "14:00", TZ), createdAt: zonedTime("2025-10-07", "14:00", TZ),
+    }).returning())[0]!;
+
+    // Both files have the same created_at (simulating a backfill where everything is "today")
+    const sameCreatedAt = new Date("2025-10-08T12:00:00Z");
+    const file1 = await createFile(db, { testerId: tester.id, messageId: day1Msg.id, kind: "photo", summary: "Day 1 notes" }, sameCreatedAt);
+    const file2 = await createFile(db, { testerId: tester.id, messageId: day2Msg.id, kind: "photo", summary: "Day 2 notes" }, sameCreatedAt);
+    await createChunk(db, { fileId: file1.id, testerId: tester.id, heading: "Transcription", text: "Chapter 1 organic chemistry" }, sameCreatedAt);
+    await createChunk(db, { fileId: file2.id, testerId: tester.id, heading: "Transcription", text: "Chapter 2 molecular biology" }, sameCreatedAt);
+
+    // Night 1: query with day1's message IDs — should see only day1 chunks
+    const day1MsgIds = [day1Msg.id];
+    const day1Chunks = await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+      .from(fileChunksTable)
+      .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+      .where(andOp(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, day1MsgIds)));
+    expect(day1Chunks.length).toBe(1);
+    expect(day1Chunks[0]!.text).toContain("organic chemistry");
+
+    // Night 2: query with day2's message IDs — should see only day2 chunks
+    const day2MsgIds = [day2Msg.id];
+    const day2Chunks = await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+      .from(fileChunksTable)
+      .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+      .where(andOp(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, day2MsgIds)));
+    expect(day2Chunks.length).toBe(1);
+    expect(day2Chunks[0]!.text).toContain("molecular biology");
+  });
+
   it("backfilled photo gets reader transcription, not old description", async () => {
     const { createFileReader } = await import("../src/media/reader.js");
     const { createFile, createChunk, getFileChunks } = await import("../src/memory/files.js");
