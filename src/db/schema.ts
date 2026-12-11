@@ -961,6 +961,8 @@ export const files = pgTable(
     index("files_message_idx").on(t.messageId),
     // Exactly one of messageId or callId must be set
     check("files_source_check", sql`(${t.messageId} is not null) <> (${t.callId} is not null)`),
+    // #423: one file per call
+    uniqueIndex("files_call_id_unique").on(t.callId).where(sql`${t.callId} is not null`),
   ],
 );
 export type File = typeof files.$inferSelect;

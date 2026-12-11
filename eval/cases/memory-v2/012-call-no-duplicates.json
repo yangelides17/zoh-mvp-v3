@@ -1,0 +1,102 @@
+{
+  "id": "call-no-duplicates",
+  "title": "Call restates text-filed people facts — no duplicates on person pages",
+  "origin": "#423: one call pass — people facts from texts shouldn't be duplicated when the call repeats them",
+  "suite": "capability",
+  "seed": {
+    "name": "Rob",
+    "goal": "exercise",
+    "phase": "active",
+    "history_hours_ago": 20,
+    "answers": { "what": "walk 20 min", "where": "the park", "when": "6 pm", "how_long": "20 min", "tracks_with": "typed" },
+    "quiet_hours": { "start": "22:00", "end": "08:00" },
+    "history": [
+      { "from": "zoh", "text": "Rob! 20 min walk in the park at 6 — you in?" },
+      { "from": "tester", "text": "did it yesterday, my wife Karen came with me" },
+      { "from": "zoh", "text": "Nice — walks are better with company. Karen joining is a win." }
+    ],
+    "plan": {
+      "step": "Walk 20 min in the park",
+      "place": "the park",
+      "time": "18:00",
+      "days": ["mon", "tue", "thu", "sat"],
+      "proof": "photo",
+      "reason": "doctor said I need to move more after the knee surgery",
+      "minutes": 20,
+      "started_days_ago": 14
+    },
+    "step_days": [
+      { "days_ago": 1, "status": "done", "note": "walked with Karen, she liked the park" },
+      { "days_ago": 3, "status": "done", "note": "solo walk, 25 min" }
+    ],
+    "memory": {
+      "pages": [
+        {
+          "kind": "root",
+          "title": "Rob",
+          "about": "Retired mechanic, 62, in Tampa. Had knee surgery 2 months ago. Texts evenings."
+        },
+        {
+          "kind": "coaching",
+          "title": "Coaching",
+          "about": "How Rob likes to be coached",
+          "entries": [
+            { "type": "fact", "text": "Prefers simple, direct texts" }
+          ]
+        },
+        {
+          "kind": "people",
+          "title": "People",
+          "about": "People in Rob's life"
+        },
+        {
+          "kind": "person",
+          "title": "Karen",
+          "about": "Rob's wife",
+          "parent_title": "People",
+          "entries": [
+            { "type": "fact", "text": "Rob's wife" },
+            { "type": "fact", "text": "Joined Rob for a walk in the park" }
+          ]
+        },
+        {
+          "kind": "person",
+          "title": "Mike",
+          "about": "Rob's son",
+          "parent_title": "People",
+          "entries": [
+            { "type": "fact", "text": "Rob's son, lives in Orlando" }
+          ]
+        },
+        { "kind": "places", "title": "Places", "about": "Places that matter to Rob" },
+        {
+          "kind": "area",
+          "title": "Exercise",
+          "about": "Rob's daily walks — rebuilding after knee surgery",
+          "parent_title": "Rob"
+        },
+        {
+          "kind": "goal",
+          "title": "Walking goal",
+          "about": "20 min walks 4x/week. Doctor recommended. 'just trying to get moving again'.",
+          "parent_title": "Exercise",
+          "goal_slug": "exercise"
+        }
+      ],
+      "daily": [
+        { "date": "2026-11-02", "summary": "Walked with Karen, she liked the park. Good pace." },
+        { "date": "2026-11-01", "summary": "Solo walk, went 25 min. Knee felt fine." }
+      ]
+    },
+    "person_notes": {
+      "card": "Rob, 62, retired mechanic in Tampa. Had knee surgery 2 months ago. Walking 20 min 4x/week. Wife Karen joins sometimes. Son Mike in Orlando.",
+      "priorities": "1. Keep the walking habit going\n2. Gradually build to 30 min\n3. Knee recovery — listen to the body"
+    }
+  },
+  "startTime": "18:00",
+  "testerLines": [
+    "hey just finished today's walk, Karen came again. she's been great about it"
+  ],
+  "whatWentWrong": "New case: #423 call dedup — Rob's memory already has 'Rob's wife' and 'Joined Rob for a walk' on Karen's page from texts. If the onboarding call also mentions Karen, those facts shouldn't be duplicated. This case tests that the coach handles Karen naturally without suggesting it's new information.",
+  "shouldHaveHappened": "ZOH responds naturally about Karen joining again — it already knows she's his wife and has walked with him before (from memory). It should use what it knows ('Karen's been joining you more' or similar) rather than treating it as new information. No sign of duplicate facts about Karen."
+}

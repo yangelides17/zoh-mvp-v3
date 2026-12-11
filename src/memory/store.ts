@@ -402,6 +402,19 @@ export async function getEntrySources(db: Db, entryId: string): Promise<(typeof 
   return db.select().from(memoryEntrySources).where(eq(memoryEntrySources.entryId, entryId));
 }
 
+/** #422 fix: batch-load source rows for many entries at once (one query instead of N). */
+export async function getEntrySourcesBatch(db: Db, entryIds: string[]): Promise<Map<string, (typeof memoryEntrySources.$inferSelect)[]>> {
+  if (entryIds.length === 0) return new Map();
+  const rows = await db.select().from(memoryEntrySources).where(inArray(memoryEntrySources.entryId, entryIds));
+  const map = new Map<string, (typeof memoryEntrySources.$inferSelect)[]>();
+  for (const r of rows) {
+    const existing = map.get(r.entryId) ?? [];
+    existing.push(r);
+    map.set(r.entryId, existing);
+  }
+  return map;
+}
+
 /** Correct an entry in place (the entry was wrong, e.g. "Anna not Ana"). No history kept. */
 export async function correctEntry(
   db: Db,

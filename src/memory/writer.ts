@@ -13,6 +13,8 @@ import {
   addEntry,
   addEntrySource,
   deleteEntryWithHistory,
+  getEntrySources,
+  getEntrySourcesBatch,
   REF_LENGTH,
   addLink,
   closeEntry,
@@ -146,6 +148,8 @@ const schemas = {
     out_of: z.number().optional(),
     unit: text(20).optional(),
     items: z.array(z.number().int().min(1)).max(10).optional(),
+    /** #422: optional file pointer — f: ref + optional pages + a "what's there" note. */
+    file: z.object({ ref: ref, pages: text(30).optional(), note: text(200).optional() }).strict().optional(),
   }).strict(),
   correct_entry: z.object({
     entry: ref,
@@ -164,6 +168,8 @@ const schemas = {
     people: z.array(ref).max(5).optional(),
     source: ref,
     items: z.array(z.number().int()).max(50).optional(),
+    /** #422: optional file pointer, same as add_entry. */
+    file: z.object({ ref: ref, pages: text(30).optional(), note: text(200).optional() }).strict().optional(),
   }).strict(),
   close_entry: z.object({ entry: ref, status: z.enum(["done", "dropped"]) }).strict(),
   create_page: z.object({
@@ -203,10 +209,11 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
       out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
       unit: { type: "string", description: "result only: unit (%, questions, pages)" },
       items: { type: "array", items: { type: "integer" }, description: "Atom numbers this entry covers" },
+      file: { type: "object", description: "File pointer: when the entry summarises what a file holds, point to it so the coach can read_file later", properties: { ref: str("f: ref of the file"), pages: str("Optional page range, e.g. '1-2'"), note: str("What's there, e.g. '4 chapters, 24 topics'") }, required: ["ref"] },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
-  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref"), items: { type: "array", items: { type: "integer" }, description: "Atom numbers this replacement covers" } }, ["entry", "text", "source"]) },
+  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref"), items: { type: "array", items: { type: "integer" }, description: "Atom numbers this replacement covers" }, file: { type: "object", description: "File pointer (same as add_entry)", properties: { ref: str("f: ref"), pages: str(), note: str() }, required: ["ref"] } }, ["entry", "text", "source"]) },
   { name: "close_entry", description: "Close a dated entry (todo/event/followup): done or dropped.", input_schema: obj({ entry: str("e: ref"), status: { type: "string", enum: ["done", "dropped"] } }, ["entry", "status"]) },
   {
     name: "create_page",
@@ -227,11 +234,9 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 
-/** #284: the onboarding call's passes. No daily summary (the call isn't a day of texts). */
-const CALL_PIECE_TOOLS = WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary");
-/** #284: the card check can also delete what the founders marked "Not true", as forget does. */
-const CARD_CHECK_TOOLS: Anthropic.Tool[] = [
-  ...CALL_PIECE_TOOLS,
+/** #423: the call's single-pass tools: everything except daily summary, plus delete_entry for "Not true" lines. */
+const CALL_TOOLS: Anthropic.Tool[] = [
+  ...WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary"),
   { name: "delete_entry", description: "Delete an entry the approved card lists under \"Not true:\" (it's wrong). Only on opened pages.", input_schema: obj({ entry: str("e: ref"), why: str("The card's line it matches") }, ["entry", "why"]) },
 ];
 
@@ -282,6 +287,8 @@ interface WriterDayContext {
   dismissedItems: Set<number>;
   /** #410: design run IDs available as inferred sources (dr: refs). */
   designRunIds: Set<string>;
+  /** #422: file IDs available on this day (for file pointer validation). Maps file ID → message ID or call ID. */
+  fileIndex: Map<string, { messageId?: string; callId?: string }>;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
@@ -325,6 +332,15 @@ async function resolvePersonPages(ctx: WriterDayContext, refs: string[] | undefi
     if (p?.kind === "person") ids.push(p.id);
   }
   return ids.length > 0 ? ids : undefined;
+}
+
+/** #422: resolve an f: ref to a file ID and its originating message/call. */
+function resolveFileRef(ctx: WriterDayContext, fileRef: string): { fileId: string; messageId?: string; callId?: string } | undefined {
+  const prefix = fileRef.trim().toLowerCase().replace(/^f:/, "");
+  for (const [id, source] of ctx.fileIndex) {
+    if (id.startsWith(prefix)) return { fileId: id, ...source };
+  }
+  return undefined;
 }
 
 export async function runWriterTool(ctx: WriterDayContext, name: string, rawInput: unknown): Promise<ToolOutcome> {
@@ -384,12 +400,22 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         return { ok: false, error: `Already filed as ${entryRef(dup.id)} on this page (same text).` };
       }
 
+      // #422: validate file pointer if present
+      let fileResolved: { fileId: string; messageId?: string; callId?: string } | undefined;
+      if (input.file) {
+        fileResolved = resolveFileRef(ctx, input.file.ref);
+        if (!fileResolved) return { ok: false, error: `${input.file.ref} is not a known file for this tester.` };
+      }
+
       const people = await resolvePersonPages(ctx, input.people);
       const cl = { timeZone: ctx.tester.timeZone };
+      // #422: a file pointer also sets sourceMessageId/sourceCallId from the file's originating message/call
+      const sourceMessageId = src.messageId ?? fileResolved?.messageId;
+      const sourceCallId = src.callId ?? fileResolved?.callId;
       const entry = await addEntry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
         detail: input.detail, when: input.when, asOf: input.as_of, origin,
-        sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
+        sourceMessageId, sourceCallId, learnedOn: ctx.date, people,
         value: input.value != null ? String(input.value) : undefined,
         outOf: input.out_of != null ? String(input.out_of) : undefined,
         unit: input.unit,
@@ -397,6 +423,10 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       // #410: design run source → memory_entry_sources row
       if (src.designRunId) {
         await addEntrySource(ctx.db, entry.id, ctx.tester.id, "design_run", src.designRunId);
+      }
+      // #422: file pointer → memory_entry_sources row
+      if (fileResolved) {
+        await addEntrySource(ctx.db, entry.id, ctx.tester.id, "file", fileResolved.fileId, { pages: input.file!.pages, note: input.file!.note });
       }
       // #421: mark explicitly named atom indices as accounted
       if (input.items?.length) {
@@ -437,12 +467,27 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const rejection = await sensitiveCheck(ctx.checker, [input.text, input.detail].filter(Boolean).join(" "), ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
+      // #422: validate file pointer if present
+      let fileResolved: { fileId: string; messageId?: string; callId?: string } | undefined;
+      if (input.file) {
+        fileResolved = resolveFileRef(ctx, input.file.ref);
+        if (!fileResolved) return { ok: false, error: `${input.file.ref} is not a known file for this tester.` };
+      }
+
       const people = await resolvePersonPages(ctx, input.people);
+      const sourceMessageId = src.messageId ?? fileResolved?.messageId;
+      const sourceCallId = src.callId ?? fileResolved?.callId;
       const newEntry = await replaceEntry(ctx.db, entry, {
         pageId: entry.pageId, testerId: ctx.tester.id, type: entry.type, text: input.text,
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
-        origin: "stated", sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
+        origin: "stated", sourceMessageId, sourceCallId, learnedOn: ctx.date, people,
+        // #420 fix: preserve the old entry's value/out_of/unit when the replacement doesn't specify them
+        value: entry.value ?? undefined, outOf: entry.outOf ?? undefined, unit: entry.unit ?? undefined,
       }, ctx.at, { timeZone: ctx.tester.timeZone });
+      // #422: file pointer → memory_entry_sources row
+      if (fileResolved) {
+        await addEntrySource(ctx.db, newEntry.id, ctx.tester.id, "file", fileResolved.fileId, { pages: input.file!.pages, note: input.file!.note });
+      }
       // #421: mark explicitly named atom indices as accounted
       if (input.items?.length) {
         for (const idx of input.items) {
@@ -460,6 +505,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.close_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #420 fix: read-before-write enforcement
+      if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const result = await closeEntry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)} as ${input.status}` };
@@ -493,6 +540,9 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.add_other_name>;
       const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
+      // #420 fix: sensitive check on the name
+      const rejection = await sensitiveCheck(ctx.checker, input.name, ctx.forgetTopics);
+      if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
       const names = [...page.otherNames, input.name];
       await updatePage(ctx.db, page, { otherNames: names }, ctx.at);
       return { ok: true, message: `Added other name "${input.name}" to ${pageRef(page.id)}` };
@@ -502,6 +552,9 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.correct_title>;
       const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
+      // #420 fix: sensitive check on the new title
+      const rejection = await sensitiveCheck(ctx.checker, input.title, ctx.forgetTopics);
+      if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
       // Keep the old title as an other_name
       const otherNames = page.otherNames.includes(page.title) ? page.otherNames : [...page.otherNames, page.title];
       await updatePage(ctx.db, page, { title: input.title, otherNames }, ctx.at);
@@ -627,6 +680,8 @@ async function renderPageFull(db: Db, tester: Tester, page: MemoryPage, opts?: {
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
+  // #422 fix: batch-load sources for all current entries (one query)
+  const sourcesMap = await getEntrySourcesBatch(db, current.map((e) => e.id));
   for (const e of current) {
     const people = await getEntryPeople(db, e.id);
     const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
@@ -636,6 +691,13 @@ async function renderPageFull(db: Db, tester: Tester, page: MemoryPage, opts?: {
     const src = opts?.dump ? ` [source: ${entrySource(e)}]` : "";
     lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}${src}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
+    // #422: show file pointers from batch-loaded sources
+    for (const s of sourcesMap.get(e.id) ?? []) {
+      if (s.kind === "file") {
+        const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
+        lines.push(`  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`);
+      }
+    }
   }
 
   if (history.length > 0) {
@@ -704,7 +766,13 @@ export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach.
 2. **Source every entry:** cite the m: ref of the tester's own text it came from. ZOH's texts are context, not sources.
 3. **Dates are real dates:** "next Saturday" said on Fri Oct 10 → 2025-10-18. Dated types (todo, event, followup) need a YYYY-MM-DD date; code rejects them without one.
 4. **No inferences nightly:** only file what they said or clearly showed. Observations of texting style or reply timing wait for the weekly pass and are never filed by this nightly pass.
-5. **Placement:** person pages under People, place pages under Places, goal pages under their area (create the area first if needed). First match wins: an existing page > an entry > a new tier-2 page (if it'll keep coming up) > a new tier-1 area (a new part of life).
+5. **Placement:** file each atom on the most specific page it is truly about.
+  - **Root (tier 0):** who they are across their whole life (name, job, where they live, why they're here).
+  - **Area (tier 1):** what's true across that whole part of life (for a runner: running history, injuries, other races planned; for sleep: sleep patterns, general observations).
+  - **Goal (tier 2):** this goal specifically: why it matters, the agreement, milestones, decisions about it.
+  - **Subpage (tier 3):** create one when a subject under a goal will gather ~3+ entries or comes with a file: material, progress/results, a section or phase.
+  - When a goal page passes ~15 current entries, new material and results go to subpages rather than the goal page.
+  - Person pages under People, place pages under Places, goal pages under their area (create the area first if needed). Use the tester's own wording for page titles, never starter labels or slugs.
 6. **Passing mentions on pages:** passing details (a hotel pool, someone's cake, a funny aside) never go on pages, including person pages. They can go in the daily summary.
 7. **Prefer their own words.** When they say why they're here, what they want or how they feel, use their words, not a cleaned-up version. Example: Sam says "not feel dead all the time i guess" on day 1 → the root page About includes their exact words: "not feel dead all the time i guess", not "hoping to not feel so worn down".
 8. **Changes take effect on their date.** When someone says "my boss is moving me to the south side starting Monday" on Friday, file it as a current fact from Monday, not a future event that needs closing. If it hasn't happened yet, an event is fine; once it takes effect, replace it with a current fact dated that day.
@@ -718,6 +786,9 @@ The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as en
 - decision: a lasting choice that changes what they do going forward ("switching to morning runs", "moving bedtime to 10:30"). Always dated. NOT preferences about how ZOH coaches them (those are Coaching notes) and NOT plans for one day ("tomorrow I'll do modules 3 and 4" — that goes in the daily summary, because the tracker holds it).
 - milestone: a finish line to track ("finish section 1", "first month done"). Open until done or dropped.
 Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
+
+## File pointers
+When an entry summarises what a file holds (material, a list, a score screen, a page of notes), attach a file pointer with add_entry's file field: { ref: "f:...", pages: "1-2", note: "4 chapters, 24 topics" }. The pointer tells the coach to read_file instead of guessing from the summary. The f: ref comes from the NEW FILE CHUNKS section in context.
 One day's reactions and venting ("lungs on fire", "gas station hot dog", "i hate mornings") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
 
 ## Compare results
@@ -889,7 +960,7 @@ STEP 3 — Return a JSON array of objects. Each object has:
   disposition: "new" | "partial" | "update" | "held"
   text: the atom text
   source: the m:/dr:/f: ref
-  targetPage: (for "new") p: ref or page name
+  targetPage: (for "new" only, after confirming no existing entry matches) p: ref or page name. Place on the most specific page: root for cross-life, area for cross-goal, goal for this-goal, subpage for material/results at ~15+ entries.
   existingRef: (for "partial"/"update"/"held") e: ref
   citedText: (for "partial"/"update"/"held") the existing entry's text
   note: (for "partial") what's new + "add" or "update"; (for "update") what changed
@@ -944,15 +1015,15 @@ export async function runCompareStep(
  * #421: build the compact entry listing for the compare step's input. Loads current/open
  * entries from the tester's memory tree, grouped by page path.
  */
-export async function buildCompareInput(db: Db, tester: Tester, texts: Message[]): Promise<string> {
+export async function buildCompareInput(db: Db, tester: Tester, texts: Message[], opts?: { extraText?: string }): Promise<string> {
   const pages = await getPages(db, tester.id);
   const forgetTopics = await getForgetTopics(db, tester.id);
 
-  // Collect inbound texts for name matching
-  const inboundTexts = texts
-    .filter((m) => m.direction === "inbound")
-    .map((m) => (m.content ?? "").toLowerCase())
-    .join(" ");
+  // Collect inbound texts for name matching; #423: for calls, also match against transcript + card
+  const inboundTexts = [
+    ...texts.filter((m) => m.direction === "inbound").map((m) => (m.content ?? "").toLowerCase()),
+    ...(opts?.extraText ? [opts.extraText.toLowerCase()] : []),
+  ].join(" ");
 
   // Determine which pages to include
   const includedPages: typeof pages = [];
@@ -1084,52 +1155,77 @@ async function runWriterRounds(ctx: WriterDayContext, writerModel: ClaudeModel, 
 
 // ─── #284: filing the onboarding call ───────────────────────────────────
 
-const CALL_FILING = `FILING AN ONBOARDING CALL (not a day of texts): the material is one piece of the transcript of their onboarding video call with a founder of ZOH, plus the summary card the founders approved. File it under the rules above, as you would their texts, with these differences:
+/** #423: single-pass call filing replaces per-piece + card check. All transcript pieces and the card in one run. */
+const CALL_FILING_ONE_PASS = `FILING AN ONBOARDING CALL (not a day of texts): the material is the full transcript of their onboarding video call with a founder, plus the summary card the founders approved. File it under the rules above, as you would their texts, with these differences:
 - Only what the tester said or agreed to is a source; the founder's words are context, like ZOH's texts. Speakers are labeled; the founder is the one asking about them.
 - The source of everything you file is the call: cite it as {CALL}.
-- The approved card wins where it and the transcript differ (a name, a number, a detail): file the card's version. Never file anything the card lists under "Not true:". A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
-- Open pages before writing, and prefer what's already there: correct or replace an entry rather than adding the same fact again (earlier pieces and their texts may have filed it).
+- The approved card wins where it and the transcript differ (a name, a number, a detail): file the card's version.
+- Lines under "Not true:" on the card: find entries that say it and delete them with delete_entry (open their pages first). Nothing else is deleted.
+- A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
+- A fact filed from texts before the call, then restated more precisely on the card: replace_entry with the card's version (an update, not a new entry).
+- Open pages before writing, and prefer what's already there: correct or replace rather than adding the same fact again.
 - No daily summary.`;
-
-const CARD_CHECK = `CHECKING THE APPROVED CARD (the last step of filing their onboarding call; no transcript this time): compare the card the founders approved with their memory.
-- Each line under "What we learned:" that memory doesn't hold yet: file it (open the right page first), citing {CALL}.
-- Each line under "Not true:": find the entries that say it and delete them with delete_entry (open their pages first). Nothing else is deleted.
-- Add nothing else, and no daily summary.`;
 
 /** The call's pass context: its source is the call, and there's no day of texts. */
 async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<WriterDayContext> {
   await ensureRequiredPages(db, tester, at);
+  // #422: build file index for file pointer validation
+  const { getTesterFiles } = await import("./files.js");
+  const testerFiles = await getTesterFiles(db, tester.id, 100);
+  const fileIndex = new Map<string, { messageId?: string; callId?: string }>();
+  for (const f of testerFiles) {
+    fileIndex.set(f.id, { messageId: f.messageId ?? undefined, callId: f.callId ?? undefined });
+  }
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
-    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(),
+    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(), fileIndex,
   };
 }
 
-/** #284: files one piece of the call's transcript, with the approved card alongside. */
-export async function fileCallPiece(
+/** #423: file the entire call in one pass — all transcript pieces + card, using the compare step.
+ *  Replaces the per-piece fileCallPiece + checkCallCard approach. */
+export async function fileCall(
   db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
-  call: { id: string; card: string }, piece: { label: string; text: string }, at: Date,
+  call: { id: string; card: string }, pieces: { label: string; text: string }[], at: Date,
+  log?: Logger,
 ): Promise<void> {
   const ctx = await callContext(db, checker, tester, call.id, at);
-  const system: Anthropic.TextBlockParam[] = [
-    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
-    { type: "text", text: CALL_FILING.replaceAll("{CALL}", callRef(call.id)) },
-  ];
-  const messages: Anthropic.MessageParam[] = [{ role: "user", content: `ONBOARDING CALL: ${piece.label}\n${piece.text}\n\nTHE APPROVED CARD\n${call.card}` }];
-  await runWriterRounds(ctx, writerModel, system, messages, CALL_PIECE_TOOLS);
-}
 
-/** #284: the last step: files any "What we learned" line memory is missing and deletes what's under "Not true". */
-export async function checkCallCard(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, call: { id: string; card: string }, at: Date): Promise<void> {
-  const ctx = await callContext(db, checker, tester, call.id, at);
+  // Build the full transcript from all pieces
+  const transcript = pieces.map((p) => `ONBOARDING CALL: ${p.label}\n${p.text}`).join("\n\n");
+
+  // #423 fix: name-match person/place pages against transcript + card, not empty texts
+  const callText = transcript + "\n" + call.card;
+  const currentEntries = await buildCompareInput(db, tester, [], { extraText: callText });
+  let atoms: Atom[] = [];
+  try {
+    atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
+  } catch (firstErr) {
+    log?.error({ contact: maskNumber(tester.phone), err: firstErr instanceof Error ? firstErr.message : String(firstErr) }, "Call compare step failed; retrying");
+    try {
+      atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
+    } catch (retryErr) {
+      log?.error({ contact: maskNumber(tester.phone), err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Call compare step failed after retry; proceeding without atoms");
+    }
+  }
+
+  // Pre-account held atoms
+  for (const atom of atoms) {
+    if (atom.disposition === "held") ctx.accountedItems.add(atom.index);
+  }
+  ctx.atoms = atoms;
+
+  const contextOpts: WriterContextOpts = { atoms };
   const system: Anthropic.TextBlockParam[] = [
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
-    { type: "text", text: CARD_CHECK.replaceAll("{CALL}", callRef(call.id)) },
+    { type: "text", text: await writerContextBlock(db, tester, ctx.date, contextOpts) },
+    { type: "text", text: CALL_FILING_ONE_PASS.replaceAll("{CALL}", callRef(call.id)) },
   ];
-  await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: `THE APPROVED CARD\n${call.card}` }], CARD_CHECK_TOOLS);
+  const messages: Anthropic.MessageParam[] = [
+    { role: "user", content: `${transcript}\n\nTHE APPROVED CARD\n${call.card}` },
+  ];
+  await runWriterRounds(ctx, writerModel, system, messages, CALL_TOOLS);
 }
 
 export async function writeDay(
@@ -1199,11 +1295,19 @@ export async function writeDay(
     if (atom.disposition === "held") preAccounted.add(atom.index);
   }
 
+  // #422: build file index (file ID → originating message/call) for file pointer validation
+  const { getTesterFiles } = await import("./files.js");
+  const testerFiles = await getTesterFiles(db, tester.id, 100);
+  const fileIndex = new Map<string, { messageId?: string; callId?: string }>();
+  for (const f of testerFiles) {
+    fileIndex.set(f.id, { messageId: f.messageId ?? undefined, callId: f.callId ?? undefined });
+  }
+
   const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
-    atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds,
+    atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds, fileIndex,
   };
 
   const contextOpts: WriterContextOpts = { atoms, designRuns, plannerBrief: briefForDay };
@@ -1355,6 +1459,8 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
+  // #422 fix: batch-load sources for all current entries (one query)
+  const coachSourcesMap = await getEntrySourcesBatch(db, current.map((e) => e.id));
   for (const e of current) {
     const people = await getEntryPeople(db, e.id);
     const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
@@ -1362,6 +1468,13 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
     const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
     lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
+    // #422: show file pointers from batch-loaded sources
+    for (const s of coachSourcesMap.get(e.id) ?? []) {
+      if (s.kind === "file") {
+        const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
+        lines.push(`  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`);
+      }
+    }
   }
 
   if (opts.history && history.length > 0) {
@@ -1417,13 +1530,9 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
   const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
   if (!sanitized) return [];
 
-  // Try websearch first; fall back to plainto on syntax error (bare operators)
-  let qSql: ReturnType<typeof sql>;
-  try {
-    qSql = sql`websearch_to_tsquery('english', ${sanitized})`;
-  } catch {
-    qSql = sql`plainto_tsquery('english', ${sanitized})`;
-  }
+  // #420 fix: the try/catch was dead code (sql`` is a template literal, not a query execution).
+  // websearch_to_tsquery with sanitised input is enough.
+  const qSql = sql`websearch_to_tsquery('english', ${sanitized})`;
 
   const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${qSql}`;
   const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${qSql})`;

@@ -297,13 +297,13 @@ try {
     console.log(`Snapshots written to ${snapshotsDir}`);
   }
 
-  // #415: re-file the onboarding call (same path as the keeper's fileCall).
+  // #423: re-file the onboarding call in one pass (replaces the per-piece loop).
   // The rebuild deletes memory but not the call: if it was filed, its piecesFiled and filedAt
   // are still set. Reset them so the filing path runs again.
   {
     const { getCall, toFile, callPieces } = await import("../onboarding/call.js");
-    const { fileCallPiece, checkCallCard } = await import("./writer.js");
-    const { createFile, createChunk } = await import("./files.js");
+    const { fileCall } = await import("./writer.js");
+    const { createFile, createChunk, findFileByCall } = await import("./files.js");
     const { onboardingCalls } = await import("../db/schema.js");
     const call = await getCall(db, tester.id);
     if (call?.filedAt) {
@@ -315,19 +315,19 @@ try {
       console.log("Re-filing onboarding call...");
       const card = freshCall!.card!;
       const pieces = callPieces(freshCall!);
-      for (let i = 0; i < pieces.length; i++) {
-        await fileCallPiece(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces[i]!, now);
-        await db.update(onboardingCalls).set({ piecesFiled: i + 1, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
-      }
-      await checkCallCard(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, now);
-      await db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
-      // Create file row for the call recording
+      // Create file row BEFORE fileCall so the writer can point to it
       try {
-        const file = await createFile(db, { testerId: tester.id, callId: freshCall!.id, kind: "audio", summary: "Onboarding call recording" }, now);
-        for (const p of pieces) {
-          if (p.text) await createChunk(db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+        const existing = await findFileByCall(db, freshCall!.id);
+        if (!existing) {
+          const file = await createFile(db, { testerId: tester.id, callId: freshCall!.id, kind: "audio", summary: "Onboarding call recording" }, now);
+          for (const p of pieces) {
+            if (p.text) await createChunk(db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+          }
         }
-      } catch { /* file row is optional */ }
+      } catch (err) { console.error("  Call file row failed (non-fatal):", err instanceof Error ? err.message : err); }
+      const cliLog = { info: console.log, warn: console.warn, error: console.error } as unknown as import("../pipeline/inbound.js").Logger;
+      await fileCall(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces, now, cliLog);
+      await db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
       const { memoryEntries: meTable } = await import("../db/schema.js");
       const [kept] = await db.select({ n: count() }).from(meTable).where(eq(meTable.sourceCallId, freshCall!.id));
       console.log(`  Call filed: ${pieces.length} pieces, ${kept?.n ?? 0} entries kept.`);

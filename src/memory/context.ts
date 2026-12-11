@@ -12,6 +12,7 @@ import {
   getChildren,
   getDailies,
   getEntries,
+  getEntrySourcesBatch,
   getGoalPage,
   getPages,
   entryRef,
@@ -79,16 +80,21 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
 
   // 2. Coaching page: rendered in full (About + current entries)
   const coachingEntries = (await getEntries(db, coaching.id)).filter((e) => e.status === "current" || e.status === "open");
+  const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
+  // #422 fix: batch-load entry sources for all entries in the memory block (one query)
+  const allBlockEntryIds = [...coachingEntries, ...rootEntries].map((e) => e.id);
+  // Goal entries loaded later; we'll batch those separately in renderGoalSection
+  const blockSourcesMap = await getEntrySourcesBatch(db, allBlockEntryIds);
+
   const coachingLines = [
     `${pageRef(coaching.id)} Coaching [coaching]`,
     ...(coaching.about ? [`About: ${coaching.about}`] : []),
-    ...coachingEntries.map(renderEntry),
+    ...coachingEntries.map((e) => renderEntry(e, blockSourcesMap)),
   ];
   sections.push(coachingLines.join("\n"));
 
   // 3. Root page: current entries (no About: the card replaces it), then every tier-1 page as a map line
-  const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
-  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...rootEntries.map(renderEntry)];
+  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...rootEntries.map((e) => renderEntry(e, blockSourcesMap))];
   const tier1 = allPages.filter((p) => p.parentId === root.id);
   if (tier1.length) {
     rootLines.push("Map:");
@@ -169,11 +175,20 @@ async function stepHistory(db: Db, tester: Tester, yesterday: string, days: numb
   return [`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n${lines.join("\n")}`];
 }
 
-/** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file). */
+/** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file).
+ *  #420 fix: uses files.summary when available, falling back to message description. */
 async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
-  const rows = await db
-    .select({ id: messages.id, at: messages.createdAt, type: messages.mediaContentType, description: messages.description, transcript: messages.transcript })
+  const { files } = await import("../db/schema.js");
+  // leftJoin can produce duplicates when a message has multiple file rows;
+  // fetch more than FILES_SHOWN to allow for dupes, then dedupe by message id.
+  const raw = await db
+    .select({
+      id: messages.id, at: messages.createdAt, type: messages.mediaContentType,
+      description: messages.description, transcript: messages.transcript,
+      fileSummary: files.summary,
+    })
     .from(messages)
+    .leftJoin(files, eq(files.messageId, messages.id))
     .where(
       and(
         eq(messages.contactNumber, tester.phone),
@@ -185,10 +200,18 @@ async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
       ),
     )
     .orderBy(desc(messages.createdAt))
-    .limit(FILES_SHOWN);
-  if (!rows.length) return [];
+    .limit(FILES_SHOWN * 3);
+  if (!raw.length) return [];
+  // Dedupe: one row per message, preferring whichever row has a file summary
+  const byMsg = new Map<string, (typeof raw)[0]>();
+  for (const r of raw) {
+    const prev = byMsg.get(r.id);
+    if (!prev || (!prev.fileSummary && r.fileSummary)) byMsg.set(r.id, r);
+  }
+  const rows = [...byMsg.values()].slice(0, FILES_SHOWN);
   const lines = rows.map((m) => {
-    const what = (m.description ?? m.transcript ?? "").replace(/\s+/g, " ").trim();
+    // #420 fix: prefer files.summary, fall back to message description
+    const what = (m.fileSummary ?? m.description ?? m.transcript ?? "").replace(/\s+/g, " ").trim();
     const short = what.length > 100 ? `${what.slice(0, 100)}…` : what;
     return `- ${messageRef(m.id)} ${dayLabel(serviceDate(m.at, tester))} ${fileKind(m.type)}${short ? `: ${short}` : ""}`;
   });
@@ -205,23 +228,34 @@ async function briefSection(db: Db, tester: Tester): Promise<string[]> {
   return [`${BRIEF_LABEL}, as of ${brief.at.toISOString().slice(0, 10)}\n${brief.brief}`];
 }
 
-/** Render one entry as a compact line. */
-function renderEntry(e: MemoryEntry): string {
+/** Render one entry as a compact line, with file pointers (#422).
+ *  sourcesMap: pre-loaded entry sources (batch query); falls back to no pointers if missing. */
+function renderEntry(e: MemoryEntry, sourcesMap?: Map<string, { kind: string; refId: string; pages: string | null }[]>): string {
   const when = e.when ? ` (${e.when})` : "";
   const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
   const status = e.status === "open" ? " [open]" : "";
-  return `- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}`;
+  const line = `- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}`;
+  // #422: append file pointers from the batch-loaded sources
+  const fileSources = (sourcesMap?.get(e.id) ?? []).filter((s) => s.kind === "file");
+  if (fileSources.length === 0) return line;
+  const pointers = fileSources.map((s) => {
+    const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
+    return `\n  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`;
+  });
+  return line + pointers.join("");
 }
 
 /** Render the focus goal's section: parent area context, the goal page, results, milestones and the live tracker. */
 async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, allPages: MemoryPage[], sections: string[]): Promise<void> {
   const parent = goalPage.parentId ? allPages.find((p) => p.id === goalPage.parentId) : undefined;
   const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => e.status === "current" || e.status === "open");
+  // #422 fix: batch-load sources for goal entries
+  const goalSourcesMap = await getEntrySourcesBatch(db, goalEntries.map((e) => e.id));
   const lines = [
     `${pageRef(goalPage.id)} ${goalPage.title} [goal, focus]`,
     ...(parent?.about ? [`Area: ${parent.title} — ${parent.about}`] : []),
     ...(goalPage.about ? [`About: ${goalPage.about}`] : []),
-    ...goalEntries.map(renderEntry),
+    ...goalEntries.map((e) => renderEntry(e, goalSourcesMap)),
   ];
 
   // #410: Results list (result entries on the goal page and subpages)
