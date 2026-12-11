@@ -163,6 +163,7 @@ const schemas = {
     as_of: text(10).optional(),
     people: z.array(ref).max(5).optional(),
     source: ref,
+    items: z.array(z.number().int()).max(50).optional(),
   }).strict(),
   close_entry: z.object({ entry: ref, status: z.enum(["done", "dropped"]) }).strict(),
   create_page: z.object({
@@ -201,11 +202,11 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
       value: { type: "number", description: "result only: the number (68 for 68%)" },
       out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
       unit: { type: "string", description: "result only: unit (%, questions, pages)" },
-      items: { type: "array", items: { type: "integer" }, description: "Checklist item numbers this entry covers" },
+      items: { type: "array", items: { type: "integer" }, description: "Atom numbers this entry covers" },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
-  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref") }, ["entry", "text", "source"]) },
+  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref"), items: { type: "array", items: { type: "integer" }, description: "Atom numbers this replacement covers" } }, ["entry", "text", "source"]) },
   { name: "close_entry", description: "Close a dated entry (todo/event/followup): done or dropped.", input_schema: obj({ entry: str("e: ref"), status: { type: "string", enum: ["done", "dropped"] } }, ["entry", "status"]) },
   {
     name: "create_page",
@@ -442,7 +443,17 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
         origin: "stated", sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
       }, ctx.at, { timeZone: ctx.tester.timeZone });
-      return { ok: true, message: `Replaced ${entryRef(entry.id)} → ${entryRef(newEntry.id)}: ${newEntry.text}` };
+      // #421: mark explicitly named atom indices as accounted
+      if (input.items?.length) {
+        for (const idx of input.items) {
+          if (ctx.atoms.some((i) => i.index === idx)) {
+            ctx.accountedItems.add(idx);
+          }
+        }
+      }
+      const remaining = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const extra = remaining > 0 ? ` (${remaining} atom(s) remaining)` : "";
+      return { ok: true, message: `Replaced ${entryRef(entry.id)} → ${entryRef(newEntry.id)}: ${newEntry.text}${extra}` };
     }
 
     case "close_entry": {

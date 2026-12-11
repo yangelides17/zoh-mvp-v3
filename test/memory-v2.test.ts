@@ -2321,6 +2321,31 @@ describe("#421 compare step", () => {
     expect(ctx.accountedItems.has(2)).toBe(false);
   });
 
+  it("replace_entry with items marks atom indices", async () => {
+    const atoms: import("../src/memory/writer.js").Atom[] = [
+      { index: 1, disposition: "update", text: "Now runs 4x a week", source: `m:${msgId.slice(0, 8)}`, existingRef: "e:abc12345", citedText: "Runs 3x a week" },
+      { index: 2, disposition: "new", text: "Signed up for 10K", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // Add an entry to replace
+    const original = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Runs 3x a week", sourceMessageId: msgId }, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    const r = await runWriterTool(ctx, "replace_entry", {
+      entry: `e:${original.id.slice(0, 8)}`, text: "Runs 4x a week",
+      source: `m:${msgId.slice(0, 8)}`, items: [1],
+    });
+    expect(r.ok).toBe(true);
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(false);
+    if (r.ok) expect(r.message).toContain("atom(s) remaining");
+  });
+
   it("dismiss_items overrides a disposition", async () => {
     const items: import("../src/memory/writer.js").Atom[] = [
       { index: 1, disposition: "new", text: "Some new fact", source: `m:${msgId.slice(0, 8)}` },
