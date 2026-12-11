@@ -76,7 +76,8 @@ try {
   if (apiKey) {
     const { createClaudeModel } = await import("../claude/replier.js");
     const { createFileReader } = await import("./reader.js");
-    const model = createClaudeModel({ apiKey, model: process.env.CLAUDE_MODEL ?? "claude-sonnet-4-5-20250514", maxTokens: 8000, effort: "medium", timeoutMs: 90_000 });
+    // Match the app's reader settings: low effort (transcription, not reasoning), same model env var and default.
+    const model = createClaudeModel({ apiKey, model: process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5", maxTokens: 8000, effort: "low", timeoutMs: 90_000 });
     reader = createFileReader(model);
   }
 

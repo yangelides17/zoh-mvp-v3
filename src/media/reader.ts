@@ -128,10 +128,30 @@ export function createFileReader(model: ClaudeModel): FileReader {
       toolChoice: "none",
     });
     const textBlock = response.content.find((b) => b.type === "text");
-    // #415: log diagnostics when no text block is returned (e.g. thinking-only response)
+    // #417b: if the response has no text block (e.g. thinking-only at higher effort), retry once
+    // with effort explicitly dropped. The model already runs at low effort, but this guards against
+    // upstream changes. If the retry also has no text, return a diagnostic.
     if (!textBlock) {
-      const blockTypes = response.content.map((b) => b.type).join(", ");
-      return { text: `[no text block: stop=${response.stopReason}, blocks=${blockTypes || "none"}]`, cutOff: response.stopReason !== "end_turn" };
+      callCount++;
+      const retry = await model.create({
+        system: [{ type: "text", text: system }],
+        messages: [{
+          role: "user",
+          content: [
+            { type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } },
+            ...(caption?.trim() ? [{ type: "text" as const, text: `Their caption: ${caption.trim()}` }] : []),
+          ],
+        }],
+        tools: [],
+        toolChoice: "none",
+        effort: "low",
+      });
+      const retryText = retry.content.find((b) => b.type === "text");
+      if (!retryText) {
+        const blockTypes = retry.content.map((b) => b.type).join(", ");
+        return { text: `[no text block: stop=${retry.stopReason}, blocks=${blockTypes || "none"}]`, cutOff: retry.stopReason !== "end_turn" };
+      }
+      return { text: retryText.text, cutOff: retry.stopReason !== "end_turn" };
     }
     return {
       text: textBlock.text,
