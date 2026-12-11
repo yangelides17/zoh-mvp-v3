@@ -296,23 +296,23 @@ function makeDescriber(config: Config) {
     : undefined;
 }
 
-/** #411: full photo reader for file chunks (Sonnet at higher max_tokens than the describer). */
+/** #411: full photo reader for file chunks. Low effort like the describer — this is transcription,
+ *  not reasoning. Higher max_tokens (8 000) leaves room for dense images. */
 function makeFileReader(config: Config) {
   if (!config.claude.apiKey) return undefined;
-  // Lazy-imported to avoid circular dependencies at startup.
   let reader: import("./media/reader.js").FileReader | undefined;
   return {
     async readPhoto(...args: Parameters<import("./media/reader.js").FileReader["readPhoto"]>) {
       if (!reader) {
         const { createFileReader } = await import("./media/reader.js");
-        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 8000, effort: "medium", timeoutMs: 90_000 }));
+        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 8000, effort: "low", timeoutMs: 90_000 }));
       }
       return reader.readPhoto(...args);
     },
     async readDocumentPage(...args: Parameters<import("./media/reader.js").FileReader["readDocumentPage"]>) {
       if (!reader) {
         const { createFileReader } = await import("./media/reader.js");
-        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 8000, effort: "medium", timeoutMs: 90_000 }));
+        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 8000, effort: "low", timeoutMs: 90_000 }));
       }
       return reader.readDocumentPage(...args);
     },
