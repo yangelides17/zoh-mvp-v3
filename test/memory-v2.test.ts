@@ -900,7 +900,7 @@ describe("nightly writer tools", () => {
     if (!result.ok) expect(result.error).toContain("hasn't been opened");
   });
 
-  it("#420 fix: file list falls back to message description when no file summary", async () => {
+  it("#420 fix: file list uses files.summary over message description", async () => {
     const { createFile } = await import("../src/memory/files.js");
     const { memoryBlock } = await import("../src/memory/context.js");
 
@@ -912,13 +912,14 @@ describe("nightly writer tools", () => {
       createdAt: at,
     }).returning();
 
-    // Create a file row WITHOUT a summary — the code should fall back to message description
-    await createFile(db, { testerId: tester.id, messageId: mediaMsg!.id, kind: "document" }, at);
+    // Create a file row WITH a summary — should take priority over message description
+    await createFile(db, { testerId: tester.id, messageId: mediaMsg!.id, kind: "document", summary: "CPA study guide: 10 chapters" }, at);
 
     const block = await memoryBlock(db, tester, at);
-    // The file list falls back to the message description
+    // The file list should show the file summary, not the message description
     expect(block).toContain("FILES THEY SENT");
-    expect(block).toContain("My course syllabus");
+    expect(block).toContain("CPA study guide: 10 chapters");
+    expect(block).not.toContain("My course syllabus");
   });
 
   it("replace via tool sets replaces_id and expires old", async () => {

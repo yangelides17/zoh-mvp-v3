@@ -179,14 +179,14 @@ async function stepHistory(db: Db, tester: Tester, yesterday: string, days: numb
  *  #420 fix: uses files.summary when available, falling back to message description. */
 async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
   const { files } = await import("../db/schema.js");
-  const { sql } = await import("drizzle-orm");
   const rows = await db
     .select({
       id: messages.id, at: messages.createdAt, type: messages.mediaContentType,
       description: messages.description, transcript: messages.transcript,
-      fileSummary: sql<string | null>`(select ${files.summary} from ${files} where ${files.messageId} = ${messages.id} limit 1)`,
+      fileSummary: files.summary,
     })
     .from(messages)
+    .leftJoin(files, eq(files.messageId, messages.id))
     .where(
       and(
         eq(messages.contactNumber, tester.phone),
