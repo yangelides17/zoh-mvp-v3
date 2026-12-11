@@ -1982,4 +1982,96 @@ describe("fix tests", () => {
     const testerFiles = await getTesterFiles(db, tester.id);
     expect(testerFiles).toHaveLength(1);
   });
+
+  it("#415: duplicate add_entry is refused — same result value and date on the same page", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "7 out of 10 km", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "score", text: "7 out of 10 km again", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // First entry succeeds
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Ran 7 km",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 7, out_of: 10, unit: "km", items: [1],
+    });
+    expect(r1.ok).toBe(true);
+    // Duplicate: same value, same date, same page → refused
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "7 km run",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 7, out_of: 10, unit: "km", items: [2],
+    });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error).toContain("Already filed");
+    // Item 2 is still accounted (not stuck in limbo)
+    expect(ctx.accountedItems.has(2)).toBe(true);
+  });
+
+  it("#415: duplicate add_entry with same source message is refused", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: [], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // First fact succeeds
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Works mornings",
+      source: `m:${msgId.slice(0, 8)}`,
+    });
+    expect(r1.ok).toBe(true);
+    // Same type, same source message → refused
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Works in the morning",
+      source: `m:${msgId.slice(0, 8)}`,
+    });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error).toContain("Already filed");
+  });
+
+  it("#415: photo reader marks empty read as failed", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    // Model returns a text block with nothing parseable
+    const model: import("../src/claude/replier.js").ClaudeModel = {
+      async create() {
+        const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        return { content: [{ type: "text" as const, text: "" }], stopReason: "end_turn", usage };
+      },
+      async check() {},
+    };
+    const reader = createFileReader(model);
+    const image = { mediaType: "image/jpeg" as const, data: "fake", format: "jpeg" as const };
+    const result = await reader.readPhoto(image);
+    // Empty transcription + empty description → error field set
+    expect(result.error).toBeDefined();
+    expect(result.error).toContain("Empty read");
+  });
+
+  it("#415: photo reader logs diagnostics when no text block returned", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    // Model returns only a thinking block, no text
+    const model: import("../src/claude/replier.js").ClaudeModel = {
+      async create() {
+        const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        // Simulate a response with no text block
+        return { content: [], stopReason: "end_turn", usage };
+      },
+      async check() {},
+    };
+    const reader = createFileReader(model);
+    const image = { mediaType: "image/jpeg" as const, data: "fake", format: "jpeg" as const };
+    const result = await reader.readPhoto(image);
+    // Should be marked failed since there's no content
+    expect(result.error).toBeDefined();
+  });
 });

@@ -210,8 +210,8 @@ try {
   }
   console.log(`Days to replay: ${days.length} (${days[0]} to ${days.at(-1)})${allFlag ? " [--all]" : ""}`);
 
-  // Cost estimate (rough: ~$0.03/night writer + ~$0.005/night checker)
-  const estimatedCost = days.length * 0.035;
+  // Cost estimate (rough: ~$0.12/night writer + ~$0.02/night extraction + ~$0.01/night checker)
+  const estimatedCost = days.length * 0.15;
   console.log(`Estimated cost: ~$${estimatedCost.toFixed(2)}`);
 
   if (dryRun) {
@@ -295,6 +295,43 @@ try {
       spend: { nights: nightRecords, total: totalCost },
     }, null, 2));
     console.log(`Snapshots written to ${snapshotsDir}`);
+  }
+
+  // #415: re-file the onboarding call (same path as the keeper's fileCall).
+  // The rebuild deletes memory but not the call: if it was filed, its piecesFiled and filedAt
+  // are still set. Reset them so the filing path runs again.
+  {
+    const { getCall, toFile, callPieces } = await import("../onboarding/call.js");
+    const { fileCallPiece, checkCallCard } = await import("./writer.js");
+    const { createFile, createChunk } = await import("./files.js");
+    const { onboardingCalls } = await import("../db/schema.js");
+    const call = await getCall(db, tester.id);
+    if (call?.filedAt) {
+      // Reset so the filing logic runs
+      await db.update(onboardingCalls).set({ piecesFiled: 0, filedAt: null, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
+    }
+    const freshCall = await getCall(db, tester.id);
+    if (toFile(freshCall)) {
+      console.log("Re-filing onboarding call...");
+      const card = freshCall!.card!;
+      const pieces = callPieces(freshCall!);
+      for (let i = 0; i < pieces.length; i++) {
+        await fileCallPiece(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces[i]!, now);
+        await db.update(onboardingCalls).set({ piecesFiled: i + 1, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
+      }
+      await checkCallCard(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, now);
+      await db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
+      // Create file row for the call recording
+      try {
+        const file = await createFile(db, { testerId: tester.id, callId: freshCall!.id, kind: "audio", summary: "Onboarding call recording" }, now);
+        for (const p of pieces) {
+          if (p.text) await createChunk(db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+        }
+      } catch { /* file row is optional */ }
+      const { memoryEntries: meTable } = await import("../db/schema.js");
+      const [kept] = await db.select({ n: count() }).from(meTable).where(eq(meTable.sourceCallId, freshCall!.id));
+      console.log(`  Call filed: ${pieces.length} pieces, ${kept?.n ?? 0} entries kept.`);
+    }
   }
 
   // #268: post-rebuild cleanup (also used by --cleanup-only)

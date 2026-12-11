@@ -127,8 +127,14 @@ export function createFileReader(model: ClaudeModel): FileReader {
       tools: [],
       toolChoice: "none",
     });
+    const textBlock = response.content.find((b) => b.type === "text");
+    // #415: log diagnostics when no text block is returned (e.g. thinking-only response)
+    if (!textBlock) {
+      const blockTypes = response.content.map((b) => b.type).join(", ");
+      return { text: `[no text block: stop=${response.stopReason}, blocks=${blockTypes || "none"}]`, cutOff: response.stopReason !== "end_turn" };
+    }
     return {
-      text: response.content.find((b) => b.type === "text")?.text ?? "",
+      text: textBlock.text,
       cutOff: response.stopReason !== "end_turn",
     };
   }
@@ -216,6 +222,10 @@ export function createFileReader(model: ClaudeModel): FileReader {
           };
         }
 
+        // #415: empty transcription + empty description, or diagnostic text → mark as failed
+        if (!parsed.transcription && (!parsed.description || parsed.description.startsWith("[no text block"))) {
+          return { transcription: "", description: "", cutOff: false, calls: callCount, error: `Empty read: stop=${first.cutOff ? "cutoff" : "end_turn"}, raw=${first.text.slice(0, 200)}` };
+        }
         return { ...parsed, cutOff: false, calls: callCount };
       } catch (err) {
         return { transcription: "", description: "", cutOff: false, calls: callCount, error: err instanceof Error ? err.message : String(err) };

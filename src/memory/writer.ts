@@ -25,6 +25,7 @@ import {
   getChildren,
   getDailies,
   getEntries,
+  getEntriesByTester,
   getEntryPeople,
   getGoalPage,
   getGoalSlugs,
@@ -359,6 +360,31 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
+      // #415: duplicate check — refuse if a current entry with the same page, type, and source
+      // (or for results, the same value) already exists on this page.
+      const existing = (await getEntries(ctx.db, page.id)).filter((e) => e.status === "current" || e.status === "open");
+      const dup = existing.find((e) => {
+        if (e.type !== input.type) return false;
+        // For results: same value on the same date is a duplicate
+        if (input.type === "result" && input.value != null) {
+          return e.value === String(input.value) && e.when === input.when;
+        }
+        // For other types: same source message is a duplicate
+        if (src.messageId && e.sourceMessageId === src.messageId) return true;
+        return false;
+      });
+      if (dup) {
+        // Mark the checklist items as accounted even though we didn't add a new entry
+        if (input.items?.length) {
+          for (const idx of input.items) {
+            if (ctx.checklistItems.some((i) => i.index === idx)) ctx.accountedItems.add(idx);
+          }
+        }
+        const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
+        const extra = remaining > 0 ? ` (${remaining} checklist item(s) remaining)` : "";
+        return { ok: false, error: `Already filed as ${entryRef(dup.id)} on this page; cite its number in items or dismiss.${extra}` };
+      }
+
       const people = await resolvePersonPages(ctx, input.people);
       const cl = { timeZone: ctx.tester.timeZone };
       const entry = await addEntry(ctx.db, {
@@ -680,7 +706,7 @@ Facts about the whole person go here: job and what it involves, schedule, where 
 ## Progress the tester reports
 The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as entries. But progress the tester reports in their own words — scores, counts, completions, what was hard, what material they're working through — belongs in memory as result, fact, or decision entries on the goal page or a subpage, citing their text. The tracker records one step per day; memory holds everything around it.
 - result: a score, count, or completion with an optional structured value (value/out_of/unit, e.g. 68 out of 100 unit "%"). Always dated, never status "open".
-- decision: a choice they made ("switching to morning sessions"). Always dated.
+- decision: a lasting choice that changes what they do going forward ("switching to morning runs", "moving bedtime to 10:30"). Always dated. NOT preferences about how ZOH coaches them (those are Coaching notes) and NOT plans for one day ("tomorrow I'll do modules 3 and 4" — that goes in the daily summary, because the tracker holds it).
 - milestone: a finish line to track ("finish section 1"). Open until done or dropped.
 Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
 One day's reactions ("lungs on fire", "gas station hot dog", "read 5 pages") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
@@ -811,9 +837,13 @@ const EXTRACTION_PROMPT = `Extract every item from today's texts that memory sho
 - text: a short description of the item
 - source: the m: ref of the tester's text it came from
 
-Include: scores and test results, counts (questions done, pages read), completions ("finished section 1"), decisions ("switching to mornings"), milestones ("pass the exam"), and anything new about their life, plans, wants, or people. For files they sent, describe the structure (sections, counts), not every line.
+Include: scores and test results, counts (questions done, pages read), completions ("finished section 1"), decisions that change what they do going forward ("switching to morning runs", "moving bedtime to 10:30"), milestones ("pass the exam"), and anything new about their life, plans, wants, or people. For files they sent, describe the structure (sections, counts), not every line.
+
+Kind rules: a preference about how ZOH coaches them ("shorter texts", "don't text before 11") is a fact, not a decision. A plan for one day ("tomorrow I'll do modules 3 and 4") is a daily-summary line, not a decision — the tracker holds it.
 
 Do not include: ZOH's words, one-day reactions that belong in a daily summary, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
+
+Merge duplicates: if the same fact, score, or decision appears in both a text and its screenshot (or in two texts), return one item, citing the clearest source. Never list the same thing twice.
 
 Return a JSON array only, no other text. If nothing to extract, return [].`;
 
@@ -1071,9 +1101,28 @@ export async function renderMemory(db: Db, tester: Tester, opts?: { dump?: boole
 
   const dailies = await getDailies(db, tester.id, 100);
   if (dailies.length > 0) {
-    sections.push("DAILY SUMMARIES");
-    for (const d of dailies) {
-      sections.push(`${d.date}: ${d.summary}`);
+    // #415: show checklist counts (entries filed per day, by type) in dump mode
+    if (opts?.dump) {
+      const allEntries = await getEntriesByTester(db, tester.id);
+      const byDate = new Map<string, Map<string, number>>();
+      for (const e of allEntries) {
+        const d = e.learnedOn ?? "";
+        if (!d) continue;
+        const m = byDate.get(d) ?? new Map();
+        m.set(e.type, (m.get(e.type) ?? 0) + 1);
+        byDate.set(d, m);
+      }
+      sections.push("DAILY SUMMARIES (with entry counts)");
+      for (const d of dailies) {
+        const counts = byDate.get(d.date);
+        const countStr = counts ? ` [filed: ${[...counts.entries()].map(([t, n]) => `${n} ${t}`).join(", ")}]` : "";
+        sections.push(`${d.date}:${countStr} ${d.summary}`);
+      }
+    } else {
+      sections.push("DAILY SUMMARIES");
+      for (const d of dailies) {
+        sections.push(`${d.date}: ${d.summary}`);
+      }
     }
   }
 
