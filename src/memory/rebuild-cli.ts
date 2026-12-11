@@ -324,8 +324,9 @@ try {
             if (p.text) await createChunk(db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
           }
         }
-      } catch { /* file row is optional */ }
-      await fileCall(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces, now);
+      } catch (err) { console.error("  Call file row failed (non-fatal):", err instanceof Error ? err.message : err); }
+      const cliLog = { info: console.log, warn: console.warn, error: console.error } as unknown as import("../pipeline/inbound.js").Logger;
+      await fileCall(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces, now, cliLog);
       await db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
       const { memoryEntries: meTable } = await import("../db/schema.js");
       const [kept] = await db.select({ n: count() }).from(meTable).where(eq(meTable.sourceCallId, freshCall!.id));

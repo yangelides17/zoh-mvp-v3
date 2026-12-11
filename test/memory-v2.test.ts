@@ -693,6 +693,234 @@ describe("nightly writer tools", () => {
     if (!result.ok) expect(result.error).toContain("Not saved");
   });
 
+  // ─── #422 file pointer tests ───────────────────────────────────
+
+  it("#422: add_entry with file field creates memory_entry_sources row and sets sourceMessageId from file's message", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    // Create a file row linked to the inbound message
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", summary: "Study guide" }, at);
+    ctx.fileIndex.set(file.id, { messageId: msgId });
+
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Study guide covers 4 chapters",
+      source: `m:${msgId.slice(0, 8)}`,
+      file: { ref: `f:${file.id.slice(0, 8)}`, pages: "1-3", note: "4 chapters, 24 topics" },
+    });
+    expect(result.ok).toBe(true);
+
+    // Verify entry was created with sourceMessageId from the file's message
+    const entries = await getEntries(db, root.id);
+    const filed = entries.find((e) => e.text === "Study guide covers 4 chapters");
+    expect(filed).toBeDefined();
+    expect(filed!.sourceMessageId).toBe(msgId);
+
+    // Verify memory_entry_sources row was created with kind "file"
+    const { getEntrySources } = await import("../src/memory/store.js");
+    const sources = await getEntrySources(db, filed!.id);
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.kind).toBe("file");
+    expect(sources[0]!.refId).toBe(file.id);
+    expect(sources[0]!.pages).toBe("1-3");
+    expect(sources[0]!.note).toBe("4 chapters, 24 topics");
+  });
+
+  it("#422: replace_entry with file field creates source row on the new entry", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", summary: "Score report" }, at);
+    ctx.fileIndex.set(file.id, { messageId: msgId });
+
+    // Add an entry first (no file pointer)
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Scored 68%", source: `m:${msgId.slice(0, 8)}`,
+    });
+    const entries = await getEntries(db, root.id);
+    const old = entries[0]!;
+
+    // Replace it, now with a file pointer
+    const result = await runWriterTool(ctx, "replace_entry", {
+      entry: entryRef(old.id), text: "Scored 72% on retake",
+      source: `m:${msgId.slice(0, 8)}`,
+      file: { ref: `f:${file.id.slice(0, 8)}`, pages: "1", note: "score screen" },
+    });
+    expect(result.ok).toBe(true);
+
+    const all = await getEntries(db, root.id);
+    const replacement = all.find((e) => e.id !== old.id && e.status === "current");
+    expect(replacement).toBeDefined();
+    const { getEntrySources } = await import("../src/memory/store.js");
+    const sources = await getEntrySources(db, replacement!.id);
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.kind).toBe("file");
+    expect(sources[0]!.refId).toBe(file.id);
+  });
+
+  it("#422: add_entry with bad file ref → error, nothing written", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    // Don't put any files in the fileIndex
+
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "File contents",
+      source: `m:${msgId.slice(0, 8)}`,
+      file: { ref: "f:00000000", pages: "1" },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("not a known file");
+
+    // Nothing was saved
+    const entries = await getEntries(db, root.id);
+    expect(entries).toHaveLength(0);
+  });
+
+  it("#422: pointer line appears in memoryBlock, renderPageFull (dump), and renderPageForCoach", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const { createFile } = await import("../src/memory/files.js");
+    const { addEntrySource } = await import("../src/memory/store.js");
+
+    // Create a file and an entry with a file pointer
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", summary: "Study guide" }, at);
+    const entry = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Study guide has 4 chapters", sourceMessageId: msgId, learnedOn: "2025-10-06",
+    }, at);
+    await addEntrySource(db, entry.id, tester.id, "file", file.id, { pages: "1-3", note: "TOC" });
+
+    // memoryBlock
+    const { memoryBlock } = await import("../src/memory/context.js");
+    const block = await memoryBlock(db, tester, at);
+    expect(block).toContain(`→ full text: f:${file.id.slice(0, 8)}`);
+    expect(block).toContain("pp. 1-3");
+    expect(block).toContain("(read_file)");
+
+    // renderMemory (dump mode → uses renderPageFull)
+    const { renderMemory, renderPageForCoach } = await import("../src/memory/writer.js");
+    const dump = await renderMemory(db, tester, { dump: true });
+    expect(dump).toContain(`→ full text: f:${file.id.slice(0, 8)}`);
+    expect(dump).toContain("pp. 1-3");
+
+    // renderPageForCoach
+    const page = (await getPages(db, tester.id)).find((p) => p.id === root.id)!;
+    const coachView = await renderPageForCoach(db, tester, page);
+    expect(coachView).toContain(`→ full text: f:${file.id.slice(0, 8)}`);
+    expect(coachView).toContain("pp. 1-3");
+  });
+
+  // ─── #420 fix tests ───────────────────────────────────────────
+
+  it("#420 fix: replace_entry preserves value/out_of/unit when replacement omits them", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    // Add a result with value/out_of/unit
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 3 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 68, out_of: 100, unit: "%",
+    });
+    const entries = await getEntries(db, root.id);
+    const old = entries.find((e) => e.text === "Section 3 score")!;
+    expect(old.value).toBe("68");
+
+    // Replace it without specifying value/out_of/unit
+    const result = await runWriterTool(ctx, "replace_entry", {
+      entry: entryRef(old.id), text: "Section 3 retake score",
+      source: `m:${msgId.slice(0, 8)}`,
+    });
+    expect(result.ok).toBe(true);
+
+    const all = await getEntries(db, root.id);
+    const replacement = all.find((e) => e.status === "current" && e.id !== old.id);
+    expect(replacement).toBeDefined();
+    expect(replacement!.value).toBe("68");
+    expect(replacement!.outOf).toBe("100");
+    expect(replacement!.unit).toBe("%");
+  });
+
+  it("#420 fix: correct_title rejected by sensitive check", async () => {
+    // Create the page with a normal checker first
+    const { ctx, people } = await makeCtx();
+    const createResult = await runWriterTool(ctx, "create_page", {
+      parent: pageRef(people.id), kind: "person", title: "Ana",
+    });
+    expect(createResult.ok).toBe(true);
+    const pages = await getPages(db, tester.id);
+    const ana = pages.find((p) => p.title === "Ana")!;
+
+    // Now try to correct the title with the rejection checker
+    const { ctx: ctx2 } = await makeCtx({ checker: rejectChecker("health provider name") });
+    const result = await runWriterTool(ctx2, "correct_title", {
+      page: pageRef(ana.id), title: "Dr. Smith (psychiatrist)",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("Not saved");
+    // Title unchanged
+    const updated = await getPages(db, tester.id);
+    expect(updated.find((p) => p.id === ana.id)!.title).toBe("Ana");
+  });
+
+  it("#420 fix: add_other_name rejected by sensitive check", async () => {
+    // Create the page with a normal checker first
+    const { ctx, people } = await makeCtx();
+    const createResult = await runWriterTool(ctx, "create_page", {
+      parent: pageRef(people.id), kind: "person", title: "Mom",
+    });
+    expect(createResult.ok).toBe(true);
+    const pages = await getPages(db, tester.id);
+    const mom = pages.find((p) => p.title === "Mom")!;
+
+    // Now try to add a name with the rejection checker
+    const { ctx: ctx2 } = await makeCtx({ checker: rejectChecker("health provider name") });
+    const result = await runWriterTool(ctx2, "add_other_name", {
+      page: pageRef(mom.id), name: "Dr. Jones (therapist)",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("Not saved");
+  });
+
+  it("#420 fix: close_entry fails when page wasn't opened this pass", async () => {
+    const { ctx, root } = await makeCtx();
+    // Open the page and add an entry
+    ctx.openedPages.add(root.id);
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "todo", text: "File taxes",
+      when: "2025-10-15", source: `m:${msgId.slice(0, 8)}`,
+    });
+    const entries = await getEntries(db, root.id);
+    const todo = entries.find((e) => e.text === "File taxes")!;
+
+    // Now create a fresh context where the page is NOT opened
+    const { ctx: ctx2 } = await makeCtx();
+    const result = await runWriterTool(ctx2, "close_entry", {
+      entry: entryRef(todo.id), status: "done",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("hasn't been opened");
+  });
+
+  it("#420 fix: file list falls back to message description when no file summary", async () => {
+    const { createFile } = await import("../src/memory/files.js");
+    const { memoryBlock } = await import("../src/memory/context.js");
+
+    // Create a media message with a mediaUrl and a description
+    const [mediaMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: null,
+      mediaContentType: "application/pdf", description: "My course syllabus",
+      mediaUrl: "https://example.com/file.pdf",
+      createdAt: at,
+    }).returning();
+
+    // Create a file row WITHOUT a summary — the code should fall back to message description
+    await createFile(db, { testerId: tester.id, messageId: mediaMsg!.id, kind: "document" }, at);
+
+    const block = await memoryBlock(db, tester, at);
+    // The file list falls back to the message description
+    expect(block).toContain("FILES THEY SENT");
+    expect(block).toContain("My course syllabus");
+  });
+
   it("replace via tool sets replaces_id and expires old", async () => {
     const { ctx, root } = await makeCtx();
     ctx.openedPages.add(root.id);
@@ -1468,6 +1696,18 @@ describe("#411 files and chunks", () => {
     await expect(db.insert(filesTable).values({
       testerId: tester.id, kind: "photo", status: "ready",
     })).rejects.toThrow();
+  });
+
+  it("#423: second file row for the same call_id is refused (unique index)", async () => {
+    const { createFile } = await import("../src/memory/files.js");
+    const { onboardingCalls } = await import("../src/db/schema.js");
+    // Create a fake call row so we have a valid callId
+    const callId = crypto.randomUUID();
+    await db.insert(onboardingCalls).values({ id: callId, testerId: tester.id, createdAt: at, updatedAt: at });
+    // First file row succeeds
+    await createFile(db, { testerId: tester.id, callId, kind: "audio", summary: "Call recording" }, at);
+    // Second file row for the same callId should fail (unique index)
+    await expect(createFile(db, { testerId: tester.id, callId, kind: "audio", summary: "Duplicate" }, at)).rejects.toThrow();
   });
 
   it("chunk rows with text are created and searchable", async () => {

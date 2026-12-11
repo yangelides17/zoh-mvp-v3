@@ -1201,7 +1201,8 @@ export async function fileCall(
   let atoms: Atom[] = [];
   try {
     atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
-  } catch {
+  } catch (firstErr) {
+    log?.error({ contact: maskNumber(tester.phone), err: firstErr instanceof Error ? firstErr.message : String(firstErr) }, "Call compare step failed; retrying");
     try {
       atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
     } catch (retryErr) {

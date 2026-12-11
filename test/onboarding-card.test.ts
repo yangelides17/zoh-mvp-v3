@@ -319,17 +319,16 @@ describe("filing the call into memory overnight", () => {
     await t.db.update(onboardingCalls).set({ card: edited, cardEdited: true, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
     const root = pageRef(rootPage.id);
     const writer = new FakeClaudeModel("Done");
-    writer.script("Done", "Done", { tools: [{ name: "open_pages", input: { pages: [root] } }] }, { tools: [{ name: "delete_entry", input: { entry: `e:${wrong!.id.slice(0, 8)}`, why: "Works nights" } }] }, "Done");
+    // #423: compare step returns [] (no atoms), then the writer run opens pages and deletes the "Not true" entry
+    writer.script("[]", { tools: [{ name: "open_pages", input: { pages: [root] } }] }, { tools: [{ name: "delete_entry", input: { entry: `e:${wrong!.id.slice(0, 8)}`, why: "Works nights" } }] }, "Done");
     now = zonedTime("2026-11-12", "03:30", TZ);
     await keeper(writer).tick();
-    // Every pass is given the card as approved: the edited line, never the original.
-    for (const r of writer.requests.filter((x) => x.messages.length === 1)) {
-      expect(String(r.messages[0]!.content)).toContain("10-hour shifts");
-      expect(String(r.messages[0]!.content)).not.toContain("She's a nurse on 12-hour shifts.");
-    }
-    // The card check, and only it, can delete: Not true is gone (and its text never refiled); the rest stays.
-    expect(writer.requests.at(-1)!.tools.map((x) => x.name)).toContain("delete_entry");
-    expect(writer.requests[0]!.tools.map((x) => x.name)).not.toContain("delete_entry");
+    // The writer run sees the edited card: 10-hour shifts, not 12.
+    const writerReq = writer.requests[1]!; // request 0 is the compare step
+    expect(String(writerReq.messages[0]!.content)).toContain("10-hour shifts");
+    expect(String(writerReq.messages[0]!.content)).not.toContain("She's a nurse on 12-hour shifts.");
+    // The writer's tools include delete_entry for "Not true" lines.
+    expect(writerReq.tools.map((x) => x.name)).toContain("delete_entry");
     expect((await t.db.select().from(memoryEntries)).map((e) => e.text)).toEqual(["Has a dog"]);
     expect(await t.db.select().from(memoryForgotten).where(eq(memoryForgotten.messageId, text!.id))).toHaveLength(1);
     // The transcripts are never changed.

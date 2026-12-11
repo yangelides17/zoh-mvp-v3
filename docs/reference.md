@@ -117,9 +117,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   none overnight, after which it designs on its best guesses.
 - After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
   card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
-  memory pass files the call from both raw transcripts, piece by piece, with the card winning where they differ,
-  then checks the card: missing "What we learned" lines are filed and what's under "Not true:" is deleted (as
-  forget does). A line merely deleted from the card stays in memory. A memory entry's source is now one of their
+  memory pass files the call in one pass: all transcript pieces and the approved card go to the writer together,
+  with a compare step that deduplicates against existing memory. The card wins where it and the transcript differ;
+  lines under "Not true:" are deleted (as forget does). A line merely deleted from the card stays in memory. A memory entry's source is now one of their
   texts or the onboarding call (`source_call_id`, exactly one of the two). ZOH reads the call notes on every reply
   until the call is filed; a card never approved means the call never reaches the memory pages. The call shows as
   one item in the Memory tab's Media section and stays there.
