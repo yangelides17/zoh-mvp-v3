@@ -88,7 +88,8 @@ export async function removeStatedPreference(db: Db, tester: Tester, entry: Memo
   if (entry.sourceMessageId) {
     await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: entry.sourceMessageId }).onConflictDoNothing();
   }
-  return dropStyleNote(db, tester, entry.text);
+  // #410: styleNotes no longer written. Coaching entries are the single source.
+  return tester;
 }
 
 /**

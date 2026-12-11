@@ -2,8 +2,8 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
-import { clearCoaching, dropStyleNote, markOverridden } from "../coaching/coaching.js";
-import { memoryForgotten, type Message, type Tester } from "../db/schema.js";
+import { clearCoaching, markOverridden } from "../coaching/coaching.js";
+import { memoryEntries, memoryForgotten, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
@@ -26,6 +26,7 @@ import {
   getEntries,
   getForgetTopics,
   deleteEntryWithHistory,
+  replaceEntry,
   updateDailySummary,
   entryRef,
   pageRef,
@@ -61,6 +62,13 @@ const schemas = {
     .strict(),
   add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional() }).strict(),
   close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
+  // #410: read-only query tools
+  open_items: z.object({}).strict(),
+  results: z.object({ goal: text(40) }).strict(),
+  history: z.object({ entry: text(40) }).strict(),
+  // #411: file search tools
+  search_files: z.object({ query: text(120) }).strict(),
+  read_file: z.object({ file: text(40), page: z.number().int().optional() }).strict(),
 };
 
 export type MemoryToolName = keyof typeof schemas;
@@ -95,7 +103,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "search_memory",
-    description: `Search everything they've shared (entries, page titles, daily summaries, and every older text, photo, voice note and document by its words) to connect what they say now with weeks ago, when it echoes something the tree doesn't route: a name, a place, an old struggle. Quoted phrases and OR work. At most ${MAX_SEARCHES} a reply.`,
+    description: `Search everything they've shared (entries, page titles, daily summaries, every older text, file chunks by their words) to connect what they say now with weeks ago. Supports quoted phrases ("sister's wedding"), OR (wedding OR birthday), and -word to exclude. Falls back to OR of words when AND finds nothing. At most ${MAX_SEARCHES} a reply.`,
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
   },
   {
@@ -143,6 +151,31 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
       required: ["ref", "status"],
     },
   },
+  {
+    name: "open_items",
+    description: "All open items (todos, events, follow-ups, milestones) grouped: overdue, today, this week, and undated. A quick check before designing a step or replying about what's pending.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "results",
+    description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first. goal: the goal's slug.",
+    input_schema: { type: "object", properties: { goal: { type: "string", description: "The goal slug" } }, required: ["goal"] },
+  },
+  {
+    name: "history",
+    description: "An entry's replacement chain: what it replaced and what replaced it. entry: the e: ref.",
+    input_schema: { type: "object", properties: { entry: { type: "string", description: "e: ref" } }, required: ["entry"] },
+  },
+  {
+    name: "search_files",
+    description: "Search inside files they've sent (photos, documents, voice notes, videos) by their text content. Returns matching chunks with a snippet. Counts as a search.",
+    input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  },
+  {
+    name: "read_file",
+    description: "Read a file's chunks: its full text, page by page or in time order. file: the f: ref from search_files or the file index. page: optional page number for documents. Counts as a lookup.",
+    input_schema: { type: "object", properties: { file: { type: "string", description: "f: ref" }, page: { type: "integer", description: "Optional page number" } }, required: ["file"] },
+  },
 ];
 
 /** Lookups used so far in one reply. */
@@ -183,25 +216,12 @@ export async function runMemoryTool(
   switch (name as MemoryToolName) {
     case "save_preference": {
       const { preference, replaces, overrides_guidance } = parsed.data as z.infer<typeof schemas.save_preference>;
-      // Drop learned entries being replaced
-      const dropped: string[] = [];
-      for (const ref of replaces ?? []) {
-        const entry = await findEntry(db, tester.id, ref);
-        if (entry) {
-          const result = await closeEntry(db, entry, "dropped", at, { timeZone: tester.timeZone }, ctx.scheduleHook);
-          if (result.ok) dropped.push(entry.text);
-        }
-      }
-      // Also kept on the tester for the state block, which every phase reads.
-      const notes = tester.styleNotes ? `${tester.styleNotes}; ${preference}` : preference;
-      const updated = await updateTester(db, tester.id, { styleNotes: notes });
       // #158: their word beats the team's guidance; the line is marked and the founders are told.
       const clashed: string[] = [];
       for (const ref of overrides_guidance ?? []) {
         const line = await markOverridden(db, tester, ref, preference, at);
         if (line) clashed.push(line.text);
       }
-      // Save the preference as an entry on Coaching.
       // The source message is the text being answered, or the tester's most recent text.
       const sourceId = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
       if (!sourceId) {
@@ -211,29 +231,41 @@ export async function runMemoryTool(
       const { coaching } = await ensureRequiredPages(db, tester, at);
       const fTopics = await getForgetTopics(db, tester.id);
       const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, preference, fTopics) : null;
+      const entryData = {
+        pageId: coaching.id, testerId: tester.id, type: "note" as const,
+        sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
+      };
       if (rejection) {
         const { classifyPreference } = await import("./writer.js");
         const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
         if (classification) {
-          await addEntry(db, {
-            pageId: coaching.id, testerId: tester.id, type: "note",
-            text: classification.neutral,
-            sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-          }, at, { timeZone: tester.timeZone });
+          await addEntry(db, { ...entryData, text: classification.neutral }, at, { timeZone: tester.timeZone });
           await addForgetTopic(db, tester.id, classification.topic, at);
         }
       } else {
-        await addEntry(db, {
-          pageId: coaching.id, testerId: tester.id, type: "note",
-          text: preference,
-          sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
-        }, at, { timeZone: tester.timeZone });
+        // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
+        // stays un-forgotten). Extra replaced entries are expired directly.
+        const replaced: string[] = [];
+        let firstOld: import("../db/schema.js").MemoryEntry | undefined;
+        for (const ref of replaces ?? []) {
+          const entry = await findEntry(db, tester.id, ref);
+          if (entry) {
+            if (!firstOld) { firstOld = entry; }
+            else {
+              await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
+            }
+            replaced.push(entry.text);
+          }
+        }
+        if (firstOld) {
+          await replaceEntry(db, firstOld, { ...entryData, text: preference }, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
+        } else {
+          await addEntry(db, { ...entryData, text: preference }, at, { timeZone: tester.timeZone });
+        }
       }
-      const extra = [
-        dropped.length ? ` Dropped the learned preference it overrides: ${dropped.join("; ")}.` : "",
-        clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "",
-      ].join("");
-      return { ok: true, message: `Preference saved: ${preference}.${extra}`, tester: updated, memoryChanged: true };
+      // #410: styleNotes no longer written. Coaching entries are the single source for stated preferences.
+      const extra = clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "";
+      return { ok: true, message: `Preference saved: ${preference}.${extra}`, tester, memoryChanged: true };
     }
 
     case "open_pages": {
@@ -278,9 +310,13 @@ export async function runMemoryTool(
 
       if (everything) {
         await deleteMemory(db, tester.id);
+        // #411: delete all files and chunks
+        const { deleteFiles } = await import("./files.js");
+        await deleteFiles(db, tester.id);
         await clearForgetTopics(db, tester.id);
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
-        const updated = await updateTester(db, tester.id, { memorySince: at, styleNotes: "" });
+        // #410: styleNotes no longer written (Coaching entries are the single source).
+        const updated = await updateTester(db, tester.id, { memorySince: at });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
         // #261: cancel all pending schedule entries, stop the rules that came from their texts, rebuild the plan.
         const { runForgetHook } = await import("../schedule/hooks.js");
@@ -447,6 +483,11 @@ ${memTree}`;
         }
       }
 
+      // #411: delete files and chunks for forgotten messages
+      if (forgottenMsgIds.length) {
+        const { deleteFilesByMessage } = await import("./files.js");
+        await deleteFilesByMessage(db, tester.id, forgottenMsgIds);
+      }
       // #311: the person notes drop every line citing what was forgotten or touching the topic, before the replan reads them.
       {
         const { scrubNotes } = await import("./person.js");
@@ -503,6 +544,82 @@ ${memTree}`;
       const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+    }
+
+    case "open_items": {
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: "Lookup limit reached for this reply: answer with what you have." };
+      budget.lookups += 1;
+      const { getOpenItems } = await import("./store.js");
+      const { localDate } = await import("../coach/state.js");
+      const today = localDate(at, tester.timeZone);
+      const items = await getOpenItems(db, tester.id, today);
+      const lines: string[] = [];
+      const render = (e: { type: string; text: string; when: string | null; pagePath: string }, ref: string) =>
+        `${ref} [${e.type}] ${e.text}${e.when ? ` (${e.when})` : ""} on ${e.pagePath}`;
+      if (items.overdue.length) lines.push("OVERDUE", ...items.overdue.map((e) => render(e, entryRef(e.id))));
+      if (items.today.length) lines.push("TODAY", ...items.today.map((e) => render(e, entryRef(e.id))));
+      if (items.thisWeek.length) lines.push("THIS WEEK", ...items.thisWeek.map((e) => render(e, entryRef(e.id))));
+      if (items.undated.length) lines.push("UNDATED", ...items.undated.map((e) => render(e, entryRef(e.id))));
+      return { ok: true, message: lines.length ? lines.join("\n") : "No open items.", tester };
+    }
+
+    case "results": {
+      const { goal } = parsed.data as z.infer<typeof schemas.results>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: "Lookup limit reached for this reply: answer with what you have." };
+      budget.lookups += 1;
+      const { getResults } = await import("./store.js");
+      const rows = await getResults(db, tester.id, goal);
+      if (rows.length === 0) return { ok: true, message: `No results for goal "${goal}".`, tester };
+      const lines = rows.map((r) => `${r.date} [${r.kind}] ${r.text} (${r.source})`);
+      return { ok: true, message: lines.join("\n"), tester };
+    }
+
+    case "history": {
+      const { entry: ref } = parsed.data as z.infer<typeof schemas.history>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: "Lookup limit reached for this reply: answer with what you have." };
+      budget.lookups += 1;
+      const { getEntryHistory } = await import("./store.js");
+      const entry = await findEntry(db, tester.id, ref);
+      if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      const chain = await getEntryHistory(db, tester.id, entry.id);
+      if (chain.length === 0) return { ok: true, message: `${entryRef(entry.id)} has no replacement history.`, tester };
+      const lines = chain.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
+      return { ok: true, message: `History for ${entryRef(entry.id)}:\n${lines.join("\n")}`, tester };
+    }
+
+    case "search_files": {
+      const { query } = parsed.data as z.infer<typeof schemas.search_files>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS) || budget.searches + 1 > (budget.maxSearches ?? MAX_SEARCHES)) return { ok: false, error: spent };
+      budget.lookups += 1;
+      budget.searches += 1;
+      const { searchFiles } = await import("./files.js");
+      const hits = await searchFiles(db, tester, query, 8);
+      if (hits.length === 0) return { ok: true, message: `No files match "${query}".`, tester };
+      const lines = hits.map((h) => {
+        const loc = h.pageFrom != null ? ` p.${h.pageFrom}${h.pageTo && h.pageTo !== h.pageFrom ? `-${h.pageTo}` : ""}` : h.secondsFrom != null ? ` ${h.secondsFrom}s` : "";
+        return `f:${h.fileId.slice(0, 8)} [${h.kind}${loc}]: ${h.headline}`;
+      });
+      return { ok: true, message: lines.join("\n"), tester };
+    }
+
+    case "read_file": {
+      const { file: ref, page } = parsed.data as z.infer<typeof schemas.read_file>;
+      if (budget.lookups + 1 > (budget.maxLookups ?? MAX_LOOKUPS)) return { ok: false, error: spent };
+      budget.lookups += 1;
+      const { getFile, readFileChunks } = await import("./files.js");
+      const prefix = ref.trim().toLowerCase().replace(/^f:/, "");
+      const { files: filesTable } = await import("../db/schema.js");
+      const { sql: sqlTag, and: andOp } = await import("drizzle-orm");
+      const [row] = await db.select().from(filesTable).where(andOp(eq(filesTable.testerId, tester.id), sqlTag`${filesTable.id}::text like ${`${prefix}%`}`)).limit(1);
+      if (!row) return { ok: false, error: `No file ${ref} for this tester.` };
+      const chunks = await readFileChunks(db, tester.id, row.id, page != null ? { pageFrom: page } : undefined);
+      if (chunks.length === 0) return { ok: true, message: `File ${ref} has no readable content.`, tester };
+      const lines = chunks.map((c) => {
+        const loc = c.pageFrom != null ? `[p.${c.pageFrom}] ` : "";
+        const head = c.heading ? `${c.heading}: ` : "";
+        return `${loc}${head}${c.text}`;
+      });
+      return { ok: true, message: `${row.kind} "${row.name ?? row.summary ?? "file"}":\n${lines.join("\n\n")}`, tester };
     }
   }
 }

@@ -24,9 +24,8 @@ export async function coachingCard(db: Db, tester: Tester, now: Date): Promise<C
   // v2: the Coaching page holds all preference entries as notes.
   const { coaching } = await ensureRequiredPages(db, tester, now);
   const entries = (await getEntries(db, coaching.id)).filter((e) => e.type === "note" && e.status === "current");
-  const texted = new Set(tester.styleNotes.split(";").map((n) => n.trim().toLowerCase()).filter(Boolean));
-  // Style (stated): entries whose text matches a styleNotes entry. Learned: entries with an origin of "inferred".
-  const style = entries.filter((e) => e.origin === "stated").map((fact) => ({ fact, texted: texted.has(fact.text.trim().toLowerCase()) }));
+  // #410: stated vs learned distinguished by origin, not by matching styleNotes.
+  const style = entries.filter((e) => e.origin === "stated").map((fact) => ({ fact, texted: true }));
   const learned = entries.filter((e) => e.origin === "inferred");
   const [plan] = tester.goalSlug
     ? await db

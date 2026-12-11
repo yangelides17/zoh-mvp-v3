@@ -125,6 +125,17 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     }
     await checkCallCard(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, now);
     await deps.db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
+    // #411: create a file row for the call recording, with chunked transcript
+    try {
+      const { createFile, createChunk } = await import("./files.js");
+      const file = await createFile(deps.db, { testerId: tester.id, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, now);
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i]!;
+        if (p.text) await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+      }
+    } catch (err) {
+      deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Call recording file ingest failed");
+    }
     // From here ZOH no longer reads the call notes, so a pass that kept nothing from the call is the founders' to see.
     const [kept] = await deps.db.select({ n: count() }).from(memoryEntries).where(eq(memoryEntries.sourceCallId, call.id));
     deps.log.info({ contact: maskNumber(tester.phone), pieces: pieces.length, entries: kept?.n ?? 0 }, "Onboarding call filed into memory");

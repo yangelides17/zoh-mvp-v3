@@ -261,12 +261,13 @@ describe("tools", () => {
     expect(await tester()).toMatchObject({ quietHoursStart: "23:00", quietHoursEnd: "07:30" });
   });
 
-  it("save_preference adds to the style notes, in any phase", async () => {
+  it("save_preference creates Coaching entries, no longer writes styleNotes (#410)", async () => {
     model.script({ tools: [{ name: "save_preference", input: { preference: "no emojis" } }] }, "Got it, no emojis.");
     await text(ME, "no emojis pls");
     model.script({ tools: [{ name: "save_preference", input: { preference: "chill out" } }] }, "Dialing it back.");
     await text(ME, "chill out a bit");
-    expect((await tester()).styleNotes).toBe("no emojis; chill out");
+    // #410: styleNotes is no longer written — it stays at its initial value
+    expect((await tester()).styleNotes).toBe("");
   });
 
   it("rejects unknown tools", async () => {

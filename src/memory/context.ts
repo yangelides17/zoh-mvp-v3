@@ -213,7 +213,7 @@ function renderEntry(e: MemoryEntry): string {
   return `- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}`;
 }
 
-/** Render the focus goal's section: parent area context, the goal page, and the live tracker. */
+/** Render the focus goal's section: parent area context, the goal page, results, milestones and the live tracker. */
 async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, allPages: MemoryPage[], sections: string[]): Promise<void> {
   const parent = goalPage.parentId ? allPages.find((p) => p.id === goalPage.parentId) : undefined;
   const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => e.status === "current" || e.status === "open");
@@ -223,6 +223,32 @@ async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, a
     ...(goalPage.about ? [`About: ${goalPage.about}`] : []),
     ...goalEntries.map(renderEntry),
   ];
+
+  // #410: Results list (result entries on the goal page and subpages)
+  const childPages = allPages.filter((p) => p.parentId === goalPage.id);
+  const allGoalPageIds = [goalPage.id, ...childPages.map((c) => c.id)];
+  const { memoryEntries: meTable } = await import("../db/schema.js");
+  const { and: andOp, eq: eqOp, inArray: inOp, desc: descOp } = await import("drizzle-orm");
+  const resultEntries = await db.select().from(meTable)
+    .where(andOp(inOp(meTable.pageId, allGoalPageIds), eqOp(meTable.type, "result"), eqOp(meTable.status, "current")))
+    .orderBy(descOp(meTable.when))
+    .limit(10);
+  if (resultEntries.length > 0) {
+    const resultLines = resultEntries.map((e) => {
+      const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
+      return `- ${entryRef(e.id)} ${e.text}${val ? ` (${val})` : ""}${e.when ? ` (${e.when})` : ""}`;
+    });
+    lines.push(`Results: ${resultLines.join("; ")}`);
+  }
+
+  // #410: open Milestones
+  const milestoneEntries = await db.select().from(meTable)
+    .where(andOp(inOp(meTable.pageId, allGoalPageIds), eqOp(meTable.type, "milestone"), eqOp(meTable.status, "open")))
+    .orderBy(descOp(meTable.when));
+  if (milestoneEntries.length > 0) {
+    const mLines = milestoneEntries.map((e) => `- ${entryRef(e.id)} ${e.text}${e.when ? ` (${e.when})` : ""}`);
+    lines.push(`Milestones: ${mLines.join("; ")}`);
+  }
 
   if (goalPage.goalSlug) {
     const versions = await stepPath(db, tester.id, goalPage.goalSlug);

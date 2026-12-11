@@ -1,9 +1,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryPages, stepDays, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -11,6 +11,7 @@ import { messageTime } from "./helpers.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
   addEntry,
+  addEntrySource,
   deleteEntryWithHistory,
   REF_LENGTH,
   addLink,
@@ -132,13 +133,18 @@ const schemas = {
   open_pages: z.object({ pages: z.array(ref).min(1).max(5) }).strict(),
   add_entry: z.object({
     page: ref,
-    type: z.enum(["fact", "note", "unsure", "todo", "event", "followup"]),
+    type: z.enum(["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"]),
     text: text(500),
     detail: text(1000).optional(),
     when: text(10).optional(),
     as_of: text(10).optional(),
     people: z.array(ref).max(5).optional(),
     source: ref,
+    origin: z.enum(["stated", "inferred"]).optional(),
+    value: z.number().optional(),
+    out_of: z.number().optional(),
+    unit: text(20).optional(),
+    items: z.array(z.number().int().min(1)).max(10).optional(),
   }).strict(),
   correct_entry: z.object({
     entry: ref,
@@ -170,7 +176,12 @@ const schemas = {
   correct_title: z.object({ page: ref, title: text(100) }).strict(),
   correct_about: z.object({ page: ref, about: text(500) }).strict(),
   write_daily_summary: z.object({ text: text(2000) }).strict(),
+  dismiss_items: z.object({ items: z.array(z.number().int().min(1)).min(1).max(50), reason: text(300) }).strict(),
   delete_entry: z.object({ entry: ref, why: text(300) }).strict(),
+  // #410: read-only query tools (shared with coach, designer, planner)
+  open_items: z.object({}).strict(),
+  results: z.object({ goal: text(40) }).strict(),
+  history: z.object({ entry: ref }).strict(),
 };
 
 type WriterToolName = keyof typeof schemas;
@@ -179,12 +190,17 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "open_pages", description: "Read pages in full (p: refs). Must open a page before writing to it.", input_schema: obj({ pages: { type: "array", items: str("p: ref") } }, ["pages"]) },
   {
     name: "add_entry",
-    description: "Add an entry to an opened page. type: fact/note/unsure/todo/event/followup. Dated types (todo/event/followup) need a 'when' date (YYYY-MM-DD). source: the m: ref of the tester's text it came from.",
+    description: "Add an entry to an opened page. type: fact/note/unsure/todo/event/followup/result/decision/milestone. Dated types (todo/event/followup/result/decision/milestone) need a 'when' date (YYYY-MM-DD). result: a score, count, or completion (optional value/out_of/unit, e.g. 68 out of 100 unit '%'). decision: a choice they made. milestone: a finish line to track (open → done/dropped). source: m: ref for stated entries, dr: ref for inferred insights from a design run. origin: 'inferred' only for insights from design runs (default stated).",
     input_schema: obj({
-      page: str("p: ref"), type: { type: "string", enum: ["fact", "note", "unsure", "todo", "event", "followup"] },
+      page: str("p: ref"), type: { type: "string", enum: ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"] },
       text: str(), detail: str("Optional longer note"), when: str("YYYY-MM-DD, required for dated types"),
       as_of: str("Date the fact was true as of"), people: { type: "array", items: str("p: ref of a person page") },
-      source: str("m: ref"),
+      source: str("m: ref or dr: ref"),
+      origin: { type: "string", enum: ["stated", "inferred"], description: "Default stated; inferred only for insights from design runs" },
+      value: { type: "number", description: "result only: the number (68 for 68%)" },
+      out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
+      unit: { type: "string", description: "result only: unit (%, questions, pages)" },
+      items: { type: "array", items: { type: "integer" }, description: "Checklist item numbers this entry covers" },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
@@ -202,7 +218,11 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "add_other_name", description: "Add an alternate name to a page (Ana for Anna).", input_schema: obj({ page: str("p: ref"), name: str() }, ["page", "name"]) },
   { name: "correct_title", description: "Fix a page title (corrections only: 'Ana' → 'Anna', 'Daughter' → 'Emma'). Keeps the old title as an other_name.", input_schema: obj({ page: str("p: ref"), title: str("The correct title") }, ["page", "title"]) },
   { name: "correct_about", description: "Correct a page's About (corrections only, not updates for new information).", input_schema: obj({ page: str("p: ref"), about: str("1-3 sentences") }, ["page", "about"]) },
-  { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
+  { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all checklist items are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
+  { name: "dismiss_items", description: "Dismiss checklist items you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
+  { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency: overdue, today, this week, undated.", input_schema: obj({}, []) },
+  { name: "results", description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first.", input_schema: obj({ goal: str("goal slug") }, ["goal"]) },
+  { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 
 /** #284: the onboarding call's passes. No daily summary (the call isn't a day of texts). */
@@ -222,6 +242,14 @@ function obj(properties: Record<string, unknown>, required: string[]): Anthropic
 
 // ─── Writer context ─────────────────────────────────────────────────────
 
+/** #410: an item from the extraction checklist, to be filed or dismissed by the writer. */
+export interface ChecklistItem {
+  index: number;
+  kind: "score" | "count" | "completion" | "decision" | "milestone" | "fact" | "file_structure";
+  text: string;
+  source: string;
+}
+
 interface WriterDayContext {
   db: Db;
   tester: Tester;
@@ -240,6 +268,14 @@ interface WriterDayContext {
   forgetTopics: string[];
   /** #284: filing their onboarding call: sources cite it (c: ref), and there's no daily summary. */
   callId?: string;
+  /** #410: extraction checklist items to account for. */
+  checklistItems: ChecklistItem[];
+  /** #410: checklist item indices that have been filed or dismissed. */
+  accountedItems: Set<number>;
+  /** #410: checklist item indices that were dismissed (subset of accountedItems). */
+  dismissedItems: Set<number>;
+  /** #410: design run IDs available as inferred sources (dr: refs). */
+  designRunIds: Set<string>;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
@@ -252,11 +288,19 @@ function isWritable(ctx: WriterDayContext, pageId: string): boolean {
 /** #284: how the writer cites the onboarding call as a source. */
 export const callRef = (id: string) => `c:${id.slice(0, REF_LENGTH)}`;
 
-/** Validate a source ref is from an inbound message on this day, or (#284) the call being filed. */
-async function validateSource(ctx: WriterDayContext, sourceRef: string): Promise<{ ok: true; messageId?: string; callId?: string } | { ok: false; error: string }> {
+/** Validate a source ref is from an inbound message on this day, or (#284) the call being filed, or (#410) a design run. */
+async function validateSource(ctx: WriterDayContext, sourceRef: string, origin?: "stated" | "inferred"): Promise<{ ok: true; messageId?: string; callId?: string; designRunId?: string } | { ok: false; error: string }> {
   if (ctx.callId) {
     if (sourceRef.trim().toLowerCase() === callRef(ctx.callId)) return { ok: true, callId: ctx.callId };
     return { ok: false, error: `${sourceRef} isn't this call: cite it as ${callRef(ctx.callId)}.` };
+  }
+  // #410: design run refs for inferred entries
+  if (origin === "inferred" && sourceRef.trim().toLowerCase().startsWith("dr:")) {
+    const prefix = sourceRef.trim().toLowerCase().replace(/^dr:/, "");
+    for (const id of ctx.designRunIds) {
+      if (id.startsWith(prefix)) return { ok: true, designRunId: id };
+    }
+    return { ok: false, error: `${sourceRef} is not a design run from today.` };
   }
   const prefix = sourceRef.trim().toLowerCase().replace(/^m:/, "");
   // Check if any day message ID starts with this prefix
@@ -302,12 +346,12 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
       if (!isWritable(ctx, page.id)) return { ok: false, error: `Page ${input.page} hasn't been opened this pass. Call open_pages first.` };
+      const origin = input.origin ?? "stated";
       // Source validation
-      const src = await validateSource(ctx, input.source);
+      const src = await validateSource(ctx, input.source, origin);
       if (!src.ok) return { ok: false, error: src.error };
-      // No inferences in the nightly pass
       // Dated types need a when
-      if (["todo", "event", "followup"].includes(input.type) && !input.when) {
+      if (["todo", "event", "followup", "result", "decision", "milestone"].includes(input.type) && !input.when) {
         return { ok: false, error: `${input.type} entries require a 'when' date.` };
       }
       // Sensitive check
@@ -319,10 +363,27 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const cl = { timeZone: ctx.tester.timeZone };
       const entry = await addEntry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
-        detail: input.detail, when: input.when, asOf: input.as_of, origin: "stated",
+        detail: input.detail, when: input.when, asOf: input.as_of, origin,
         sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
+        value: input.value != null ? String(input.value) : undefined,
+        outOf: input.out_of != null ? String(input.out_of) : undefined,
+        unit: input.unit,
       }, ctx.at, cl);
-      return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}` };
+      // #410: design run source → memory_entry_sources row
+      if (src.designRunId) {
+        await addEntrySource(ctx.db, entry.id, ctx.tester.id, "design_run", src.designRunId);
+      }
+      // #410: mark explicitly named checklist items as accounted
+      if (input.items?.length) {
+        for (const idx of input.items) {
+          if (ctx.checklistItems.some((i) => i.index === idx)) {
+            ctx.accountedItems.add(idx);
+          }
+        }
+      }
+      const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const extra = remaining > 0 ? ` (${remaining} checklist item(s) remaining)` : "";
+      return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}${extra}` };
     }
 
     case "correct_entry": {
@@ -427,6 +488,13 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.write_daily_summary>;
       if (ctx.callId) return { ok: false, error: "No daily summary for the onboarding call." };
       if (ctx.wroteDaily) return { ok: false, error: "Today's daily summary is already written." };
+      // #410: guard: all checklist items must be accounted for before the summary
+      if (ctx.checklistItems.length > 0) {
+        const unaccounted = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index));
+        if (unaccounted.length > 0) {
+          return { ok: false, error: `${unaccounted.length} checklist item(s) still unaccounted: ${unaccounted.map((i) => `#${i.index}`).join(", ")}. File or dismiss them first.` };
+        }
+      }
       // Sensitive check
       const rejection = await sensitiveCheck(ctx.checker, input.text, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
@@ -434,6 +502,24 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       await writeDaily(ctx.db, ctx.tester.id, ctx.date, input.text, allMsgIds, ctx.at);
       ctx.wroteDaily = true;
       return { ok: true, message: "Daily summary saved. Stop now unless something is still unfiled." };
+    }
+
+    case "dismiss_items": {
+      const input = parsed.data as z.infer<typeof schemas.dismiss_items>;
+      const dismissed: number[] = [];
+      const invalid: number[] = [];
+      for (const idx of input.items) {
+        const item = ctx.checklistItems.find((i) => i.index === idx);
+        if (!item) { invalid.push(idx); continue; }
+        ctx.accountedItems.add(idx);
+        ctx.dismissedItems.add(idx);
+        dismissed.push(idx);
+      }
+      const remaining = ctx.checklistItems.filter((i) => !ctx.accountedItems.has(i.index)).length;
+      const parts = [`Dismissed ${dismissed.length} item(s).`];
+      if (invalid.length) parts.push(`Unknown items: ${invalid.join(", ")}.`);
+      parts.push(`${remaining} checklist item(s) remaining.`);
+      return { ok: true, message: parts.join(" ") };
     }
 
     case "delete_entry": {
@@ -445,6 +531,42 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       await deleteEntryWithHistory(ctx.db, ctx.tester.id, entry.id);
       return { ok: true, message: `Deleted ${entryRef(entry.id)}: ${entry.text}` };
+    }
+
+    // #410: read-only query tools (same logic as coach-tools.ts, without the budget)
+    case "open_items": {
+      const { getOpenItems } = await import("./store.js");
+      const { localDate: ld } = await import("../coach/state.js");
+      const today = ld(ctx.at, ctx.tester.timeZone);
+      const items = await getOpenItems(ctx.db, ctx.tester.id, today);
+      const lines: string[] = [];
+      const render = (e: { id: string; type: string; text: string; when: string | null; pagePath: string }) =>
+        `${entryRef(e.id)} [${e.type}] ${e.text}${e.when ? ` (${e.when})` : ""} on ${e.pagePath}`;
+      if (items.overdue.length) lines.push("OVERDUE", ...items.overdue.map(render));
+      if (items.today.length) lines.push("TODAY", ...items.today.map(render));
+      if (items.thisWeek.length) lines.push("THIS WEEK", ...items.thisWeek.map(render));
+      if (items.undated.length) lines.push("UNDATED", ...items.undated.map(render));
+      return { ok: true, message: lines.length ? lines.join("\n") : "No open items." };
+    }
+
+    case "results": {
+      const { goal } = parsed.data as z.infer<typeof schemas.results>;
+      const { getResults } = await import("./store.js");
+      const rows = await getResults(ctx.db, ctx.tester.id, goal);
+      if (rows.length === 0) return { ok: true, message: `No results for goal "${goal}".` };
+      const lines = rows.map((r) => `${r.date} [${r.kind}] ${r.text} (${r.source})`);
+      return { ok: true, message: lines.join("\n") };
+    }
+
+    case "history": {
+      const { entry: ref } = parsed.data as z.infer<typeof schemas.history>;
+      const { getEntryHistory } = await import("./store.js");
+      const entry = await findEntry(ctx.db, ctx.tester.id, ref);
+      if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      const chain = await getEntryHistory(ctx.db, ctx.tester.id, entry.id);
+      if (chain.length === 0) return { ok: true, message: `${entryRef(entry.id)} has no replacement history.` };
+      const lines = chain.map((e) => `${entryRef(e.id)} [${e.type}, ${e.status}] ${e.text}${e.when ? ` (${e.when})` : ""}`);
+      return { ok: true, message: `History for ${entryRef(entry.id)}:\n${lines.join("\n")}` };
     }
   }
 }
@@ -539,6 +661,8 @@ export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach.
 - Tier 0: Root (the person as a whole)
 - Tier 1: Coaching (how to coach them), People, Places, and areas of life (Work, Running, etc.)
 - Tier 2: Specific people, places, goals, projects under their tier-1 parent
+- Tier 3: Subpages under a goal or project (e.g. "Exam materials" under a study goal)
+- Tier 4: Detail pages under tier 3 (rare)
 
 ## How to file
 1. **Read before write:** open_pages any page you need to write to. Writes to unopened pages are rejected.
@@ -553,8 +677,16 @@ export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach.
 ## Root page
 Facts about the whole person go here: job and what it involves, schedule, where they live, why they're here in their own words. Test: if you can name a page the fact is about, it goes there instead. When a fact changes (new territory, moved city), replace the old entry — don't create a new event.
 
-## Tracker data — do not copy
-The day's tracker records (THE STEP THAT DAY) are already recorded by the app. Never file them as entries: no events for planned or completed steps, no notes about the plan details, no facts about times, distances, or proof results. Only file **durable meaning the tester expressed**: why the goal matters, what works and what doesn't ("big batch on Sunday", "easier with someone"), a reason for a miss in their words. One day's reactions ("lungs on fire", "gas station hot dog", "read 5 pages") go in the daily summary, never on a page.
+## Progress the tester reports
+The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as entries. But progress the tester reports in their own words — scores, counts, completions, what was hard, what material they're working through — belongs in memory as result, fact, or decision entries on the goal page or a subpage, citing their text. The tracker records one step per day; memory holds everything around it.
+- result: a score, count, or completion with an optional structured value (value/out_of/unit, e.g. 68 out of 100 unit "%"). Always dated, never status "open".
+- decision: a choice they made ("switching to morning sessions"). Always dated.
+- milestone: a finish line to track ("finish section 1"). Open until done or dropped.
+Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
+One day's reactions ("lungs on fire", "gas station hot dog", "read 5 pages") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
+
+## Extraction checklist
+Before you start, you receive a numbered CHECKLIST of items extracted from today's texts (and design runs, if any). Every item must be accounted for before you write the daily summary: file it as an entry (citing its source) or dismiss it with dismiss_items and a reason (already in memory, too vague, a passing mention, the tracker holds it). You can dismiss in bulk.
 
 ## People
 Anyone the tester names in their life gets a person page under People — a sister, a roommate, a work friend. People are never passing mentions. Use the name once known ("Emma", not "Daughter"). Passing details about them (a hotel pool, someone's cake) go in the daily summary, not on the person page.
@@ -596,7 +728,16 @@ write_daily_summary exactly once (required). Describe the person's day only: wha
 
 // ─── Context building ───────────────────────────────────────────────────
 
-async function writerContextBlock(db: Db, tester: Tester, date: string): Promise<string> {
+/** #410: ref for a design run (dr:shortId). */
+export const designRunRef = (id: string) => `dr:${id.slice(0, REF_LENGTH)}`;
+
+interface WriterContextOpts {
+  checklistItems?: ChecklistItem[];
+  designRuns?: { id: string; purpose: string; step: string; why: string }[];
+  plannerBrief?: string;
+}
+
+async function writerContextBlock(db: Db, tester: Tester, date: string, opts: WriterContextOpts = {}): Promise<string> {
   const pages = await getPages(db, tester.id);
   // Build tree map: each page's path, title, kind, status, About (no entries)
   const treeLines: string[] = [];
@@ -626,13 +767,30 @@ async function writerContextBlock(db: Db, tester: Tester, date: string): Promise
     goalInfos.push(`${slug} "${title ?? slug}" (role: ${goalRows.find((r) => r.goalSlug === slug)?.role ?? "unknown"}${hasPage ? ", has goal page" : ", needs goal page"})`);
   }
 
-  return [
+  const sections = [
     `TESTER: ${tester.name ?? "(name not given)"}, phase ${tester.phase}. Today you're filing ${weekdayOf(date)} ${date} (their time).`,
     goalInfos.length > 0 ? `TRACKER GOALS (use the slug as goal_slug when creating a goal page)\n${goalInfos.join("\n")}` : "",
     `TREE MAP (every page's path, kind, status, About — no entries; use open_pages to read)\n${treeLines.join("\n") || "(no pages yet)"}`,
-    openDated.length > 0 ? `OPEN DATED ITEMS (todos, events, follow-ups)\n${datedLines.join("\n")}` : "",
+    openDated.length > 0 ? `OPEN DATED ITEMS (todos, events, follow-ups, milestones)\n${datedLines.join("\n")}` : "",
     dailies.length > 0 ? `LAST ${dailies.length} DAILY SUMMARIES\n${dailyLines.join("\n")}` : "",
-  ].filter(Boolean).join("\n\n");
+  ];
+
+  // #410: design runs and planner briefs from today, so the writer can file durable insights
+  if (opts.designRuns?.length) {
+    const lines = opts.designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`);
+    sections.push(`STEP DESIGNS TODAY (cite as dr: ref for inferred entries)\n${lines.join("\n")}`);
+  }
+  if (opts.plannerBrief) {
+    sections.push(`PLANNER BRIEF\n${opts.plannerBrief}`);
+  }
+
+  // #410: extraction checklist items
+  if (opts.checklistItems?.length) {
+    const lines = opts.checklistItems.map((i) => `#${i.index} [${i.kind}] ${i.text} (source: ${i.source})`);
+    sections.push(`EXTRACTION CHECKLIST (file each as an entry or dismiss with dismiss_items; write_daily_summary is blocked until all are accounted for)\n${lines.join("\n")}`);
+  }
+
+  return sections.filter(Boolean).join("\n\n");
 }
 
 // ─── Goal page check (end of pass) ─────────────────────────────────────
@@ -644,6 +802,59 @@ async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
   const trackerSlugs = testerGoalRows.map((r) => r.goalSlug);
   const existingSlugs = await getGoalSlugs(db, tester.id);
   return trackerSlugs.filter((s) => !existingSlugs.includes(s));
+}
+
+// ─── Extraction checklist (#410) ──────────────────────────────────────
+
+const EXTRACTION_PROMPT = `Extract every item from today's texts that memory should consider filing. For each, return a JSON object with:
+- kind: one of "score", "count", "completion", "decision", "milestone", "fact", "file_structure"
+- text: a short description of the item
+- source: the m: ref of the tester's text it came from
+
+Include: scores and test results, counts (questions done, pages read), completions ("finished section 1"), decisions ("switching to mornings"), milestones ("pass the exam"), and anything new about their life, plans, wants, or people. For files they sent, describe the structure (sections, counts), not every line.
+
+Do not include: ZOH's words, one-day reactions that belong in a daily summary, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
+
+Return a JSON array only, no other text. If nothing to extract, return [].`;
+
+/**
+ * #410: runs before the writer each night. A Sonnet call that reads the day's texts, design runs,
+ * and new file chunks, returns a structured list of items for the writer to file or dismiss.
+ * Uses the writer model (Sonnet), not the checker (Haiku 256 tokens), because a busy day's
+ * JSON can easily exceed 256 tokens. Throws on unparseable response.
+ */
+export async function runExtractionChecklist(
+  model: ClaudeModel,
+  transcript: string,
+  designRuns: { id: string; purpose: string; step: string; why: string }[],
+  fileChunkTexts?: { ref: string; heading: string; text: string }[],
+): Promise<ChecklistItem[]> {
+  const extra: string[] = [];
+  if (designRuns.length > 0) {
+    extra.push(`STEP DESIGNS TODAY:\n${designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`).join("\n")}\nAlso extract durable insights from the designer's reasoning. Use the dr: ref as source.`);
+  }
+  if (fileChunkTexts?.length) {
+    extra.push(`NEW FILE CHUNKS TODAY:\n${fileChunkTexts.map((c) => `${c.ref} [${c.heading}]: ${c.text.slice(0, 300)}`).join("\n")}\nFor files, extract structure (sections, counts), not every line.`);
+  }
+  const systemText = EXTRACTION_PROMPT + (extra.length ? "\n\n" + extra.join("\n\n") : "");
+  const response = await model.create({
+    system: [{ type: "text", text: systemText }],
+    messages: [{ role: "user", content: transcript }],
+    tools: [],
+    toolChoice: "none",
+  });
+  const text = response.content.find((b) => b.type === "text")?.text ?? "";
+  if (response.stopReason !== "end_turn") throw new Error("Extraction checklist response was cut off");
+  const jsonStr = text.replace(/^```json?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
+  if (!jsonStr) return [];
+  const raw = JSON.parse(jsonStr) as unknown;
+  if (!Array.isArray(raw)) throw new Error(`Extraction checklist returned non-array: ${typeof raw}`);
+  return (raw as { kind: string; text: string; source: string }[]).map((item, i) => ({
+    index: i + 1,
+    kind: (["score", "count", "completion", "decision", "milestone", "fact", "file_structure"].includes(item.kind) ? item.kind : "fact") as ChecklistItem["kind"],
+    text: String(item.text ?? "").slice(0, 500),
+    source: String(item.source ?? "").slice(0, 40),
+  }));
 }
 
 // ─── Main writeDay ──────────────────────────────────────────────────────
@@ -694,6 +905,7 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
+    checklistItems: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(),
   };
 }
 
@@ -740,17 +952,59 @@ export async function writeDay(
   // Collect inbound message IDs for source validation
   const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
 
+  // #410: fetch design runs and planner briefs from today
+  const designRows = await db.select().from(stepDesigns).where(and(eq(stepDesigns.testerId, tester.id), eq(stepDesigns.day, date)));
+  const designRuns = designRows
+    .filter((d) => d.result?.step)
+    .map((d) => ({ id: d.id, purpose: d.purpose, step: d.result!.step, why: d.result!.why }));
+  const designRunIds = new Set(designRows.map((d) => d.id));
+
+  const [briefRow] = await db.select().from(plannerBriefs)
+    .where(eq(plannerBriefs.testerId, tester.id))
+    .orderBy(desc(plannerBriefs.at)).limit(1);
+  const briefForDay = briefRow && localDate(briefRow.at, tester.timeZone) === date ? briefRow.brief : undefined;
+
+  // #410: run extraction checklist (uses the writer model — Sonnet — not Haiku)
+  const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
+
+  // #411: fetch file chunks for this night's inbound messages (not by date — a backfill
+  // rebuild sets every file's created_at to today, and UTC midnight misaligns with the tester's day).
+  const { fileChunks: fileChunksTable, files: filesTable } = await import("../db/schema.js");
+  const { inArray: inArrayOp } = await import("drizzle-orm");
+  const msgIdList = [...inboundMsgIds];
+  const todayChunks = msgIdList.length > 0
+    ? await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+        .from(fileChunksTable)
+        .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+        .where(and(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, msgIdList)))
+    : [];
+  const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
+
+  let checklistItems: ChecklistItem[] = [];
+  try {
+    checklistItems = await runExtractionChecklist(writerModel, transcript, designRuns, fileChunkTexts);
+  } catch (err) {
+    // Retry once on parse failure or cutoff
+    try {
+      checklistItems = await runExtractionChecklist(writerModel, transcript, designRuns, fileChunkTexts);
+    } catch (retryErr) {
+      log?.error({ contact: maskNumber(tester.phone), date, err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Extraction checklist failed after retry");
+      throw new Error("Extraction checklist failed after retry");
+    }
+  }
+
   const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
+    checklistItems, accountedItems: new Set(), dismissedItems: new Set(), designRunIds,
   };
 
+  const contextOpts: WriterContextOpts = { checklistItems, designRuns, plannerBrief: briefForDay };
   const system: Anthropic.TextBlockParam[] = [
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await writerContextBlock(db, tester, date) },
+    { type: "text", text: await writerContextBlock(db, tester, date, contextOpts) },
   ];
-  const transcript = texts.map((m) => transcriptLine(m, tester)).join("\n");
   const claudeMessages: Anthropic.MessageParam[] = [
     { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
   ];
@@ -790,6 +1044,14 @@ export async function writeDay(
     const theirs = texts.filter((m) => m.direction === "inbound").length;
     const allMsgIds = await allMessageIdsOn(db, tester, date);
     await writeDaily(db, tester.id, date, `${theirs} text${theirs === 1 ? "" : "s"} from them; no summary written.`, allMsgIds, at);
+  }
+
+  // #410: record checklist counts per night
+  const extractedCount = ctx.checklistItems.length;
+  const dismissedCount = ctx.dismissedItems.size;
+  const filedCount = ctx.accountedItems.size - dismissedCount;
+  if (extractedCount > 0) {
+    log?.info({ contact: maskNumber(tester.phone), date, extracted: extractedCount, filed: filedCount, dismissed: dismissedCount }, "checklist.counts");
   }
 
   return true;
@@ -880,85 +1142,123 @@ export interface SearchHit {
 }
 
 /**
- * #258: Search memory with Postgres full-text search (websearch_to_tsquery + ts_rank),
- * the same approach as v1's searchMemory. Searches entries (current/open), page titles + about +
- * other names, daily summaries, and messages (via v1 searchMemory). Merges all hits by rank.
+ * #412: Search memory with websearch_to_tsquery (supports quoted phrases, OR, -word),
+ * with an OR fallback when AND finds nothing, ts_headline snippets, and file chunks.
  */
 export async function searchMemory(db: Db, tester: Tester, query: string, limit: number): Promise<SearchHit[]> {
   const { memoryStart, messageRef, mediaLabel, mediaText, messageTime } = await import("./helpers.js");
-  const { memoryEntries, memoryPages, memoryDaily, memoryForgotten, messages } = await import("../db/schema.js");
+  const { memoryEntries, memoryPages, memoryDaily, memoryForgotten, messages, fileChunks, files } = await import("../db/schema.js");
   const { sql, desc, and: andOp, eq: eqOp, gte: gteOp, inArray: inOp, notInArray: notInOp } = await import("drizzle-orm");
 
-  // #268: plainto_tsquery never throws on any input (websearch_to_tsquery throws on bare operators).
-  // The old try/catch was dead: sql`` builds a template synchronously and never throws.
-  const q = sql`plainto_tsquery('english', ${query})`;
-  const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${q}`;
-  const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${q})`;
+  // #412: sanitize input for websearch_to_tsquery (strip bare operators that would throw).
+  // websearch_to_tsquery handles quoted phrases, OR, -word natively.
+  const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
+  if (!sanitized) return [];
 
-  // 1. Entries (current/open), indexed WITH the page's title + other_names so
-  //    "Emma app" matches entries on Emma's page even when the entry text doesn't say "Emma".
-  const entryDoc = sql`${memoryEntries.text} || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
-  const entryRows = await db
-    .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rank(entryDoc) })
-    .from(memoryEntries)
-    .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
-    .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), match(entryDoc)))
-    .orderBy(desc(rank(entryDoc)))
-    .limit(limit);
-
-  // 2. Pages (title + about + other_names). When a page matches, also return its top entries.
-  const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
-  const pageRows = await db
-    .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rank(pageDoc) })
-    .from(memoryPages)
-    .where(andOp(eqOp(memoryPages.testerId, tester.id), match(pageDoc)))
-    .orderBy(desc(rank(pageDoc)))
-    .limit(limit);
-  // For each matching page, fetch its current/open entries so the coach sees content, not just the title.
-  const pageEntries = new Map<string, string[]>();
-  if (pageRows.length > 0) {
-    const pageIds = pageRows.map((r) => r.id);
-    const entries = await db
-      .select({ pageId: memoryEntries.pageId, text: memoryEntries.text })
-      .from(memoryEntries)
-      .where(andOp(inOp(memoryEntries.pageId, pageIds), inOp(memoryEntries.status, ["current", "open"])));
-    for (const e of entries) (pageEntries.get(e.pageId) ?? (pageEntries.set(e.pageId, []), pageEntries.get(e.pageId)!)).push(e.text);
+  // Try websearch first; fall back to plainto on syntax error (bare operators)
+  let qSql: ReturnType<typeof sql>;
+  try {
+    qSql = sql`websearch_to_tsquery('english', ${sanitized})`;
+  } catch {
+    qSql = sql`plainto_tsquery('english', ${sanitized})`;
   }
 
-  // 3. Daily summaries
-  const dailyDoc = sql`${memoryDaily.summary}`;
-  const dailyRows = await db
-    .select({ date: memoryDaily.date, summary: memoryDaily.summary, score: rank(dailyDoc) })
-    .from(memoryDaily)
-    .where(andOp(eqOp(memoryDaily.testerId, tester.id), match(dailyDoc)))
-    .orderBy(desc(rank(dailyDoc)))
-    .limit(limit);
+  const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${qSql}`;
+  const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${qSql})`;
+  const headline = (doc: ReturnType<typeof sql>) => sql<string>`ts_headline('english', ${doc}, ${qSql}, 'MaxFragments=2,MaxWords=40')`;
 
-  // 4. Messages (full-text search, skipping forgotten texts)
-  const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
-  const msgDoc = sql`coalesce(${messages.content}, '') || ' ' || coalesce(${messages.transcript}, '') || ' ' || coalesce(${messages.description}, '')`;
-  const msgRows = await db
-    .select({ message: messages, score: rank(msgDoc) })
-    .from(messages)
-    .where(andOp(eqOp(messages.contactNumber, tester.phone), gteOp(messages.createdAt, memoryStart(tester)), notInOp(messages.id, forgotten), match(msgDoc)))
-    .orderBy(desc(rank(msgDoc)))
-    .limit(limit);
+  async function runSearch(matchFn: typeof match, rankFn: typeof rank, headlineFn: typeof headline) {
+    // 1. Entries: match on text+detail+page title+other_names so "Emma app" finds entries on Emma's page.
+    //    The GIN covers text+detail; the join columns aren't indexed but per-tester tables are small.
+    const entryDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '') || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    const entrySnippetDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '')`;
+    const entryRows = await db
+      .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rankFn(entryDoc), snippet: headlineFn(entrySnippetDoc) })
+      .from(memoryEntries)
+      .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
+      .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), matchFn(entryDoc)))
+      .orderBy(desc(rankFn(entryDoc)))
+      .limit(limit);
 
-  // Merge all hits with scores, sort by rank
+    // 2. Pages: match on title+about+other_names so aliases work ("Ana" finds "Anna" page).
+    //    The GIN covers title+about; other_names isn't indexed but per-tester tables are small.
+    const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    const pageSnippetDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '')`;
+    const pageRows = await db
+      .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rankFn(pageDoc), snippet: headlineFn(pageSnippetDoc) })
+      .from(memoryPages)
+      .where(andOp(eqOp(memoryPages.testerId, tester.id), matchFn(pageDoc)))
+      .orderBy(desc(rankFn(pageDoc)))
+      .limit(limit);
+
+    // 3. Daily summaries
+    const dailyDoc = sql`${memoryDaily.summary}`;
+    const dailyRows = await db
+      .select({ date: memoryDaily.date, summary: memoryDaily.summary, score: rankFn(dailyDoc), snippet: headlineFn(dailyDoc) })
+      .from(memoryDaily)
+      .where(andOp(eqOp(memoryDaily.testerId, tester.id), matchFn(dailyDoc)))
+      .orderBy(desc(rankFn(dailyDoc)))
+      .limit(limit);
+
+    // 4. Messages
+    const forgotten = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
+    const msgDoc = sql`coalesce(${messages.content}, '') || ' ' || coalesce(${messages.transcript}, '') || ' ' || coalesce(${messages.description}, '')`;
+    const msgRows = await db
+      .select({ message: messages, score: rankFn(msgDoc), snippet: headlineFn(msgDoc) })
+      .from(messages)
+      .where(andOp(eqOp(messages.contactNumber, tester.phone), gteOp(messages.createdAt, memoryStart(tester)), notInOp(messages.id, forgotten), matchFn(msgDoc)))
+      .orderBy(desc(rankFn(msgDoc)))
+      .limit(limit);
+
+    // 5. #411: file chunks
+    const chunkDoc = sql`${fileChunks.text}`;
+    const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eqOp(memoryForgotten.testerId, tester.id));
+    const chunkRows = await db
+      .select({ chunkId: fileChunks.id, fileId: files.id, kind: files.kind, pageFrom: fileChunks.pageFrom, score: rankFn(chunkDoc), snippet: headlineFn(chunkDoc) })
+      .from(fileChunks)
+      .innerJoin(files, eqOp(files.id, fileChunks.fileId))
+      .where(andOp(eqOp(fileChunks.testerId, tester.id), gteOp(files.createdAt, memoryStart(tester)), matchFn(chunkDoc), sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`))
+      .orderBy(desc(rankFn(chunkDoc)))
+      .limit(limit);
+
+    return { entryRows, pageRows, dailyRows, msgRows, chunkRows };
+  }
+
+  let results = await runSearch(match, rank, headline);
+
+  // #412: OR fallback when AND finds nothing
+  const totalHits = results.entryRows.length + results.pageRows.length + results.dailyRows.length + results.msgRows.length + results.chunkRows.length;
+  if (totalHits === 0) {
+    // Build an OR query from the words
+    const words = sanitized.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      const orQuery = words.join(" OR ");
+      const orQ = sql`websearch_to_tsquery('english', ${orQuery})`;
+      const orMatch = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${orQ}`;
+      const orRank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${orQ})`;
+      const orHeadline = (doc: ReturnType<typeof sql>) => sql<string>`ts_headline('english', ${doc}, ${orQ}, 'MaxFragments=2,MaxWords=40')`;
+      results = await runSearch(orMatch, orRank, orHeadline);
+    }
+  }
+
+  // Merge all hits
   const ld = localDate;
   const scored: (SearchHit & { score: number })[] = [
-    ...entryRows.map((r) => ({ ref: entryRef(r.id), where: `entry on ${r.pageTitle}`, date: r.learnedOn ?? ld(r.createdAt, tester.timeZone), text: r.text, score: r.score })),
-    ...pageRows.map((r) => {
-      const entries = pageEntries.get(r.id) ?? [];
-      const entryPreview = entries.length > 0 ? ` | entries: ${entries.slice(0, 3).join("; ").slice(0, 200)}` : "";
-      return { ref: pageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: `${r.title}${r.about ? ` — ${r.about}` : ""}${entryPreview}`, score: r.score };
-    }),
-    ...dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.summary, score: r.score })),
-    ...msgRows.map((r) => ({
+    ...results.entryRows.map((r) => ({ ref: entryRef(r.id), where: `entry on ${r.pageTitle}`, date: r.learnedOn ?? ld(r.createdAt, tester.timeZone), text: r.snippet || r.text, score: r.score })),
+    ...results.pageRows.map((r) => ({ ref: pageRef(r.id), where: "page", date: ld(r.createdAt, tester.timeZone), text: r.snippet || `${r.title}${r.about ? ` — ${r.about}` : ""}`, score: r.score })),
+    ...results.dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.snippet || r.summary, score: r.score })),
+    ...results.msgRows.map((r) => ({
       ref: messageRef(r.message.id),
       where: r.message.direction === "inbound" ? (r.message.mediaUrl ? `their ${mediaLabel(r.message)}` : "their text") : "ZOH's text",
       date: ld(messageTime(r.message), tester.timeZone),
-      text: r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? ""),
+      text: r.snippet || (r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? "")),
+      score: r.score,
+    })),
+    ...results.chunkRows.map((r) => ({
+      ref: `f:${r.fileId.slice(0, 8)}`,
+      where: `${r.kind} chunk${r.pageFrom != null ? ` p.${r.pageFrom}` : ""}`,
+      date: "",
+      text: r.snippet,
       score: r.score,
     })),
   ];

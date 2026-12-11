@@ -7,6 +7,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   text,
   timestamp,
@@ -58,6 +59,8 @@ export const messages = pgTable(
   (t) => [
     index("messages_contact_created_idx").on(t.contactNumber, t.createdAt),
     check("messages_direction_check", sql`${t.direction} in ('inbound', 'outbound')`),
+    // #412: GIN index for full-text search on messages (matches the searchMemory query expression)
+    index("messages_text_gin").using("gin", sql`to_tsvector('english', coalesce(${t.content}, '') || ' ' || coalesce(${t.transcript}, '') || ' ' || coalesce(${t.description}, ''))`),
   ],
 );
 
@@ -799,13 +802,15 @@ export const memoryPages = pgTable(
     uniqueIndex("memory_pages_one_goal_idx").on(t.testerId, t.goalSlug).where(sql`${t.kind} = 'goal'`),
     check("memory_pages_kind_check", sql`${t.kind} in ('root', 'coaching', 'people', 'places', 'area', 'project', 'goal', 'person', 'place')`),
     check("memory_pages_status_check", sql`${t.status} in ('active', 'paused', 'done', 'past')`),
-    check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 2`),
+    check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 4`),
     // Root has no parent; everyone else does
     check("memory_pages_parent_check", sql`(${t.kind} = 'root' and ${t.parentId} is null) or (${t.kind} != 'root' and ${t.parentId} is not null)`),
+    // #412: GIN index for full-text search on pages (title + about; other_names searched via the query, not the index)
+    index("memory_pages_text_gin").using("gin", sql`to_tsvector('english', ${t.title} || ' ' || coalesce(${t.about}, ''))`),
   ],
 );
 
-export const MEMORY_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup"] as const;
+export const MEMORY_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"] as const;
 export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
 export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
@@ -835,7 +840,11 @@ export const memoryEntries = pgTable(
     /** The date the fact was true as of. */
     asOf: date("as_of", { mode: "string" }),
     origin: text("origin", { enum: MEMORY_ORIGINS }).notNull().default("stated"),
-    /** The tester's own text this came from. Exactly one of this and `sourceCallId` is set. */
+    /** #410: result entries: optional structured value (e.g. 68 out of 100, unit "%"). */
+    value: numeric("value"),
+    outOf: numeric("out_of"),
+    unit: text("unit"),
+    /** The tester's own text this came from. Null only when the sole source is a design run or step day. */
     sourceMessageId: uuid("source_message_id").references(() => messages.id, { onDelete: "set null" }),
     /** #284: or their onboarding call, filed from its transcripts once a founder approved its summary card. */
     sourceCallId: uuid("source_call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
@@ -849,21 +858,25 @@ export const memoryEntries = pgTable(
   (t) => [
     index("memory_entries_page_idx").on(t.pageId),
     index("memory_entries_tester_idx").on(t.testerId),
-    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup')`),
+    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone')`),
     check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped')`),
-    // Valid type/status pairs: fact/note/unsure → current|expired; todo/event/followup → open|done|dropped
+    // Valid type/status pairs: fact/note/unsure/result/decision → current|expired; todo/event/followup/milestone → open|done|dropped
     check(
       "memory_entries_type_status_check",
-      sql`(${t.type} in ('fact', 'note', 'unsure') and ${t.status} in ('current', 'expired'))
-          or (${t.type} in ('todo', 'event', 'followup') and ${t.status} in ('open', 'done', 'dropped'))`,
+      sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision') and ${t.status} in ('current', 'expired'))
+          or (${t.type} in ('todo', 'event', 'followup', 'milestone') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
-    // Dated types require a when
+    // Dated types require a when: todo/event/followup/result/decision/milestone all need it
     check(
       "memory_entries_when_check",
       sql`${t.type} in ('fact', 'note', 'unsure') or ${t.when} is not null`,
     ),
     check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
-    check("memory_entries_source_check", sql`(${t.sourceMessageId} is null) <> (${t.sourceCallId} is null)`),
+    // #410: source check dropped. sourceMessageId/sourceCallId stay for message/call sources (forget reads them).
+    // file/step_day/design_run sources go in memory_entry_sources. Application code enforces at least one source
+    // across the columns and the sources table.
+    // #412: GIN index for full-text search on entries
+    index("memory_entries_text_gin").using("gin", sql`to_tsvector('english', ${t.text} || ' ' || coalesce(${t.detail}, ''))`),
   ],
 );
 
@@ -884,6 +897,104 @@ export const memoryEntryPeople = pgTable(
     index("memory_entry_people_entry_idx").on(t.entryId),
   ],
 );
+
+/** #410: additional sources for entries that cite files, step days, or design runs.
+ *  Message/call sources stay on the entry's own columns (forget and schedule hooks read them).
+ *  When an entry cites a file, sourceMessageId is also set to the file's message for forget coverage. */
+export const MEMORY_SOURCE_KINDS = ["file", "step_day", "design_run"] as const;
+export type MemorySourceKind = (typeof MEMORY_SOURCE_KINDS)[number];
+
+export const memoryEntrySources = pgTable(
+  "memory_entry_sources",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    entryId: uuid("entry_id")
+      .notNull()
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: MEMORY_SOURCE_KINDS }).notNull(),
+    /** The id of the referenced row (file id, step_day id, step_designs id). */
+    refId: text("ref_id").notNull(),
+    /** For file sources: page range (e.g. "12-18"). */
+    pages: text("pages"),
+    /** Short note: "what's there" for file pointers shown in memory. */
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("memory_entry_sources_entry_idx").on(t.entryId),
+    index("memory_entry_sources_tester_idx").on(t.testerId),
+    check("memory_entry_sources_kind_check", sql`${t.kind} in ('file', 'step_day', 'design_run')`),
+  ],
+);
+
+/** #411: media files the tester has sent, stored with searchable chunks. */
+export const FILE_STATUSES = ["ready", "reading", "flagged", "failed", "error"] as const;
+export type FileStatus = (typeof FILE_STATUSES)[number];
+
+export const files = pgTable(
+  "files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** The inbound message this file came from (photos, documents, voice notes, videos). */
+    messageId: uuid("message_id").references(() => messages.id, { onDelete: "cascade" }),
+    /** Or the onboarding call (call recordings). */
+    callId: uuid("call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
+    /** photo, document, audio, video. */
+    kind: text("kind").notNull(),
+    name: text("name"),
+    /** Number of pages (documents) or null. */
+    pages: integer("pages"),
+    /** One-line summary (the old description; kept for file lists). */
+    summary: text("summary"),
+    status: text("status", { enum: FILE_STATUSES }).notNull().default("ready"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("files_tester_idx").on(t.testerId),
+    index("files_message_idx").on(t.messageId),
+    // Exactly one of messageId or callId must be set
+    check("files_source_check", sql`(${t.messageId} is not null) <> (${t.callId} is not null)`),
+  ],
+);
+export type File = typeof files.$inferSelect;
+
+/** #411: searchable chunks of a file. */
+export const fileChunks = pgTable(
+  "file_chunks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    fileId: uuid("file_id")
+      .notNull()
+      .references(() => files.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** For documents: page range start. */
+    pageFrom: integer("page_from"),
+    /** For documents: page range end. */
+    pageTo: integer("page_to"),
+    /** For audio/video: seconds start. */
+    secondsFrom: numeric("seconds_from"),
+    /** For audio/video: seconds end. */
+    secondsTo: numeric("seconds_to"),
+    heading: text("heading"),
+    text: text("text").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("file_chunks_file_idx").on(t.fileId),
+    index("file_chunks_tester_idx").on(t.testerId),
+    index("file_chunks_tsv_idx").using("gin", sql`to_tsvector('english', ${t.text})`),
+  ],
+);
+export type FileChunk = typeof fileChunks.$inferSelect;
 
 export const MEMORY_LINK_KINDS = ["related", "leads_to"] as const;
 export type MemoryLinkKind = (typeof MEMORY_LINK_KINDS)[number];
@@ -929,6 +1040,8 @@ export const memoryDaily = pgTable(
   (t) => [
     unique("memory_daily_tester_date_unique").on(t.testerId, t.date),
     index("memory_daily_tester_idx").on(t.testerId),
+    // #412: GIN index for full-text search on daily summaries
+    index("memory_daily_summary_gin").using("gin", sql`to_tsvector('english', ${t.summary})`),
   ],
 );
 

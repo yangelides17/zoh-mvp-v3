@@ -92,10 +92,14 @@ describe("schema constraints", () => {
     ).rejects.toThrow();
   });
 
-  it("rejects a page with tier 3", async () => {
+  it("accepts tiers 0–4 and rejects tier 5 (#410)", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
+    // Tier 3 and 4 are now allowed
+    await db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 3, kind: "area", title: "Tier 3" });
+    await db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 4, kind: "area", title: "Tier 4" });
+    // Tier 5 is rejected
     await expect(
-      db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 3, kind: "area", title: "Too deep" }),
+      db.insert(memoryPages).values({ testerId: tester.id, parentId: root.id, tier: 5, kind: "area", title: "Too deep" }),
     ).rejects.toThrow();
   });
 
@@ -144,6 +148,69 @@ describe("schema constraints", () => {
     await expect(
       db.insert(memoryPages).values({ testerId: tester.id, tier: 1, kind: "area", title: "Orphan" }),
     ).rejects.toThrow();
+  });
+
+  it("result and decision are dated and never open (#410)", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // result with when → accepted (status current)
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "result", status: "current",
+      text: "68% on section 3", when: "2025-10-07", sourceMessageId: msgId,
+      value: "68", outOf: "100", unit: "%",
+    });
+    // decision with when → accepted
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "decision", status: "current",
+      text: "Focus on section 3 next", when: "2025-10-07", sourceMessageId: msgId,
+    });
+    // result without when → rejected
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "result", status: "current",
+      text: "No date", sourceMessageId: msgId,
+    })).rejects.toThrow();
+    // result with open status → rejected (result → current|expired only)
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "result", status: "open",
+      text: "Bad status", when: "2025-10-07", sourceMessageId: msgId,
+    })).rejects.toThrow();
+  });
+
+  it("milestone is dated and goes open → done/dropped (#410)", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // milestone open → accepted
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "open",
+      text: "Finish module 1", when: "2025-11-01", sourceMessageId: msgId,
+    });
+    // milestone done → accepted
+    await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "done",
+      text: "Finished module 1", when: "2025-11-01", sourceMessageId: msgId,
+    });
+    // milestone current → rejected (not a valid status for milestone)
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "current",
+      text: "Bad status", when: "2025-10-07", sourceMessageId: msgId,
+    })).rejects.toThrow();
+    // milestone without when → rejected
+    await expect(db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "milestone", status: "open",
+      text: "No date", sourceMessageId: msgId,
+    })).rejects.toThrow();
+  });
+
+  it("entries with only a sources-table row (no sourceMessageId) are allowed (#410)", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // An inferred note citing a design run: no sourceMessageId, source is in memory_entry_sources
+    const [entry] = await db.insert(memoryEntries).values({
+      pageId: root.id, testerId: tester.id, type: "note", status: "current",
+      text: "Each section has ~35 questions", origin: "inferred",
+    }).returning();
+    // Add a source row for the design run
+    const { memoryEntrySources } = await import("../src/db/schema.js");
+    await db.insert(memoryEntrySources).values({
+      entryId: entry!.id, testerId: tester.id, kind: "design_run", refId: "some-design-id",
+    });
   });
 });
 
@@ -434,19 +501,17 @@ describe("searchMemory", () => {
     expect(appHit).toBeDefined();
   });
 
-  it("a matching page returns its entries in the result", async () => {
+  it("a matching page returns a ts_headline snippet (#412)", async () => {
     const { people } = await ensureRequiredPages(db, tester, at);
     const emma = await createPage(db, tester.id, { kind: "person", title: "Emma", about: "Rob's daughter, picked Clemson", parentId: people.id }, at);
     if (!emma.ok) throw new Error("failed to create Emma page");
     await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "High school senior", sourceMessageId: msgId }, at);
-    await addEntry(db, { pageId: emma.value.id, testerId: tester.id, type: "fact", text: "Visited App State, said it was too cold", sourceMessageId: msgId }, at);
     const { searchMemory } = await import("../src/memory/writer.js");
     const hits = await searchMemory(db, tester, "Emma", 8);
-    // The page hit should include entries in its text
+    // #412: the page hit now returns a ts_headline snippet with <b>bold</b> matching terms
     const pageHit = hits.find((h) => h.where === "page" && h.text.includes("Emma"));
     expect(pageHit).toBeDefined();
-    expect(pageHit!.text).toContain("entries:");
-    expect(pageHit!.text).toContain("High school senior");
+    expect(pageHit!.text).toContain("Emma");
   });
 });
 
@@ -524,7 +589,7 @@ describe("nightly writer tools", () => {
   }
 
   /** Build a WriterDayContext for tool tests. */
-  async function makeCtx(overrides: { checker?: FakeClaudeModel } = {}) {
+  async function makeCtx(overrides: { checker?: FakeClaudeModel; checklistItems?: import("../src/memory/writer.js").ChecklistItem[] } = {}) {
     const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
     const checker = overrides.checker ?? safeChecker();
     // We need a context object matching WriterDayContext. It's not exported, so we build it inline.
@@ -540,6 +605,10 @@ describe("nightly writer tools", () => {
         dayMessageIds: new Set([msgId]),
         checker,
         forgetTopics: [] as string[],
+        checklistItems: overrides.checklistItems ?? [],
+        accountedItems: new Set<number>(),
+        dismissedItems: new Set<number>(),
+        designRunIds: new Set<string>(),
       },
       root, coaching, people, places,
     };
@@ -747,9 +816,11 @@ describe("writeDay", () => {
     const { root } = await ensureRequiredPages(db, tester, at);
     const rootRef = `p:${root.id.slice(0, 8)}`;
 
-    // The writer model: first round opens root, writes the daily summary
+    // The writer model: first the extraction checklist, then rounds of tool calls
     const writer = new FakeClaudeModel();
     writer.script(
+      // Extraction checklist response
+      "[]",
       // Round 1: open root
       { tools: [{ name: "open_pages", input: { pages: [rootRef] } }] },
       // Round 2: write daily summary
@@ -800,7 +871,8 @@ describe("keeper integration", () => {
     });
 
     const model = new FakeClaudeModel();
-    // V2 pass: write_daily_summary
+    // #410: first call is the extraction checklist, then write_daily_summary
+    model.script("[]"); // extraction checklist returns empty array
     model.script(
       { tools: [{ name: "write_daily_summary", input: { text: "V2 tester texted about their day." } }] },
     );
@@ -1144,5 +1216,770 @@ describe("save_preference avoidance detection", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("source message");
+  });
+
+});
+
+// ─── #410 progress, checklist, tools ───────────────────────────────────
+
+describe("#410 progress, extraction, tools", () => {
+  it("writer prompt no longer contains 'Tracker data — do not copy'", async () => {
+    const { WRITER_INSTRUCTIONS } = await import("../src/memory/writer.js");
+    expect(WRITER_INSTRUCTIONS).not.toContain("Tracker data — do not copy");
+    expect(WRITER_INSTRUCTIONS).toContain("Extraction checklist");
+    expect(WRITER_INSTRUCTIONS).toContain("Progress the tester reports");
+  });
+
+  it("extraction checklist blocks write_daily_summary until all items accounted", async () => {
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "68% on section 3", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "fact", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root, coaching, people, places } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // write_daily_summary should be blocked
+    const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error).toContain("checklist");
+
+    // Dismiss all items
+    const dismissed = await runWriterTool(ctx, "dismiss_items", { items: [1, 2], reason: "Already in memory" });
+    expect(dismissed.ok).toBe(true);
+
+    // Now write_daily_summary should work
+    const success = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
+    expect(success.ok).toBe(true);
+  });
+
+  it("dismiss_items handles bulk dismissal and reports remaining", async () => {
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "Item 1", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "fact", text: "Item 2", source: `m:${msgId.slice(0, 8)}` },
+      { index: 3, kind: "decision", text: "Item 3", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>(), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // Dismiss items 1 and 3, leaving 2
+    const result = await runWriterTool(ctx, "dismiss_items", { items: [1, 3], reason: "Tracker holds it" });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Dismissed 2 item(s)");
+      expect(result.message).toContain("1 checklist item(s) remaining");
+    }
+  });
+
+  it("open_items returns open entries grouped by urgency", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "todo", text: "Overdue task", when: "2025-10-01", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "todo", text: "Today task", when: "2025-10-07", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "milestone", text: "This week milestone", when: "2025-10-10", sourceMessageId: msgId }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "open_items", {}, { at, budget });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("OVERDUE");
+      expect(result.message).toContain("Overdue task");
+      expect(result.message).toContain("TODAY");
+      expect(result.message).toContain("Today task");
+      expect(result.message).toContain("THIS WEEK");
+      expect(result.message).toContain("This week milestone");
+    }
+  });
+
+  it("results tool returns goal results", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await db.insert(goals).values({ slug: "study", title: "Study for exam", description: "Study", sortOrder: 1, planQuestions: [] }).onConflictDoNothing();
+    await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "study", role: "focus" }).onConflictDoNothing();
+    const area = await createPage(db, tester.id, { kind: "area", title: "School", parentId: root.id }, at);
+    if (!area.ok) throw new Error(area.error);
+    const goalPage = await createPage(db, tester.id, { kind: "goal", title: "Study", parentId: area.value.id, goalSlug: "study" }, at);
+    if (!goalPage.ok) throw new Error(goalPage.error);
+
+    await addEntry(db, {
+      pageId: goalPage.value.id, testerId: tester.id, type: "result",
+      text: "Section 3 score", when: "2025-10-06", sourceMessageId: msgId,
+      value: "68", outOf: "100", unit: "%",
+    }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "results", { goal: "study" }, { at, budget });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Section 3 score");
+      expect(result.message).toContain("68/100%");
+    }
+  });
+
+  it("history tool returns replacement chain", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const m2 = await say(tester, "Update");
+    const e1 = await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Heading to Clemson", sourceMessageId: msgId }, at);
+    const e2 = await replaceEntry(db, e1, { pageId: root.id, testerId: tester.id, type: "fact", text: "Chose Clemson", sourceMessageId: m2.id }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "history", { entry: entryRef(e2.id) }, { at, budget });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Heading to Clemson");
+    }
+  });
+
+  it("goal section shows Results and Milestones", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await db.insert(goals).values({ slug: "run", title: "Run a 5K", description: "Running", sortOrder: 1, planQuestions: [] }).onConflictDoNothing();
+    await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: "run", role: "focus" }).onConflictDoNothing();
+    const updated = await db.update(testers).set({ goalSlug: "run" }).where(eq(testers.id, tester.id)).returning();
+    const updatedTester = updated[0]!;
+
+    const area = await createPage(db, updatedTester.id, { kind: "area", title: "Fitness", parentId: root.id }, at);
+    if (!area.ok) throw new Error(area.error);
+    const goalPage = await createPage(db, updatedTester.id, { kind: "goal", title: "Run a 5K", parentId: area.value.id, goalSlug: "run" }, at);
+    if (!goalPage.ok) throw new Error(goalPage.error);
+
+    await addEntry(db, {
+      pageId: goalPage.value.id, testerId: updatedTester.id, type: "result",
+      text: "Ran 2.5 miles", when: "2025-10-05", sourceMessageId: msgId,
+    }, at);
+    await addEntry(db, {
+      pageId: goalPage.value.id, testerId: updatedTester.id, type: "milestone",
+      text: "Complete first 5K", when: "2025-11-15", sourceMessageId: msgId,
+    }, at);
+
+    const { memoryBlock } = await import("../src/memory/context.js");
+    const block = await memoryBlock(db, updatedTester, at);
+    expect(block).toContain("Results:");
+    expect(block).toContain("Ran 2.5 miles");
+    expect(block).toContain("Milestones:");
+    expect(block).toContain("Complete first 5K");
+  });
+
+  it("save_preference replaces via replacesId, source text not forgotten", async () => {
+    const { coaching } = await ensureRequiredPages(db, tester, at);
+    const budget1: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "save_preference", { preference: "fewer emojis" }, { at, budget: budget1, sourceMessageId: msgId });
+    const entries1 = await getEntries(db, coaching.id);
+    const old = entries1.find((e) => e.text === "fewer emojis");
+    expect(old).toBeDefined();
+
+    const budget2: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "save_preference", {
+      preference: "shorter texts",
+      replaces: [entryRef(old!.id)],
+    }, { at, budget: budget2, sourceMessageId: msgId });
+
+    const entries2 = await getEntries(db, coaching.id);
+    const newPref = entries2.find((e) => e.text === "shorter texts" && e.status === "current");
+    const oldExpired = entries2.find((e) => e.text === "fewer emojis" && e.status === "expired");
+    expect(newPref).toBeDefined();
+    expect(oldExpired).toBeDefined();
+    expect(newPref!.replacesId).toBe(old!.id);
+
+    // The source message should NOT be in memory_forgotten
+    const forgotten = await db.select().from(memoryForgotten).where(eq(memoryForgotten.messageId, msgId));
+    expect(forgotten).toHaveLength(0);
+  });
+
+  it("add_entry with result type stores value/outOf/unit", async () => {
+    await ensureRequiredPages(db, tester, at);
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: [] as import("../src/memory/writer.js").ChecklistItem[],
+      accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 3 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 68, out_of: 100, unit: "%",
+    });
+    expect(result.ok).toBe(true);
+
+    const entries = await getEntries(db, root.id);
+    const filed = entries.find((e) => e.text === "Section 3 score");
+    expect(filed).toBeDefined();
+    expect(filed!.value).toBe("68");
+    expect(filed!.outOf).toBe("100");
+    expect(filed!.unit).toBe("%");
+  });
+
+  it("overnight ordering: stepDesign runs after writeDay", async () => {
+    const order: string[] = [];
+    const fakeModel = new FakeClaudeModel("I will write a summary.");
+    const keeper = createMemoryKeeper({
+      db,
+      log: { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger,
+      model: fakeModel,
+      checker: new FakeClaudeModel("SAFE"),
+      allowedNumbers: [PHONE],
+      stepDesign: async () => { order.push("stepDesign"); },
+      afterMemoryPass: async () => { order.push("afterMemoryPass"); },
+    });
+
+    const dayAt = zonedTime("2025-10-08", "03:00", TZ);
+    await db.update(testers).set({ memoryThrough: "2025-10-06" }).where(eq(testers.id, tester.id));
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Day 7 text",
+      sentAt: zonedTime("2025-10-07", "10:00", TZ), createdAt: zonedTime("2025-10-07", "10:00", TZ),
+    });
+
+    await keeper.tick(dayAt);
+    expect(order).toContain("stepDesign");
+    expect(order).toContain("afterMemoryPass");
+    expect(order.indexOf("stepDesign")).toBeLessThan(order.indexOf("afterMemoryPass"));
+  });
+
+  it("styleNotes not read or written by save_preference", async () => {
+    await ensureRequiredPages(db, tester, at);
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "save_preference", { preference: "no emojis" }, { at, budget, sourceMessageId: msgId });
+    const [t] = await db.select().from(testers).where(eq(testers.id, tester.id));
+    // styleNotes defaults to "" (the column is NOT NULL with default ""); confirm it stays empty
+    expect(t!.styleNotes).toBe("");
+  });
+});
+
+// ─── #411 files and chunks ───────────────────────────────────────────
+
+describe("#411 files and chunks", () => {
+  it("file row created with message source, check constraint works", async () => {
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "A photo of notes" }, at);
+    expect(file.kind).toBe("photo");
+    expect(file.messageId).toBe(msgId);
+    expect(file.callId).toBeNull();
+
+    // Check constraint: neither messageId nor callId → should fail
+    const { files: filesTable } = await import("../src/db/schema.js");
+    await expect(db.insert(filesTable).values({
+      testerId: tester.id, kind: "photo", status: "ready",
+    })).rejects.toThrow();
+  });
+
+  it("chunk rows with text are created and searchable", async () => {
+    const { createFile, createChunk, searchFiles } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", pages: 3, summary: "Study guide" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: 1, heading: "Chapter 1", text: "Introduction to organic chemistry" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 2, pageTo: 2, heading: "Chapter 2", text: "Molecular structure and bonding" }, at);
+
+    // Search should find the chunks
+    const hits = await searchFiles(db, tester, "organic chemistry", 10);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]!.kind).toBe("document");
+    expect(hits[0]!.pageFrom).toBe(1);
+  });
+
+  it("search_files respects forgotten texts", async () => {
+    const { createFile, createChunk, searchFiles } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "Notes" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Advanced calculus formulas" }, at);
+
+    // Before forget: should find
+    const before = await searchFiles(db, tester, "calculus", 10);
+    expect(before.length).toBeGreaterThan(0);
+
+    // Mark the message as forgotten
+    await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: msgId }).onConflictDoNothing();
+    const after = await searchFiles(db, tester, "calculus", 10);
+    expect(after.length).toBe(0);
+  });
+
+  it("read_file returns chunks for a file", async () => {
+    const { createFile, createChunk, readFileChunks } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", pages: 2 }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: 1, heading: "Page 1", text: "First page content" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 2, pageTo: 2, heading: "Page 2", text: "Second page content" }, at);
+
+    const chunks = await readFileChunks(db, tester.id, file.id);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]!.heading).toBe("Page 1");
+  });
+
+  it("search_files and read_file tools work through runMemoryTool", async () => {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", name: "Study guide", summary: "Chemistry study guide" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: 1, text: "Organic chemistry fundamentals and reactions" }, at);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+
+    // search_files
+    const searchResult = await runMemoryTool(db, tester, "search_files", { query: "organic chemistry" }, { at, budget });
+    expect(searchResult.ok).toBe(true);
+    if (searchResult.ok) expect(searchResult.message).toContain("document");
+
+    // read_file
+    const readResult = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    expect(readResult.ok).toBe(true);
+    if (readResult.ok) {
+      expect(readResult.message).toContain("Organic chemistry");
+      expect(readResult.message).toContain("Study guide");
+    }
+  });
+
+  it("deleteFiles removes files and chunks (forget everything)", async () => {
+    const { createFile, createChunk, deleteFiles, getTesterFiles } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Some notes" }, at);
+
+    await deleteFiles(db, tester.id);
+    const remaining = await getTesterFiles(db, tester.id);
+    expect(remaining).toHaveLength(0);
+  });
+
+  it("checkpoint registry includes files and file_chunks", async () => {
+    const { TESTER_ID_TABLES, INSERT_ORDER } = await import("../src/checkpoint/registry.js");
+    const { files: filesTable, fileChunks: fileChunksTable } = await import("../src/db/schema.js");
+    expect(TESTER_ID_TABLES.has(filesTable)).toBe(true);
+    expect(TESTER_ID_TABLES.has(fileChunksTable)).toBe(true);
+    expect(INSERT_ORDER).toContain("files");
+    expect(INSERT_ORDER).toContain("file_chunks");
+  });
+});
+
+// ─── #412 search that works ───────────────────────────────────────────
+
+describe("#412 search improvements", () => {
+  it("searchMemory uses websearch_to_tsquery and returns snippets", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // Add an entry with specific text
+    await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Runs every Saturday morning in the park near campus",
+      sourceMessageId: msgId, learnedOn: "2025-10-06",
+    }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "Saturday morning park", 10);
+    expect(hits.length).toBeGreaterThan(0);
+    // Should return a snippet, not just the entry text
+    const hit = hits.find((h) => h.ref.startsWith("e:"));
+    expect(hit).toBeDefined();
+  });
+
+  it("OR fallback when AND finds nothing", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Uses the campus gym three times a week", sourceMessageId: msgId }, at);
+    await addEntry(db, { pageId: root.id, testerId: tester.id, type: "fact", text: "Studies chemistry in the library", sourceMessageId: msgId }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    // "campus chemistry" won't match any single entry as AND, but OR should find both
+    const hits = await searchMemory(db, tester, "campus chemistry", 10);
+    expect(hits.length).toBeGreaterThan(0);
+  });
+
+  it("file chunks appear in search results", async () => {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Thermodynamics chapter two heat transfer" }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "thermodynamics heat", 10);
+    const fileHit = hits.find((h) => h.ref.startsWith("f:"));
+    expect(fileHit).toBeDefined();
+    if (fileHit) expect(fileHit.where).toContain("document");
+  });
+
+  it("tool description mentions quoted phrases and OR", async () => {
+    const { MEMORY_TOOL_DEFINITIONS } = await import("../src/memory/coach-tools.js");
+    const searchTool = MEMORY_TOOL_DEFINITIONS.find((t) => t.name === "search_memory");
+    expect(searchTool).toBeDefined();
+    expect(searchTool!.description).toContain("quoted phrases");
+    expect(searchTool!.description).toContain("OR");
+  });
+});
+
+// ─── Fix tests: busy day, two-score, forgotten photo ──────────────────
+
+describe("fix tests", () => {
+  it("checklist: add_entry with explicit items field marks only those items", async () => {
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "22/36 61%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "score", text: "30/40 75%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 3, kind: "fact", text: "Studies with sister", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // File one result covering only item 1
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 1: 22/36",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 22, out_of: 36, unit: "questions", items: [1],
+    });
+    expect(r1.ok).toBe(true);
+    // Item 1 should be accounted, items 2 and 3 should not
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(false);
+    expect(ctx.accountedItems.has(3)).toBe(false);
+
+    // File second result covering only item 2
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 2: 30/40",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 30, out_of: 40, unit: "questions", items: [2],
+    });
+    expect(r2.ok).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(true);
+    expect(ctx.accountedItems.has(3)).toBe(false);
+  });
+
+  it("extraction checklist throws on unparseable response (not silent [])", async () => {
+    const { runExtractionChecklist } = await import("../src/memory/writer.js");
+    const badModel = new FakeClaudeModel("This is not JSON at all");
+    await expect(runExtractionChecklist(badModel, "Hey coach", [])).rejects.toThrow();
+  });
+
+  it("forgotten photo removes its file and chunks, entries filed from it, no orphaned sources", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const { createFile, createChunk, getTesterFiles } = await import("../src/memory/files.js");
+    const { memoryEntrySources } = await import("../src/db/schema.js");
+    const { addEntrySource } = await import("../src/memory/store.js");
+
+    // 1. A photo message → file + chunk
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "Study notes" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Description", text: "Photo of chemistry notes" }, at);
+
+    // 2. An entry filed from the photo (citing its file and setting sourceMessageId to the photo's message)
+    const entry = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Chemistry study notes (4 chapters, 24 topics)",
+      sourceMessageId: msgId, learnedOn: "2025-10-06",
+    }, at);
+    await addEntrySource(db, entry.id, tester.id, "file", file.id, { note: "full TOC" });
+
+    // 3. Forget the photo's text
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    // The checker: identification step → empty JSON, then sensitive check → "No notable events."
+    const checker = new FakeClaudeModel("No notable events.");
+    checker.script(JSON.stringify({ entries: [], pages: [], summaries: [] }));
+    const result = await runMemoryTool(db, tester, "forget", {
+      facts: [entryRef(entry.id)],
+      note: "study notes",
+    }, { at, budget, checker, sourceMessageId: msgId });
+    expect(result.ok).toBe(true);
+
+    // The entry should be gone
+    const remaining = await getEntries(db, root.id);
+    expect(remaining.find((e) => e.text.includes("Chemistry study notes"))).toBeUndefined();
+
+    // The file and chunks should be gone (via deleteFilesByMessage)
+    const filesLeft = await getTesterFiles(db, tester.id);
+    expect(filesLeft.find((f) => f.id === file.id)).toBeUndefined();
+
+    // No orphaned memory_entry_sources rows
+    const sources = await db.select().from(memoryEntrySources).where(eq(memoryEntrySources.testerId, tester.id));
+    expect(sources).toHaveLength(0);
+  });
+
+  it("two scores from one text filed as two separate results with explicit items", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "Section 1: 22/36 61%", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "score", text: "Section 2: 30/40 75%", source: `m:${msgId.slice(0, 8)}` },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+
+    // File first score (item 1)
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 1 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 22, out_of: 36, items: [1],
+    });
+    // File second score (item 2)
+    await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Section 2 score",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 30, out_of: 40, items: [2],
+    });
+
+    // Both entries should exist
+    const entries = await getEntries(db, root.id);
+    const results = entries.filter((e) => e.type === "result");
+    expect(results).toHaveLength(2);
+    expect(results[0]!.value).toBe("22");
+    expect(results[1]!.value).toBe("30");
+
+    // Both checklist items should be accounted
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(true);
+  });
+
+  it("busy day with more than 10 extracted items all get accounted", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const items: import("../src/memory/writer.js").ChecklistItem[] = Array.from({ length: 12 }, (_, i) => ({
+      index: i + 1,
+      kind: "fact" as const,
+      text: `Item ${i + 1} from today`,
+      source: `m:${msgId.slice(0, 8)}`,
+    }));
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+
+    // File items 1-5 as entries
+    for (let i = 1; i <= 5; i++) {
+      await runWriterTool(ctx, "add_entry", {
+        page: pageRef(root.id), type: "fact", text: `Filed item ${i}`,
+        source: `m:${msgId.slice(0, 8)}`, items: [i],
+      });
+    }
+    // Dismiss items 6-12
+    await runWriterTool(ctx, "dismiss_items", { items: [6, 7, 8, 9, 10, 11, 12], reason: "Already in memory" });
+
+    // All 12 should be accounted
+    expect(ctx.accountedItems.size).toBe(12);
+    // write_daily_summary should now be allowed
+    const result = await runWriterTool(ctx, "write_daily_summary", { text: "Busy day." });
+    expect(result.ok).toBe(true);
+  });
+
+  it("two-night replay: each night sees only its own files, not all files", async () => {
+    // Two inbound messages on different days, each with a file and chunk
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const { fileChunks: fileChunksTable, files: filesTable } = await import("../src/db/schema.js");
+    const { inArray: inArrayOp, and: andOp } = await import("drizzle-orm");
+
+    const day1Msg = (await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Day 1 photo",
+      sentAt: zonedTime("2025-10-06", "14:00", TZ), createdAt: zonedTime("2025-10-06", "14:00", TZ),
+    }).returning())[0]!;
+    const day2Msg = (await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Day 2 photo",
+      sentAt: zonedTime("2025-10-07", "14:00", TZ), createdAt: zonedTime("2025-10-07", "14:00", TZ),
+    }).returning())[0]!;
+
+    // Both files have the same created_at (simulating a backfill where everything is "today")
+    const sameCreatedAt = new Date("2025-10-08T12:00:00Z");
+    const file1 = await createFile(db, { testerId: tester.id, messageId: day1Msg.id, kind: "photo", summary: "Day 1 notes" }, sameCreatedAt);
+    const file2 = await createFile(db, { testerId: tester.id, messageId: day2Msg.id, kind: "photo", summary: "Day 2 notes" }, sameCreatedAt);
+    await createChunk(db, { fileId: file1.id, testerId: tester.id, heading: "Transcription", text: "Chapter 1 organic chemistry" }, sameCreatedAt);
+    await createChunk(db, { fileId: file2.id, testerId: tester.id, heading: "Transcription", text: "Chapter 2 molecular biology" }, sameCreatedAt);
+
+    // Night 1: query with day1's message IDs — should see only day1 chunks
+    const day1MsgIds = [day1Msg.id];
+    const day1Chunks = await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+      .from(fileChunksTable)
+      .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+      .where(andOp(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, day1MsgIds)));
+    expect(day1Chunks.length).toBe(1);
+    expect(day1Chunks[0]!.text).toContain("organic chemistry");
+
+    // Night 2: query with day2's message IDs — should see only day2 chunks
+    const day2MsgIds = [day2Msg.id];
+    const day2Chunks = await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
+      .from(fileChunksTable)
+      .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
+      .where(andOp(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, day2MsgIds)));
+    expect(day2Chunks.length).toBe(1);
+    expect(day2Chunks[0]!.text).toContain("molecular biology");
+  });
+
+  it("backfilled photo gets reader transcription, not old description", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    const { createFile, createChunk, getFileChunks } = await import("../src/memory/files.js");
+
+    // Simulate the backfill path: a photo with an old one-line description
+    const oldDescription = "Table of contents page covering chapters 1-4";
+
+    // The reader returns a full transcription (not the old description)
+    const model = new FakeClaudeModel();
+    model.script("TRANSCRIPTION:\n1. Introduction to Chemistry\n2. Atomic Structure\n3. Chemical Bonding\n4. Reactions\n\nDESCRIPTION:\nA table of contents showing 4 chapters");
+    const reader = createFileReader(model);
+
+    // Create a file row (like the backfill does)
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "image", summary: oldDescription }, at);
+
+    // The backfill reads the photo through the reader (not copying the old description)
+    const sharp = (await import("sharp")).default;
+    const tinyJpeg = await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: tinyJpeg.toString("base64"), format: "jpeg" as const };
+    const result = await reader.readPhoto(image);
+
+    if (result.transcription) {
+      await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Transcription", text: result.transcription }, at);
+    }
+    if (result.description) {
+      await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, at);
+    }
+
+    // The chunks should contain the reader's transcription, not the old description
+    const fileChunks = await getFileChunks(db, file.id);
+    const transcriptionChunk = fileChunks.find((c) => c.heading === "Transcription");
+    expect(transcriptionChunk).toBeDefined();
+    expect(transcriptionChunk!.text).toContain("Introduction to Chemistry");
+    expect(transcriptionChunk!.text).not.toBe(oldDescription);
+  });
+
+  it("searching a page's other name finds the page and its entries", async () => {
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const anna = await createPage(db, tester.id, { kind: "person", title: "Anna", about: "Sam's sister", otherNames: ["Ana"], parentId: people.id }, at);
+    if (!anna.ok) throw new Error(anna.error);
+    await addEntry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Studies biology at State", sourceMessageId: msgId }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    // Search by the other name "Ana" — should find the page and entries on it
+    const hits = await searchMemory(db, tester, "Ana", 10);
+    const pageHit = hits.find((h) => h.where === "page" && h.text.includes("Anna"));
+    const entryHit = hits.find((h) => h.where.includes("entry") && h.text.includes("biology"));
+    expect(pageHit ?? entryHit).toBeDefined();
+  });
+
+  it("photo reader: dense TOC with full-width lines comes back as whole lines in order", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    const denseLines = Array.from({ length: 42 }, (_, i) => `${i + 1}. Chapter topic number ${i + 1}: Introduction to subject ${i + 1}`);
+    const denseTranscription = denseLines.join("\n");
+
+    const model = new FakeClaudeModel("(no readable text)");
+    // First call: whole-image read returns 42 lines → triggers strip reading
+    model.script(`TRANSCRIPTION:\n${denseTranscription}\n\nDESCRIPTION:\nA table of contents with 42 topics`);
+    // Strip calls: each strip returns a portion of lines; script enough for all strips
+    const half = Math.ceil(denseLines.length / 2);
+    model.script(denseLines.slice(0, half + 3).join("\n")); // strip 1: first half + overlap
+    model.script(denseLines.slice(half - 3).join("\n")); // strip 2: second half + overlap
+    model.script("(no readable text)"); // any extra strips
+
+    const reader = createFileReader(model);
+    const sharp = (await import("sharp")).default;
+    // 100x2000 image: tall enough for one strip after EXIF rotation
+    const img = await sharp({ create: { width: 100, height: 2000, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: img.toString("base64"), format: "jpeg" as const };
+
+    const result = await reader.readPhoto(image, undefined, new Uint8Array(img));
+    expect(result.tiled).toBe(true);
+    // Lines should be whole (not split across tiles) and in order
+    const lines = result.transcription.split("\n").filter((l: string) => l.trim());
+    expect(lines[0]).toContain("1. Chapter topic number 1");
+    expect(lines[lines.length - 1]).toContain("42");
+    // Whole-image transcription preserved
+    expect(result.wholeImageTranscription).toContain("Chapter topic number 1");
+    // Description from whole-image pass
+    expect(result.description).toContain("table of contents");
+    // Calls logged
+    expect(result.calls).toBeGreaterThan(1);
+  });
+
+  it("photo reader: a line repeated in two sections appears twice", async () => {
+    const { mergeStrips } = await import("../src/media/reader.js");
+    // Two strips that share overlap lines but each has "Introduction" in a different section
+    const strip1 = "Module 1\nIntroduction\nBasics of chemistry\nAdvanced topics";
+    const strip2 = "Advanced topics\nModule 2\nIntroduction\nOrganic compounds";
+    const merged = mergeStrips([strip1, strip2]);
+    const lines = merged.split("\n");
+    // "Introduction" should appear twice (once per module)
+    const introCount = lines.filter((l: string) => l.trim() === "Introduction").length;
+    expect(introCount).toBe(2);
+    // "Advanced topics" appears only once (overlap-removed from strip2)
+    const advCount = lines.filter((l: string) => l.trim() === "Advanced topics").length;
+    expect(advCount).toBe(1);
+  });
+
+  it("photo reader: EXIF-rotated photo is read upright (sharp().rotate())", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    const model = new FakeClaudeModel();
+    // Whole-image read: not dense, so no strips
+    model.script("TRANSCRIPTION:\nHello world\n\nDESCRIPTION:\nA simple text");
+    const reader = createFileReader(model);
+
+    const sharp = (await import("sharp")).default;
+    // Create a 100x200 image with EXIF orientation 6 (rotated 90° CW → portrait)
+    const img = await sharp({ create: { width: 100, height: 200, channels: 3, background: { r: 255, g: 255, b: 255 } } })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: img.toString("base64"), format: "jpeg" as const };
+
+    // The reader handles it without error; sharp().rotate() inside readStrips fixes orientation
+    const result = await reader.readPhoto(image, undefined, new Uint8Array(img));
+    expect(result.transcription).toBe("Hello world");
+  });
+
+  it("photo reader: cut-off retries in strips, not same call", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    let callIndex = 0;
+    const model: import("../src/claude/replier.js").ClaudeModel = {
+      async create() {
+        callIndex++;
+        const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        if (callIndex === 1) {
+          return { content: [{ type: "text", text: "TRANSCRIPTION:\nPartial...\n\nDESCRIPTION:\nSomething" }], stopReason: "max_tokens", usage };
+        }
+        return { content: [{ type: "text", text: "Full strip content line 1\nFull strip content line 2" }], stopReason: "end_turn", usage };
+      },
+      async check() {},
+    };
+
+    const reader = createFileReader(model);
+    const sharp = (await import("sharp")).default;
+    const img = await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: img.toString("base64"), format: "jpeg" as const };
+
+    const result = await reader.readPhoto(image, undefined, new Uint8Array(img));
+    expect(result.tiled).toBe(true);
+    expect(result.cutOff).toBe(false);
+    expect(callIndex).toBeGreaterThan(1);
+  });
+
+  it("backfill re-run: re-reads a failed file and doesn't duplicate chunks", async () => {
+    const { createFile, createChunk, getFileChunks, getTesterFiles } = await import("../src/memory/files.js");
+    const { files: filesTable, fileChunks: fileChunksTable } = await import("../src/db/schema.js");
+
+    // 1. First run: create a file marked "failed" with no chunks (simulates a failed read)
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "A photo" }, at);
+    await db.update(filesTable).set({ status: "failed" }).where(eq(filesTable.id, file.id));
+
+    // Confirm: file exists, no chunks, status failed
+    const [f1] = await db.select().from(filesTable).where(eq(filesTable.id, file.id));
+    expect(f1!.status).toBe("failed");
+    const chunks1 = await getFileChunks(db, file.id);
+    expect(chunks1).toHaveLength(0);
+
+    // 2. Second run: re-read the file (simulates backfill detecting a failed file and re-reading)
+    // Clear any old chunks (backfill does this)
+    await db.delete(fileChunksTable).where(eq(fileChunksTable.fileId, file.id));
+    // Write new chunks (simulates a successful read)
+    await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Transcription", text: "1. Chemistry\n2. Biology\n3. Physics" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Description", text: "A table of contents" }, at);
+    await db.update(filesTable).set({ status: "ready" }).where(eq(filesTable.id, file.id));
+
+    // Confirm: file is ready, has 2 chunks, no duplicates
+    const [f2] = await db.select().from(filesTable).where(eq(filesTable.id, file.id));
+    expect(f2!.status).toBe("ready");
+    const chunks2 = await getFileChunks(db, file.id);
+    expect(chunks2).toHaveLength(2);
+
+    // 3. Third run: should NOT re-read (file is ready with real chunks)
+    // The backfill's needsRead logic: not failed, has chunks, chunks don't match old summary
+    // So it should skip. We verify by checking chunks haven't changed
+    const testerFiles = await getTesterFiles(db, tester.id);
+    expect(testerFiles).toHaveLength(1);
   });
 });

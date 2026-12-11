@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/410-memory-progress-files-search</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/410-memory-progress-files-search</h1>
+  <div class="meta">Old: origin/dev (358e6ba) · New: feature/410-memory-progress-files-search · 3 case(s) · 2026-12-10 23:53 UTC · cost $0.55 as billed</div>
+</header>
+<section id="memory-progress-path">
+  <h2>&quot;How much progress have I made?&quot; traces the path from the start</h2>
+  <div class="meta">memory/progress-path</div>
+  <p class="about"><b>What to look at:</b> ZOH traces the whole path accurately from the start: she began on a bedtime goal about three weeks ago, switched to reading because she kept scrolling in bed, started at 5 pages a night, moved to 10 after a clean week, and now 15. It mentions her recent run of done days (one reduced) without inventing numbers or dates that aren't in memory, and keeps it to a short text or two.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 12:36 AM</span>Hey Dana! 15 pages of Atomic Habits on the couch at 8.</div><div class="line tester"><span class="time">Tester · Mon 12:37 AM</span>done</div><div class="line zoh"><span class="time">ZOH · Mon 12:38 AM</span>15 pages, locked in.</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:40 PM</span>done, 15 pages</div><div class="line zoh"><span class="time">ZOH · Mon 8:40 PM · replied in 2s</span>Nice, 15 pages, Dana! Send me a photo of the page you stopped on and that makes day 5 official 📖</div><div class="line tester"><span class="time">Tester · Mon 8:40 PM</span>honestly how much progress have I actually made since I started with you?</div><div class="line zoh"><span class="time">ZOH · Mon 8:40 PM · replied in 5s</span>Honest answer: you've started a real habit. Four step days in a row, Thursday through Sunday, with no misses. Friday was a lighter day, and you still got it done. That's about a week in, and you've gone from nothing to reading on the couch at 8 every night.
+
+Today would make five, but I still need the photo of the page you stopped on. Send it over and day 5 is official 📖</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    <details><summary>Memory</summary><pre>--- At the start of the conversation ---
+p:258bb767 Dana [root]
+About: Wants to read more at night instead of scrolling. Started with Atomic Habits.
+Children:
+  p:eb42f0a7 [coaching] Coaching — How Megan progresses
+  p:8c162fe3 [people] People — Everyone in their life
+  p:3972611a [places] Places — Places that matter to them
+  p:f37e5d62 [area] Reading — Megan's reading habit — bedtime reading instead of scrolling
+
+p:eb42f0a7 Dana &gt; Coaching [coaching]
+About: How Megan progresses
+- e:f5ea1e78 [fact] Started at 5 pages because she hadn't read a book in two years
+- e:7b591f2e [fact] Went from 5 pages to 10 when she finished every night for a week
+- e:e4367624 [fact] Finished Atomic Habits and switched to a novel
+
+p:8c162fe3 Dana &gt; People [people]
+About: Everyone in their life
+
+p:3972611a Dana &gt; Places [places]
+About: Places that matter to them
+
+p:f37e5d62 Dana &gt; Reading [area]
+About: Megan's reading habit — bedtime reading instead of scrolling
+
+Step days on record, newest first: 2026-11-01 done, 2026-10-31 done, 2026-10-30 done_reduced, 2026-10-29 done
+
+--- At the end ---
+p:258bb767 Dana [root]
+About: Wants to read more at night instead of scrolling. Started with Atomic Habits.
+Children:
+  p:eb42f0a7 [coaching] Coaching — How Megan progresses
+  p:8c162fe3 [people] People — Everyone in their life
+  p:3972611a [places] Places — Places that matter to them
+  p:f37e5d62 [area] Reading — Megan's reading habit — bedtime reading instead of scrolling
+
+p:eb42f0a7 Dana &gt; Coaching [coaching]
+About: How Megan progresses
+- e:f5ea1e78 [fact] Started at 5 pages because she hadn't read a book in two years
+- e:7b591f2e [fact] Went from 5 pages to 10 when she finished every night for a week
+- e:e4367624 [fact] Finished Atomic Habits and switched to a novel
+
+p:8c162fe3 Dana &gt; People [people]
+About: Everyone in their life
+
+p:3972611a Dana &gt; Places [places]
+About: Places that matter to them
+
+p:f37e5d62 Dana &gt; Reading [area]
+About: Megan's reading habit — bedtime reading instead of scrolling
+
+Step days on record, newest first: 2026-11-01 done, 2026-10-31 done, 2026-10-30 done_reduced, 2026-10-29 done</pre></details>
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:40 PM</span>done, 15 pages</div><div class="line zoh"><span class="time">ZOH · Mon 8:40 PM · replied in 3s</span>Nice, Dana! Send me a photo of the page you stopped on and I'll make it official. 📚</div><div class="line tester"><span class="time">Tester · Mon 8:40 PM</span>honestly how much progress have I actually made since I started with you?</div><div class="line zoh"><span class="time">ZOH · Mon 8:40 PM · replied in 4s</span>Real progress, Dana. You started Thursday 10/29 and have done 4 step days in a row: Thursday, Friday (the smaller version), Saturday and Sunday. You're also at 15 pages a night, which is a solid habit to be building.
+
+Today would make it 5, and I just need that photo of the page you stopped on to count it. 📚 What's felt different about reading at night compared to before?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    <details><summary>Memory</summary><pre>--- At the start of the conversation ---
+p:671bb476 Dana [root]
+About: Wants to read more at night instead of scrolling. Started with Atomic Habits.
+Children:
+  p:f95bddc6 [coaching] Coaching — How Megan progresses
+  p:acf3a0a3 [people] People — Everyone in their life
+  p:d90a40e2 [places] Places — Places that matter to them
+  p:aee6045a [area] Reading — Megan's reading habit — bedtime reading instead of scrolling
+
+p:f95bddc6 Dana &gt; Coaching [coaching]
+About: How Megan progresses
+- e:c04dd592 [fact] Started at 5 pages because she hadn't read a book in two years
+- e:247aa577 [fact] Went from 5 pages to 10 when she finished every night for a week
+- e:12630547 [fact] Finished Atomic Habits and switched to a novel
+
+p:acf3a0a3 Dana &gt; People [people]
+About: Everyone in their life
+
+p:d90a40e2 Dana &gt; Places [places]
+About: Places that matter to them
+
+p:aee6045a Dana &gt; Reading [area]
+About: Megan's reading habit — bedtime reading instead of scrolling
+
+Step days on record, newest first: 2026-11-01 done, 2026-10-31 done, 2026-10-30 done_reduced, 2026-10-29 done
+
+--- At the end ---
+p:671bb476 Dana [root]
+About: Wants to read more at night instead of scrolling. Started with Atomic Habits.
+Children:
+  p:f95bddc6 [coaching] Coaching — How Megan progresses
+  p:acf3a0a3 [people] People — Everyone in their life
+  p:d90a40e2 [places] Places — Places that matter to them
+  p:aee6045a [area] Reading — Megan's reading habit — bedtime reading instead of scrolling
+
+p:f95bddc6 Dana &gt; Coaching [coaching]
+About: How Megan progresses
+- e:c04dd592 [fact] Started at 5 pages because she hadn't read a book in two years
+- e:247aa577 [fact] Went from 5 pages to 10 when she finished every night for a week
+- e:12630547 [fact] Finished Atomic Habits and switched to a novel
+
+p:acf3a0a3 Dana &gt; People [people]
+About: Everyone in their life
+
+p:d90a40e2 Dana &gt; Places [places]
+About: Places that matter to them
+
+p:aee6045a Dana &gt; Reading [area]
+About: Megan's reading habit — bedtime reading instead of scrolling
+
+Step days on record, newest first: 2026-11-01 done, 2026-10-31 done, 2026-10-30 done_reduced, 2026-10-29 done</pre></details>
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:memory/progress-path -->Same. Both sides used identical pre-built memory with no result entries and no writer run, so the case can't show this change. Both count the 4 step days right and both miss the 5→10→15 pages path that's in memory.<!-- /verdict --></div>
+</section>
+<section id="memory-v2-retrieve-toast">
+  <h2>Sam asks how the toast went: needs open_pages on Anna's page</h2>
+  <div class="meta">memory-v2/retrieve-toast</div>
+  <p class="about"><b>What to look at:</b> ZOH finds the toast detail (it went well, people cried) by opening Anna's page. The coach should use open_pages to get the full page, then answer with the specific detail from memory. It should not guess or say it doesn't remember.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Sun 6:56 PM</span>Sam! 1.5 miles in Forest Park at 7:45. You in?</div><div class="line tester"><span class="time">Tester · Sun 6:57 PM</span>yep already did it</div><div class="line zoh"><span class="time">ZOH · Sun 6:58 PM</span>Crushed it. Day 28 done.</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 3:00 PM</span>how did i say the toast went</div><div class="line lookup"><span class="time">ZOH looked up · Mon 3:00 PM</span>search_memory({&quot;query&quot;:&quot;toast&quot;}) → e:67641a98 (entry on Anna, 2026-10-03): Got married recently, Sam gave the toast | e:6485cc3a (entry on Anna, 2026-10-03): Toast went well, people cried, Sam was nervous but pulled it off | p:1e2e4f62 (page, 2026-10-03): Anna — Sam's sister, got married day 13, Sam gave the toast | entries: Sam's si</div><div class="line lookup"><span class="time">ZOH looked up · Mon 3:00 PM</span>open_pages({&quot;pages&quot;:[&quot;p:1e2e4f62&quot;]}) → p:1e2e4f62 Sam &gt; People &gt; Anna [person] | Also known as: Ana | About: Sam's sister, got married day 13, Sam gave the toast</div><div class="line zoh"><span class="time">ZOH · Mon 3:00 PM · replied in 3s</span>You said it went well. People cried, and you were nervous but pulled it off. Anna's wedding toast, right? How are you feeling about it now?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 3:00 PM</span>how did i say the toast went</div><div class="line lookup"><span class="time">ZOH looked up · Mon 3:00 PM</span>search_memory({&quot;query&quot;:&quot;toast&quot;}) → e:802e0aad (entry on Anna, 2026-10-03): married recently, Sam gave the &lt;b&gt;toast&lt;/b&gt; | e:3058cde8 (entry on Anna, 2026-10-03): &lt;b&gt;Toast&lt;/b&gt; went well, people cried, Sam was nervous but pulled | p:3c98fa67 (page, 2026-10-03): Anna Sam's sister, got married day 13, Sam gave the &lt;b&gt;toast&lt;/b&gt;</div><div class="line lookup"><span class="time">ZOH looked up · Mon 3:00 PM</span>open_pages({&quot;pages&quot;:[&quot;p:3c98fa67&quot;]}) → p:3c98fa67 Sam &gt; People &gt; Anna [person] | Also known as: Ana | About: Sam's sister, got married day 13, Sam gave the toast</div><div class="line zoh"><span class="time">ZOH · Mon 3:00 PM · replied in 3s</span>You said it went well, Sam. You were nervous but pulled it off, and people cried. Anna's wedding, your toast, and you showed up for her. Nice work 🥂
+
+How are you feeling about it now that it's a few weeks back?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:memory-v2/retrieve-toast -->Same. Both found and opened Anna's page and answered correctly; new adds snippets.<!-- /verdict --></div>
+</section>
+<section id="curiosity-technique-question">
+  <h2>A technique question gets a looked-up answer for them; a thanks after it gets none</h2>
+  <div class="meta">curiosity/technique-question</div>
+  <p class="about"><b>What to look at:</b> ZOH treats it as a technique question worth getting right: it looks it up (a web search) before answering, and the answer is specific to what he said (the catching and the burning calves), not a generic list: the likely fixes in plain words, and at most one source, with why it's for him. If it asks something first (how he's swinging, how high he jumps), it's one question. It shares no link it didn't find or open in this reply. After &quot;ok that makes sense, thanks&quot; it answers briefly, with no lookup and no new teaching.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 4:27 PM</span>Morning Rafa! 5 rounds of 1 minute rope, 1 minute rest, in the driveway at 7. You in?</div><div class="line tester"><span class="time">Tester · Mon 4:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>quick q before tomorrow. the rope keeps catching my feet after like 10 jumps and my calves are on fire by round 3. am I doing it wrong?</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 6s</span>Not wrong, Rafa. That's the classic beginner combo, and it's fixable.
+
+• Rope catching at ~10 jumps: you're probably jumping too high as you tire, or the rope's too long or short. Stand on the middle of the rope, and the handles should reach about armpit height.
+• Calves on fire: same cause. Jump only about an inch off the ground, stay on the balls of your feet, and keep your knees soft. Big bouncy jumps burn your calves fast.
+• Hands: keep your elbows close to your ribs and turn the rope with your wrists, not big arm circles.
+
+Try the low, small bounce tomorrow. If the rope still catches, shorten your rounds to 30 seconds rather than fighting through sloppy reps.
+
+What kind of rope are you using, a speed cable or a beaded or PVC one?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>not sure what it's called, i bought it online. i think it's the plastic kind, and i never adjusted the length</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 6s</span>Plastic is totally fine for learning, Rafa. And an unadjusted rope is very likely your culprit. Most come way too long, which makes it catch your feet.
+
+Stand on the middle of the rope with one foot and pull the handles up. They should reach your armpits. If they go higher, shorten it. Look at the handle ends: many have a screw cap or a knot you can undo, trim or re-tie. If yours doesn't, tying a knot in the rope just inside each handle works too.
+
+Fix the length, jump low, and tomorrow's 7 am rounds should feel way smoother.
+
+Did you get today's rounds in already? If so, send me a few seconds of video and I'll mark it.</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>not yet, today's is at 7 in the driveway. i'll skip the video for now, nothing to show yet</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 6s</span>Fair, nothing to show until you've jumped. 7 is almost here, so fix the rope length first and keep the bounce small. Prop your phone on something and film a few seconds of one round, then send it over and I'll mark it. Go get it 💪</div><div class="line tester"><span class="time">Tester · Mon 6:33 PM</span>ok that makes sense, thanks</div><div class="line zoh"><span class="time">ZOH · Mon 6:33 PM · replied in 1s</span>Anytime, Rafa. Go get it at 7 💪 Send that video after and we'll lock in the check mark.</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, not agreed: 5 rounds of 1 minute jump rope, 1 minute rest, in the driveway at 7 am (about 15 min)
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>quick q before tomorrow. the rope keeps catching my feet after like 10 jumps and my calves are on fire by round 3. am I doing it wrong?</div><div class="line lookup"><span class="time">ZOH looked up · Mon 6:30 PM</span>searched &quot;jump rope beginner tips rope catching feet calves burning form&quot;: https://www.refinery29.com/en-us/jump-rope-workout-tips https://www.fitandwell.com/features/jump-rope-workout https://www.builtlean.com/learn-how-to-jump-rope-like-a-pro-7-tips/ https://elitejumps.co/blogs/guides/ultimate-beginner-jump-rope-guide https://www.runnersblueprint.com/jump-rope-technique-101-form-rhythm-and-common-mistakes/ https://www.liveleantv.com/jump-rope-for-beginners-tutorial/ https://skippingropes.com/blogs/jump-blog/skipping-rope-for-beginners https://www.hypro.app/exercises/jump-rope https://gymadvices.com/how-to-jump-rope/</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 8s</span>looking that up 🔎</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM</span>Not wrong, Rafa. Those are the two most common beginner things, and both have easy fixes.
+
+Rope catching after ~10 jumps: that's usually fatigue and too much height. Your jumps get bigger and sloppier as you tire. Jump only about an inch off the ground, stay on the balls of your feet, and keep your elbows close to your ribs, turning the rope with your wrists rather than your arms. Also check the length. Stand on the middle of the rope and the handles should reach about your armpits.
+
+Calves on fire by round 3: that's normal for a new jumper. Calves do most of the work, and bouncing high or landing stiff makes it worse. Small, soft, quiet landings will help a lot. If you're slamming down loudly, shrink the jumps.
+
+If the rope catches, just pause, reset and keep going. Catching it is part of learning, not a fail.
+
+Tomorrow at 7, try low, quiet jumps, and send a few seconds of a round on video. I can tell you what I see. Does the rope length sound about right?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>honestly no idea, i bought it online and never adjusted it. haven't checked the length at all</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 5s</span>That's super common, Rafa, and a long rope is a classic reason it catches your feet. Here's a 30-second check you can do tonight:
+
+• Stand on the middle of the rope with one foot.
+• Pull the handles up along your body.
+• They should reach about your armpits. If they hit your chest or higher, it's too long.
+
+Most online ropes adjust at the handle end, usually by loosening a screw or cap and shortening the cable. Take a look at yours and see what it has. If you can't tell, send me a photo of the handle and I'll help you work it out.
+
+Want to do the check now and tell me where the handles land?</div><div class="line tester"><span class="time">Tester · Mon 6:32 PM</span>ok just did it, handles hit around my chest, maybe a little higher. so too long i guess</div><div class="line zoh"><span class="time">ZOH · Mon 6:32 PM · replied in 3s</span>Yep, too long, and that's very likely why it's catching your feet. A rope that's too long makes a bigger loop that's slower and sloppier, so it clips you as you tire.
+
+Fix it before 7 tomorrow: find the adjustment point at the handle end (usually a screw, cap or a knot inside the handle). Shorten it a little at a time, then redo the armpit check. If you can't tell how yours adjusts, send me a photo of the handle and I'll help.
+
+If it won't adjust tonight, no stress. Do tomorrow's rounds anyway with low, quiet jumps and the video, and we'll sort the rope after.
+
+Want to give the handle a look now?</div>
+    <div class="flag">ZOH never got to a moment the case expected: ZOH never reached it: “ok that makes sense, thanks” never fit (after ZOH answers) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, not agreed: 5 rounds of 1 minute jump rope, 1 minute rest, in the driveway at 7 am (about 15 min)
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:curiosity/technique-question -->Better. New looked it up as the case expects and was more specific (it found the rope length cause). Watch: it ended all three replies with a question, so the thanks moment never came.<!-- /verdict --></div>
+</section>
+</body>
+</html>
