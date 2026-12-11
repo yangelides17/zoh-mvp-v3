@@ -17,6 +17,7 @@
     "check": "npm run typecheck && npm test && npx knip --max-issues 19",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node dist/db/migrate-cli.js",
+    "compare-eval": "tsx eval/compare-eval.ts",
     "eval": "tsx eval/run.ts",
     "grader-check": "tsx eval/grader-check.ts",
     "sim-check": "tsx eval/sim-check.ts",

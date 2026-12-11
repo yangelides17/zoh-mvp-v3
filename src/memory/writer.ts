@@ -370,9 +370,10 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const existing = (await getEntries(ctx.db, page.id)).filter((e) => e.status === "current" || e.status === "open");
       const dup = existing.find((e) => {
         if (e.type !== input.type) return false;
-        // For results: same value on the same date
+        // For results: same value AND same date AND same subject (text match).
+        // "68% on section 3" and "68% on section 1" on the same day are different results.
         if (input.type === "result" && input.value != null) {
-          return e.value === String(input.value) && e.when === input.when;
+          return e.value === String(input.value) && e.when === input.when && e.text.trim().toLowerCase() === input.text.trim().toLowerCase();
         }
         // For other types: same text AND same source — two different facts from one text pass through
         if (src.messageId && e.sourceMessageId === src.messageId && e.text.trim().toLowerCase() === input.text.trim().toLowerCase()) return true;

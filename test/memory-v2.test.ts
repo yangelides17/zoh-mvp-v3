@@ -2003,9 +2003,9 @@ describe("fix tests", () => {
       value: 7, out_of: 10, unit: "km", items: [1],
     });
     expect(r1.ok).toBe(true);
-    // Duplicate: same value, same date, same page → refused
+    // Duplicate: same value, same date, same text → refused
     const r2 = await runWriterTool(ctx, "add_entry", {
-      page: pageRef(root.id), type: "result", text: "7 km run",
+      page: pageRef(root.id), type: "result", text: "Ran 7 km",
       when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
       value: 7, out_of: 10, unit: "km", items: [2],
     });
@@ -2013,6 +2013,35 @@ describe("fix tests", () => {
     if (!r2.ok) expect(r2.error).toContain("Already filed");
     // #421: backstop refusal does NOT account atoms
     expect(ctx.accountedItems.has(2)).toBe(false);
+  });
+
+  it("#421: two results with equal value and date but different subjects → both filed", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      atoms: [] as import("../src/memory/writer.js").Atom[], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // 68% on section 3
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "68% on section 3",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`, value: 68, out_of: 100, unit: "%",
+    });
+    expect(r1.ok).toBe(true);
+    // 68% on section 1 — same value, same date, different subject → allowed
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "68% on section 1",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`, value: 68, out_of: 100, unit: "%",
+    });
+    expect(r2.ok).toBe(true);
+    // Same text as first → refused
+    const r3 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "68% on section 3",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`, value: 68, out_of: 100, unit: "%",
+    });
+    expect(r3.ok).toBe(false);
   });
 
   it("#421: backstop refuses same text+source but allows two different facts from one text", async () => {
@@ -2168,9 +2197,9 @@ describe("fix tests", () => {
       value: 7.5, unit: "hours", items: [1],
     });
     expect(r1.ok).toBe(true);
-    // Same result value from the screenshot → refused (same value + same date)
+    // Same text + same value from the screenshot → refused (exact duplicate)
     const r2 = await runWriterTool(ctx, "add_entry", {
-      page: pageRef(root.id), type: "result", text: "7.5 hours from screenshot",
+      page: pageRef(root.id), type: "result", text: "Slept 7.5 hours",
       when: "2025-10-06", source: `m:${msg2!.id.slice(0, 8)}`,
       value: 7.5, unit: "hours", items: [2],
     });
@@ -2334,9 +2363,9 @@ describe("#421 compare step", () => {
       value: 68, out_of: 100, unit: "%", items: [1],
     });
     expect(r1.ok).toBe(true);
-    // Duplicate result value → backstop catches it
+    // Duplicate result: same value + date + text → backstop catches it
     const r2 = await runWriterTool(ctx, "add_entry", {
-      page: pageRef(root.id), type: "result", text: "68 percent",
+      page: pageRef(root.id), type: "result", text: "Section 3 score",
       when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
       value: 68, out_of: 100, unit: "%", items: [2],
     });
