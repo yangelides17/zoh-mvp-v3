@@ -922,6 +922,29 @@ describe("nightly writer tools", () => {
     expect(block).not.toContain("My course syllabus");
   });
 
+  it("#420 fix: two file rows on one message → file list shows the message once, with the summary", async () => {
+    const { createFile } = await import("../src/memory/files.js");
+    const { memoryBlock } = await import("../src/memory/context.js");
+
+    const [mediaMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: null,
+      mediaContentType: "application/pdf", description: "fallback desc",
+      mediaUrl: "https://example.com/file.pdf",
+      createdAt: at,
+    }).returning();
+
+    // Two file rows for the same message (e.g. backfill re-run)
+    await createFile(db, { testerId: tester.id, messageId: mediaMsg!.id, kind: "document" }, at);
+    await createFile(db, { testerId: tester.id, messageId: mediaMsg!.id, kind: "document", summary: "The real summary" }, at);
+
+    const block = await memoryBlock(db, tester, at);
+    // Should appear once, with the summary (not duplicated, not the fallback)
+    expect(block).toContain("The real summary");
+    const fileSection = block.split("FILES THEY SENT")[1] ?? "";
+    const count = (fileSection.match(new RegExp(mediaMsg!.id.slice(0, 8), "g")) ?? []).length;
+    expect(count).toBe(1);
+  });
+
   it("replace via tool sets replaces_id and expires old", async () => {
     const { ctx, root } = await makeCtx();
     ctx.openedPages.add(root.id);

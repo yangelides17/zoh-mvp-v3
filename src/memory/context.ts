@@ -179,7 +179,9 @@ async function stepHistory(db: Db, tester: Tester, yesterday: string, days: numb
  *  #420 fix: uses files.summary when available, falling back to message description. */
 async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
   const { files } = await import("../db/schema.js");
-  const rows = await db
+  // leftJoin can produce duplicates when a message has multiple file rows;
+  // fetch more than FILES_SHOWN to allow for dupes, then dedupe by message id.
+  const raw = await db
     .select({
       id: messages.id, at: messages.createdAt, type: messages.mediaContentType,
       description: messages.description, transcript: messages.transcript,
@@ -198,8 +200,15 @@ async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
       ),
     )
     .orderBy(desc(messages.createdAt))
-    .limit(FILES_SHOWN);
-  if (!rows.length) return [];
+    .limit(FILES_SHOWN * 3);
+  if (!raw.length) return [];
+  // Dedupe: one row per message, preferring whichever row has a file summary
+  const byMsg = new Map<string, (typeof raw)[0]>();
+  for (const r of raw) {
+    const prev = byMsg.get(r.id);
+    if (!prev || (!prev.fileSummary && r.fileSummary)) byMsg.set(r.id, r);
+  }
+  const rows = [...byMsg.values()].slice(0, FILES_SHOWN);
   const lines = rows.map((m) => {
     // #420 fix: prefer files.summary, fall back to message description
     const what = (m.fileSummary ?? m.description ?? m.transcript ?? "").replace(/\s+/g, " ").trim();
