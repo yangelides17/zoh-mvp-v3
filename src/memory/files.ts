@@ -69,6 +69,12 @@ export async function getFile(db: Db, fileId: string): Promise<File | undefined>
   return row;
 }
 
+/** #423: find the existing file row for a call (one file per call). */
+export async function findFileByCall(db: Db, callId: string): Promise<File | undefined> {
+  const [row] = await db.select().from(files).where(eq(files.callId, callId)).limit(1);
+  return row;
+}
+
 /** Get chunks for a file. */
 export async function getFileChunks(db: Db, fileId: string): Promise<FileChunk[]> {
   return db.select().from(fileChunks).where(eq(fileChunks.fileId, fileId)).orderBy(fileChunks.pageFrom, fileChunks.secondsFrom);

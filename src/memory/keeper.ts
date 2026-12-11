@@ -11,7 +11,7 @@ import { addDays, localClock } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
-import { checkCallCard, fileCallPiece, writeDay } from "./writer.js";
+import { fileCall, writeDay } from "./writer.js";
 import { callPieces, getCall, toFile } from "../onboarding/call.js";
 import { mediaLabel, messageRef, messageTime } from "./helpers.js";
 
@@ -114,24 +114,26 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     return written;
   }
 
-  async function fileCall(tester: Tester, now: Date): Promise<void> {
+  /** #423: file the call in one pass, replacing the per-piece loop + card check. */
+  async function fileCallOnce(tester: Tester, now: Date): Promise<void> {
     const call = await getCall(deps.db, tester.id);
     if (!toFile(call)) return;
     const card = call.card!;
     const pieces = callPieces(call);
-    for (let i = call.piecesFiled; i < pieces.length; i++) {
-      await fileCallPiece(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, pieces[i]!, now);
-      await deps.db.update(onboardingCalls).set({ piecesFiled: i + 1, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
-    }
-    await checkCallCard(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, now);
-    await deps.db.update(onboardingCalls).set({ filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
+    // #423: one pass for all pieces + the card, using the compare step
+    await fileCall(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, pieces, now);
+    await deps.db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
     // #411: create a file row for the call recording, with chunked transcript
     try {
-      const { createFile, createChunk } = await import("./files.js");
-      const file = await createFile(deps.db, { testerId: tester.id, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, now);
-      for (let i = 0; i < pieces.length; i++) {
-        const p = pieces[i]!;
-        if (p.text) await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+      const { createFile, createChunk, findFileByCall } = await import("./files.js");
+      // #423: one file per call — find or create
+      const existing = await findFileByCall(deps.db, call.id);
+      const file = existing ?? await createFile(deps.db, { testerId: tester.id, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, now);
+      if (!existing) {
+        for (let i = 0; i < pieces.length; i++) {
+          const p = pieces[i]!;
+          if (p.text) await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+        }
       }
     } catch (err) {
       deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Call recording file ingest failed");
@@ -165,7 +167,7 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     // a failure stopped), then checked against its card. Before the planner, so it sees the filed memory.
     if (!failed) {
       try {
-        await fileCall(tester, now);
+        await fileCallOnce(tester, now);
       } catch (err) {
         deps.log.error({ ...ctx, err: safeError(err) }, "Filing the onboarding call failed; will retry in an hour");
         retryAfter.set(tester.id, now.getTime() + RETRY_AFTER_MS);

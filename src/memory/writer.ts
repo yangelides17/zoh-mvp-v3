@@ -1149,17 +1149,16 @@ async function runWriterRounds(ctx: WriterDayContext, writerModel: ClaudeModel, 
 
 // ─── #284: filing the onboarding call ───────────────────────────────────
 
-const CALL_FILING = `FILING AN ONBOARDING CALL (not a day of texts): the material is one piece of the transcript of their onboarding video call with a founder of ZOH, plus the summary card the founders approved. File it under the rules above, as you would their texts, with these differences:
+/** #423: single-pass call filing replaces per-piece + card check. All transcript pieces and the card in one run. */
+const CALL_FILING_ONE_PASS = `FILING AN ONBOARDING CALL (not a day of texts): the material is the full transcript of their onboarding video call with a founder, plus the summary card the founders approved. File it under the rules above, as you would their texts, with these differences:
 - Only what the tester said or agreed to is a source; the founder's words are context, like ZOH's texts. Speakers are labeled; the founder is the one asking about them.
 - The source of everything you file is the call: cite it as {CALL}.
-- The approved card wins where it and the transcript differ (a name, a number, a detail): file the card's version. Never file anything the card lists under "Not true:". A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
-- Open pages before writing, and prefer what's already there: correct or replace an entry rather than adding the same fact again (earlier pieces and their texts may have filed it).
+- The approved card wins where it and the transcript differ (a name, a number, a detail): file the card's version.
+- Lines under "Not true:" on the card: find entries that say it and delete them with delete_entry (open their pages first). Nothing else is deleted.
+- A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
+- A fact filed from texts before the call, then restated more precisely on the card: replace_entry with the card's version (an update, not a new entry).
+- Open pages before writing, and prefer what's already there: correct or replace rather than adding the same fact again.
 - No daily summary.`;
-
-const CARD_CHECK = `CHECKING THE APPROVED CARD (the last step of filing their onboarding call; no transcript this time): compare the card the founders approved with their memory.
-- Each line under "What we learned:" that memory doesn't hold yet: file it (open the right page first), citing {CALL}.
-- Each line under "Not true:": find the entries that say it and delete them with delete_entry (open their pages first). Nothing else is deleted.
-- Add nothing else, and no daily summary.`;
 
 /** The call's pass context: its source is the call, and there's no day of texts. */
 async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<WriterDayContext> {
@@ -1178,30 +1177,57 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
   };
 }
 
-/** #284: files one piece of the call's transcript, with the approved card alongside. */
+/** #423: file the entire call in one pass — all transcript pieces + card, using the compare step.
+ *  Replaces the per-piece fileCallPiece + checkCallCard approach. */
+export async function fileCall(
+  db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
+  call: { id: string; card: string }, pieces: { label: string; text: string }[], at: Date,
+): Promise<void> {
+  const ctx = await callContext(db, checker, tester, call.id, at);
+
+  // Build the full transcript from all pieces
+  const transcript = pieces.map((p) => `ONBOARDING CALL: ${p.label}\n${p.text}`).join("\n\n");
+
+  // Run the compare step on the call transcript + card
+  const currentEntries = await buildCompareInput(db, tester, []);
+  let atoms: Atom[] = [];
+  try {
+    atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
+  } catch {
+    try {
+      atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
+    } catch { /* proceed without atoms — the writer still files from the transcript */ }
+  }
+
+  // Pre-account held atoms
+  for (const atom of atoms) {
+    if (atom.disposition === "held") ctx.accountedItems.add(atom.index);
+  }
+  ctx.atoms = atoms;
+
+  const contextOpts: WriterContextOpts = { atoms };
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await writerContextBlock(db, tester, ctx.date, contextOpts) },
+    { type: "text", text: CALL_FILING_ONE_PASS.replaceAll("{CALL}", callRef(call.id)) },
+  ];
+  const messages: Anthropic.MessageParam[] = [
+    { role: "user", content: `${transcript}\n\nTHE APPROVED CARD\n${call.card}` },
+  ];
+  await runWriterRounds(ctx, writerModel, system, messages, CARD_CHECK_TOOLS);
+}
+
+/** @deprecated #423: kept for backward compatibility during transition. Use fileCall instead. */
 export async function fileCallPiece(
   db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
   call: { id: string; card: string }, piece: { label: string; text: string }, at: Date,
 ): Promise<void> {
-  const ctx = await callContext(db, checker, tester, call.id, at);
-  const system: Anthropic.TextBlockParam[] = [
-    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
-    { type: "text", text: CALL_FILING.replaceAll("{CALL}", callRef(call.id)) },
-  ];
-  const messages: Anthropic.MessageParam[] = [{ role: "user", content: `ONBOARDING CALL: ${piece.label}\n${piece.text}\n\nTHE APPROVED CARD\n${call.card}` }];
-  await runWriterRounds(ctx, writerModel, system, messages, CALL_PIECE_TOOLS);
+  await fileCall(db, writerModel, checker, tester, call, [piece], at);
 }
 
-/** #284: the last step: files any "What we learned" line memory is missing and deletes what's under "Not true". */
+/** @deprecated #423: kept for backward compatibility during transition. Use fileCall instead. */
 export async function checkCallCard(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, call: { id: string; card: string }, at: Date): Promise<void> {
-  const ctx = await callContext(db, checker, tester, call.id, at);
-  const system: Anthropic.TextBlockParam[] = [
-    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
-    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
-    { type: "text", text: CARD_CHECK.replaceAll("{CALL}", callRef(call.id)) },
-  ];
-  await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: `THE APPROVED CARD\n${call.card}` }], CARD_CHECK_TOOLS);
+  // No-op: the single fileCall pass handles the card check.
 }
 
 export async function writeDay(
