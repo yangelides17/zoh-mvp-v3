@@ -12,6 +12,7 @@ import {
   getChildren,
   getDailies,
   getEntries,
+  getEntrySources,
   getGoalPage,
   getPages,
   entryRef,
@@ -82,13 +83,13 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
   const coachingLines = [
     `${pageRef(coaching.id)} Coaching [coaching]`,
     ...(coaching.about ? [`About: ${coaching.about}`] : []),
-    ...coachingEntries.map(renderEntry),
+    ...(await Promise.all(coachingEntries.map((e) => renderEntry(db, e)))),
   ];
   sections.push(coachingLines.join("\n"));
 
   // 3. Root page: current entries (no About: the card replaces it), then every tier-1 page as a map line
   const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
-  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...rootEntries.map(renderEntry)];
+  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...(await Promise.all(rootEntries.map((e) => renderEntry(db, e))))];
   const tier1 = allPages.filter((p) => p.parentId === root.id);
   if (tier1.length) {
     rootLines.push("Map:");
@@ -169,10 +170,17 @@ async function stepHistory(db: Db, tester: Tester, yesterday: string, days: numb
   return [`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n${lines.join("\n")}`];
 }
 
-/** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file). */
+/** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file).
+ *  #420 fix: uses files.summary when available, falling back to message description. */
 async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
+  const { files } = await import("../db/schema.js");
+  const { sql } = await import("drizzle-orm");
   const rows = await db
-    .select({ id: messages.id, at: messages.createdAt, type: messages.mediaContentType, description: messages.description, transcript: messages.transcript })
+    .select({
+      id: messages.id, at: messages.createdAt, type: messages.mediaContentType,
+      description: messages.description, transcript: messages.transcript,
+      fileSummary: sql<string | null>`(select ${files.summary} from ${files} where ${files.messageId} = ${messages.id} limit 1)`,
+    })
     .from(messages)
     .where(
       and(
@@ -188,7 +196,8 @@ async function fileIndex(db: Db, tester: Tester): Promise<string[]> {
     .limit(FILES_SHOWN);
   if (!rows.length) return [];
   const lines = rows.map((m) => {
-    const what = (m.description ?? m.transcript ?? "").replace(/\s+/g, " ").trim();
+    // #420 fix: prefer files.summary, fall back to message description
+    const what = (m.fileSummary ?? m.description ?? m.transcript ?? "").replace(/\s+/g, " ").trim();
     const short = what.length > 100 ? `${what.slice(0, 100)}…` : what;
     return `- ${messageRef(m.id)} ${dayLabel(serviceDate(m.at, tester))} ${fileKind(m.type)}${short ? `: ${short}` : ""}`;
   });
@@ -205,12 +214,21 @@ async function briefSection(db: Db, tester: Tester): Promise<string[]> {
   return [`${BRIEF_LABEL}, as of ${brief.at.toISOString().slice(0, 10)}\n${brief.brief}`];
 }
 
-/** Render one entry as a compact line. */
-function renderEntry(e: MemoryEntry): string {
+/** Render one entry as a compact line, with file pointers (#422). */
+async function renderEntry(db: Db, e: MemoryEntry): Promise<string> {
   const when = e.when ? ` (${e.when})` : "";
   const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
   const status = e.status === "open" ? " [open]" : "";
-  return `- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}`;
+  const line = `- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}`;
+  // #422: append file pointers
+  const sources = await getEntrySources(db, e.id);
+  const fileSources = sources.filter((s) => s.kind === "file");
+  if (fileSources.length === 0) return line;
+  const pointers = fileSources.map((s) => {
+    const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
+    return `\n  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`;
+  });
+  return line + pointers.join("");
 }
 
 /** Render the focus goal's section: parent area context, the goal page, results, milestones and the live tracker. */
@@ -221,7 +239,7 @@ async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, a
     `${pageRef(goalPage.id)} ${goalPage.title} [goal, focus]`,
     ...(parent?.about ? [`Area: ${parent.title} — ${parent.about}`] : []),
     ...(goalPage.about ? [`About: ${goalPage.about}`] : []),
-    ...goalEntries.map(renderEntry),
+    ...(await Promise.all(goalEntries.map((e) => renderEntry(db, e)))),
   ];
 
   // #410: Results list (result entries on the goal page and subpages)

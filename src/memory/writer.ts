@@ -13,6 +13,7 @@ import {
   addEntry,
   addEntrySource,
   deleteEntryWithHistory,
+  getEntrySources,
   REF_LENGTH,
   addLink,
   closeEntry,
@@ -146,6 +147,8 @@ const schemas = {
     out_of: z.number().optional(),
     unit: text(20).optional(),
     items: z.array(z.number().int().min(1)).max(10).optional(),
+    /** #422: optional file pointer — f: ref + optional pages + a "what's there" note. */
+    file: z.object({ ref: ref, pages: text(30).optional(), note: text(200).optional() }).strict().optional(),
   }).strict(),
   correct_entry: z.object({
     entry: ref,
@@ -164,6 +167,8 @@ const schemas = {
     people: z.array(ref).max(5).optional(),
     source: ref,
     items: z.array(z.number().int()).max(50).optional(),
+    /** #422: optional file pointer, same as add_entry. */
+    file: z.object({ ref: ref, pages: text(30).optional(), note: text(200).optional() }).strict().optional(),
   }).strict(),
   close_entry: z.object({ entry: ref, status: z.enum(["done", "dropped"]) }).strict(),
   create_page: z.object({
@@ -203,10 +208,11 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
       out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
       unit: { type: "string", description: "result only: unit (%, questions, pages)" },
       items: { type: "array", items: { type: "integer" }, description: "Atom numbers this entry covers" },
+      file: { type: "object", description: "File pointer: when the entry summarises what a file holds, point to it so the coach can read_file later", properties: { ref: str("f: ref of the file"), pages: str("Optional page range, e.g. '1-2'"), note: str("What's there, e.g. '4 chapters, 24 topics'") }, required: ["ref"] },
     }, ["page", "type", "text", "source"]),
   },
   { name: "correct_entry", description: "Fix an error in an entry (e.g. 'Anna not Ana'). Edits in place, no history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() } }, ["entry"]) },
-  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref"), items: { type: "array", items: { type: "integer" }, description: "Atom numbers this replacement covers" } }, ["entry", "text", "source"]) },
+  { name: "replace_entry", description: "The world changed (e.g. 'chose Clemson' replaces 'heading to Clemson'). New entry, old one becomes history. Only on opened pages.", input_schema: obj({ entry: str("e: ref"), text: str(), detail: str(), when: str(), as_of: str(), people: { type: "array", items: str() }, source: str("m: ref"), items: { type: "array", items: { type: "integer" }, description: "Atom numbers this replacement covers" }, file: { type: "object", description: "File pointer (same as add_entry)", properties: { ref: str("f: ref"), pages: str(), note: str() }, required: ["ref"] } }, ["entry", "text", "source"]) },
   { name: "close_entry", description: "Close a dated entry (todo/event/followup): done or dropped.", input_schema: obj({ entry: str("e: ref"), status: { type: "string", enum: ["done", "dropped"] } }, ["entry", "status"]) },
   {
     name: "create_page",
@@ -282,6 +288,8 @@ interface WriterDayContext {
   dismissedItems: Set<number>;
   /** #410: design run IDs available as inferred sources (dr: refs). */
   designRunIds: Set<string>;
+  /** #422: file IDs available on this day (for file pointer validation). Maps file ID → message ID or call ID. */
+  fileIndex: Map<string, { messageId?: string; callId?: string }>;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
@@ -325,6 +333,15 @@ async function resolvePersonPages(ctx: WriterDayContext, refs: string[] | undefi
     if (p?.kind === "person") ids.push(p.id);
   }
   return ids.length > 0 ? ids : undefined;
+}
+
+/** #422: resolve an f: ref to a file ID and its originating message/call. */
+function resolveFileRef(ctx: WriterDayContext, fileRef: string): { fileId: string; messageId?: string; callId?: string } | undefined {
+  const prefix = fileRef.trim().toLowerCase().replace(/^f:/, "");
+  for (const [id, source] of ctx.fileIndex) {
+    if (id.startsWith(prefix)) return { fileId: id, ...source };
+  }
+  return undefined;
 }
 
 export async function runWriterTool(ctx: WriterDayContext, name: string, rawInput: unknown): Promise<ToolOutcome> {
@@ -384,12 +401,22 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         return { ok: false, error: `Already filed as ${entryRef(dup.id)} on this page (same text).` };
       }
 
+      // #422: validate file pointer if present
+      let fileResolved: { fileId: string; messageId?: string; callId?: string } | undefined;
+      if (input.file) {
+        fileResolved = resolveFileRef(ctx, input.file.ref);
+        if (!fileResolved) return { ok: false, error: `${input.file.ref} is not a known file for this tester.` };
+      }
+
       const people = await resolvePersonPages(ctx, input.people);
       const cl = { timeZone: ctx.tester.timeZone };
+      // #422: a file pointer also sets sourceMessageId/sourceCallId from the file's originating message/call
+      const sourceMessageId = src.messageId ?? fileResolved?.messageId;
+      const sourceCallId = src.callId ?? fileResolved?.callId;
       const entry = await addEntry(ctx.db, {
         pageId: page.id, testerId: ctx.tester.id, type: input.type, text: input.text,
         detail: input.detail, when: input.when, asOf: input.as_of, origin,
-        sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
+        sourceMessageId, sourceCallId, learnedOn: ctx.date, people,
         value: input.value != null ? String(input.value) : undefined,
         outOf: input.out_of != null ? String(input.out_of) : undefined,
         unit: input.unit,
@@ -397,6 +424,10 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       // #410: design run source → memory_entry_sources row
       if (src.designRunId) {
         await addEntrySource(ctx.db, entry.id, ctx.tester.id, "design_run", src.designRunId);
+      }
+      // #422: file pointer → memory_entry_sources row
+      if (fileResolved) {
+        await addEntrySource(ctx.db, entry.id, ctx.tester.id, "file", fileResolved.fileId, { pages: input.file!.pages, note: input.file!.note });
       }
       // #421: mark explicitly named atom indices as accounted
       if (input.items?.length) {
@@ -437,12 +468,27 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const rejection = await sensitiveCheck(ctx.checker, [input.text, input.detail].filter(Boolean).join(" "), ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
+      // #422: validate file pointer if present
+      let fileResolved: { fileId: string; messageId?: string; callId?: string } | undefined;
+      if (input.file) {
+        fileResolved = resolveFileRef(ctx, input.file.ref);
+        if (!fileResolved) return { ok: false, error: `${input.file.ref} is not a known file for this tester.` };
+      }
+
       const people = await resolvePersonPages(ctx, input.people);
+      const sourceMessageId = src.messageId ?? fileResolved?.messageId;
+      const sourceCallId = src.callId ?? fileResolved?.callId;
       const newEntry = await replaceEntry(ctx.db, entry, {
         pageId: entry.pageId, testerId: ctx.tester.id, type: entry.type, text: input.text,
         detail: input.detail, when: input.when ?? entry.when ?? undefined, asOf: input.as_of,
-        origin: "stated", sourceMessageId: src.messageId, sourceCallId: src.callId, learnedOn: ctx.date, people,
+        origin: "stated", sourceMessageId, sourceCallId, learnedOn: ctx.date, people,
+        // #420 fix: preserve the old entry's value/out_of/unit when the replacement doesn't specify them
+        value: entry.value ?? undefined, outOf: entry.outOf ?? undefined, unit: entry.unit ?? undefined,
       }, ctx.at, { timeZone: ctx.tester.timeZone });
+      // #422: file pointer → memory_entry_sources row
+      if (fileResolved) {
+        await addEntrySource(ctx.db, newEntry.id, ctx.tester.id, "file", fileResolved.fileId, { pages: input.file!.pages, note: input.file!.note });
+      }
       // #421: mark explicitly named atom indices as accounted
       if (input.items?.length) {
         for (const idx of input.items) {
@@ -460,6 +506,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.close_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #420 fix: read-before-write enforcement
+      if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const result = await closeEntry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)} as ${input.status}` };
@@ -493,6 +541,9 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.add_other_name>;
       const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
+      // #420 fix: sensitive check on the name
+      const rejection = await sensitiveCheck(ctx.checker, input.name, ctx.forgetTopics);
+      if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
       const names = [...page.otherNames, input.name];
       await updatePage(ctx.db, page, { otherNames: names }, ctx.at);
       return { ok: true, message: `Added other name "${input.name}" to ${pageRef(page.id)}` };
@@ -502,6 +553,9 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.correct_title>;
       const page = await findPage(ctx.db, ctx.tester.id, input.page);
       if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
+      // #420 fix: sensitive check on the new title
+      const rejection = await sensitiveCheck(ctx.checker, input.title, ctx.forgetTopics);
+      if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
       // Keep the old title as an other_name
       const otherNames = page.otherNames.includes(page.title) ? page.otherNames : [...page.otherNames, page.title];
       await updatePage(ctx.db, page, { title: input.title, otherNames }, ctx.at);
@@ -636,6 +690,14 @@ async function renderPageFull(db: Db, tester: Tester, page: MemoryPage, opts?: {
     const src = opts?.dump ? ` [source: ${entrySource(e)}]` : "";
     lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}${src}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
+    // #422: show file pointers
+    const sources = await getEntrySources(db, e.id);
+    for (const s of sources) {
+      if (s.kind === "file") {
+        const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
+        lines.push(`  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`);
+      }
+    }
   }
 
   if (history.length > 0) {
@@ -718,6 +780,9 @@ The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as en
 - decision: a lasting choice that changes what they do going forward ("switching to morning runs", "moving bedtime to 10:30"). Always dated. NOT preferences about how ZOH coaches them (those are Coaching notes) and NOT plans for one day ("tomorrow I'll do modules 3 and 4" — that goes in the daily summary, because the tracker holds it).
 - milestone: a finish line to track ("finish section 1", "first month done"). Open until done or dropped.
 Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
+
+## File pointers
+When an entry summarises what a file holds (material, a list, a score screen, a page of notes), attach a file pointer with add_entry's file field: { ref: "f:...", pages: "1-2", note: "4 chapters, 24 topics" }. The pointer tells the coach to read_file instead of guessing from the summary. The f: ref comes from the NEW FILE CHUNKS section or the FILES THEY SENT list in context.
 One day's reactions and venting ("lungs on fire", "gas station hot dog", "i hate mornings") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
 
 ## Compare results
@@ -1099,10 +1164,17 @@ const CARD_CHECK = `CHECKING THE APPROVED CARD (the last step of filing their on
 /** The call's pass context: its source is the call, and there's no day of texts. */
 async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<WriterDayContext> {
   await ensureRequiredPages(db, tester, at);
+  // #422: build file index for file pointer validation
+  const { getTesterFiles } = await import("./files.js");
+  const testerFiles = await getTesterFiles(db, tester.id, 100);
+  const fileIndex = new Map<string, { messageId?: string; callId?: string }>();
+  for (const f of testerFiles) {
+    fileIndex.set(f.id, { messageId: f.messageId ?? undefined, callId: f.callId ?? undefined });
+  }
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
-    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(),
+    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(), fileIndex,
   };
 }
 
@@ -1199,11 +1271,19 @@ export async function writeDay(
     if (atom.disposition === "held") preAccounted.add(atom.index);
   }
 
+  // #422: build file index (file ID → originating message/call) for file pointer validation
+  const { getTesterFiles } = await import("./files.js");
+  const testerFiles = await getTesterFiles(db, tester.id, 100);
+  const fileIndex = new Map<string, { messageId?: string; callId?: string }>();
+  for (const f of testerFiles) {
+    fileIndex.set(f.id, { messageId: f.messageId ?? undefined, callId: f.callId ?? undefined });
+  }
+
   const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
-    atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds,
+    atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds, fileIndex,
   };
 
   const contextOpts: WriterContextOpts = { atoms, designRuns, plannerBrief: briefForDay };
@@ -1362,6 +1442,14 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
     const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
     lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
+    // #422: show file pointers
+    const sources = await getEntrySources(db, e.id);
+    for (const s of sources) {
+      if (s.kind === "file") {
+        const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
+        lines.push(`  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`);
+      }
+    }
   }
 
   if (opts.history && history.length > 0) {
@@ -1417,13 +1505,9 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
   const sanitized = query.replace(/[<>:*!&|()\\]/g, " ").trim();
   if (!sanitized) return [];
 
-  // Try websearch first; fall back to plainto on syntax error (bare operators)
-  let qSql: ReturnType<typeof sql>;
-  try {
-    qSql = sql`websearch_to_tsquery('english', ${sanitized})`;
-  } catch {
-    qSql = sql`plainto_tsquery('english', ${sanitized})`;
-  }
+  // #420 fix: the try/catch was dead code (sql`` is a template literal, not a query execution).
+  // websearch_to_tsquery with sanitised input is enough.
+  const qSql = sql`websearch_to_tsquery('english', ${sanitized})`;
 
   const match = (doc: ReturnType<typeof sql>) => sql`to_tsvector('english', ${doc}) @@ ${qSql}`;
   const rank = (doc: ReturnType<typeof sql>) => sql<number>`ts_rank(to_tsvector('english', ${doc}), ${qSql})`;
