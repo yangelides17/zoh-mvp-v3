@@ -708,13 +708,14 @@ export async function writeDaily(
   summary: string,
   sourceMessageIds: string[],
   at: Date,
+  metadata?: { atoms: { index: number; disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]; counts: { total: number; new: number; partial: number; update: number; held: number } },
 ): Promise<MemoryDaily> {
   const [row] = await db
     .insert(memoryDaily)
-    .values({ testerId, date, summary, sourceMessageIds, createdAt: at, updatedAt: at })
+    .values({ testerId, date, summary, sourceMessageIds, metadata: metadata ?? null, createdAt: at, updatedAt: at })
     .onConflictDoUpdate({
       target: [memoryDaily.testerId, memoryDaily.date],
-      set: { summary, sourceMessageIds, updatedAt: at },
+      set: { summary, sourceMessageIds, ...(metadata !== undefined ? { metadata } : {}), updatedAt: at },
     })
     .returning();
   if (!row) throw new Error("writeDaily returned no row");

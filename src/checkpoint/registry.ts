@@ -167,6 +167,7 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "rules", column: "window" },
   { table: "memory_pages", column: "other_names" }, // text[] stored as array, but declared via sql
   { table: "memory_daily", column: "source_message_ids" }, // text[] of message IDs — but these are for search, not FK
+  { table: "memory_daily", column: "metadata" }, // #421: atom records with ref prefixes, not full IDs
   { table: "goals", column: "plan_questions" },
   { table: "schedule_needs", column: "declined" }, // text, not jsonb, but in case
 ];
