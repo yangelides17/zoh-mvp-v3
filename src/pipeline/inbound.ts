@@ -890,14 +890,15 @@ async function ingestFile(
   }, now);
 
   if (kind === "image" && prepared?.image && deps.fileReader) {
-    // Full photo reading with retry on cutoff
+    // Full photo reading: pass originalBytes so the reader can tile dense images
+    const originalBytes = inbound.mediaKey && deps.media ? (await deps.media.get(inbound.mediaKey))?.bytes : undefined;
     const { files: filesTable } = await import("../db/schema.js");
     const { eq: eqOp } = await import("drizzle-orm");
-    let result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined);
+    let result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
     if (result.cutOff) {
-      // Retry once — a cut-off reading is flagged and retried in parts
+      // Cut-off reading: flag and retry (the reader will tile if it has originalBytes)
       await deps.db.update(filesTable).set({ status: "flagged", updatedAt: now }).where(eqOp(filesTable.id, file.id));
-      result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined);
+      result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
     }
     if (result.transcription) {
       await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcription", text: result.transcription }, now);

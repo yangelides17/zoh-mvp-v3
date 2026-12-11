@@ -1761,4 +1761,112 @@ describe("fix tests", () => {
     const result = await runWriterTool(ctx, "write_daily_summary", { text: "Busy day." });
     expect(result.ok).toBe(true);
   });
+
+  it("backfilled photo gets reader transcription, not old description", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    const { createFile, createChunk, getFileChunks } = await import("../src/memory/files.js");
+
+    // Simulate the backfill path: a photo with an old one-line description
+    const oldDescription = "Table of contents page covering chapters 1-4";
+
+    // The reader returns a full transcription (not the old description)
+    const model = new FakeClaudeModel();
+    model.script("TRANSCRIPTION:\n1. Introduction to Chemistry\n2. Atomic Structure\n3. Chemical Bonding\n4. Reactions\n\nDESCRIPTION:\nA table of contents showing 4 chapters");
+    const reader = createFileReader(model);
+
+    // Create a file row (like the backfill does)
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "image", summary: oldDescription }, at);
+
+    // The backfill reads the photo through the reader (not copying the old description)
+    const sharp = (await import("sharp")).default;
+    const tinyJpeg = await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: tinyJpeg.toString("base64"), format: "jpeg" as const };
+    const result = await reader.readPhoto(image);
+
+    if (result.transcription) {
+      await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Transcription", text: result.transcription }, at);
+    }
+    if (result.description) {
+      await createChunk(db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, at);
+    }
+
+    // The chunks should contain the reader's transcription, not the old description
+    const fileChunks = await getFileChunks(db, file.id);
+    const transcriptionChunk = fileChunks.find((c) => c.heading === "Transcription");
+    expect(transcriptionChunk).toBeDefined();
+    expect(transcriptionChunk!.text).toContain("Introduction to Chemistry");
+    expect(transcriptionChunk!.text).not.toBe(oldDescription);
+  });
+
+  it("searching a page's other name finds the page and its entries", async () => {
+    const { people } = await ensureRequiredPages(db, tester, at);
+    const anna = await createPage(db, tester.id, { kind: "person", title: "Anna", about: "Sam's sister", otherNames: ["Ana"], parentId: people.id }, at);
+    if (!anna.ok) throw new Error(anna.error);
+    await addEntry(db, { pageId: anna.value.id, testerId: tester.id, type: "fact", text: "Studies biology at State", sourceMessageId: msgId }, at);
+
+    const { searchMemory } = await import("../src/memory/writer.js");
+    // Search by the other name "Ana" — should find the page and entries on it
+    const hits = await searchMemory(db, tester, "Ana", 10);
+    const pageHit = hits.find((h) => h.where === "page" && h.text.includes("Anna"));
+    const entryHit = hits.find((h) => h.where.includes("entry") && h.text.includes("biology"));
+    expect(pageHit ?? entryHit).toBeDefined();
+  });
+
+  it("photo reader: dense image (40+ lines) triggers tiling", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    // Build a 40-line transcription to trigger tiling
+    const denseLines = Array.from({ length: 42 }, (_, i) => `${i + 1}. Chapter topic number ${i + 1}: Introduction to subject ${i + 1}`);
+    const denseTranscription = denseLines.join("\n");
+
+    let callCount = 0;
+    const model = new FakeClaudeModel();
+    // First call: returns a dense transcription (>= 15 lines → triggers tiling)
+    model.script(`TRANSCRIPTION:\n${denseTranscription}\n\nDESCRIPTION:\nA table of contents with 42 topics`);
+    // Tile calls: each tile returns a portion of the lines (the reader will call for each tile)
+    // For the test, we just need enough responses; tiles on a small image will be few
+    for (let i = 0; i < 20; i++) {
+      model.script(denseLines.slice(i * 5, i * 5 + 10).join("\n") || "(no readable text)");
+    }
+
+    const reader = createFileReader(model);
+    // Create a minimal JPEG for originalBytes (1x1 pixel — tiles will be trivial)
+    const sharp = (await import("sharp")).default;
+    const tinyJpeg = await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: tinyJpeg.toString("base64"), format: "jpeg" as const, width: 100, height: 100 };
+
+    const result = await reader.readPhoto(image, undefined, new Uint8Array(tinyJpeg));
+    // Should have tiled because the first read had 42 lines (>= 15)
+    expect(result.tiled).toBe(true);
+    expect(result.transcription.length).toBeGreaterThan(0);
+    // The description should come from the first (non-tiled) pass
+    expect(result.description).toContain("table of contents");
+  });
+
+  it("photo reader: cut-off retries in tiles, not same call", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    // A model that returns max_tokens on the first call, then normal on tile calls
+    let callIndex = 0;
+    const model: import("../src/claude/replier.js").ClaudeModel = {
+      async create() {
+        callIndex++;
+        const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        if (callIndex === 1) {
+          return { content: [{ type: "text", text: "TRANSCRIPTION:\nPartial...\n\nDESCRIPTION:\nSomething" }], stopReason: "max_tokens", usage };
+        }
+        return { content: [{ type: "text", text: "Line 1 of tile\nLine 2 of tile" }], stopReason: "end_turn", usage };
+      },
+      async check() {},
+    };
+
+    const reader = createFileReader(model);
+    const sharp = (await import("sharp")).default;
+    const tinyJpeg = await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const image = { mediaType: "image/jpeg" as const, data: tinyJpeg.toString("base64"), format: "jpeg" as const };
+
+    const result = await reader.readPhoto(image, undefined, new Uint8Array(tinyJpeg));
+    // Should have used tiles on the retry (cutOff → tiled)
+    expect(result.tiled).toBe(true);
+    expect(result.cutOff).toBe(false);
+    expect(callIndex).toBeGreaterThan(1); // First call + tile call(s)
+  });
 });

@@ -305,14 +305,14 @@ function makeFileReader(config: Config) {
     async readPhoto(...args: Parameters<import("./media/reader.js").FileReader["readPhoto"]>) {
       if (!reader) {
         const { createFileReader } = await import("./media/reader.js");
-        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 4000, effort: "low", timeoutMs: 60_000 }));
+        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 8000, effort: "medium", timeoutMs: 90_000 }));
       }
       return reader.readPhoto(...args);
     },
     async readDocumentPage(...args: Parameters<import("./media/reader.js").FileReader["readDocumentPage"]>) {
       if (!reader) {
         const { createFileReader } = await import("./media/reader.js");
-        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 4000, effort: "low", timeoutMs: 60_000 }));
+        reader = createFileReader(createClaudeModel({ apiKey: config.claude.apiKey!, model: config.claude.model, maxTokens: 8000, effort: "medium", timeoutMs: 90_000 }));
       }
       return reader.readDocumentPage(...args);
     },

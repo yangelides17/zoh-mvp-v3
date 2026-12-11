@@ -1166,23 +1166,27 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
   const headline = (doc: ReturnType<typeof sql>) => sql<string>`ts_headline('english', ${doc}, ${qSql}, 'MaxFragments=2,MaxWords=40')`;
 
   async function runSearch(matchFn: typeof match, rankFn: typeof rank, headlineFn: typeof headline) {
-    // 1. Entries: match on text+detail (covered by GIN index), join page for context
-    const entryIndexDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '')`;
+    // 1. Entries: match on text+detail+page title+other_names so "Emma app" finds entries on Emma's page.
+    //    The GIN covers text+detail; the join columns aren't indexed but per-tester tables are small.
+    const entryDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '') || ' ' || ${memoryPages.title} || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    const entrySnippetDoc = sql`${memoryEntries.text} || ' ' || coalesce(${memoryEntries.detail}, '')`;
     const entryRows = await db
-      .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rankFn(entryIndexDoc), snippet: headlineFn(entryIndexDoc) })
+      .select({ id: memoryEntries.id, text: memoryEntries.text, learnedOn: memoryEntries.learnedOn, createdAt: memoryEntries.createdAt, pageTitle: memoryPages.title, score: rankFn(entryDoc), snippet: headlineFn(entrySnippetDoc) })
       .from(memoryEntries)
       .innerJoin(memoryPages, eqOp(memoryPages.id, memoryEntries.pageId))
-      .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), matchFn(entryIndexDoc)))
-      .orderBy(desc(rankFn(entryIndexDoc)))
+      .where(andOp(eqOp(memoryEntries.testerId, tester.id), inOp(memoryEntries.status, ["current", "open"]), matchFn(entryDoc)))
+      .orderBy(desc(rankFn(entryDoc)))
       .limit(limit);
 
-    // 2. Pages: match on title+about (covered by GIN index)
-    const pageIndexDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '')`;
+    // 2. Pages: match on title+about+other_names so aliases work ("Ana" finds "Anna" page).
+    //    The GIN covers title+about; other_names isn't indexed but per-tester tables are small.
+    const pageDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '') || ' ' || array_to_string(${memoryPages.otherNames}, ' ')`;
+    const pageSnippetDoc = sql`${memoryPages.title} || ' ' || coalesce(${memoryPages.about}, '')`;
     const pageRows = await db
-      .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rankFn(pageIndexDoc), snippet: headlineFn(pageIndexDoc) })
+      .select({ id: memoryPages.id, title: memoryPages.title, about: memoryPages.about, createdAt: memoryPages.createdAt, score: rankFn(pageDoc), snippet: headlineFn(pageSnippetDoc) })
       .from(memoryPages)
-      .where(andOp(eqOp(memoryPages.testerId, tester.id), matchFn(pageIndexDoc)))
-      .orderBy(desc(rankFn(pageIndexDoc)))
+      .where(andOp(eqOp(memoryPages.testerId, tester.id), matchFn(pageDoc)))
+      .orderBy(desc(rankFn(pageDoc)))
       .limit(limit);
 
     // 3. Daily summaries
