@@ -766,7 +766,13 @@ export const WRITER_INSTRUCTIONS = `You keep the memory of ZOH, a texting coach.
 2. **Source every entry:** cite the m: ref of the tester's own text it came from. ZOH's texts are context, not sources.
 3. **Dates are real dates:** "next Saturday" said on Fri Oct 10 → 2025-10-18. Dated types (todo, event, followup) need a YYYY-MM-DD date; code rejects them without one.
 4. **No inferences nightly:** only file what they said or clearly showed. Observations of texting style or reply timing wait for the weekly pass and are never filed by this nightly pass.
-5. **Placement:** person pages under People, place pages under Places, goal pages under their area (create the area first if needed). First match wins: an existing page > an entry > a new tier-2 page (if it'll keep coming up) > a new tier-1 area (a new part of life).
+5. **Placement:** file each atom on the most specific page it is truly about.
+  - **Root (tier 0):** who they are across their whole life (name, job, where they live, why they're here).
+  - **Area (tier 1):** what's true across that whole part of life (for a runner: running history, injuries, other races planned; for sleep: sleep patterns, general observations).
+  - **Goal (tier 2):** this goal specifically: why it matters, the agreement, milestones, decisions about it.
+  - **Subpage (tier 3):** create one when a subject under a goal will gather ~3+ entries or comes with a file: material, progress/results, a section or phase.
+  - When a goal page passes ~15 current entries, new material and results go to subpages rather than the goal page.
+  - Person pages under People, place pages under Places, goal pages under their area (create the area first if needed). Use the tester's own wording for page titles, never starter labels or slugs.
 6. **Passing mentions on pages:** passing details (a hotel pool, someone's cake, a funny aside) never go on pages, including person pages. They can go in the daily summary.
 7. **Prefer their own words.** When they say why they're here, what they want or how they feel, use their words, not a cleaned-up version. Example: Sam says "not feel dead all the time i guess" on day 1 → the root page About includes their exact words: "not feel dead all the time i guess", not "hoping to not feel so worn down".
 8. **Changes take effect on their date.** When someone says "my boss is moving me to the south side starting Monday" on Friday, file it as a current fact from Monday, not a future event that needs closing. If it hasn't happened yet, an event is fine; once it takes effect, replace it with a current fact dated that day.
@@ -954,7 +960,7 @@ STEP 3 — Return a JSON array of objects. Each object has:
   disposition: "new" | "partial" | "update" | "held"
   text: the atom text
   source: the m:/dr:/f: ref
-  targetPage: (for "new") p: ref or page name
+  targetPage: (for "new") p: ref or page name. Place on the most specific page it's about: root for cross-life facts, area for cross-goal domain facts, goal for this-goal items, a subpage for material/results when the goal page has ~15+ entries or the subject will gather 3+ entries.
   existingRef: (for "partial"/"update"/"held") e: ref
   citedText: (for "partial"/"update"/"held") the existing entry's text
   note: (for "partial") what's new + "add" or "update"; (for "update") what changed
