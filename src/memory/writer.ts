@@ -369,7 +369,9 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         if (input.type === "result" && input.value != null) {
           return e.value === String(input.value) && e.when === input.when;
         }
-        // For other types: same source message is a duplicate
+        // For other types: same source message is a duplicate (a text and its screenshot filing the same thing).
+        // Call-sourced entries: each piece is different content, so matching on callId would be too broad;
+        // the card check handles cross-piece duplicates.
         if (src.messageId && e.sourceMessageId === src.messageId) return true;
         return false;
       });
@@ -705,11 +707,11 @@ Facts about the whole person go here: job and what it involves, schedule, where 
 
 ## Progress the tester reports
 The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as entries. But progress the tester reports in their own words — scores, counts, completions, what was hard, what material they're working through — belongs in memory as result, fact, or decision entries on the goal page or a subpage, citing their text. The tracker records one step per day; memory holds everything around it.
-- result: a score, count, or completion with an optional structured value (value/out_of/unit, e.g. 68 out of 100 unit "%"). Always dated, never status "open".
+- result: something measured or scored — a test score, a count with a total, a timed distance. Use value/out_of/unit (e.g. 68 out of 100 unit "%"). Always dated, never status "open". A completion without a score ("finished the first book", "done with week 1") is a fact or milestone, not a result.
 - decision: a lasting choice that changes what they do going forward ("switching to morning runs", "moving bedtime to 10:30"). Always dated. NOT preferences about how ZOH coaches them (those are Coaching notes) and NOT plans for one day ("tomorrow I'll do modules 3 and 4" — that goes in the daily summary, because the tracker holds it).
-- milestone: a finish line to track ("finish section 1"). Open until done or dropped.
+- milestone: a finish line to track ("finish section 1", "first month done"). Open until done or dropped.
 Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
-One day's reactions ("lungs on fire", "gas station hot dog", "read 5 pages") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
+One day's reactions and venting ("lungs on fire", "gas station hot dog", "i hate mornings") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
 
 ## Extraction checklist
 Before you start, you receive a numbered CHECKLIST of items extracted from today's texts (and design runs, if any). Every item must be accounted for before you write the daily summary: file it as an entry (citing its source) or dismiss it with dismiss_items and a reason (already in memory, too vague, a passing mention, the tracker holds it). You can dismiss in bulk.
@@ -741,10 +743,10 @@ When ZOH says it will look into something or the tester asks for something ("can
 1-3 sentences on what the page is. Test: would it still be true after the page is finished? Never restate children's facts. Corrections only (correct_about), not updates.
 
 ## Coaching page
-Only what the tester stated or agreed to about how they want to be coached: quiet hours, nudging style, tone requests. A "yes" or "ya" to ZOH's proposal counts as stated ("Want me to keep texts out of 2am to 11am?" + "yes pls" → stated: don't text 2am-11am). Never observed texting style, reply timing, reply length, or tone — those wait for the weekly pass. Never put tracker data here (the plan, step schedule, study plan details): those are recorded by the app.
+Only what the tester stated or agreed to about how they want to be coached: quiet hours, nudging style, tone requests. A "yes" or "ya" to ZOH's proposal counts as stated ("Want me to keep texts out of 2am to 11am?" + "yes pls" → stated: don't text 2am-11am). When a new preference conflicts with a current one on any page (e.g. "actually text me in the morning" conflicts with "don't text before 11am"), replace the old entry. Never observed texting style, reply timing, reply length, or tone — those wait for the weekly pass. Never put tracker data here (the plan, step schedule, study plan details): those are recorded by the app.
 
 ## Goal pages
-Every tracker goal must have exactly one goal page under its area by the end of your pass. Goal pages hold only lasting lessons: what works, what doesn't, why the goal matters, a reason they gave for a miss. When a new goal appears in the tracker records, create its area (if new) and goal page. When a goal is switched, mark the old page "past" and add a "leads_to" link with the reason.
+Every tracker goal must have exactly one goal page under its area by the end of your pass. Goal pages hold only lasting lessons: what works, what doesn't, why the goal matters, a reason they gave for a miss. When a new goal appears in the tracker records, create its area (if new) and goal page. Use the tester's own wording for the page title ("Running" if they said running, "Getting to bed earlier" if they said that), never the goal slug or the starter label from the tracker. When a goal is switched, mark the old page "past" and add a "leads_to" link with the reason.
 
 ## Sensitive content
 Every write passes a privacy check. It rejects health, medication, mental-health and money details beyond what their step needs, and anything about a topic they asked to forget. If rejected, drop or reword it.
@@ -839,9 +841,12 @@ const EXTRACTION_PROMPT = `Extract every item from today's texts that memory sho
 
 Include: scores and test results, counts (questions done, pages read), completions ("finished section 1"), decisions that change what they do going forward ("switching to morning runs", "moving bedtime to 10:30"), milestones ("pass the exam"), and anything new about their life, plans, wants, or people. For files they sent, describe the structure (sections, counts), not every line.
 
-Kind rules: a preference about how ZOH coaches them ("shorter texts", "don't text before 11") is a fact, not a decision. A plan for one day ("tomorrow I'll do modules 3 and 4") is a daily-summary line, not a decision — the tracker holds it.
+Kind rules:
+- "score" and "count" are measured or scored things only (a test percentage, questions done out of a total, a timed run). A completion without a score ("finished the first book", "done with week 1") is "completion" or "milestone", not "score".
+- "decision" is a lasting choice that changes what they do ("switching to morning runs", "moving bedtime to 10:30"). A plan for one day ("tomorrow I'll do modules 3 and 4") is NOT a decision — it's a daily-summary line. A coaching preference ("shorter texts") is a "fact", not a "decision".
+- Reactions and venting ("lungs on fire", "i hate mornings") are daily-summary lines, not entries.
 
-Do not include: ZOH's words, one-day reactions that belong in a daily summary, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
+Do not include: ZOH's words, one-day reactions or venting, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
 
 Merge duplicates: if the same fact, score, or decision appears in both a text and its screenshot (or in two texts), return one item, citing the clearest source. Never list the same thing twice.
 

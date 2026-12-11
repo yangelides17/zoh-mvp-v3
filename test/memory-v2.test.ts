@@ -2074,4 +2074,77 @@ describe("fix tests", () => {
     // Should be marked failed since there's no content
     expect(result.error).toBeDefined();
   });
+
+  it("#417: photo reader marks '(no readable text)' response as failed", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    // Model returns a properly formatted response but with "(no readable text)" for both
+    const model: import("../src/claude/replier.js").ClaudeModel = {
+      async create() {
+        const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        return { content: [{ type: "text" as const, text: "TRANSCRIPTION:\n(no readable text)\n\nDESCRIPTION:\n(no readable text)" }], stopReason: "end_turn", usage };
+      },
+      async check() {},
+    };
+    const reader = createFileReader(model);
+    const image = { mediaType: "image/jpeg" as const, data: "fake", format: "jpeg" as const };
+    const result = await reader.readPhoto(image);
+    expect(result.error).toBeDefined();
+    expect(result.error).toContain("Empty read");
+  });
+
+  it("#417: photo reader returns description even without TRANSCRIPTION: header", async () => {
+    const { createFileReader } = await import("../src/media/reader.js");
+    // Model returns a simple description without the expected format
+    const model: import("../src/claude/replier.js").ClaudeModel = {
+      async create() {
+        const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        return { content: [{ type: "text" as const, text: "A runner on a trail with morning light" }], stopReason: "end_turn", usage };
+      },
+      async check() {},
+    };
+    const reader = createFileReader(model);
+    const image = { mediaType: "image/jpeg" as const, data: "fake", format: "jpeg" as const };
+    const result = await reader.readPhoto(image);
+    // No transcription, but description is usable — not an error
+    expect(result.error).toBeUndefined();
+    expect(result.description).toBe("A runner on a trail with morning light");
+  });
+
+  it("#417: duplicate result check works across text + screenshot of the same score", async () => {
+    const { root } = await ensureRequiredPages(db, tester, at);
+    // Two different messages (a text and its screenshot) on the same day
+    const [msg2] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Screenshot of score",
+      sentAt: zonedTime("2025-10-06", "14:05", TZ), createdAt: zonedTime("2025-10-06", "14:05", TZ),
+    }).returning();
+    const items: import("../src/memory/writer.js").ChecklistItem[] = [
+      { index: 1, kind: "score", text: "Slept 7.5 hours", source: `m:${msgId.slice(0, 8)}` },
+      { index: 2, kind: "score", text: "7.5 hours sleep from screenshot", source: `m:${msg2!.id.slice(0, 8)}` },
+    ];
+    const ctx = {
+      db, tester, date: "2025-10-06", at,
+      openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
+      wroteDaily: false, dayMessageIds: new Set([msgId, msg2!.id]),
+      checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
+      checklistItems: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(),
+    };
+    // First result from the text → succeeds
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Slept 7.5 hours",
+      when: "2025-10-06", source: `m:${msgId.slice(0, 8)}`,
+      value: 7.5, unit: "hours", items: [1],
+    });
+    expect(r1.ok).toBe(true);
+    // Same result value from the screenshot → refused (same value + same date)
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "7.5 hours from screenshot",
+      when: "2025-10-06", source: `m:${msg2!.id.slice(0, 8)}`,
+      value: 7.5, unit: "hours", items: [2],
+    });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error).toContain("Already filed");
+    // Both checklist items are accounted
+    expect(ctx.accountedItems.has(1)).toBe(true);
+    expect(ctx.accountedItems.has(2)).toBe(true);
+  });
 });
