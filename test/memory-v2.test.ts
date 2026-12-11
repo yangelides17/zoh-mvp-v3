@@ -2474,3 +2474,75 @@ describe("#421 compare step", () => {
     expect(input).not.toContain("Friend from work");
   });
 });
+
+// ─── #426 forgotten media privacy ───────────────────────────────────
+
+describe("#426 forgotten media can't come back through files", () => {
+  it("forgotten message: search_files and read_file return nothing even if file row exists", async () => {
+    const { createFile, createChunk, searchFiles, isFileVisible } = await import("../src/memory/files.js");
+    // Create a file for the existing message
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo", summary: "Notes" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Advanced calculus formulas" }, at);
+
+    // Before forget: search finds it, read_file works
+    const before = await searchFiles(db, tester, "calculus", 10);
+    expect(before.length).toBeGreaterThan(0);
+    expect(await isFileVisible(db, tester, file)).toBe(true);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const readBefore = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    expect(readBefore.ok).toBe(true);
+
+    // Forget the message
+    await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: msgId }).onConflictDoNothing();
+
+    // After forget: search and read both refuse
+    const after = await searchFiles(db, tester, "calculus", 10);
+    expect(after.length).toBe(0);
+    expect(await isFileVisible(db, tester, file)).toBe(false);
+
+    const readAfter = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    expect(readAfter.ok).toBe(false);
+  });
+
+  it("forget everything (memorySince): no files visible", async () => {
+    const { createFile, createChunk, searchFiles, isFileVisible } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document" }, at);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Molecular biology overview" }, at);
+
+    // Before: visible
+    expect(await isFileVisible(db, tester, file)).toBe(true);
+
+    // Forget everything: move memorySince forward
+    const later = new Date(at.getTime() + 60_000);
+    const updated = { ...tester, memorySince: later };
+
+    expect(await isFileVisible(db, updated, file)).toBe(false);
+    const hits = await searchFiles(db, updated, "molecular biology", 10);
+    expect(hits.length).toBe(0);
+  });
+
+  it("reset (contextStartedAt moved later): old files excluded from search and read", async () => {
+    const { createFile, createChunk, searchFiles, isFileVisible } = await import("../src/memory/files.js");
+    // Message was at `at`; file was created later (simulating a backfill)
+    const backfillTime = new Date(at.getTime() + 86_400_000); // next day
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "photo" }, backfillTime);
+    await createChunk(db, { fileId: file.id, testerId: tester.id, text: "Chemistry homework answers" }, backfillTime);
+
+    // Before reset: visible
+    expect(await isFileVisible(db, tester, file)).toBe(true);
+
+    // Reset: move contextStartedAt after the message's time
+    const resetTime = new Date(at.getTime() + 60_000);
+    const reset = { ...tester, contextStartedAt: resetTime };
+
+    // File row was created after reset, but message is from before: still excluded
+    expect(await isFileVisible(db, reset, file)).toBe(false);
+    const hits = await searchFiles(db, reset, "chemistry homework", 10);
+    expect(hits.length).toBe(0);
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const readResult = await runMemoryTool(db, reset, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    expect(readResult.ok).toBe(false);
+  });
+});

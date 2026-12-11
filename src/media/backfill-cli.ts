@@ -17,8 +17,9 @@
  */
 import { and, count, eq, isNotNull, like } from "drizzle-orm";
 import { createDb } from "../db/client.js";
-import { fileChunks, files, messages, onboardingCalls, testers } from "../db/schema.js";
+import { fileChunks, files, memoryForgotten, messages, onboardingCalls, testers } from "../db/schema.js";
 import { createFile, createChunk, getFileChunks as getChunks } from "../memory/files.js";
+import { memoryStart } from "../memory/helpers.js";
 import { mediaKind, type MediaStore } from "./storage.js";
 import { prepareImageForClaude } from "./images.js";
 import type { FileReader } from "./reader.js";
@@ -36,6 +37,7 @@ let created = 0;
 let reread = 0;
 let chunks = 0;
 let failed = 0;
+let cleaned = 0;
 
 let media: MediaStore | undefined;
 let reader: FileReader | undefined;
@@ -90,6 +92,17 @@ try {
     .where(and(eq(messages.direction, "inbound"), isNotNull(messages.mediaUrl), ...(testerFilter ? [testerFilter] : [])));
 
   for (const { messages: m, testers: t } of rows) {
+    // #426: skip files whose source message is forgotten or before memory start
+    const sourceTime = m.sentAt ?? m.createdAt;
+    const start = memoryStart(t);
+    const [forgotten] = await db.select({ id: memoryForgotten.id }).from(memoryForgotten)
+      .where(and(eq(memoryForgotten.testerId, t.id), eq(memoryForgotten.messageId, m.id))).limit(1);
+    if (sourceTime < start || forgotten) {
+      const [old] = await db.select().from(files).where(eq(files.messageId, m.id)).limit(1);
+      if (old) { await db.delete(files).where(eq(files.id, old.id)); cleaned++; }
+      continue;
+    }
+
     const kind = mediaKind(m.mediaContentType ?? undefined, m.mediaUrl ?? "");
     const now = new Date();
 
@@ -184,6 +197,13 @@ try {
     .where(callQuery);
 
   for (const { call, tester: t } of calls) {
+    // #426: skip calls before memory start (reset or forget-everything)
+    if (call.createdAt < memoryStart(t)) {
+      const [old] = await db.select().from(files).where(eq(files.callId, call.id)).limit(1);
+      if (old) { await db.delete(files).where(eq(files.id, old.id)); cleaned++; }
+      continue;
+    }
+
     const [existingFile] = await db.select().from(files).where(eq(files.callId, call.id)).limit(1);
     if (existingFile && !redo && !(await needsRead(existingFile.id, existingFile.summary))) continue;
 
@@ -224,7 +244,7 @@ try {
     else failed++;
   }
 
-  console.log(`\n${dryRun ? "Would process" : "Processed"}: ${created} succeeded, ${reread} re-read, ${failed} failed, ${chunks} chunk(s)`);
+  console.log(`\n${dryRun ? "Would process" : "Processed"}: ${created} succeeded, ${reread} re-read, ${failed} failed, ${chunks} chunk(s)${cleaned ? `, ${cleaned} cleaned up` : ""}`);
 } finally {
   await close();
 }

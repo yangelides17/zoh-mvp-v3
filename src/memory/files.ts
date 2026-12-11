@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { fileChunks, files, memoryForgotten, type File, type FileChunk } from "../db/schema.js";
+import { fileChunks, files, memoryForgotten, messages, onboardingCalls, type File, type FileChunk } from "../db/schema.js";
 import { memoryStart } from "./helpers.js";
 import type { Tester } from "../db/schema.js";
 
@@ -93,9 +93,11 @@ export async function searchFiles(
 
   const doc = sql`${fileChunks.text}`;
   const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+  // #426: judge by when the source arrived, not when the file row was made
+  const sourceTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt}, ${onboardingCalls.createdAt})`;
   const baseWhere = and(
     eq(fileChunks.testerId, tester.id),
-    gte(files.createdAt, start),
+    gte(sourceTime, start),
     sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
   );
 
@@ -107,6 +109,8 @@ export async function searchFiles(
       .select({ fileId: files.id, chunkId: fileChunks.id, kind: files.kind, pageFrom: fileChunks.pageFrom, pageTo: fileChunks.pageTo, secondsFrom: fileChunks.secondsFrom, secondsTo: fileChunks.secondsTo, headline: hl, score: rank })
       .from(fileChunks)
       .innerJoin(files, eq(files.id, fileChunks.fileId))
+      .leftJoin(messages, eq(files.messageId, messages.id))
+      .leftJoin(onboardingCalls, eq(files.callId, onboardingCalls.id))
       .where(and(baseWhere, match))
       .orderBy(desc(rank))
       .limit(limit);
@@ -152,4 +156,22 @@ export async function deleteFilesByMessage(db: Db, testerId: string, messageIds:
   if (messageIds.length === 0) return;
   const { inArray } = await import("drizzle-orm");
   await db.delete(files).where(and(eq(files.testerId, testerId), inArray(files.messageId, messageIds)));
+}
+
+/** #426: check if a file is visible (source time after memoryStart, message not forgotten). */
+export async function isFileVisible(db: Db, tester: Tester, file: File): Promise<boolean> {
+  const start = memoryStart(tester);
+  if (file.messageId) {
+    const [forgotten] = await db.select({ id: memoryForgotten.id }).from(memoryForgotten)
+      .where(and(eq(memoryForgotten.testerId, tester.id), eq(memoryForgotten.messageId, file.messageId))).limit(1);
+    if (forgotten) return false;
+    const [msg] = await db.select({ sentAt: messages.sentAt, createdAt: messages.createdAt })
+      .from(messages).where(eq(messages.id, file.messageId)).limit(1);
+    if (!msg || (msg.sentAt ?? msg.createdAt) < start) return false;
+  } else if (file.callId) {
+    const [call] = await db.select({ createdAt: onboardingCalls.createdAt })
+      .from(onboardingCalls).where(eq(onboardingCalls.id, file.callId)).limit(1);
+    if (!call || call.createdAt < start) return false;
+  }
+  return true;
 }
