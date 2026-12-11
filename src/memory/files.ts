@@ -87,7 +87,7 @@ export const fileSourceTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.
 
 /**
  * #426: the WHERE clause and JOINs that every file-chunk query needs so forgotten and
- * pre-reset files never surface. Call `fileChunkPrivacy` for the where, and add the two
+ * pre-reset files never surface. Call `fileChunkWhere` for the where, and add the two
  * left joins (`messages` on `files.messageId`, `onboardingCalls` on `files.callId`).
  */
 export function fileChunkWhere(db: Db, tester: Tester) {
