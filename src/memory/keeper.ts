@@ -120,24 +120,23 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     if (!toFile(call)) return;
     const card = call.card!;
     const pieces = callPieces(call);
-    // #423: one pass for all pieces + the card, using the compare step
-    await fileCall(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, pieces, now);
-    await deps.db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
-    // #411: create a file row for the call recording, with chunked transcript
+    // #423 fix: create the call's file row + chunks BEFORE fileCall so the writer can
+    // point to the recording via f: ref (callContext builds fileIndex from getTesterFiles).
     try {
       const { createFile, createChunk, findFileByCall } = await import("./files.js");
-      // #423: one file per call — find or create
       const existing = await findFileByCall(deps.db, call.id);
-      const file = existing ?? await createFile(deps.db, { testerId: tester.id, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, now);
       if (!existing) {
-        for (let i = 0; i < pieces.length; i++) {
-          const p = pieces[i]!;
+        const file = await createFile(deps.db, { testerId: tester.id, callId: call.id, kind: "audio", summary: "Onboarding call recording" }, now);
+        for (const p of pieces) {
           if (p.text) await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
         }
       }
     } catch (err) {
       deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Call recording file ingest failed");
     }
+    // #423: one pass for all pieces + the card, using the compare step
+    await fileCall(deps.db, deps.model!, deps.checker!, tester, { id: call.id, card }, pieces, now, deps.log);
+    await deps.db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
     // From here ZOH no longer reads the call notes, so a pass that kept nothing from the call is the founders' to see.
     const [kept] = await deps.db.select({ n: count() }).from(memoryEntries).where(eq(memoryEntries.sourceCallId, call.id));
     deps.log.info({ contact: maskNumber(tester.phone), pieces: pieces.length, entries: kept?.n ?? 0 }, "Onboarding call filed into memory");

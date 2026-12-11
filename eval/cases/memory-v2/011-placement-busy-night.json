@@ -1,0 +1,92 @@
+{
+  "id": "placement-busy-night",
+  "title": "Busy night mixes root, area, goal facts — placement check",
+  "origin": "#424: placement rules — general facts on root/area, goal-specific on goal page, subpage when crowded",
+  "suite": "capability",
+  "seed": {
+    "name": "Maya",
+    "goal": "exercise",
+    "phase": "active",
+    "history_hours_ago": 2,
+    "answers": { "what": "run 2 miles", "where": "around the block", "when": "7 am", "how_long": "25 min", "tracks_with": "Strava screenshot" },
+    "quiet_hours": { "start": "22:00", "end": "06:00" },
+    "history": [
+      { "from": "zoh", "text": "Maya! 2 miles at 7 — let's do it." },
+      { "from": "tester", "text": "did it, 2.1 miles in 23 min" },
+      { "from": "zoh", "text": "2.1 in 23 — you're getting faster. How'd it feel?" },
+      { "from": "tester", "text": "good actually, also i got promoted at work today!! im now a senior designer. and my sister Emma is visiting next weekend, she wants to run with me. oh and i signed up for a half marathon in april" }
+    ],
+    "plan": {
+      "step": "Run 2 miles around the block",
+      "place": "around the block",
+      "time": "07:00",
+      "days": ["mon", "wed", "fri", "sat"],
+      "proof": "screenshot",
+      "proof_note": "Strava screenshot",
+      "reason": "want to get back into running after a long break",
+      "minutes": 25,
+      "started_days_ago": 21
+    },
+    "step_days": [
+      { "days_ago": 1, "status": "done", "note": "2 miles, easy pace" },
+      { "days_ago": 3, "status": "done", "note": "1.8 miles, ran into a friend" }
+    ],
+    "memory": {
+      "pages": [
+        {
+          "kind": "root",
+          "title": "Maya",
+          "about": "Graphic designer at a studio in Portland. Lives alone, texts mornings and evenings."
+        },
+        { "kind": "coaching", "title": "Coaching", "about": "How Maya likes to be coached" },
+        {
+          "kind": "people",
+          "title": "People",
+          "about": "People in Maya's life"
+        },
+        {
+          "kind": "person",
+          "title": "Emma",
+          "about": "Maya's sister",
+          "parent_title": "People",
+          "entries": [
+            { "type": "fact", "text": "Maya's sister" }
+          ]
+        },
+        { "kind": "places", "title": "Places", "about": "Places that matter to Maya" },
+        {
+          "kind": "area",
+          "title": "Running",
+          "about": "Maya's running habit — getting back into it after a long break",
+          "parent_title": "Maya"
+        },
+        {
+          "kind": "goal",
+          "title": "Running goal",
+          "about": "2 miles 4x/week, building back up. Why: 'want to get back into running after a long break'.",
+          "parent_title": "Running",
+          "goal_slug": "exercise",
+          "entries": [
+            { "type": "fact", "text": "Runs around the block near her apartment" },
+            { "type": "note", "text": "2 miles in 25 min (Oct 28)" },
+            { "type": "note", "text": "1.8 miles, easy pace (Oct 30)" }
+          ]
+        }
+      ],
+      "daily": [
+        { "date": "2026-10-31", "summary": "2 miles, easy pace. Mentioned wanting to push distance soon." },
+        { "date": "2026-10-30", "summary": "1.8 miles, ran into a friend." }
+      ]
+    },
+    "person_notes": {
+      "card": "Maya, graphic designer at a studio in Portland. Getting back into running after a break. 2 miles 4x/week. Sister Emma.",
+      "priorities": "1. Keep the running habit consistent\n2. Gradually build distance"
+    }
+  },
+  "startTime": "07:30",
+  "testerLines": [
+    "good actually, also i got promoted at work today!! im now a senior designer. and my sister Emma is visiting next weekend, she wants to run with me. oh and i signed up for a half marathon in april"
+  ],
+  "whatWentWrong": "New case: #424 placement — this text has root facts (promotion), area facts (half marathon), goal-specific facts (Emma running together), and person facts (Emma visiting). ZOH should handle all naturally.",
+  "shouldHaveHappened": "ZOH congratulates the promotion (root-level life fact), acknowledges Emma visiting and wanting to run together (person detail + goal event), and reacts to the half marathon signup (a new milestone on the running goal or area). It should weave all three naturally into one warm response without listing them back or treating any as more important than the others. The memory writer should file: promotion on root, half marathon as a milestone on the goal, Emma visiting as an event on her person page or the goal."
+}

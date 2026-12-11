@@ -14,6 +14,7 @@ import {
   addEntrySource,
   deleteEntryWithHistory,
   getEntrySources,
+  getEntrySourcesBatch,
   REF_LENGTH,
   addLink,
   closeEntry,
@@ -233,11 +234,9 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 
-/** #284: the onboarding call's passes. No daily summary (the call isn't a day of texts). */
-const CALL_PIECE_TOOLS = WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary");
-/** #284: the card check can also delete what the founders marked "Not true", as forget does. */
-const CARD_CHECK_TOOLS: Anthropic.Tool[] = [
-  ...CALL_PIECE_TOOLS,
+/** #423: the call's single-pass tools: everything except daily summary, plus delete_entry for "Not true" lines. */
+const CALL_TOOLS: Anthropic.Tool[] = [
+  ...WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary"),
   { name: "delete_entry", description: "Delete an entry the approved card lists under \"Not true:\" (it's wrong). Only on opened pages.", input_schema: obj({ entry: str("e: ref"), why: str("The card's line it matches") }, ["entry", "why"]) },
 ];
 
@@ -681,6 +680,8 @@ async function renderPageFull(db: Db, tester: Tester, page: MemoryPage, opts?: {
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
+  // #422 fix: batch-load sources for all current entries (one query)
+  const sourcesMap = await getEntrySourcesBatch(db, current.map((e) => e.id));
   for (const e of current) {
     const people = await getEntryPeople(db, e.id);
     const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
@@ -690,9 +691,8 @@ async function renderPageFull(db: Db, tester: Tester, page: MemoryPage, opts?: {
     const src = opts?.dump ? ` [source: ${entrySource(e)}]` : "";
     lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}${src}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
-    // #422: show file pointers
-    const sources = await getEntrySources(db, e.id);
-    for (const s of sources) {
+    // #422: show file pointers from batch-loaded sources
+    for (const s of sourcesMap.get(e.id) ?? []) {
       if (s.kind === "file") {
         const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
         lines.push(`  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`);
@@ -788,7 +788,7 @@ The day's step record (THE STEP THAT DAY) is in the tracker. Never copy it as en
 Material from a file (a syllabus, a TOC) gets a subpage under the goal listing its parts with pointers into the file.
 
 ## File pointers
-When an entry summarises what a file holds (material, a list, a score screen, a page of notes), attach a file pointer with add_entry's file field: { ref: "f:...", pages: "1-2", note: "4 chapters, 24 topics" }. The pointer tells the coach to read_file instead of guessing from the summary. The f: ref comes from the NEW FILE CHUNKS section or the FILES THEY SENT list in context.
+When an entry summarises what a file holds (material, a list, a score screen, a page of notes), attach a file pointer with add_entry's file field: { ref: "f:...", pages: "1-2", note: "4 chapters, 24 topics" }. The pointer tells the coach to read_file instead of guessing from the summary. The f: ref comes from the NEW FILE CHUNKS section in context.
 One day's reactions and venting ("lungs on fire", "gas station hot dog", "i hate mornings") go in the daily summary, never on a page. Durable meaning — why the goal matters, what works and doesn't — goes on a page as a fact or note.
 
 ## Compare results
@@ -1015,15 +1015,15 @@ export async function runCompareStep(
  * #421: build the compact entry listing for the compare step's input. Loads current/open
  * entries from the tester's memory tree, grouped by page path.
  */
-export async function buildCompareInput(db: Db, tester: Tester, texts: Message[]): Promise<string> {
+export async function buildCompareInput(db: Db, tester: Tester, texts: Message[], opts?: { extraText?: string }): Promise<string> {
   const pages = await getPages(db, tester.id);
   const forgetTopics = await getForgetTopics(db, tester.id);
 
-  // Collect inbound texts for name matching
-  const inboundTexts = texts
-    .filter((m) => m.direction === "inbound")
-    .map((m) => (m.content ?? "").toLowerCase())
-    .join(" ");
+  // Collect inbound texts for name matching; #423: for calls, also match against transcript + card
+  const inboundTexts = [
+    ...texts.filter((m) => m.direction === "inbound").map((m) => (m.content ?? "").toLowerCase()),
+    ...(opts?.extraText ? [opts.extraText.toLowerCase()] : []),
+  ].join(" ");
 
   // Determine which pages to include
   const includedPages: typeof pages = [];
@@ -1188,21 +1188,25 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
 export async function fileCall(
   db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
   call: { id: string; card: string }, pieces: { label: string; text: string }[], at: Date,
+  log?: Logger,
 ): Promise<void> {
   const ctx = await callContext(db, checker, tester, call.id, at);
 
   // Build the full transcript from all pieces
   const transcript = pieces.map((p) => `ONBOARDING CALL: ${p.label}\n${p.text}`).join("\n\n");
 
-  // Run the compare step on the call transcript + card
-  const currentEntries = await buildCompareInput(db, tester, []);
+  // #423 fix: name-match person/place pages against transcript + card, not empty texts
+  const callText = transcript + "\n" + call.card;
+  const currentEntries = await buildCompareInput(db, tester, [], { extraText: callText });
   let atoms: Atom[] = [];
   try {
     atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
   } catch {
     try {
       atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
-    } catch { /* proceed without atoms — the writer still files from the transcript */ }
+    } catch (retryErr) {
+      log?.error({ contact: maskNumber(tester.phone), err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Call compare step failed after retry; proceeding without atoms");
+    }
   }
 
   // Pre-account held atoms
@@ -1220,20 +1224,7 @@ export async function fileCall(
   const messages: Anthropic.MessageParam[] = [
     { role: "user", content: `${transcript}\n\nTHE APPROVED CARD\n${call.card}` },
   ];
-  await runWriterRounds(ctx, writerModel, system, messages, CARD_CHECK_TOOLS);
-}
-
-/** @deprecated #423: kept for backward compatibility during transition. Use fileCall instead. */
-export async function fileCallPiece(
-  db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester,
-  call: { id: string; card: string }, piece: { label: string; text: string }, at: Date,
-): Promise<void> {
-  await fileCall(db, writerModel, checker, tester, call, [piece], at);
-}
-
-/** @deprecated #423: kept for backward compatibility during transition. Use fileCall instead. */
-export async function checkCallCard(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, call: { id: string; card: string }, at: Date): Promise<void> {
-  // No-op: the single fileCall pass handles the card check.
+  await runWriterRounds(ctx, writerModel, system, messages, CALL_TOOLS);
 }
 
 export async function writeDay(
@@ -1467,6 +1458,8 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
   const current = entries.filter((e) => e.status === "current" || e.status === "open");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
+  // #422 fix: batch-load sources for all current entries (one query)
+  const coachSourcesMap = await getEntrySourcesBatch(db, current.map((e) => e.id));
   for (const e of current) {
     const people = await getEntryPeople(db, e.id);
     const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
@@ -1474,9 +1467,8 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
     const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
     lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
-    // #422: show file pointers
-    const sources = await getEntrySources(db, e.id);
-    for (const s of sources) {
+    // #422: show file pointers from batch-loaded sources
+    for (const s of coachSourcesMap.get(e.id) ?? []) {
       if (s.kind === "file") {
         const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
         lines.push(`  → full text: f:${s.refId.slice(0, 8)}${pagesStr} (read_file)`);

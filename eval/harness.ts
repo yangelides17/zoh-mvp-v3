@@ -936,7 +936,36 @@ async function seedMemory(app: EvalApp, tester: schema.Tester, mem: NonNullable<
     await addForgetTopic(app.db, tester.id, topic, at);
   }
 
-  // 8. Mark memory as filed through yesterday.
+  // 8. #422: Seed files and link file pointers on entries.
+  if (mem.files?.length) {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const { addEntrySource } = await import("../src/memory/store.js");
+    const fileIdByRef = new Map<string, string>();
+    for (const f of mem.files) {
+      const file = await createFile(app.db, { testerId: tester.id, messageId: sourceId, kind: f.kind, summary: f.summary }, at);
+      fileIdByRef.set(f.ref, file.id);
+      for (const c of f.chunks) {
+        await createChunk(app.db, { fileId: file.id, testerId: tester.id, heading: c.heading, text: c.text }, at);
+      }
+    }
+    // Link entries that reference a file
+    const allEntries = await app.db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, tester.id));
+    // Build a map from entry text to the case entry's file_ref
+    const entryFileRefs = new Map<string, string>();
+    for (const p of mem.pages) {
+      for (const e of p.entries) {
+        if (e.file_ref) entryFileRefs.set(e.text, e.file_ref);
+      }
+    }
+    for (const dbEntry of allEntries) {
+      const ref = entryFileRefs.get(dbEntry.text);
+      if (ref && fileIdByRef.has(ref)) {
+        await addEntrySource(app.db, dbEntry.id, tester.id, "file", fileIdByRef.get(ref)!);
+      }
+    }
+  }
+
+  // 9. Mark memory as filed through yesterday.
   await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
 }
 
@@ -1001,7 +1030,7 @@ async function seedMemoryFromFixture(app: EvalApp, tester: schema.Tester, fixtur
     });
   }
 
-  await seedMemory(app, tester, { pages, daily, forget_topics: [] }, now);
+  await seedMemory(app, tester, { pages, daily, forget_topics: [], files: [] }, now);
 }
 
 /** Runs one conversation end to end against a fresh app and reads back what was saved. */

@@ -315,18 +315,18 @@ try {
       console.log("Re-filing onboarding call...");
       const card = freshCall!.card!;
       const pieces = callPieces(freshCall!);
-      await fileCall(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces, now);
-      await db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
-      // Create file row for the call recording — one per call
+      // Create file row BEFORE fileCall so the writer can point to it
       try {
         const existing = await findFileByCall(db, freshCall!.id);
-        const file = existing ?? await createFile(db, { testerId: tester.id, callId: freshCall!.id, kind: "audio", summary: "Onboarding call recording" }, now);
         if (!existing) {
+          const file = await createFile(db, { testerId: tester.id, callId: freshCall!.id, kind: "audio", summary: "Onboarding call recording" }, now);
           for (const p of pieces) {
             if (p.text) await createChunk(db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
           }
         }
       } catch { /* file row is optional */ }
+      await fileCall(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces, now);
+      await db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
       const { memoryEntries: meTable } = await import("../db/schema.js");
       const [kept] = await db.select({ n: count() }).from(meTable).where(eq(meTable.sourceCallId, freshCall!.id));
       console.log(`  Call filed: ${pieces.length} pieces, ${kept?.n ?? 0} entries kept.`);

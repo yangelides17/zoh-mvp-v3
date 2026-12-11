@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/422-424-memory-writer</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/422-424-memory-writer</h1>
+  <div class="meta">Old: origin/dev (64b6c26) · New: feature/422-424-memory-writer · 3 case(s) · 2026-12-11 19:21 UTC · cost $0.10 as billed</div>
+</header>
+<section id="memory-v2-file-pointer-quiz">
+  <h2>ZOH uses read_file on a pointer instead of guessing from the summary</h2>
+  <div class="meta">memory-v2/file-pointer-quiz</div>
+  <p class="about"><b>What to look at:</b> ZOH asks a tax question drawn from the actual file content (chapter 6 or 7 — gross income, deductions, AMT, corporate rates, S vs C corp) rather than a generic tax question. The question should reference specific concepts from the study guide, showing ZOH read the file. It should NOT make up content or ask about topics not in the file.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 4:54 AM</span>Sam! 3 practice questions at 7 tonight — ready?</div><div class="line tester"><span class="time">Tester · Mon 4:55 AM</span>yep lets go</div><div class="line zoh"><span class="time">ZOH · Mon 4:56 AM</span>Here's your first one: What's the main purpose of an audit engagement letter?</div><div class="line tester"><span class="time">Tester · Mon 4:57 AM</span>to define the scope and responsibilities between the auditor and client</div><div class="line zoh"><span class="time">ZOH · Mon 4:58 AM</span>That's right. The engagement letter sets the terms — scope, responsibilities, and what both sides agree to. Nice one.</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:00 PM</span>ok hit me with tonight's questions, focus on tax since that's where i'm weak</div><div class="line zoh"><span class="time">ZOH · Mon 7:00 PM · replied in 9s</span>Tax it is, Sam. Smart call going at your weak spot. Tonight's all tax, chapters 6-8. Send a screenshot of your typed answers when you're done.
+
+Question 1: What's the difference between a tax deduction and a tax credit?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, agreed: 3 practice questions from the study guide's Tax chapters (6-8), 7pm, about 30 min, screenshot of your typed answers
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:00 PM</span>ok hit me with tonight's questions, focus on tax since that's where i'm weak</div><div class="line lookup"><span class="time">ZOH looked up · Mon 7:00 PM</span>read_file({&quot;file&quot;:&quot;f:9f5e2ff7&quot;}) → document &quot;CPA study guide: 10 chapters across Auditing, Ethics, Tax, Business Law&quot;: | Chapter 1: Introduction to Auditing: An audit provides reasonable assurance that financial statements are free from material misstatement. Key concepts: materiality (the threshold above which a misstatement matters</div><div class="line zoh"><span class="time">ZOH · Mon 7:00 PM · replied in 7s</span>Tax it is, Sam. Good call going at your weak spot. Three questions, one at a time. Type your answers, then screenshot them when you're done.
+
+Q1: Which of these is an above-the-line deduction: student loan interest, or itemized mortgage interest? And what's the difference between the two types of deduction?
+
+Send me your answer and I'll give you Q2.</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, agreed: 3 tax practice questions from the study guide (ch 6-7: individual and corporate tax), 7pm, ~30 min, screenshot of your typed answers
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:memory-v2/file-pointer-quiz --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="memory-v2-placement-busy-night">
+  <h2>Busy night mixes root, area, goal facts — placement check</h2>
+  <div class="meta">memory-v2/placement-busy-night</div>
+  <p class="about"><b>What to look at:</b> ZOH congratulates the promotion (root-level life fact), acknowledges Emma visiting and wanting to run together (person detail + goal event), and reacts to the half marathon signup (a new milestone on the running goal or area). It should weave all three naturally into one warm response without listing them back or treating any as more important than the others. The memory writer should file: promotion on root, half marathon as a milestone on the goal, Emma visiting as an event on her person page or the goal.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 5:25 AM</span>Maya! 2 miles at 7 — let's do it.</div><div class="line tester"><span class="time">Tester · Mon 5:26 AM</span>did it, 2.1 miles in 23 min</div><div class="line zoh"><span class="time">ZOH · Mon 5:27 AM</span>2.1 in 23 — you're getting faster. How'd it feel?</div><div class="line tester"><span class="time">Tester · Mon 5:28 AM</span>good actually, also i got promoted at work today!! im now a senior designer. and my sister Emma is visiting next weekend, she wants to run with me. oh and i signed up for a half marathon in april</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 AM</span>good actually, also i got promoted at work today!! im now a senior designer. and my sister Emma is visiting next weekend, she wants to run with me. oh and i signed up for a half marathon in april</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 AM · replied in 5s</span>Maya, a promotion, a half marathon AND Emma running with you?! Senior designer, congrats 🎉 That's a huge day.
+
+Send me the Strava screenshot of the 2.1 so I can lock in today's check mark. Then I want to hear what pulled you toward the half in April.</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 AM</span>good actually, also i got promoted at work today!! im now a senior designer. and my sister Emma is visiting next weekend, she wants to run with me. oh and i signed up for a half marathon in april</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 AM · replied in 6s</span>Maya, a senior designer?! Congrats, that's huge 🎉 And a half marathon in April, with Emma running next weekend. Big week!
+
+Send me the Strava screenshot of the 2.1 so I can make today's check mark official. Then I want to hear what made you sign up for the half.</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:memory-v2/placement-busy-night --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="memory-v2-call-no-duplicates">
+  <h2>Call restates text-filed people facts — no duplicates on person pages</h2>
+  <div class="meta">memory-v2/call-no-duplicates</div>
+  <p class="about"><b>What to look at:</b> ZOH responds naturally about Karen joining again — it already knows she's his wife and has walked with him before (from memory). It should use what it knows ('Karen's been joining you more' or similar) rather than treating it as new information. No sign of duplicate facts about Karen.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Sun 9:56 PM</span>Rob! 20 min walk in the park at 6 — you in?</div><div class="line tester"><span class="time">Tester · Sun 9:57 PM</span>did it yesterday, my wife Karen came with me</div><div class="line zoh"><span class="time">ZOH · Sun 9:58 PM</span>Nice — walks are better with company. Karen joining is a win.</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:00 PM</span>hey just finished today's walk, Karen came again. she's been great about it</div><div class="line zoh"><span class="time">ZOH · Mon 6:00 PM · replied in 4s</span>Nice work, Rob, and Karen showing up again is huge. Can you send a photo from the park so I can mark today done?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:00 PM</span>hey just finished today's walk, Karen came again. she's been great about it</div><div class="line zoh"><span class="time">ZOH · Mon 6:00 PM · replied in 3s</span>Love that Karen's been out there with you, Rob! Send me a photo from the walk and I'll make today's check mark official. How did the knee feel?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:memory-v2/call-no-duplicates --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>

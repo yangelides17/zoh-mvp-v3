@@ -172,6 +172,39 @@ const cases: Case[] = [
       // Must NOT be "held" citing the Anna entry — Anna's entry doesn't mention a blanket
     ],
   },
+  // #422 review: harder cases — near-miss, busy night, held atoms ≠ 0
+  {
+    name: "Near-miss — similar but different runs (running)",
+    goal: "running",
+    transcript: `m:kkk1 [inbound 2025-10-07 19:30] Tester: did 3 miles this morning in the park, felt great\nm:kkk2 [inbound 2025-10-07 19:31] Tester: different route than Tuesday though`,
+    currentEntries: `p:root "Maya" [root]\np:area1 "Running" [area]\n  e:exist1 [result] Ran 2.5 miles on Tuesday (2025-10-05)\np:goal1 "5K race" [goal]`,
+    expect: [
+      { text: "3 miles", disposition: "new" },
+      // Different run, different day — must be new, not update/held
+    ],
+  },
+  {
+    name: "Busy night — mixed root, area, goal facts (running,study)",
+    goal: "running,study",
+    transcript: `m:lll1 [inbound 2025-10-07 20:00] Tester: got a new job at the hospital starting next month\nm:lll2 [inbound 2025-10-07 20:02] Tester: also my knee's been fine since last week so I'm back to full distance\nm:lll3 [inbound 2025-10-07 20:05] Tester: scored 82% on the practice quiz today`,
+    currentEntries: `p:root "Sam" [root]\n  e:exist1 [fact] Works as a nurse\np:area1 "Running" [area]\n  e:exist2 [fact] Knee was sore last week\np:goal1 "5K race" [goal]\np:goal2 "CPA exam" [goal]`,
+    expect: [
+      { text: "hospital", disposition: "update", citedContains: "nurse" }, // updates existing job fact
+      { text: "knee", disposition: "update", citedContains: "sore" }, // area update
+      { text: "82%", disposition: "new" },             // goal-specific result
+    ],
+  },
+  {
+    name: "Mixed held and new — some facts known, some fresh (sleep)",
+    goal: "sleep",
+    transcript: `m:mmm1 [inbound 2025-10-07 22:00] Tester: bedtime's still 10:30 and the white noise is working, but I tried melatonin last night and it helped`,
+    currentEntries: `p:root "Rob" [root]\np:area1 "Sleep" [area]\np:goal1 "Bedtime routine" [goal]\n  e:exist1 [fact] Bedtime at 10:30\n  e:exist2 [fact] Uses white noise machine`,
+    expect: [
+      { text: "10:30", disposition: "held", citedContains: "10:30" },
+      { text: "white noise", disposition: "held", citedContains: "white noise" },
+      { text: "melatonin", disposition: "new" },
+    ],
+  },
 ];
 
 async function runCase(model: ClaudeModel, c: Case): Promise<{ pass: boolean; details: string[] }> {
@@ -249,27 +282,38 @@ async function runCase(model: ClaudeModel, c: Case): Promise<{ pass: boolean; de
   return { pass, details };
 }
 
+const runs = Number(process.argv.find((_, i) => process.argv[i - 1] === "--runs") ?? "1");
+
 const client = new Anthropic({ apiKey });
 const model = makeModel(client);
 let passed = 0;
 let failed = 0;
-let totalCost = 0;
 
-console.log(`Compare step eval: ${cases.length} cases against ${MODEL}\n`);
+console.log(`Compare step eval: ${cases.length} cases × ${runs} run(s) against ${MODEL}\n`);
 
 for (const c of cases) {
+  let runPassed = 0;
+  const allDetails: string[][] = [];
   const start = Date.now();
-  const result = await runCase(model, c);
+
+  for (let r = 0; r < runs; r++) {
+    const result = await runCase(model, c);
+    if (result.pass) runPassed++;
+    allDetails.push(result.details);
+  }
   const elapsed = ((Date.now() - start) / 1000).toFixed(1);
 
-  const icon = result.pass ? "✓" : "✗";
-  console.log(`${icon} ${c.name} (${c.goal}) — ${elapsed}s`);
-  for (const d of result.details) console.log(d);
+  const icon = runPassed === runs ? "✓" : runPassed > 0 ? "~" : "✗";
+  const runsLabel = runs > 1 ? ` (${runPassed}/${runs})` : "";
+  console.log(`${icon} ${c.name} (${c.goal})${runsLabel} — ${elapsed}s`);
+  // Show details of the last run (or first failed run)
+  const showIdx = runs === 1 ? 0 : allDetails.findIndex((d) => d.some((l) => l.includes("WRONG") || l.includes("MISS") || l.includes("DUPLICATE") || l.includes("OVER-MERGE")));
+  for (const d of allDetails[showIdx >= 0 ? showIdx : allDetails.length - 1]!) console.log(d);
   console.log();
 
-  if (result.pass) passed++;
+  if (runPassed === runs) passed++;
   else failed++;
 }
 
-console.log(`\n${passed} passed, ${failed} failed out of ${cases.length} cases.`);
+console.log(`\n${passed} passed, ${failed} failed out of ${cases.length} cases${runs > 1 ? ` (${runs} runs each, all must pass)` : ""}.`);
 if (failed > 0) process.exitCode = 1;

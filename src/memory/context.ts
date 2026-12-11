@@ -12,7 +12,7 @@ import {
   getChildren,
   getDailies,
   getEntries,
-  getEntrySources,
+  getEntrySourcesBatch,
   getGoalPage,
   getPages,
   entryRef,
@@ -80,16 +80,21 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
 
   // 2. Coaching page: rendered in full (About + current entries)
   const coachingEntries = (await getEntries(db, coaching.id)).filter((e) => e.status === "current" || e.status === "open");
+  const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
+  // #422 fix: batch-load entry sources for all entries in the memory block (one query)
+  const allBlockEntryIds = [...coachingEntries, ...rootEntries].map((e) => e.id);
+  // Goal entries loaded later; we'll batch those separately in renderGoalSection
+  const blockSourcesMap = await getEntrySourcesBatch(db, allBlockEntryIds);
+
   const coachingLines = [
     `${pageRef(coaching.id)} Coaching [coaching]`,
     ...(coaching.about ? [`About: ${coaching.about}`] : []),
-    ...(await Promise.all(coachingEntries.map((e) => renderEntry(db, e)))),
+    ...coachingEntries.map((e) => renderEntry(e, blockSourcesMap)),
   ];
   sections.push(coachingLines.join("\n"));
 
   // 3. Root page: current entries (no About: the card replaces it), then every tier-1 page as a map line
-  const rootEntries = (await getEntries(db, root.id)).filter((e) => e.status === "current" || e.status === "open");
-  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...(await Promise.all(rootEntries.map((e) => renderEntry(db, e))))];
+  const rootLines = [`${pageRef(root.id)} ${root.title ?? tester.name ?? "Root"} [root]`, ...rootEntries.map((e) => renderEntry(e, blockSourcesMap))];
   const tier1 = allPages.filter((p) => p.parentId === root.id);
   if (tier1.length) {
     rootLines.push("Map:");
@@ -214,15 +219,15 @@ async function briefSection(db: Db, tester: Tester): Promise<string[]> {
   return [`${BRIEF_LABEL}, as of ${brief.at.toISOString().slice(0, 10)}\n${brief.brief}`];
 }
 
-/** Render one entry as a compact line, with file pointers (#422). */
-async function renderEntry(db: Db, e: MemoryEntry): Promise<string> {
+/** Render one entry as a compact line, with file pointers (#422).
+ *  sourcesMap: pre-loaded entry sources (batch query); falls back to no pointers if missing. */
+function renderEntry(e: MemoryEntry, sourcesMap?: Map<string, { kind: string; refId: string; pages: string | null }[]>): string {
   const when = e.when ? ` (${e.when})` : "";
   const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
   const status = e.status === "open" ? " [open]" : "";
   const line = `- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${status}`;
-  // #422: append file pointers
-  const sources = await getEntrySources(db, e.id);
-  const fileSources = sources.filter((s) => s.kind === "file");
+  // #422: append file pointers from the batch-loaded sources
+  const fileSources = (sourcesMap?.get(e.id) ?? []).filter((s) => s.kind === "file");
   if (fileSources.length === 0) return line;
   const pointers = fileSources.map((s) => {
     const pagesStr = s.pages ? ` pp. ${s.pages}` : "";
@@ -235,11 +240,13 @@ async function renderEntry(db: Db, e: MemoryEntry): Promise<string> {
 async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, allPages: MemoryPage[], sections: string[]): Promise<void> {
   const parent = goalPage.parentId ? allPages.find((p) => p.id === goalPage.parentId) : undefined;
   const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => e.status === "current" || e.status === "open");
+  // #422 fix: batch-load sources for goal entries
+  const goalSourcesMap = await getEntrySourcesBatch(db, goalEntries.map((e) => e.id));
   const lines = [
     `${pageRef(goalPage.id)} ${goalPage.title} [goal, focus]`,
     ...(parent?.about ? [`Area: ${parent.title} — ${parent.about}`] : []),
     ...(goalPage.about ? [`About: ${goalPage.about}`] : []),
-    ...(await Promise.all(goalEntries.map((e) => renderEntry(db, e)))),
+    ...goalEntries.map((e) => renderEntry(e, goalSourcesMap)),
   ];
 
   // #410: Results list (result entries on the goal page and subpages)
