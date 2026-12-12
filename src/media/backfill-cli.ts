@@ -23,7 +23,7 @@ import { memoryStart } from "../memory/helpers.js";
 import { mediaKind, type MediaStore } from "./storage.js";
 import { prepareImageForClaude } from "./images.js";
 import type { FileReader } from "./reader.js";
-import { lockTester, unlockTester } from "../memory/tester-lock.js";
+import { lockTester } from "../memory/tester-lock.js";
 
 const dryRun = process.argv.includes("--dry-run");
 const redo = process.argv.includes("--redo");
@@ -33,7 +33,7 @@ const testerDigits = testerArg >= 0 ? process.argv[testerArg + 1]?.replace(/\D/g
 const url = process.env.DATABASE_URL;
 if (!url) { console.error("DATABASE_URL required"); process.exit(1); }
 
-const { db, close } = createDb(url);
+const { db, pool, close } = createDb(url);
 let created = 0;
 let reread = 0;
 let chunks = 0;
@@ -42,7 +42,7 @@ let cleaned = 0;
 
 let media: MediaStore | undefined;
 let reader: FileReader | undefined;
-const lockedTesters = new Set<string>();
+const testerUnlocks = new Map<string, () => Promise<void>>();
 
 /** Check if a file needs (re-)reading: no chunks, only old-copy chunks, or status "failed". */
 async function needsRead(fileId: string, fileSummary: string | null): Promise<boolean> {
@@ -95,9 +95,9 @@ try {
 
   // Per-tester advisory lock: prevent keeper from writing while we backfill files.
   async function ensureLocked(testerId: string): Promise<void> {
-    if (lockedTesters.has(testerId)) return;
-    await lockTester(db, testerId);
-    lockedTesters.add(testerId);
+    if (testerUnlocks.has(testerId)) return;
+    const unlock = await lockTester(pool, testerId);
+    testerUnlocks.set(testerId, unlock);
   }
 
   for (const { messages: m, testers: t } of rows) {
@@ -257,9 +257,9 @@ try {
 
   console.log(`\n${dryRun ? "Would process" : "Processed"}: ${created} succeeded, ${reread} re-read, ${failed} failed, ${chunks} chunk(s)${cleaned ? `, ${cleaned} cleaned up` : ""}`);
 } finally {
-  // Release all per-tester advisory locks
-  try {
-    for (const id of lockedTesters) await unlockTester(db, id);
-  } catch { /* closing anyway */ }
+  // Release all per-tester advisory locks (each on its pinned connection)
+  for (const unlock of testerUnlocks.values()) {
+    try { await unlock(); } catch { /* closing anyway */ }
+  }
   await close();
 }

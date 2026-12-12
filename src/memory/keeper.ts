@@ -13,7 +13,7 @@ import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
 import { fileCall, writeDay } from "./writer.js";
 import { callPieces, getCall, toFile } from "../onboarding/call.js";
-import { tryLockTester, unlockTester } from "./tester-lock.js";
+import { tryLockTester } from "./tester-lock.js";
 import { mediaLabel, messageRef, messageTime } from "./helpers.js";
 
 /**
@@ -81,9 +81,10 @@ export interface MemoryKeeperDeps {
   /** #312: today's kickoff step designed, after the person notes and before the planner. Runs even if the pass failed. */
   stepDesign?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
-  /** Override per-tester lock functions (default: Postgres advisory locks). */
-  tryLock?: (testerId: string) => Promise<boolean>;
-  unlock?: (testerId: string) => Promise<void>;
+  /** Connection pool for advisory locks. Required for the default lock; ignored when tryLock is overridden. */
+  pool?: import("./tester-lock.js").LockPool;
+  /** Override per-tester lock (default: Postgres advisory lock on pool). Returns unlock callback, or null if held. */
+  tryLock?: (testerId: string) => Promise<(() => Promise<void>) | null>;
 }
 
 export interface MemoryKeeper {
@@ -152,14 +153,14 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     if (!deps.model || !deps.checker) return written;
     if ((retryAfter.get(tester.id) ?? 0) > now.getTime()) return written;
     // Per-tester advisory lock: skip if a CLI (rebuild, backfill) holds the lock.
-    const tryLock = deps.tryLock ?? ((id: string) => tryLockTester(deps.db, id));
-    const unlock = deps.unlock ?? ((id: string) => unlockTester(deps.db, id).then(() => {}));
-    const locked = await tryLock(tester.id);
-    if (!locked) {
-      deps.log.info({ contact: maskNumber(tester.phone) }, "Skipping tester: advisory lock held by another process");
+    const tryLock = deps.tryLock ?? (deps.pool ? ((id: string) => tryLockTester(deps.pool!, id)) : undefined);
+    if (!tryLock) return await forTesterLocked(tester, now); // no pool → no locking (tests without injectable lock)
+    const unlock = await tryLock(tester.id);
+    if (!unlock) {
+      deps.log.info({ contact: maskNumber(tester.phone), event: "memory.lock_skipped" }, "Skipping tester: advisory lock held by another process");
       return written;
     }
-    try { return await forTesterLocked(tester, now); } finally { await unlock(tester.id); }
+    try { return await forTesterLocked(tester, now); } finally { await unlock(); }
   }
 
   async function forTesterLocked(tester: Tester, now: Date): Promise<string[]> {

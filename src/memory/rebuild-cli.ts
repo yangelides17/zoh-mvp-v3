@@ -32,7 +32,7 @@ import { localDate } from "../coach/state.js";
 import { deleteMemoryKeepForget } from "./store.js";
 import { cancelEntry, pendingEntries, entryPointers } from "../schedule/store.js";
 import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
-import { lockTester, unlockTester } from "./tester-lock.js";
+import { lockTester } from "./tester-lock.js";
 
 /** Use the same models the live nightly keeper uses (CLAUDE_MODEL env var, default matches wiring.ts). */
 const WRITER_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
@@ -158,8 +158,8 @@ async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Test
   return cost;
 }
 
-const { db, close } = createDb(dbUrl);
-let lockedTesterId: string | undefined;
+const { db, pool, close } = createDb(dbUrl);
+let unlockTester: (() => Promise<void>) | undefined;
 try {
   // Find the tester
   const found = await db.select().from(testers).where(like(testers.phone, `%${digits}`));
@@ -172,8 +172,7 @@ try {
 
   // Acquire per-tester advisory lock (blocking — waits if the keeper holds it).
   // Prevents the keeper from writing this tester's memory while the CLI runs.
-  await lockTester(db, tester.id);
-  lockedTesterId = tester.id;
+  unlockTester = await lockTester(pool, tester.id);
   console.log("Advisory lock acquired (keeper will skip this tester until we're done).");
 
   // #409: refuse to run on production unless --production is explicitly passed.
@@ -351,6 +350,6 @@ try {
   console.log(`${maskNumber(tester.phone)} memory rebuilt.`);
 } finally {
   // Release the advisory lock before closing (best-effort; also released on disconnect).
-  if (lockedTesterId) try { await unlockTester(db, lockedTesterId); } catch { /* closing anyway */ }
+  if (unlockTester) try { await unlockTester(); } catch { /* closing anyway */ }
   await close();
 }

@@ -11,6 +11,8 @@ export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
 
 export interface DbHandle {
   db: Db;
+  /** The underlying connection pool (for advisory locks and other session-pinned operations). */
+  pool: pg.Pool;
   close(): Promise<void>;
   /** Applies pending migrations (idempotent). Runs at startup so the schema always matches the code. */
   migrate(): Promise<void>;
@@ -26,6 +28,7 @@ export function createDb(databaseUrl: string): DbHandle {
   const db = drizzle({ client: pool, schema });
   return {
     db,
+    pool,
     close: () => pool.end(),
     migrate: async () => {
       await migrate(drizzle({ client: pool }), { migrationsFolder });

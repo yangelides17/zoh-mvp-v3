@@ -210,7 +210,7 @@ const CHECKER_MAX_TOKENS = 256;
 const PLANNER_MAX_TOKENS = 16_000;
 
 /** The overnight memory pass over the same database, allowed numbers and clock as the app, on the coach's model. */
-export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts?: { ruleSeedFailed?: boolean }): MemoryKeeper {
+export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts?: { ruleSeedFailed?: boolean; pool?: import("./memory/tester-lock.js").LockPool }): MemoryKeeper {
   const p = deps.pipeline;
   const checkerModel = config.claude.apiKey
     ? createClaudeModel({
@@ -233,6 +233,7 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
   const designer = makeDesigner(config, p.db, p.media, p.watcher);
   return createMemoryKeeper({
     db: p.db,
+    pool: opts?.pool,
     log,
     model: config.claude.apiKey
       ? createClaudeModel({

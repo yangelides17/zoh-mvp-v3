@@ -2846,13 +2846,12 @@ describe("per-tester advisory lock", () => {
       sentAt: zonedTime("2025-10-06", "10:00", TZ), createdAt: zonedTime("2025-10-06", "10:00", TZ),
     });
 
-    // Simulate an external process holding the lock via injectable tryLock
+    // Simulate an external process holding the lock: tryLock returns null
     const fakeModel = new FakeClaudeModel("I will write a summary.");
     const keeper = createMemoryKeeper({
       db, log: silent, model: fakeModel, checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [PHONE],
-      tryLock: async () => false, // always "held by another process"
-      unlock: async () => {},
+      tryLock: async () => null, // always "held by another process"
     });
 
     const dayAt = zonedTime("2025-10-07", "03:00", TZ);
@@ -2881,8 +2880,7 @@ describe("per-tester advisory lock", () => {
     const keeper = createMemoryKeeper({
       db, log: silent, model: fakeModel, checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [PHONE],
-      tryLock: async () => false, // held by rebuild
-      unlock: async () => {},
+      tryLock: async () => null, // held by rebuild
     });
 
     const dayAt = zonedTime("2025-10-07", "03:00", TZ);
@@ -2911,8 +2909,7 @@ describe("per-tester advisory lock", () => {
     const keeper = createMemoryKeeper({
       db, log: silent, model: fakeModel, checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [PHONE],
-      tryLock: async () => true, // available
-      unlock: async () => { unlocked = true; },
+      tryLock: async () => async () => { unlocked = true; }, // lock acquired, returns unlock callback
     });
 
     // Use tickTester directly (bypasses run's tester-selection logic)

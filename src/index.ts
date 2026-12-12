@@ -19,7 +19,7 @@ try {
   process.exit(1);
 }
 
-const { db, close: closeDb, migrate } = createDb(config.databaseUrl);
+const { db, pool, close: closeDb, migrate } = createDb(config.databaseUrl);
 try {
   await migrate();
 } catch (err) {
@@ -94,7 +94,7 @@ dispatcher = dispatcherFor(deps, app.log, { lineNumber: config.sendblue.number }
 dispatcher.start();
 
 // Coach memory: each tester's day is filed overnight (3 am their time); checked once a minute.
-keeper = memoryKeeperFor(config, deps, app.log, { ruleSeedFailed });
+keeper = memoryKeeperFor(config, deps, app.log, { ruleSeedFailed, pool });
 keeper.start();
 
 // Founder console: a one-line why on each alert, and weekly summaries Sunday 8 am Eastern; checked once a minute.

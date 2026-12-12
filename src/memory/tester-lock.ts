@@ -3,10 +3,10 @@
  * from writing the same tester's memory at the same time.
  *
  * Uses Postgres session-level advisory locks keyed on a stable hash of the tester UUID.
- * pg_try_advisory_lock returns false when another session holds the lock.
+ * The lock and unlock MUST run on the same database connection (session-level locks are
+ * per-connection). This module pins a dedicated connection from the pool for the lock's
+ * lifetime, returning an `unlock` callback that releases on that same connection.
  */
-import { sql } from "drizzle-orm";
-import type { Db } from "../db/client.js";
 
 /** Convert a UUID string to a bigint key for pg_advisory_lock (uses the first 8 hex chars → int32). */
 function lockKey(testerId: string): number {
@@ -16,35 +16,61 @@ function lockKey(testerId: string): number {
   return (0x5A4F4800 ^ parseInt(hex, 16)) | 0; // signed 32-bit int
 }
 
+/** A query runner: either a pg.PoolClient or a PGlite instance — anything with `.query()`. */
+interface Queryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+/** A pool that can check out a dedicated client. */
+export interface LockPool {
+  connect(): Promise<Queryable & { release(): void }>;
+}
+
 /**
  * Try to acquire a per-tester advisory lock (non-blocking).
- * Returns true if the lock was acquired, false if another session holds it.
+ * Returns an `unlock` function if acquired, or `null` if another session holds the lock.
+ * The unlock MUST be called when done (including on error) to release the pinned connection.
  */
-export async function tryLockTester(db: Db, testerId: string): Promise<boolean> {
+export async function tryLockTester(pool: LockPool, testerId: string): Promise<(() => Promise<void>) | null> {
   const key = lockKey(testerId);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- db.execute returns QueryResult or rows depending on driver
-  const result: any = await db.execute(sql`SELECT pg_try_advisory_lock(${key}) AS locked`);
-  const row = (result.rows ?? result)[0] as { locked: boolean } | undefined;
-  return row?.locked ?? false;
+  const client = await pool.connect();
+  try {
+    const result = await client.query("SELECT pg_try_advisory_lock($1) AS locked", [key]);
+    if (!result.rows[0]?.locked) {
+      client.release();
+      return null;
+    }
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try { await client.query("SELECT pg_advisory_unlock($1)", [key]); }
+      finally { client.release(); }
+    };
+  } catch (err) {
+    client.release();
+    throw err;
+  }
 }
 
 /**
  * Acquire a per-tester advisory lock (blocking — waits until available).
- * Use for CLIs that must proceed (rebuild, backfill).
+ * Returns an `unlock` function. Use for CLIs that must proceed (rebuild, backfill).
  */
-export async function lockTester(db: Db, testerId: string): Promise<void> {
+export async function lockTester(pool: LockPool, testerId: string): Promise<() => Promise<void>> {
   const key = lockKey(testerId);
-  await db.execute(sql`SELECT pg_advisory_lock(${key})`);
-}
-
-/**
- * Release a per-tester advisory lock.
- * Returns true if the lock was held on this connection and released, false otherwise.
- */
-export async function unlockTester(db: Db, testerId: string): Promise<boolean> {
-  const key = lockKey(testerId);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- db.execute returns QueryResult or rows depending on driver
-  const result: any = await db.execute(sql`SELECT pg_advisory_unlock(${key}) AS released`);
-  const row = (result.rows ?? result)[0] as { released: boolean } | undefined;
-  return row?.released ?? false;
+  const client = await pool.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1)", [key]);
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try { await client.query("SELECT pg_advisory_unlock($1)", [key]); }
+      finally { client.release(); }
+    };
+  } catch (err) {
+    client.release();
+    throw err;
+  }
 }
