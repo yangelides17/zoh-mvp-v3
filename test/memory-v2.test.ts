@@ -608,7 +608,7 @@ describe("nightly writer tools", () => {
         atoms: overrides.atoms ?? [],
         accountedItems: new Set<number>(),
         dismissedItems: new Set<number>(),
-        designRunIds: new Set<string>(), fileIndex: new Map(),
+        designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
       },
       root, coaching, people, places,
     };
@@ -943,6 +943,121 @@ describe("nightly writer tools", () => {
     const fileSection = block.split("FILES THEY SENT")[1] ?? "";
     const count = (fileSection.match(new RegExp(mediaMsg!.id.slice(0, 8), "g")) ?? []).length;
     expect(count).toBe(1);
+  });
+
+  // ─── Auto-attach file pointers ─────────────────────────────────
+
+  it("auto-attach: f:-sourced atom → file pointer on entry; m:-sourced atom → no pointer", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document", summary: "Study guide" }, at);
+    ctx.fileIndex.set(file.id, { messageId: msgId });
+    // Atom 1 from f: (the file content), atom 2 from m: (the text)
+    ctx.atoms = [
+      { index: 1, disposition: "new", text: "Study guide has 4 chapters", source: `f:${file.id.slice(0, 8)}`, targetPage: pageRef(root.id) },
+      { index: 2, disposition: "new", text: "Quiz at 10, 2, and 5", source: `m:${msgId.slice(0, 8)}`, targetPage: pageRef(root.id) },
+    ];
+    // Entry for atom 1 — should auto-attach file
+    const r1 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Study guide has 4 chapters",
+      source: `f:${file.id.slice(0, 8)}`, items: [1],
+    });
+    expect(r1.ok).toBe(true);
+    // Entry for atom 2 — should NOT auto-attach
+    const r2 = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "decision", text: "Quiz at 10, 2, and 5",
+      when: "2025-10-07", source: `m:${msgId.slice(0, 8)}`, items: [2],
+    });
+    expect(r2.ok).toBe(true);
+
+    const entries = await getEntries(db, root.id);
+    const { getEntrySources } = await import("../src/memory/store.js");
+    const matSources = await getEntrySources(db, entries.find((e) => e.text.includes("4 chapters"))!.id);
+    expect(matSources).toHaveLength(1);
+    expect(matSources[0]!.kind).toBe("file");
+    const schSources = await getEntrySources(db, entries.find((e) => e.text.includes("Quiz"))!.id);
+    expect(schSources).toHaveLength(0);
+  });
+
+  it("auto-attach: media-only message → entry auto-gets file pointer", async () => {
+    const [mediaMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: null,
+      mediaUrl: "https://example.com/score.png",
+      sentAt: zonedTime("2025-10-06", "19:00", TZ), createdAt: zonedTime("2025-10-06", "19:00", TZ),
+    }).returning();
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    ctx.dayMessageIds.add(mediaMsg!.id);
+    ctx.mediaOnlyMessageIds.add(mediaMsg!.id);
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: mediaMsg!.id, kind: "photo", summary: "Score screen" }, at);
+    ctx.fileIndex.set(file.id, { messageId: mediaMsg!.id });
+
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "result", text: "Scored 72%",
+      source: `m:${mediaMsg!.id.slice(0, 8)}`, when: "2025-10-06",
+      value: 72, out_of: 100, unit: "%",
+    });
+    expect(result.ok).toBe(true);
+    const entries = await getEntries(db, root.id);
+    const { getEntrySources } = await import("../src/memory/store.js");
+    const sources = await getEntrySources(db, entries.find((e) => e.text === "Scored 72%")!.id);
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.kind).toBe("file");
+  });
+
+  it("skipped atoms are pre-accounted and don't block daily summary", async () => {
+    const { ctx } = await makeCtx({
+      atoms: [
+        { index: 1, disposition: "skipped" as import("../src/memory/writer.js").Atom["disposition"], text: "not noteworthy", source: "f:abc12345", note: "selfie, no factual content" },
+      ],
+    });
+    ctx.accountedItems.add(1);
+    const result = await runWriterTool(ctx, "write_daily_summary", { text: "Quiet day." });
+    expect(result.ok).toBe(true);
+  });
+
+  it("skipped coerced to new when source is not f:", async () => {
+    const { runCompareStep } = await import("../src/memory/writer.js");
+    // A model that returns a skipped atom with an m: source
+    const model = new FakeClaudeModel(JSON.stringify([
+      { disposition: "skipped", text: "not noteworthy", source: "m:abc12345", note: "just a greeting" },
+    ]));
+    const atoms = await runCompareStep(model, "m:abc1 Tester: hi", [], undefined, "");
+    expect(atoms[0]!.disposition).toBe("new"); // coerced from skipped
+  });
+
+  it("validateSource accepts f: refs scoped to today's messages", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: msgId, kind: "document" }, at);
+    ctx.fileIndex.set(file.id, { messageId: msgId });
+    // Source with f: ref should work because file's message is in dayMessageIds
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "File content", source: `f:${file.id.slice(0, 8)}`,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("validateSource rejects f: refs from files not in today's messages", async () => {
+    const { ctx, root } = await makeCtx();
+    ctx.openedPages.add(root.id);
+    // Create a file on a DIFFERENT message not in dayMessageIds
+    const [otherMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Old text",
+      sentAt: zonedTime("2025-10-01", "10:00", TZ), createdAt: zonedTime("2025-10-01", "10:00", TZ),
+    }).returning();
+    const { createFile } = await import("../src/memory/files.js");
+    const file = await createFile(db, { testerId: tester.id, messageId: otherMsg!.id, kind: "document" }, at);
+    ctx.fileIndex.set(file.id, { messageId: otherMsg!.id });
+    // dayMessageIds does NOT contain otherMsg.id
+    const result = await runWriterTool(ctx, "add_entry", {
+      page: pageRef(root.id), type: "fact", text: "Old file content", source: `f:${file.id.slice(0, 8)}`,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("not from today");
   });
 
   it("replace via tool sets replaces_id and expires old", async () => {
@@ -1493,7 +1608,7 @@ describe("#410 progress, extraction, tools", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // write_daily_summary should be blocked
     const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
@@ -1520,7 +1635,7 @@ describe("#410 progress, extraction, tools", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // Dismiss items 1 and 3, leaving 2
     const result = await runWriterTool(ctx, "dismiss_items", { items: [1, 3], reason: "Tracker holds it" });
@@ -1652,7 +1767,7 @@ describe("#410 progress, extraction, tools", () => {
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
       atoms: [] as import("../src/memory/writer.js").Atom[],
-      accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     const result = await runWriterTool(ctx, "add_entry", {
       page: pageRef(root.id), type: "result", text: "Section 3 score",
@@ -1881,7 +1996,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // File one result covering only item 1
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -1965,7 +2080,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
 
     // File first score (item 1)
@@ -2006,7 +2121,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
 
     // File items 1-5 as entries
@@ -2258,7 +2373,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // First entry succeeds
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2286,7 +2401,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: [] as import("../src/memory/writer.js").Atom[], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: [] as import("../src/memory/writer.js").Atom[], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // 68% on section 3
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2315,7 +2430,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: [], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: [], accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // First fact succeeds
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2349,7 +2464,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // First entry succeeds, marks atom 1
     await runWriterTool(ctx, "add_entry", {
@@ -2452,7 +2567,7 @@ describe("fix tests", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId, msg2!.id]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // First result from the text → succeeds
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2526,7 +2641,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: preAccounted, dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: preAccounted, dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // Only atom 1 (new) is unaccounted
     const unaccounted = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index));
@@ -2545,7 +2660,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // Blocked
     const blocked = await runWriterTool(ctx, "write_daily_summary", { text: "A day." });
@@ -2574,7 +2689,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     const r = await runWriterTool(ctx, "add_entry", {
       page: pageRef(root.id), type: "fact", text: "Fact A filed",
@@ -2598,7 +2713,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     const r = await runWriterTool(ctx, "replace_entry", {
       entry: `e:${original.id.slice(0, 8)}`, text: "Runs 4x a week",
@@ -2621,7 +2736,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // Dismiss the "new" atom
     const result = await runWriterTool(ctx, "dismiss_items", { items: [1], reason: "Too vague" });
@@ -2643,7 +2758,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>([root.id]), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: new Set<number>(), dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // File first result
     const r1 = await runWriterTool(ctx, "add_entry", {
@@ -2681,7 +2796,7 @@ describe("#421 compare step", () => {
       openedPages: new Set<string>(), createdPages: new Set<string>(),
       wroteDaily: false, dayMessageIds: new Set([msgId]),
       checker: new FakeClaudeModel("SAFE"), forgetTopics: [] as string[],
-      atoms: items, accountedItems: preAccounted, dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(),
+      atoms: items, accountedItems: preAccounted, dismissedItems: new Set<number>(), designRunIds: new Set<string>(), fileIndex: new Map(), mediaOnlyMessageIds: new Set<string>(), todayFileRefs: new Set<string>(),
     };
     // All atoms are pre-accounted → write_daily_summary should be allowed
     const result = await runWriterTool(ctx, "write_daily_summary", { text: "Quiet day." });
