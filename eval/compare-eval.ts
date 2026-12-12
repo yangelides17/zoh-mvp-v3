@@ -75,7 +75,7 @@ interface Case {
   transcript: string;
   currentEntries: string;
   /** Expected dispositions per atom text (substring match). */
-  expect: { text: string; disposition: "new" | "partial" | "update" | "held"; citedContains?: string }[];
+  expect: { text: string; disposition: "new" | "partial" | "update" | "held" | "skipped"; citedContains?: string; targetContains?: string; targetNotContains?: string }[];
 }
 
 const cases: Case[] = [
@@ -205,6 +205,38 @@ const cases: Case[] = [
       { text: "melatonin", disposition: "new" },
     ],
   },
+  // ─── File pointer and placement eval cases ───────────────────
+  {
+    name: "File + text: file content → f: source, text → m: source (study)",
+    goal: "study",
+    transcript: `m:ppp1 [inbound 2025-10-07 20:00] Tester: here's my study guide, quiz me at 10, 2 and 5\nNEW FILE CHUNKS TODAY:\nf:file1 [Chapter 1]: Introduction to auditing — 15 pages, covers risk assessment\nf:file1 [Chapter 2]: Internal controls — 20 pages, segregation of duties`,
+    currentEntries: `p:root "Sam" [root]\np:goal1 "CPA exam" [goal]`,
+    expect: [
+      { text: "quiz", disposition: "new" },
+      // File content should produce at least one atom sourced to f:
+    ],
+  },
+  {
+    name: "Selfie — skipped, not noteworthy (running)",
+    goal: "running",
+    transcript: `m:qqq1 [inbound 2025-10-07 18:00] Tester: post-run selfie\nNEW FILE CHUNKS TODAY:\nf:file1 [photo]: selfie in running clothes, smiling, park in background`,
+    currentEntries: `p:root "Maya" [root]\np:area1 "Running" [area]\np:goal1 "5K race" [goal]`,
+    expect: [
+      { text: "not noteworthy", disposition: "skipped" },
+    ],
+  },
+  {
+    name: "Call — life facts on root/area, coaching prefs on Coaching",
+    goal: "running",
+    transcript: `c:call1 [onboarding call]\nFounder: Tell me about yourself.\nTester: I'm a nurse at Memorial Hospital, work three 12-hour shifts a week. I want to start running.\nFounder: How do you want ZOH to coach you?\nTester: Keep it short, I'm usually exhausted after shifts. Don't push too hard on rest days.`,
+    currentEntries: `p:root "Sam" [root]\np:coaching "Coaching" [coaching]\np:area1 "Running" [area]\np:goal1 "5K race" [goal]`,
+    expect: [
+      { text: "nurse", disposition: "new", targetNotContains: "coaching" },
+      { text: "12-hour", disposition: "new", targetNotContains: "coaching" },
+      { text: "short", disposition: "new", targetContains: "coaching" },
+      { text: "push", disposition: "new", targetContains: "coaching" },
+    ],
+  },
 ];
 
 async function runCase(model: ClaudeModel, c: Case): Promise<{ pass: boolean; details: string[] }> {
@@ -242,6 +274,20 @@ async function runCase(model: ClaudeModel, c: Case): Promise<{ pass: boolean; de
       const withCite = withDisp.filter((a) => a.citedText?.toLowerCase().includes(exp.citedContains!.toLowerCase()));
       if (withCite.length === 0) {
         details.push(`  MISSING CITE: "${exp.text}" [${exp.disposition}] should cite something containing "${exp.citedContains}", cited: "${withDisp[0]?.citedText ?? "(none)"}"`);
+        pass = false;
+      }
+    }
+    if (exp.targetContains) {
+      const withTarget = withDisp.filter((a) => a.targetPage?.toLowerCase().includes(exp.targetContains!.toLowerCase()));
+      if (withTarget.length === 0) {
+        details.push(`  WRONG TARGET: "${exp.text}" [${exp.disposition}] should target something containing "${exp.targetContains}", got: "${withDisp[0]?.targetPage ?? "(none)"}"`);
+        pass = false;
+      }
+    }
+    if (exp.targetNotContains) {
+      const wrongTarget = withDisp.filter((a) => a.targetPage?.toLowerCase().includes(exp.targetNotContains!.toLowerCase()));
+      if (wrongTarget.length > 0) {
+        details.push(`  WRONG TARGET: "${exp.text}" [${exp.disposition}] should NOT target "${exp.targetNotContains}", but does: "${wrongTarget[0]?.targetPage}"`);
         pass = false;
       }
     }

@@ -252,13 +252,13 @@ function obj(properties: Record<string, unknown>, required: string[]): Anthropic
 /** #421: an atom from the compare step — one self-contained fact compared against existing memory. */
 export interface Atom {
   index: number;
-  disposition: "new" | "partial" | "update" | "held";
+  disposition: "new" | "partial" | "update" | "held" | "skipped";
   text: string;
   source: string;        // m: ref, dr: ref, or f: ref
   targetPage?: string;   // for new: p: ref or page name
   existingRef?: string;  // for partial/update/held: e: ref
   citedText?: string;    // for partial/update/held: the existing entry's text
-  note?: string;         // for partial: what's new + "add" or "update"; for update: what changed
+  note?: string;         // for partial: what's new + "add" or "update"; for update: what changed; for skipped: why
 }
 
 interface WriterDayContext {
@@ -289,6 +289,10 @@ interface WriterDayContext {
   designRunIds: Set<string>;
   /** #422: file IDs available on this day (for file pointer validation). Maps file ID → message ID or call ID. */
   fileIndex: Map<string, { messageId?: string; callId?: string }>;
+  /** Media-only message IDs: messages with a file AND content null/empty/≤30 chars. */
+  mediaOnlyMessageIds: Set<string>;
+  /** Today's file refs (f:prefix → fileId) for unjudged-file tracking. */
+  todayFileRefs: Set<string>;
 }
 
 type ToolOutcome = { ok: true; message: string } | { ok: false; error: string };
@@ -306,6 +310,17 @@ async function validateSource(ctx: WriterDayContext, sourceRef: string, origin?:
   if (ctx.callId) {
     if (sourceRef.trim().toLowerCase() === callRef(ctx.callId)) return { ok: true, callId: ctx.callId };
     return { ok: false, error: `${sourceRef} isn't this call: cite it as ${callRef(ctx.callId)}.` };
+  }
+  // File refs: resolve via fileIndex, but only if the file belongs to today's messages or the call
+  if (sourceRef.trim().toLowerCase().startsWith("f:")) {
+    const resolved = resolveFileRef(ctx, sourceRef);
+    if (!resolved) return { ok: false, error: `${sourceRef} is not a known file for this tester.` };
+    // Scope check: the file must belong to one of today's inbound messages or to the call being filed
+    const fileMsg = resolved.messageId;
+    const fileCall = resolved.callId;
+    if (fileMsg && ctx.dayMessageIds.has(fileMsg)) return { ok: true, messageId: fileMsg };
+    if (fileCall && ctx.callId && fileCall === ctx.callId) return { ok: true, callId: fileCall };
+    return { ok: false, error: `${sourceRef} is not from today's messages or this call.` };
   }
   // #410: design run refs for inferred entries
   if (origin === "inferred" && sourceRef.trim().toLowerCase().startsWith("dr:")) {
@@ -341,6 +356,47 @@ function resolveFileRef(ctx: WriterDayContext, fileRef: string): { fileId: strin
     if (id.startsWith(prefix)) return { fileId: id, ...source };
   }
   return undefined;
+}
+
+/**
+ * Auto-attach a file source row when accounted atoms have f: sources, or when the
+ * source message is media-only. Never attaches to text-sourced entries.
+ */
+async function autoAttachFile(ctx: WriterDayContext, entryId: string, items: number[] | undefined, sourceMessageId: string | undefined): Promise<void> {
+  // 1. Atom-sourced: if any accounted atom has an f: source, attach that file
+  if (items?.length) {
+    for (const idx of items) {
+      const atom = ctx.atoms.find((a) => a.index === idx);
+      if (atom && atom.source.trim().toLowerCase().startsWith("f:")) {
+        const resolved = resolveFileRef(ctx, atom.source);
+        if (resolved) {
+          await addEntrySource(ctx.db, entryId, ctx.tester.id, "file", resolved.fileId);
+          return; // one file per auto-attach
+        }
+      }
+    }
+  }
+  // 2. Media-only message: if the source message has a file and no meaningful text
+  if (sourceMessageId && ctx.mediaOnlyMessageIds.has(sourceMessageId)) {
+    const best = pickFileForMessage(ctx, sourceMessageId);
+    if (best) {
+      await addEntrySource(ctx.db, entryId, ctx.tester.id, "file", best);
+    }
+  }
+}
+
+/** Pick the best file row for a message: prefer one with chunks and a summary. */
+function pickFileForMessage(ctx: WriterDayContext, messageId: string): string | undefined {
+  let bestId: string | undefined;
+  let bestScore = -1;
+  for (const [fileId, src] of ctx.fileIndex) {
+    if (src.messageId !== messageId) continue;
+    // Score: 1 for existing, +1 if in todayFileRefs (has chunks)
+    let score = 0;
+    if (ctx.todayFileRefs.has(`f:${fileId.slice(0, 8)}`)) score += 1;
+    if (score > bestScore || bestId === undefined) { bestScore = score; bestId = fileId; }
+  }
+  return bestId;
 }
 
 export async function runWriterTool(ctx: WriterDayContext, name: string, rawInput: unknown): Promise<ToolOutcome> {
@@ -436,6 +492,10 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
           }
         }
       }
+      // Auto-attach file source when accounted atoms have f: sources and no explicit file was passed
+      if (!fileResolved) {
+        await autoAttachFile(ctx, entry.id, input.items, src.messageId);
+      }
       const remaining = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index)).length;
       const extra = remaining > 0 ? ` (${remaining} atom(s) remaining)` : "";
       return { ok: true, message: `Added ${entryRef(entry.id)} to ${pageRef(page.id)}: ${entry.text}${extra}` };
@@ -495,6 +555,10 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
             ctx.accountedItems.add(idx);
           }
         }
+      }
+      // Auto-attach file source when accounted atoms have f: sources and no explicit file was passed
+      if (!fileResolved) {
+        await autoAttachFile(ctx, newEntry.id, input.items, src.messageId);
       }
       const remaining = ctx.atoms.filter((i) => !ctx.accountedItems.has(i.index)).length;
       const extra = remaining > 0 ? ` (${remaining} atom(s) remaining)` : "";
@@ -910,7 +974,7 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
       parts.push(`(source: ${a.source})`);
       return parts.join(" ");
     });
-    sections.push(`COMPARE RESULTS (file new/partial/update atoms; held are pre-accounted; un-hold by filing with a reason if the cited entry doesn't contain the detail)\n${lines.join("\n")}`);
+    sections.push(`COMPARE RESULTS (file new/partial/update atoms; held and skipped are pre-accounted; un-hold by filing with a reason if the cited entry doesn't contain the detail)\n${lines.join("\n")}`);
   }
 
   return sections.filter(Boolean).join("\n\n");
@@ -940,7 +1004,8 @@ Kind rules (carry forward from the extraction prompt):
 - A decision is a lasting choice that changes what they do ("switching to morning runs", "moving bedtime to 10:30"). A plan for one day ("tomorrow I'll do modules 3 and 4") is NOT a decision. A coaching preference ("shorter texts") is a preference, not a decision.
 - Reactions and venting ("lungs on fire", "i hate mornings") are daily-summary lines, not atoms.
 - Do not include: ZOH's words, one-day reactions or venting, anything the tracker already holds (the step, its status, proof), or vague passing mentions.
-- Merge duplicates: if the same fact appears in both a text and its screenshot, return one atom citing the clearest source.
+- Merge duplicates: when a fact comes from a file's content (a screenshot, a document, a photo), source the atom to the f: ref even if the tester's text repeats it, because the file pointer is what lets the coach open it later.
+- Every file in NEW FILE CHUNKS must produce one or more atoms sourced to its f: ref, OR a "skipped" item (disposition "skipped") with a note explaining why it's not noteworthy (e.g. "selfie, no factual content"). No file may be silently skipped.
 
 STEP 2 — COMPARE each atom against the CURRENT ENTRIES provided. Output one disposition:
 - "new": not in memory at all → name the target page (p: ref or "create under <parent>").
@@ -957,13 +1022,13 @@ Examples across varied goals:
 - Atom: "switched to morning runs" — existing e:jkl "Runs in the evening" → update e:jkl.
 
 STEP 3 — Return a JSON array of objects. Each object has:
-  disposition: "new" | "partial" | "update" | "held"
-  text: the atom text
+  disposition: "new" | "partial" | "update" | "held" | "skipped"
+  text: the atom text (for "skipped": "not noteworthy")
   source: the m:/dr:/f: ref
   targetPage: (for "new" only, after confirming no existing entry matches) p: ref or page name. Place on the most specific page: root for cross-life, area for cross-goal, goal for this-goal, subpage for material/results at ~15+ entries.
   existingRef: (for "partial"/"update"/"held") e: ref
   citedText: (for "partial"/"update"/"held") the existing entry's text
-  note: (for "partial") what's new + "add" or "update"; (for "update") what changed
+  note: (for "skipped") why the file isn't noteworthy; (for "partial") what's new + "add" or "update"; (for "update") what changed
 
 Output the JSON array only, no other text. If nothing to extract, return [].`;
 
@@ -999,16 +1064,21 @@ export async function runCompareStep(
   if (!jsonStr) return [];
   const raw = JSON.parse(jsonStr) as unknown;
   if (!Array.isArray(raw)) throw new Error(`Compare step returned non-array: ${typeof raw}`);
-  return (raw as { disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]).map((item, i) => ({
+  return (raw as { disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]).map((item, i) => {
+    let disp = (["new", "partial", "update", "held", "skipped"].includes(item.disposition) ? item.disposition : "new") as Atom["disposition"];
+    // "skipped" is only valid for f: sources; coerce to "new" otherwise
+    if (disp === "skipped" && !String(item.source ?? "").trim().toLowerCase().startsWith("f:")) disp = "new";
+    return {
     index: i + 1,
-    disposition: (["new", "partial", "update", "held"].includes(item.disposition) ? item.disposition : "new") as Atom["disposition"],
+    disposition: disp,
     text: String(item.text ?? "").slice(0, 500),
     source: String(item.source ?? "").slice(0, 40),
     targetPage: item.targetPage ? String(item.targetPage).slice(0, 100) : undefined,
     existingRef: item.existingRef ? String(item.existingRef).slice(0, 40) : undefined,
     citedText: item.citedText ? String(item.citedText).slice(0, 500) : undefined,
     note: item.note ? String(item.note).slice(0, 300) : undefined,
-  }));
+  };
+  });
 }
 
 /**
@@ -1164,6 +1234,7 @@ const CALL_FILING_ONE_PASS = `FILING AN ONBOARDING CALL (not a day of texts): th
 - A line simply missing from the card was a summary choice, not a correction: file it from the transcript if it matters.
 - A fact filed from texts before the call, then restated more precisely on the card: replace_entry with the card's version (an update, not a new entry).
 - Open pages before writing, and prefer what's already there: correct or replace rather than adding the same fact again.
+- Coaching holds only how they want to be coached (timing, tone, how hard to push, what not to do). Their life, job, schedule and habits go on the root or their area, by the same placement rules as texts.
 - No daily summary.`;
 
 /** The call's pass context: its source is the call, and there's no day of texts. */
@@ -1180,6 +1251,7 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
     atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(), fileIndex,
+    mediaOnlyMessageIds: new Set(), todayFileRefs: new Set(),
   };
 }
 
@@ -1210,9 +1282,9 @@ export async function fileCall(
     }
   }
 
-  // Pre-account held atoms
+  // Pre-account held and skipped atoms
   for (const atom of atoms) {
-    if (atom.disposition === "held") ctx.accountedItems.add(atom.index);
+    if (atom.disposition === "held" || atom.disposition === "skipped") ctx.accountedItems.add(atom.index);
   }
   ctx.atoms = atoms;
 
@@ -1289,10 +1361,10 @@ export async function writeDay(
     }
   }
 
-  // #421: pre-account held atoms
+  // #421: pre-account held and skipped atoms
   const preAccounted = new Set<number>();
   for (const atom of atoms) {
-    if (atom.disposition === "held") preAccounted.add(atom.index);
+    if (atom.disposition === "held" || atom.disposition === "skipped") preAccounted.add(atom.index);
   }
 
   // #422: build file index (file ID → originating message/call) for file pointer validation
@@ -1303,11 +1375,33 @@ export async function writeDay(
     fileIndex.set(f.id, { messageId: f.messageId ?? undefined, callId: f.callId ?? undefined });
   }
 
+  // Build media-only message set: messages with a file AND no meaningful text (content null/empty/≤30 chars)
+  const mediaOnlyMessageIds = new Set<string>();
+  for (const [, fileSrc] of fileIndex) {
+    if (fileSrc.messageId && inboundMsgIds.has(fileSrc.messageId)) {
+      const msg = texts.find((m) => m.id === fileSrc.messageId);
+      if (msg && (!msg.content || msg.content.trim().length <= 30)) {
+        mediaOnlyMessageIds.add(msg.id);
+      }
+    }
+  }
+
+  // Track today's file refs for unjudged-file detection
+  const todayFileRefs = new Set(fileChunkTexts.map((c) => c.ref));
+
+  // Unjudged files: files in NEW FILE CHUNKS with no atom sourced to them
+  const judgedFileRefs = new Set(atoms.filter((a) => a.source.startsWith("f:")).map((a) => a.source));
+  const unjudgedFiles = [...todayFileRefs].filter((ref) => !judgedFileRefs.has(ref));
+  if (unjudgedFiles.length > 0) {
+    log?.warn({ contact: maskNumber(tester.phone), date, unjudged: unjudgedFiles }, "Files with no atom from compare step");
+  }
+
   const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
     atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds, fileIndex,
+    mediaOnlyMessageIds, todayFileRefs,
   };
 
   const contextOpts: WriterContextOpts = { atoms, designRuns, plannerBrief: briefForDay };
@@ -1368,9 +1462,13 @@ export async function writeDay(
       partial: ctx.atoms.filter((a) => a.disposition === "partial").length,
       update: ctx.atoms.filter((a) => a.disposition === "update").length,
       held: ctx.atoms.filter((a) => a.disposition === "held").length,
+      skipped: ctx.atoms.filter((a) => a.disposition === "skipped").length,
     };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- metadata is a flexible jsonb column
+    const nightMeta: any = { atoms: atomRecords, counts };
+    if (unjudgedFiles.length > 0) nightMeta.unjudgedFiles = unjudgedFiles;
     await db.update(memoryDaily)
-      .set({ metadata: { atoms: atomRecords, counts } })
+      .set({ metadata: nightMeta })
       .where(and(eq(memoryDaily.testerId, tester.id), eq(memoryDaily.date, date)));
   }
 
@@ -1417,10 +1515,12 @@ export async function renderMemory(db: Db, tester: Tester, opts?: { dump?: boole
         const entryStr = entryCounts ? ` [filed: ${[...entryCounts.entries()].map(([t, n]) => `${n} ${t}`).join(", ")}]` : "";
 
         // #421: show atom metadata if present
-        const meta = d.metadata as { atoms: { index: number; disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]; counts: { total: number; new: number; partial: number; update: number; held: number } } | null;
+        const meta = d.metadata as { atoms: { index: number; disposition: string; text: string; source: string; targetPage?: string; existingRef?: string; citedText?: string; note?: string }[]; counts: { total: number; new: number; partial: number; update: number; held: number; skipped?: number }; unjudgedFiles?: string[] } | null;
         if (meta?.counts) {
           const c = meta.counts;
-          const atomStr = ` [${c.total} atoms: ${c.new} new, ${c.partial} partial, ${c.update} update, ${c.held} held]`;
+          const skippedStr = c.skipped ? `, ${c.skipped} skipped` : "";
+          const unjudgedStr = meta.unjudgedFiles?.length ? ` ⚠ ${meta.unjudgedFiles.length} unjudged file(s): ${meta.unjudgedFiles.join(", ")}` : "";
+          const atomStr = ` [${c.total} atoms: ${c.new} new, ${c.partial} partial, ${c.update} update, ${c.held} held${skippedStr}]${unjudgedStr}`;
           sections.push(`${d.date}:${atomStr}${entryStr} ${d.summary}`);
           // Show each atom
           for (const a of meta.atoms) {
