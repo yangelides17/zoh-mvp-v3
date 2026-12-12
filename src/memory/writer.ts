@@ -1026,10 +1026,9 @@ STEP 3 — Return a JSON array of objects. Each object has:
   text: the atom text (for "skipped": "not noteworthy")
   source: the m:/dr:/f: ref
   targetPage: (for "new" only, after confirming no existing entry matches) p: ref or page name. Place on the most specific page: root for cross-life, area for cross-goal, goal for this-goal, subpage for material/results at ~15+ entries.
-  note: (for "skipped") why the file isn't noteworthy
   existingRef: (for "partial"/"update"/"held") e: ref
   citedText: (for "partial"/"update"/"held") the existing entry's text
-  note: (for "partial") what's new + "add" or "update"; (for "update") what changed
+  note: (for "skipped") why the file isn't noteworthy; (for "partial") what's new + "add" or "update"; (for "update") what changed
 
 Output the JSON array only, no other text. If nothing to extract, return [].`;
 
