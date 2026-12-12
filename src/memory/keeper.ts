@@ -13,6 +13,7 @@ import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
 import { fileCall, writeDay } from "./writer.js";
 import { callPieces, getCall, toFile } from "../onboarding/call.js";
+import { tryLockTester, unlockTester } from "./tester-lock.js";
 import { mediaLabel, messageRef, messageTime } from "./helpers.js";
 
 /**
@@ -80,6 +81,9 @@ export interface MemoryKeeperDeps {
   /** #312: today's kickoff step designed, after the person notes and before the planner. Runs even if the pass failed. */
   stepDesign?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
+  /** Override per-tester lock functions (default: Postgres advisory locks). */
+  tryLock?: (testerId: string) => Promise<boolean>;
+  unlock?: (testerId: string) => Promise<void>;
 }
 
 export interface MemoryKeeper {
@@ -147,6 +151,20 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     const written: string[] = [];
     if (!deps.model || !deps.checker) return written;
     if ((retryAfter.get(tester.id) ?? 0) > now.getTime()) return written;
+    // Per-tester advisory lock: skip if a CLI (rebuild, backfill) holds the lock.
+    const tryLock = deps.tryLock ?? ((id: string) => tryLockTester(deps.db, id));
+    const unlock = deps.unlock ?? ((id: string) => unlockTester(deps.db, id).then(() => {}));
+    const locked = await tryLock(tester.id);
+    if (!locked) {
+      deps.log.info({ contact: maskNumber(tester.phone) }, "Skipping tester: advisory lock held by another process");
+      return written;
+    }
+    try { return await forTesterLocked(tester, now); } finally { await unlock(tester.id); }
+  }
+
+  async function forTesterLocked(tester: Tester, now: Date): Promise<string[]> {
+    const written: string[] = [];
+    if (!deps.model || !deps.checker) return written;
     const ctx = { contact: maskNumber(tester.phone) };
     let failed = false;
     for (const date of daysDue(tester, now)) {

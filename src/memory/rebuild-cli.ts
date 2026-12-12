@@ -32,6 +32,7 @@ import { localDate } from "../coach/state.js";
 import { deleteMemoryKeepForget } from "./store.js";
 import { cancelEntry, pendingEntries, entryPointers } from "../schedule/store.js";
 import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
+import { lockTester, unlockTester } from "./tester-lock.js";
 
 /** Use the same models the live nightly keeper uses (CLAUDE_MODEL env var, default matches wiring.ts). */
 const WRITER_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
@@ -158,6 +159,7 @@ async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Test
 }
 
 const { db, close } = createDb(dbUrl);
+let lockedTesterId: string | undefined;
 try {
   // Find the tester
   const found = await db.select().from(testers).where(like(testers.phone, `%${digits}`));
@@ -167,6 +169,12 @@ try {
   }
   let tester: Tester = found[0]!;
   console.log(`Found: ${tester.name ?? "(no name)"} ${maskNumber(tester.phone)}`);
+
+  // Acquire per-tester advisory lock (blocking — waits if the keeper holds it).
+  // Prevents the keeper from writing this tester's memory while the CLI runs.
+  await lockTester(db, tester.id);
+  lockedTesterId = tester.id;
+  console.log("Advisory lock acquired (keeper will skip this tester until we're done).");
 
   // #409: refuse to run on production unless --production is explicitly passed.
   // RAILWAY_ENVIRONMENT defaults to "production" when unset, so an unset variable also refuses.
@@ -342,5 +350,7 @@ try {
   console.log(`\nDone. ${days.length} days replayed, $${totalCost.toFixed(2)} spent. ${pageCount?.n ?? 0} pages.`);
   console.log(`${maskNumber(tester.phone)} memory rebuilt.`);
 } finally {
+  // Release the advisory lock before closing (best-effort; also released on disconnect).
+  if (lockedTesterId) try { await unlockTester(db, lockedTesterId); } catch { /* closing anyway */ }
   await close();
 }

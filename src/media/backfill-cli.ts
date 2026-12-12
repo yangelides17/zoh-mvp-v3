@@ -23,6 +23,7 @@ import { memoryStart } from "../memory/helpers.js";
 import { mediaKind, type MediaStore } from "./storage.js";
 import { prepareImageForClaude } from "./images.js";
 import type { FileReader } from "./reader.js";
+import { lockTester, unlockTester } from "../memory/tester-lock.js";
 
 const dryRun = process.argv.includes("--dry-run");
 const redo = process.argv.includes("--redo");
@@ -41,6 +42,7 @@ let cleaned = 0;
 
 let media: MediaStore | undefined;
 let reader: FileReader | undefined;
+const lockedTesters = new Set<string>();
 
 /** Check if a file needs (re-)reading: no chunks, only old-copy chunks, or status "failed". */
 async function needsRead(fileId: string, fileSummary: string | null): Promise<boolean> {
@@ -91,7 +93,15 @@ try {
     .innerJoin(testers, eq(testers.phone, messages.contactNumber))
     .where(and(eq(messages.direction, "inbound"), isNotNull(messages.mediaUrl), ...(testerFilter ? [testerFilter] : [])));
 
+  // Per-tester advisory lock: prevent keeper from writing while we backfill files.
+  async function ensureLocked(testerId: string): Promise<void> {
+    if (lockedTesters.has(testerId)) return;
+    await lockTester(db, testerId);
+    lockedTesters.add(testerId);
+  }
+
   for (const { messages: m, testers: t } of rows) {
+    await ensureLocked(t.id);
     // #426: skip files whose source message is forgotten or before memory start
     const sourceTime = m.sentAt ?? m.createdAt;
     const start = memoryStart(t);
@@ -197,6 +207,7 @@ try {
     .where(callQuery);
 
   for (const { call, tester: t } of calls) {
+    await ensureLocked(t.id);
     // #426: skip calls before memory start (reset or forget-everything)
     if (call.createdAt < memoryStart(t)) {
       const [old] = await db.select().from(files).where(eq(files.callId, call.id)).limit(1);
@@ -246,5 +257,9 @@ try {
 
   console.log(`\n${dryRun ? "Would process" : "Processed"}: ${created} succeeded, ${reread} re-read, ${failed} failed, ${chunks} chunk(s)${cleaned ? `, ${cleaned} cleaned up` : ""}`);
 } finally {
+  // Release all per-tester advisory locks
+  try {
+    for (const id of lockedTesters) await unlockTester(db, id);
+  } catch { /* closing anyway */ }
   await close();
 }

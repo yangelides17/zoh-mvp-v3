@@ -2832,3 +2832,96 @@ describe("#426 forgotten media can't come back through files", () => {
     expect(afterChunks.length).toBe(0);
   });
 });
+
+// ─── Per-tester advisory lock ─────────────────────────────────────────
+
+describe("per-tester advisory lock", () => {
+  const silent = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger;
+
+  it("while a tester's lock is held, a keeper tick writes nothing for them", async () => {
+    // Set up a day that needs filing
+    await db.update(testers).set({ memoryThrough: "2025-10-05" }).where(eq(testers.id, tester.id));
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "Lock test day",
+      sentAt: zonedTime("2025-10-06", "10:00", TZ), createdAt: zonedTime("2025-10-06", "10:00", TZ),
+    });
+
+    // Simulate an external process holding the lock via injectable tryLock
+    const fakeModel = new FakeClaudeModel("I will write a summary.");
+    const keeper = createMemoryKeeper({
+      db, log: silent, model: fakeModel, checker: new FakeClaudeModel("SAFE"),
+      allowedNumbers: [PHONE],
+      tryLock: async () => false, // always "held by another process"
+      unlock: async () => {},
+    });
+
+    const dayAt = zonedTime("2025-10-07", "03:00", TZ);
+    const written = await keeper.tick(dayAt);
+
+    // The keeper should have skipped this tester (no days written, no model calls)
+    expect(written.size).toBe(0);
+    expect(fakeModel.requests).toHaveLength(0);
+
+    // The tester's memoryThrough should NOT have advanced
+    const [t] = await db.select().from(testers).where(eq(testers.id, tester.id));
+    expect(t!.memoryThrough).toBe("2025-10-05");
+  });
+
+  it("while a tester's lock is held, the keeper doesn't file their call", async () => {
+    const { onboardingCalls } = await import("../src/db/schema.js");
+
+    // Set up: memory is current (no days due), but there's an unfiled call
+    await db.update(testers).set({ memoryThrough: "2025-10-06", phase: "active" }).where(eq(testers.id, tester.id));
+    await db.insert(onboardingCalls).values({
+      testerId: tester.id, card: "What we learned:\nLikes running\n\nNot true:\nNothing", cardApprovedAt: at, cardApprovedBy: "test",
+      createdAt: at, updatedAt: at,
+    });
+
+    const fakeModel = new FakeClaudeModel("Done");
+    const keeper = createMemoryKeeper({
+      db, log: silent, model: fakeModel, checker: new FakeClaudeModel("SAFE"),
+      allowedNumbers: [PHONE],
+      tryLock: async () => false, // held by rebuild
+      unlock: async () => {},
+    });
+
+    const dayAt = zonedTime("2025-10-07", "03:00", TZ);
+    await keeper.tick(dayAt);
+
+    // The call should NOT have been filed (filedAt stays null)
+    const [call] = await db.select().from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+    expect(call!.filedAt).toBeNull();
+    expect(fakeModel.requests).toHaveLength(0);
+  });
+
+  it("without a lock held, the keeper processes the tester and releases", async () => {
+    // contextStartedAt must be before the day being filed
+    const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
+    await db.update(testers).set({ memoryThrough: "2025-10-05", contextStartedAt: earlyAt, consentAt: earlyAt }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: PHONE, content: "No lock test day",
+      sentAt: zonedTime("2025-10-06", "10:00", TZ), createdAt: zonedTime("2025-10-06", "10:00", TZ),
+    });
+
+    let unlocked = false;
+    // Script the model: compare step returns [], then the writer writes a daily summary
+    const fakeModel = new FakeClaudeModel("Done");
+    fakeModel.script("[]", "Done");
+    const keeper = createMemoryKeeper({
+      db, log: silent, model: fakeModel, checker: new FakeClaudeModel("SAFE"),
+      allowedNumbers: [PHONE],
+      tryLock: async () => true, // available
+      unlock: async () => { unlocked = true; },
+    });
+
+    // Use tickTester directly (bypasses run's tester-selection logic)
+    const dayAt = zonedTime("2025-10-07", "03:00", TZ);
+    const days = await keeper.tickTester(tester, dayAt);
+
+    // The keeper should process the tester and release the lock
+    expect(days.length).toBeGreaterThan(0);
+    expect(fakeModel.requests.length).toBeGreaterThan(0);
+    expect(unlocked).toBe(true);
+  });
+});
