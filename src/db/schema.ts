@@ -474,7 +474,7 @@ export const consoleMessages = pgTable(
     mediaAccount: text("media_account"),
     /** #168: a video longer than ZOH watches: only its start was watched. */
     mediaPartial: boolean("media_partial").notNull().default(false),
-    /** #168: the file on Sendblue's media host, uploaded at Do it, sent with the text. */
+    /** #168: the file on Sendblue's media host, sent with the text; #407: uploaded as the text goes out. */
     sendblueMediaUrl: text("sendblue_media_url"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

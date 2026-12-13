@@ -37,6 +37,7 @@ import { summarizeDays } from "../tracker/streak.js";
 import { loadCurrentPlan, loadRecentDays } from "../coach/state.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { MAX_UNANSWERED } from "./moments.js";
+import type { MediaStore } from "../media/storage.js";
 export { MAX_UNANSWERED };
 
 // ---- Constants ----
@@ -83,6 +84,8 @@ export interface DispatcherDeps {
   log: Logger;
   sendblue?: SendblueClient;
   allowedNumbers: string[];
+  /** #407: the bucket a founder's file is read from as its text goes out. */
+  media?: MediaStore;
   routing?: Routing;
   lineNumber?: string;
   dayKeeper: DayKeeper;
@@ -377,11 +380,12 @@ async function deliver(
   let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
   let messageId: string | undefined;
   try {
-    sent = await deps.sendblue!.sendMessage({ number: tester.phone, content: text });
+    sent = await deps.sendblue!.sendMessage({ number: tester.phone, content: text, ...(file ? { mediaUrl: file.url } : {}) });
   } catch (err) {
     return { ok: false, error: errorText(err) };
   }
   const ids = entries.map((e) => e.id);
+  file?: SentFile,
   try {
     await db.update(scheduleEntries).set({ status: "sent", outcome: record.outcome, updatedAt: now }).where(inArray(scheduleEntries.id, ids));
     const message = await insertOutbound(db, {
@@ -398,6 +402,8 @@ async function deliver(
     });
     messageId = message.id;
     await db.update(scheduleEntries).set({ messageId: message.id }).where(inArray(scheduleEntries.id, ids));
+      // #407: the file that went with it, so the console's thread shows it (from our copy) and memory knows what it was.
+      ...(file ? { mediaUrl: file.url, mediaKey: file.key, mediaContentType: file.contentType, description: file.account } : {}),
     for (const entry of entries) {
       await logEvent(db, entry.id, now, "sent", record.by, record.note);
       // Close the linked founder request so the console shows it went (word for word → "sent", own words → "done").
@@ -418,8 +424,8 @@ async function failEntries(deps: DispatcherDeps, tester: Tester, entries: Schedu
   for (const entry of entries) {
     await markFailed(deps.db, entry.id, reason, now, deps.log);
     await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
-    // Cancel the linked request so the console shows the failure.
-    if (entry.createdBy === "founder" || entry.testerAsked) await cancelLinkedRequest(deps.db, tester.id, entry, now);
+    // Cancel the linked request so the console shows the failure, and why.
+    if (entry.createdBy === "founder" || entry.testerAsked) await cancelLinkedRequest(deps.db, tester.id, entry, reason, now);
   }
 }
 
@@ -441,7 +447,16 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
     turn_id: tid,
     trigger: JSON.stringify({ kind: "founder_request", entryId: entry.id }),
   };
-  const result = await deliver(deps, tester, [entry], entry.exactText, { outcome: null, by: "dispatcher", note: "exact text sent", timings }, now);
+  // #407: a founder's file goes up to Sendblue now and out with the text. One that can't go stops the text too:
+  // its words may promise the file.
+  let file: SentFile | undefined;
+  try {
+    file = await fileFor(deps, tester, entry, now);
+  } catch (err) {
+    await failEntries(deps, tester, [entry], `its file couldn't be sent: ${errorText(err)}`, "A scheduled text didn't send", now);
+    return;
+  }
+  const result = await deliver(deps, tester, [entry], entry.exactText, { outcome: null, by: "dispatcher", note: file ? "exact text sent with its file" : "exact text sent", timings }, now, file);
   if (!result.ok) {
     await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now);
     return;
@@ -580,7 +595,7 @@ async function markMissedEntries(db: Db, testerId: string, now: Date, log: Logge
     // Founder alerts on misses: only for founder and tester_asked entries.
     if (entry.createdBy === "founder" || entry.testerAsked) {
       await alertFailure(db, entry.testerId, `A scheduled text was missed: ${entry.purpose.slice(0, 100)} (${reason})`, now);
-      await cancelLinkedRequest(db, entry.testerId, entry, now);
+      await cancelLinkedRequest(db, entry.testerId, entry, `too late (${reason})`, now);
     }
     log.info({ event: "schedule.missed", entry_id: entry.id, reason }, "schedule.missed");
   }
@@ -804,7 +819,7 @@ async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry
 }
 
 /** Cancel the linked founder request when the entry fails or misses. */
-async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, now: Date): Promise<void> {
+async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, reason: string, now: Date): Promise<void> {
   const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
     await db.update(consoleMessages).set({ requestStatus: "cancelled", doneAt: now }).where(eq(consoleMessages.id, match.id));

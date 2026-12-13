@@ -153,7 +153,8 @@ export function textItemsHtml(texts: Message[], now: Date, target?: string, desi
       if (who === "me" && t.command) {
         return `<div class="event" data-id="${esc(m.id)}">${esc(m.content ?? "")} · ${esc(clock(messageTime(m)))}</div>`;
       }
-      const body = m.mediaUrl ? proofHtml(m) : esc(m.content ?? "");
+      // #407: a text ZOH sent with a file shows both; a tester's file stands alone, as before.
+      const body = !m.mediaUrl ? esc(m.content ?? "") : who === "me" && m.content ? `${proofHtml(m)}<br>${esc(m.content)}` : proofHtml(m);
       const status = m.status && who === "me" ? ` · ${esc(m.status.toLowerCase())}` : "";
       const lookups = who === "me" ? lookupLine(m.timings) : "";
       const designed = (designs?.get(m.id) ?? []).map(designLine).join("");

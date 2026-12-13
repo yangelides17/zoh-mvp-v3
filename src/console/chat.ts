@@ -94,7 +94,7 @@ export interface CapabilityContext {
   /** Requests still pending, for cancel. */
   open: ConsoleMessage[];
   budget: LookupBudget;
-  /** #168: where a founder's file is kept, and Sendblue, which hosts it for the text (uploaded at Do it). */
+  /** #168: where a founder's file is kept, and Sendblue, which hosts it for the text (#407: as the text goes out). */
   files?: { media?: MediaStore; sendblue?: SendblueClient };
   /** #168: links the console coach opened (a page) or watched (a video) while drafting: a card in its words may carry only these. */
   opened?: Set<string>;
@@ -108,21 +108,31 @@ async function attachedFile(db: Db, testerId: string, ref: string): Promise<Cons
   return rows.find((r) => r.mediaKey && r.id.startsWith(wanted));
 }
 
-/** #168: puts the founders' file on Sendblue's media host; a failure stops the Do it (the card says why). */
-async function uploadForSending(ctx: CapabilityContext, file: ConsoleMessage): Promise<{ key: string; contentType: string; name: string; account: string; partial: boolean; sendblueUrl: string }> {
+/** #407: what a re-made text says to leave the original's file behind. */
+const NO_FILE = "none";
+
+/** #407: the file on what a text replaces (an open draft, or a text already queued), as the id send_text takes. */
+async function replacedFile(ctx: CapabilityContext, draft: ConsoleMessage | undefined, replaces: string): Promise<string | undefined> {
+  if (draft) {
+    const file = draft.draftAction === "send_text" ? (draft.draftInput as { file?: unknown } | null)?.file : undefined;
+    return typeof file === "string" ? file : undefined;
+  }
+  const key = findRequest(ctx.open, replaces)?.mediaKey;
+  if (!key) return undefined;
+  const [line] = await ctx.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, ctx.tester.id), eq(consoleMessages.kind, "founder"), eq(consoleMessages.mediaKey, key)));
+  return line && fileRef(line);
+}
+
+/**
+ * #168: the founders' file as the request carries it; a file that's gone stops the Do it (the card says why).
+ * #407: it goes up to Sendblue as the text goes out (the dispatcher), so one set for days ahead never rides an old link.
+ */
+async function fileForSending(ctx: CapabilityContext, file: ConsoleMessage): Promise<{ key: string; contentType: string; name: string; account: string; partial: boolean }> {
   const { media, sendblue } = ctx.files ?? {};
   if (!media || !sendblue) throw new CapabilityError("Files can't be sent from this app (no bucket or Sendblue set up).");
   const object = await media.get(file.mediaKey!);
   if (!object) throw new CapabilityError("The file isn't in storage any more. Attach it again.");
-  const contentType = file.mediaContentType ?? object.contentType;
-  const name = file.mediaName ?? "file";
-  let sendblueUrl: string;
-  try {
-    sendblueUrl = await sendblue.uploadFile({ bytes: object.bytes, contentType, name });
-  } catch (err) {
-    throw new CapabilityError(`Couldn't upload the file to Sendblue (${err instanceof Error ? err.message.slice(0, 100) : "upload failed"}), so nothing was queued. Try Do it again.`);
-  }
-  return { key: file.mediaKey!, contentType, name, account: file.mediaAccount ?? "", partial: file.mediaPartial, sendblueUrl };
+  return { key: file.mediaKey!, contentType: file.mediaContentType ?? object.contentType, name: file.mediaName ?? "file", account: file.mediaAccount ?? "", partial: file.mediaPartial };
 }
 
 /** What a capability would do (#155): a line for the draft card, and the doing, run only once a founder confirms. */
@@ -306,7 +316,7 @@ export const CAPABILITIES: Record<string, Capability> = {
     tool: {
       name: "send_text",
       description:
-        'Draft a text in the founders\' exact words, sent as ZOH word for word (copy their words exactly; never reword them). file: a file the founders attached ([file id] in the thread), sent with it; then words are theirs if they gave any, else your one line about it. at: their local "YYYY-MM-DD HH:MM" (default: right away). even_in_quiet_hours: only when the founders say to send it now even though it\'s late or early for them. Never past a stop or 3 unanswered texts; dropped at the end of that day if it couldn\'t go out.',
+        'Draft a text in the founders\' exact words, sent as ZOH word for word (copy their words exactly; never reword them). file: a file the founders attached ([file id] in the thread), sent with it; then words are theirs if they gave any, else your one line about it. A text that replaces one with a file keeps that file; file: "none" only when the founders say to drop it. at: their local "YYYY-MM-DD HH:MM" (default: right away). even_in_quiet_hours: only when the founders say to send it now even though it\'s late or early for them. Never past a stop or 3 unanswered texts; dropped at the end of that day if it couldn\'t go out.',
       input_schema: {
         type: "object",
         properties: { words: { type: "string" }, file: { type: "string" }, at: { type: "string" }, even_in_quiet_hours: { type: "boolean" } },
@@ -340,8 +350,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       return {
         summary: `Text ${nameOf(t)} word for word, as ZOH, ${when}${attached ? `, with ${attached.mediaName ? `"${attached.mediaName}"` : "the file"}${attached.mediaPartial ? " (only partly watched or read)" : ""}` : ""}: "${words}"${sameWaiting(ctx, words, true)}`,
         apply: async () => {
-          // #168: on Sendblue's media host before anything is queued, so a failed upload sends nothing.
-          const media = attached ? await uploadForSending(ctx, attached) : undefined;
+          const media = attached ? await fileForSending(ctx, attached) : undefined;
           const row = await addRequest(ctx.db, {
             testerId: t.id,
             author: ctx.founder,
@@ -797,7 +806,7 @@ export interface ConsoleCoachOptions {
   db: Db;
   model: ClaudeModel;
   voice?: string;
-  /** #168: the founders' files (stored, read before answering, uploaded at Do it), and YouTube links it watches. */
+  /** #168: the founders' files (stored, read before answering), and YouTube links it watches. */
   media?: MediaStore;
   sendblue?: SendblueClient;
   watcher?: VideoWatcher;
@@ -984,6 +993,13 @@ async function runCapability(ctx: CapabilityContext, name: string, input: unknow
     const kept = typeof replaces === "string" && !old ? { ...rest, replaces } : rest;
     const prepared = await prepareDraft(ctx, capability, kept);
     if (old) await cancelDraft(ctx.db, { testerId: ctx.tester.id, draftId: old.id, by: ctx.founder });
+    // #407: a text re-made from one with a file keeps the file, unless the founders dropped it (file: "none").
+    if (name === "send_text") {
+      if (rest.file === undefined && typeof replaces === "string") {
+        const file = await replacedFile(ctx, old, replaces);
+        if (file) rest.file = file;
+      } else if (rest.file === NO_FILE) delete rest.file;
+    }
     const draft = await createDraft(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, action: name, input: kept, summary: prepared.summary, at: ctx.now });
     return {
       content: `Draft [${draftRef(draft.id)}] is on their screen: "${prepared.summary}" Nothing has happened yet: it happens when a founder clicks Do it, or tells you yes (then confirm_draft). Tell them in a line what it'll do; never say it's done.`,

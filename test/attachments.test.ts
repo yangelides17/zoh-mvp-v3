@@ -41,7 +41,7 @@ beforeEach(async () => {
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
   });
   coach = createConsoleCoach({ db: t.db, model, voice: "VOICE", media: t.media, sendblue: t.sendblue, watcher });
-  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: noopDayKeeper });
+  scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, media: t.media, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: noopDayKeeper });
 });
 afterEach(async () => {
   await scheduler.stop();
@@ -118,10 +118,15 @@ const ofKind = async (testerId: string, kind: ConsoleMessage["kind"]) => (await 
 
 const VIDEO = { name: "stretch.mp4", type: "video/mp4", bytes: new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]) };
 
-/** A founder attaches the video and ZOH drafts a text with it (its line, about what the video shows). */
-async function draftWithVideo(tester: Tester, words = "Found you a 2-minute hip stretch for after tonight's pages; the pigeon at the end is the good part") {
+/** A founder attaches a file and ZOH drafts a text with it (its line, about what the file shows). */
+async function draftWithFile(
+  tester: Tester,
+  file: { name: string; type: string; bytes: Uint8Array },
+  opts: { words?: string; at?: string } = {},
+) {
+  const words = opts.words ?? "Found you a 2-minute hip stretch for after tonight's pages; the pigeon at the end is the good part";
   // The file's line gets its id when stored, so the model's call names it once it's there.
-  const draft = { name: "send_text", input: { words, file: "" } };
+  const draft = { name: "send_text", input: { words, file: "", ...(opts.at ? { at: opts.at } : {}) } };
   model.script({ tools: [draft] }, "Drafted it.");
   const realCreate = model.create.bind(model);
   model.create = async (req) => {
@@ -129,9 +134,11 @@ async function draftWithVideo(tester: Tester, words = "Found you a 2-minute hip 
     if (line) draft.input.file = fileRef(line);
     return realCreate(req);
   };
-  await chatWithFile(tester, "send Sam this for tonight", VIDEO);
+  await chatWithFile(tester, "send Sam this for tonight", file);
+  model.create = realCreate;
   return (await ofKind(tester.id, "draft")).at(-1)!;
 }
+const draftWithVideo = (tester: Tester, words?: string) => draftWithFile(tester, VIDEO, words ? { words } : {});
 
 describe("attaching a file in the console chat (#168)", () => {
   it("is stored on the founder's line, and the video is watched before ZOH answers", async () => {
@@ -168,33 +175,35 @@ describe("attaching a file in the console chat (#168)", () => {
   });
 });
 
-describe("sending a file (#168)", () => {
-  it("Do it uploads it to Sendblue; the tick sends one text with it and the line; delivered sticks", async () => {
+describe("sending a file (#168, #407)", () => {
+  const LINE_WORDS = "Found you a 2-minute hip stretch for after tonight's pages; the pigeon at the end is the good part";
+
+  it("Do it queues it; the tick sends one text with the file and the line; the thread shows it; delivered sticks", async () => {
     const tester = await seed();
     const draft = await draftWithVideo(tester);
     expect(draft.body).toContain('with "stretch.mp4"');
-    expect(t.sendblue.uploads).toHaveLength(0);
 
     now = new Date(now.getTime() + 60_000);
     expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {})).statusCode).toBe(303);
-    expect(t.sendblue.uploads).toEqual([{ name: "stretch.mp4", contentType: "video/mp4", bytes: VIDEO.bytes.length }]);
     const [request] = await ofKind(tester.id, "request");
-    expect(request).toMatchObject({ exact: true, mediaName: "stretch.mp4", sendblueMediaUrl: "https://cdn.sendblue.test/1/stretch.mp4" });
+    expect(request).toMatchObject({ exact: true, mediaName: "stretch.mp4" });
 
     await scheduler.tick(new Date(now.getTime() + 60_000));
+    // #407: the file goes up to Sendblue as the text goes out, and out with it.
+    expect(t.sendblue.uploads).toEqual([{ name: "stretch.mp4", contentType: "video/mp4", bytes: VIDEO.bytes.length }]);
     const sends = t.sendblue.sends;
     expect(sends).toHaveLength(1);
-    // #261: the dispatcher sends exact text without media; the media URL is on the consoleMessages row.
-    // A follow-up will wire media through scheduleEntries and update request status on the card.
-    expect(sends[0]).toMatchObject({ content: "Found you a 2-minute hip stretch for after tonight's pages; the pigeon at the end is the good part" });
+    expect(sends[0]).toMatchObject({ content: LINE_WORDS, mediaUrl: "https://cdn.sendblue.test/1/stretch.mp4" });
     const [out] = await t.db.select().from(messages).where(eq(messages.direction, "outbound"));
-    expect(out).toMatchObject({ content: sends[0]!.content });
+    expect(out).toMatchObject({ content: LINE_WORDS, mediaUrl: "https://cdn.sendblue.test/1/stretch.mp4", mediaKey: request!.mediaKey, mediaContentType: "video/mp4" });
+    const [sent] = await ofKind(tester.id, "request");
+    expect(sent).toMatchObject({ requestStatus: "sent", sendblueMediaUrl: "https://cdn.sendblue.test/1/stretch.mp4" });
 
-    // #261: the dispatcher doesn't yet update the consoleMessages request card or pass media.
-    // Check that the schedule entry is marked sent, and that delivery status updates still work on the message row.
-    const { scheduleEntries } = await import("../src/db/schema.js");
-    const sentEntries = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "sent"));
-    expect(sentEntries).toHaveLength(1);
+    // The tester's thread in the console shows the file on that text, with its words.
+    const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}?tab=texts`, headers: { cookie: cookie() } });
+    expect(page.body).toContain(`/console/media/${out!.id}`);
+    expect(page.body).toContain("Found you a 2-minute hip stretch");
+
     await postWebhook(t, inboundEvent({ is_outbound: true, message_handle: out!.sendblueHandle, status: "DELIVERED", number: ME, from_number: LINE }));
     expect((await t.db.select().from(messages).where(eq(messages.id, out!.id)))[0]!.status).toBe("DELIVERED");
     // A late "sent" doesn't take it back.
@@ -202,18 +211,100 @@ describe("sending a file (#168)", () => {
     expect((await t.db.select().from(messages).where(eq(messages.id, out!.id)))[0]!.status).toBe("DELIVERED");
   });
 
-  it("an upload Sendblue refuses: the card says so and nothing is queued or sent", async () => {
+  it("a text set for later goes out at its time with the file", async () => {
+    const tester = await seed();
+    const draft = await draftWithFile(tester, VIDEO, { at: "2026-11-03 18:00" });
+    now = new Date(now.getTime() + 60_000);
+    expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {})).statusCode).toBe(303);
+
+    await scheduler.tick(at("2026-11-03", "17:00"));
+    expect(t.sendblue.sends).toHaveLength(0);
+    await scheduler.tick(at("2026-11-03", "18:01"));
+    expect(t.sendblue.sends).toHaveLength(1);
+    expect(t.sendblue.sends[0]).toMatchObject({ content: LINE_WORDS, mediaUrl: "https://cdn.sendblue.test/1/stretch.mp4" });
+  });
+
+  it.each([
+    { name: "porch.jpg", type: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70]) },
+    { name: "stretch.mp4", type: "video/mp4", bytes: new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]) },
+    { name: "issue-00.pdf", type: "application/pdf", bytes: new TextEncoder().encode("%PDF-1.4 three pages on what's new") },
+  ])("a $type file goes out with its text", async (file) => {
+    const tester = await seed();
+    // What comes before: the founders attached it and ZOH read it (reading each kind has its own tests above).
+    const key = `console/${tester.id}/${file.name}`;
+    await t.media.put(key, file.bytes, file.type);
+    const [line] = await t.db
+      .insert(consoleMessages)
+      .values({ testerId: tester.id, kind: "founder", author: "Yanni", body: "", mediaKey: key, mediaContentType: file.type, mediaName: file.name, mediaAccount: "What's in it.", createdAt: now })
+      .returning();
+    model.script({ tools: [{ name: "send_text", input: { words: LINE_WORDS, file: fileRef(line!) } }] }, "Drafted it.");
+    await chat(tester, "send Sam this");
+    const draft = (await ofKind(tester.id, "draft")).at(-1)!;
+    now = new Date(now.getTime() + 60_000);
+    expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {})).statusCode).toBe(303);
+    await scheduler.tick(new Date(now.getTime() + 60_000));
+    expect(t.sendblue.sends).toHaveLength(1);
+    expect(t.sendblue.sends[0]).toMatchObject({ content: LINE_WORDS, mediaUrl: `https://cdn.sendblue.test/1/${file.name}` });
+    const [out] = await t.db.select().from(messages).where(eq(messages.direction, "outbound"));
+    expect(out).toMatchObject({ mediaKey: key, mediaContentType: file.type });
+  });
+
+  it("a file Sendblue refuses: no text goes on its own, and the card says why", async () => {
     const tester = await seed();
     const draft = await draftWithVideo(tester);
+    now = new Date(now.getTime() + 60_000);
+    expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {})).statusCode).toBe(303);
     t.sendblue.failUpload = true;
+    await scheduler.tick(new Date(now.getTime() + 60_000));
+    expect(t.sendblue.sends).toHaveLength(0);
+    const [request] = await ofKind(tester.id, "request");
+    expect(request).toMatchObject({ requestStatus: "cancelled" });
+    const lines = (await ofKind(tester.id, "coach")).map((m) => m.body);
+    expect(lines.some((l) => l.includes("Couldn't send your text") && l.includes("Sendblue upload failed"))).toBe(true);
+    // Not retried: a later tick sends nothing either.
+    t.sendblue.failUpload = false;
+    await scheduler.tick(new Date(now.getTime() + 180_000));
+    expect(t.sendblue.sends).toHaveLength(0);
+  });
+
+  it("a file gone from storage before Do it: the card says so and nothing is queued", async () => {
+    const tester = await seed();
+    const draft = await draftWithVideo(tester);
+    t.media.objects.clear();
     now = new Date(now.getTime() + 60_000);
     expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {})).statusCode).toBe(409);
     const [after] = (await thread(tester.id)).filter((m) => m.id === draft.id);
     expect(after).toMatchObject({ draftStatus: "failed" });
-    expect(after!.draftResult).toContain("Couldn't upload the file to Sendblue");
+    expect(after!.draftResult).toContain("isn't in storage any more");
     expect(await ofKind(tester.id, "request")).toHaveLength(0);
     await scheduler.tick(new Date(now.getTime() + 60_000));
     expect(t.sendblue.sends).toHaveLength(0);
+  });
+
+  it("a draft that replaces one with a file keeps the file", async () => {
+    const tester = await seed();
+    const first = await draftWithVideo(tester);
+    // The founders ask for different words; ZOH re-makes the draft and leaves the file out of its call.
+    model.script({ tools: [{ name: "send_text", input: { words: "Try this stretch after tonight's pages", replaces: first.id.slice(0, 8) } }] }, "Changed it.");
+    await chat(tester, "make it shorter");
+    const drafts = await ofKind(tester.id, "draft");
+    const remade = drafts.at(-1)!;
+    expect(remade.id).not.toBe(first.id);
+    expect(remade.body).toContain('with "stretch.mp4"');
+    now = new Date(now.getTime() + 60_000);
+    expect((await post(`/console/testers/${tester.id}/drafts/${remade.id}/confirm`, {})).statusCode).toBe(303);
+    await scheduler.tick(new Date(now.getTime() + 60_000));
+    expect(t.sendblue.sends).toHaveLength(1);
+    expect(t.sendblue.sends[0]).toMatchObject({ content: "Try this stretch after tonight's pages", mediaUrl: "https://cdn.sendblue.test/1/stretch.mp4" });
+  });
+
+  it("the founders can drop the file when a draft is re-made", async () => {
+    const tester = await seed();
+    const first = await draftWithVideo(tester);
+    model.script({ tools: [{ name: "send_text", input: { words: "Never mind the video, how did the pages go?", file: "none", replaces: first.id.slice(0, 8) } }] }, "Changed it.");
+    await chat(tester, "drop the video, just ask how it went");
+    const remade = (await ofKind(tester.id, "draft")).at(-1)!;
+    expect(remade.body).not.toContain("stretch.mp4");
   });
 });
 
