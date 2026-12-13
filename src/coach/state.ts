@@ -337,7 +337,7 @@ export async function loadCoachState(
             eq(scheduleEntries.testerId, tester.id),
             eq(scheduleEntries.createdBy, "founder"),
             sql`${scheduleEntries.exactText} is null`,
-            sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
+            sql`(${scheduleEntries.createdByRef} is null or (${scheduleEntries.createdByRef} not like 'request:%' and ${scheduleEntries.createdByRef} not like 'suggestion:%'))`,
             eq(scheduleEntries.status, "pending"),
             lte(scheduleEntries.dueAt, opts.now),
           )),

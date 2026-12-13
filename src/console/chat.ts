@@ -49,6 +49,7 @@ import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, cancelSuggestion, decided, decideSuggestion, identicalOpen, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
 import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
+import type { AddEntryResult, StoreError } from "../schedule/store.js";
 import { MAX_DAYS_AHEAD_MS, pendingEntries } from "../schedule/store.js";
 
 /**
@@ -94,7 +95,7 @@ export interface CapabilityContext {
   /** Requests still pending, for cancel. */
   open: ConsoleMessage[];
   budget: LookupBudget;
-  /** #168: where a founder's file is kept, and Sendblue, which hosts it for the text (uploaded at Do it). */
+  /** #168: where a founder's file is kept, and Sendblue, which hosts it for the text (#407: as the text goes out). */
   files?: { media?: MediaStore; sendblue?: SendblueClient };
   /** #168: links the console coach opened (a page) or watched (a video) while drafting: a card in its words may carry only these. */
   opened?: Set<string>;
@@ -108,21 +109,31 @@ async function attachedFile(db: Db, testerId: string, ref: string): Promise<Cons
   return rows.find((r) => r.mediaKey && r.id.startsWith(wanted));
 }
 
-/** #168: puts the founders' file on Sendblue's media host; a failure stops the Do it (the card says why). */
-async function uploadForSending(ctx: CapabilityContext, file: ConsoleMessage): Promise<{ key: string; contentType: string; name: string; account: string; partial: boolean; sendblueUrl: string }> {
+/** #407: what a re-made text says to leave the original's file behind. */
+const NO_FILE = "none";
+
+/** #407: the file on what a text replaces (an open draft, or a text already queued), as the id send_text takes. */
+async function replacedFile(ctx: CapabilityContext, draft: ConsoleMessage | undefined, replaces: string): Promise<string | undefined> {
+  if (draft) {
+    const file = draft.draftAction === "send_text" ? (draft.draftInput as { file?: unknown } | null)?.file : undefined;
+    return typeof file === "string" ? file : undefined;
+  }
+  const key = findRequest(ctx.open, replaces)?.mediaKey;
+  if (!key) return undefined;
+  const [line] = await ctx.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, ctx.tester.id), eq(consoleMessages.kind, "founder"), eq(consoleMessages.mediaKey, key)));
+  return line && fileRef(line);
+}
+
+/**
+ * #168: the founders' file as the request carries it; a file that's gone stops the Do it (the card says why).
+ * #407: it goes up to Sendblue as the text goes out (the dispatcher), so one set for days ahead never rides an old link.
+ */
+async function fileForSending(ctx: CapabilityContext, file: ConsoleMessage): Promise<{ key: string; contentType: string; name: string; account: string; partial: boolean }> {
   const { media, sendblue } = ctx.files ?? {};
   if (!media || !sendblue) throw new CapabilityError("Files can't be sent from this app (no bucket or Sendblue set up).");
   const object = await media.get(file.mediaKey!);
   if (!object) throw new CapabilityError("The file isn't in storage any more. Attach it again.");
-  const contentType = file.mediaContentType ?? object.contentType;
-  const name = file.mediaName ?? "file";
-  let sendblueUrl: string;
-  try {
-    sendblueUrl = await sendblue.uploadFile({ bytes: object.bytes, contentType, name });
-  } catch (err) {
-    throw new CapabilityError(`Couldn't upload the file to Sendblue (${err instanceof Error ? err.message.slice(0, 100) : "upload failed"}), so nothing was queued. Try Do it again.`);
-  }
-  return { key: file.mediaKey!, contentType, name, account: file.mediaAccount ?? "", partial: file.mediaPartial, sendblueUrl };
+  return { key: file.mediaKey!, contentType: file.mediaContentType ?? object.contentType, name: file.mediaName ?? "file", account: file.mediaAccount ?? "", partial: file.mediaPartial };
 }
 
 /** What a capability would do (#155): a line for the draft card, and the doing, run only once a founder confirms. */
@@ -295,7 +306,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           if (delivery === "own_text") {
             // #394: one set for a time waits for it (it used to be due right away).
             const timed = asked && asked > ctx.now ? { dueAt: asked, tooLateAt: expiresAt! } : undefined;
-            await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) });
+            queued(await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) }));
           }
           return `Queued [${requestRef(row.id)}] ${where}.`;
         },
@@ -306,7 +317,7 @@ export const CAPABILITIES: Record<string, Capability> = {
     tool: {
       name: "send_text",
       description:
-        'Draft a text in the founders\' exact words, sent as ZOH word for word (copy their words exactly; never reword them). file: a file the founders attached ([file id] in the thread), sent with it; then words are theirs if they gave any, else your one line about it. at: their local "YYYY-MM-DD HH:MM" (default: right away). even_in_quiet_hours: only when the founders say to send it now even though it\'s late or early for them. Never past a stop or 3 unanswered texts; dropped at the end of that day if it couldn\'t go out.',
+        'Draft a text in the founders\' exact words, sent as ZOH word for word (copy their words exactly; never reword them). file: a file the founders attached ([file id] in the thread), sent with it; then words are theirs if they gave any, else your one line about it. A text that replaces one with a file keeps that file; file: "none" only when the founders say to drop it. at: their local "YYYY-MM-DD HH:MM" (default: right away). even_in_quiet_hours: only when the founders say to send it now even though it\'s late or early for them. Never past a stop or 3 unanswered texts; dropped at the end of that day if it couldn\'t go out.',
       input_schema: {
         type: "object",
         properties: { words: { type: "string" }, file: { type: "string" }, at: { type: "string" }, even_in_quiet_hours: { type: "boolean" } },
@@ -340,8 +351,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       return {
         summary: `Text ${nameOf(t)} word for word, as ZOH, ${when}${attached ? `, with ${attached.mediaName ? `"${attached.mediaName}"` : "the file"}${attached.mediaPartial ? " (only partly watched or read)" : ""}` : ""}: "${words}"${sameWaiting(ctx, words, true)}`,
         apply: async () => {
-          // #168: on Sendblue's media host before anything is queued, so a failed upload sends nothing.
-          const media = attached ? await uploadForSending(ctx, attached) : undefined;
+          const media = attached ? await fileForSending(ctx, attached) : undefined;
           const row = await addRequest(ctx.db, {
             testerId: t.id,
             author: ctx.founder,
@@ -356,7 +366,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           // #261 PR 2: also create a schedule entry for the dispatcher. #394: linked to the request (a cancel reaches
           // it), and one set for a time waits for it.
           const timed = asked && asked > ctx.now ? { dueAt: asked, tooLateAt: expiresAt } : undefined;
-          await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) });
+          queued(await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) }));
           return `Queued word for word [${requestRef(row.id)}], ${when}, unless ZOH already has 3 texts they haven't answered.`;
         },
       };
@@ -404,12 +414,11 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `File a next step for ${nameOf(ctx.tester)} (${kind.replace("_", " ")} on ${base.title}${next ? ` → ${next.title}` : ""}): "${proposal}". ZOH raises it as its own idea, ${how}, and asks first.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: ctx.tester.id, goalSlug: base.slug, kind, proposal, reasoning, newGoalSlug: next?.slug, delivery, by: ctx.founder, at: ctx.now });
-          // #261 PR 2: create a schedule entry for the dispatcher. #394: linked to the next step, so cancelling that cancels it.
-          const ref = `suggestion:${s.id}`;
+          // #434: only its own text is a scheduled text, linked to the next step (#394: cancelling that cancels it; the
+          // wake-up reads the whole of it through the link). One for the morning or ZOH's next fitting text waits on
+          // the sheet for that text: as an entry it went out on its own within a minute.
           if (delivery === "own_text") {
-            await createNowEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
-          } else {
-            await createMorningEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
+            queued(await createNowEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: `suggestion:${s.id}` }));
           }
           return `Filed [${suggestionRef(s.id)}], approved by ${ctx.founder}: ZOH raises it ${how}.`;
         },
@@ -478,12 +487,9 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
-          // #261 PR 2: create a schedule entry for the dispatcher. #394: linked to the plan change, so cancelling that cancels it.
-          const ref = `suggestion:${s.id}`;
+          // #434: only its own text is a scheduled text (see suggest_next_step).
           if (delivery === "own_text") {
-            await createNowEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: ref });
-          } else {
-            await createMorningEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: ref });
+            queued(await createNowEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: `suggestion:${s.id}` }));
           }
           return `Proposed [${suggestionRef(s.id)}]: ZOH raises it ${how}.`;
         },
@@ -654,6 +660,12 @@ function ampm(hhmm: string): string {
 /** #394: the new item couldn't be filed after its original was cancelled: the whole Do it is undone. */
 class ReplaceUndone extends Error {}
 
+/** #404: the text behind a card couldn't be scheduled: the whole Do it is undone, so nothing reads "queued" with no text behind it. */
+class NotQueued extends Error {}
+function queued(result: AddEntryResult | StoreError): void {
+  if (!("entry" in result)) throw new NotQueued(`Its text couldn't be scheduled (${result.error}), so nothing was filed.`);
+}
+
 /** #394: something still waiting that a draft can replace: an open request, or an approved next step ZOH hasn't raised. */
 async function waitingItem(ctx: CapabilityContext, ref: string): Promise<{ ref: string; what: string; cancel(): Promise<boolean> }> {
   const by = { testerId: ctx.tester.id, at: ctx.now, by: ctx.founder };
@@ -699,9 +711,9 @@ export async function confirmDraft(
   try {
     return await confirmInTransaction(db, opts);
   } catch (err) {
-    if (!(err instanceof ReplaceUndone)) throw err;
+    if (!(err instanceof ReplaceUndone) && !(err instanceof NotQueued)) throw err;
     // The transaction rolled back (the original is waiting again); the card says why nothing happened.
-    const why = `${err.message} Nothing was replaced.`;
+    const why = err instanceof ReplaceUndone ? `${err.message} Nothing was replaced.` : err.message;
     await db.update(consoleMessages).set({ draftStatus: "failed", draftResult: why }).where(and(eq(consoleMessages.id, opts.draftId), eq(consoleMessages.testerId, opts.testerId), eq(consoleMessages.draftStatus, "draft")));
     return { ok: false, error: why };
   }
@@ -797,7 +809,7 @@ export interface ConsoleCoachOptions {
   db: Db;
   model: ClaudeModel;
   voice?: string;
-  /** #168: the founders' files (stored, read before answering, uploaded at Do it), and YouTube links it watches. */
+  /** #168: the founders' files (stored, read before answering), and YouTube links it watches. */
   media?: MediaStore;
   sendblue?: SendblueClient;
   watcher?: VideoWatcher;
@@ -980,6 +992,13 @@ async function runCapability(ctx: CapabilityContext, name: string, input: unknow
     const old = typeof replaces === "string" ? await findDraft(ctx.db, ctx.tester.id, replaces) : undefined;
     if (old && old.draftStatus !== "draft") {
       throw new CapabilityError(`That draft was already ${old.draftStatus}${old.draftResult ? ` (${old.draftResult})` : ""}. To change what it filed, replaces = that item's id, if it's still waiting; otherwise tell the founders.`);
+    }
+    // #407: a text re-made from one with a file keeps the file, unless the founders dropped it (file: "none").
+    if (name === "send_text") {
+      if (rest.file === undefined && typeof replaces === "string") {
+        const file = await replacedFile(ctx, old, replaces);
+        if (file) rest.file = file;
+      } else if (rest.file === NO_FILE) delete rest.file;
     }
     const kept = typeof replaces === "string" && !old ? { ...rest, replaces } : rest;
     const prepared = await prepareDraft(ctx, capability, kept);

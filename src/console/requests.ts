@@ -68,8 +68,8 @@ export async function addRequest(
     /** #169: a question whose answer comes back to the founders (an alert unless `alertOnAnswer` is false). */
     question?: boolean;
     alertOnAnswer?: boolean;
-    /** #168: a founder's file sent with it (word for word only), already on Sendblue's media host. */
-    media?: { key: string; contentType: string; name: string; account: string; partial: boolean; sendblueUrl: string };
+    /** #168: a founder's file sent with it (word for word only); #407: it goes up to Sendblue as the text goes out. */
+    media?: { key: string; contentType: string; name: string; account: string; partial: boolean };
   },
 ): Promise<ConsoleMessage> {
   const [row] = await db
@@ -85,7 +85,6 @@ export async function addRequest(
             mediaName: opts.media.name,
             mediaAccount: opts.media.account,
             mediaPartial: opts.media.partial,
-            sendblueMediaUrl: opts.media.sendblueUrl,
           }
         : {}),
       kind: "request",

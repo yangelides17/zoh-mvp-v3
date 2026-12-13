@@ -7,8 +7,10 @@
  * - The dispatcher handles sending, retries, and status updates.
  */
 
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import type { ScheduleEntry, Tester } from "../db/schema.js";
+import { consoleMessages, suggestions, type ScheduleEntry, type Tester } from "../db/schema.js";
+import { approvedKind, approvedProposal } from "../coach/next-steps.js";
 import { THINKING_TOTAL_CHARS, type HeldText, type MovedText, type Replier, type ToolCallRecord } from "../claude/replier.js";
 import type { Logger } from "../pipeline/inbound.js";
 import { LOOKBACK_KIND, momentFor, type StartMoment } from "./moments.js";
@@ -72,16 +74,18 @@ export async function runWakeUp(
     return { text: null, reasoning: "the week's recap was already given today" };
   }
 
+  // #434: a founder's entry names what it's for in a short label; the whole of it is read fresh through its link.
+  const whole = await Promise.all(entries.map((e) => founderBrief(db, e)));
   // Build the goal: everything the coach needs to decide and write.
   const goalParts = [
-    `Purpose: ${entry.purpose}`,
+    `Purpose: ${whole[0] ?? entry.purpose}`,
     entry.why ? `Why: ${entry.why}` : "",
     entry.wrongIf ? `Wrong if: ${entry.wrongIf}` : "",
     fresh ? `What's new since planned: ${fresh}` : "",
     !canDecline ? "This text must go out (the scheduler already decided to send it)" : "",
     // #354: each one's own condition and whether they asked for it, so a decision for all of them is made knowing both.
     entries.length > 1
-      ? `Your one decision covers these too, due now as well: ${entries.slice(1).map((e) => `${e.purpose}${e.wrongIf ? ` (wrong if: ${e.wrongIf})` : ""}${e.testerAsked ? " (they asked for this one)" : ""}`).join("; ")}`
+      ? `Your one decision covers these too, due now as well: ${entries.slice(1).map((e, i) => `${whole[i + 1] ?? e.purpose}${e.wrongIf ? ` (wrong if: ${e.wrongIf})` : ""}${e.testerAsked ? " (they asked for this one)" : ""}`).join("; ")}`
       : "",
   ];
   // #311: the planner's brief isn't added here: it's in the person context every reply and text reads.
@@ -185,6 +189,25 @@ export async function runWakeUp(
       await alertGaps(db, tester.id, missing, "a scheduled text was written without it", now);
     }
   }
+}
+
+/**
+ * #434: what the founders filed behind an entry, whole: their request as they wrote it, or the next step with their
+ * reasoning. The entry's own purpose keeps only its first 100 characters, which lost the reasoning and cut links.
+ */
+async function founderBrief(db: Db, entry: ScheduleEntry): Promise<string | undefined> {
+  const [kind, id] = (entry.createdByRef ?? "").split(":");
+  if (kind === "request" && id) {
+    const [request] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, id));
+    return request && `The team asked you to text them about this, in your own words: ${request.body}`;
+  }
+  if (kind === "suggestion" && id) {
+    const [s] = await db.select().from(suggestions).where(eq(suggestions.id, id));
+    if (!s) return undefined;
+    const what = approvedKind(s) === "adjust" ? "plan change" : `next step (${approvedKind(s).replace("_", " ")})`;
+    return `Raise this ${what} the team approved, as your own idea, and ask first: ${approvedProposal(s)}${s.reasoning ? `. The team's reasoning: ${s.reasoning}` : ""}`;
+  }
+  return undefined;
 }
 
 /**

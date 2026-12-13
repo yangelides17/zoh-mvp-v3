@@ -189,6 +189,7 @@ export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?:
     db: p.db,
     log,
     sendblue: p.sendblue,
+    media: p.media,
     allowedNumbers: p.allowedNumbers,
     lineNumber: config.lineNumber,
     routing: routingOf(p),

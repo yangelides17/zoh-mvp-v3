@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { consoleMessages, PLAN_ADJUST, SUGGESTION_KINDS, suggestions, type PlanChanges, type RequestDelivery, type Suggestion } from "../db/schema.js";
 import { cancelEntriesFor } from "../schedule/store.js";
+import { readyToRaise } from "../coach/next-steps.js";
 import { raiseAlert } from "./alerts.js";
 import { addThreadLine, APP_AUTHOR } from "./requests.js";
 
@@ -141,6 +142,36 @@ export async function cancelSuggestion(db: Db, opts: { testerId: string; suggest
     .returning();
   if (row) await addThreadLine(db, { testerId: opts.testerId, kind: "coach", author: APP_AUTHOR, body: `${opts.by} cancelled: ${decided(row).proposal.slice(0, 120)}`, at: opts.at });
   return row;
+}
+
+/**
+ * #434: a next step whose own text just went out is raised: the founders' card and ZOH's sheet both say so, and
+ * their yes is accepted. One a reply already raised (or that's settled) is left as it is.
+ */
+export async function markRaised(db: Db, suggestionId: string, at: Date): Promise<void> {
+  await db.update(suggestions).set({ outcome: "delivered", deliveredAt: at, updatedAt: at }).where(and(eq(suggestions.id, suggestionId), isNull(suggestions.outcome)));
+}
+
+/** #434: the next steps recorded as raised at exactly `at` (one tick's texts share it). */
+export async function raisedAt(db: Db, testerId: string, at: Date): Promise<string[]> {
+  const rows = await db.select({ id: suggestions.id }).from(suggestions).where(and(eq(suggestions.testerId, testerId), eq(suggestions.outcome, "delivered"), eq(suggestions.deliveredAt, at)));
+  return rows.map((r) => r.id);
+}
+
+/**
+ * #434: next steps a text ZOH started recorded as raised (record_next_step, at `at`), when that text never went out
+ * (skipped, moved, or it failed while being written): not raised after all. `keep`: the ones raised at `at` before
+ * that text was written (an earlier text of the same tick), which stand.
+ */
+export async function unraise(db: Db, testerId: string, at: Date, keep: readonly string[]): Promise<void> {
+  const ids = (await raisedAt(db, testerId, at)).filter((id) => !keep.includes(id));
+  if (ids.length) await db.update(suggestions).set({ outcome: null, deliveredAt: null, updatedAt: at }).where(inArray(suggestions.id, ids));
+}
+
+/** #434: whether a next step is still waiting to be raised (approved, and not raised, settled or withdrawn). */
+export async function waitingToRaise(db: Db, suggestionId: string): Promise<boolean> {
+  const [row] = await db.select().from(suggestions).where(eq(suggestions.id, suggestionId));
+  return !!row && readyToRaise(row);
 }
 
 /**
