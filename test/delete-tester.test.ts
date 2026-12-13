@@ -79,7 +79,12 @@ describe("delete a tester from the console (#432)", () => {
     const tester = await textIn();
     await addHistory(tester);
     expect(keysOf(ME).length).toBeGreaterThan(0);
-    expect((await get(`/console/testers/${tester.id}?tab=schedule`)).body).toContain("2 texts in, 2 out");
+    // From the card's menu on the home page to the confirm step, which says what will go.
+    expect((await get("/console")).body).toContain(`href="/console/testers/${tester.id}/delete"`);
+    const confirm = (await get(`/console/testers/${tester.id}/delete`)).body;
+    expect(confirm).toContain("2 texts from them and 2 from ZOH");
+    expect(confirm).toContain("This cannot be undone");
+    expect(confirm).toContain("1 scheduled text");
 
     const res = await post(`/console/testers/${tester.id}/delete`, { last4: ME.slice(-4), block: "1" });
     expect(res.statusCode).toBe(303);

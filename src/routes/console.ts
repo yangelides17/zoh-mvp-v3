@@ -54,7 +54,7 @@ import { NAME_MAX, updateTester } from "../testers/testers.js";
 import { maskNumber } from "../pipeline/inbound.js";
 import { listBlocked, unblockNumber } from "../testers/blocked.js";
 import { deleteCounts, DeleteError, deleteTester } from "../testers/delete.js";
-import { deletePanelHtml, settingsView } from "../console/views/settings.js";
+import { deleteConfirmView, settingsView } from "../console/views/settings.js";
 import { safeError } from "../errors.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UPLOAD_BYTES, type SendblueClient } from "../sendblue/client.js";
@@ -226,12 +226,19 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   }));
 
   // #432: delete a tester and everything stored for the number, confirmed by its last 4 digits.
+  // Reached from the menu on a tester's card on the home page.
+  app.get("/console/testers/:id/delete", page(async (request, reply, name) => {
+    const { id } = request.params;
+    const [tester] = isUuid(id) ? await opts.db.select().from(testers).where(eq(testers.id, id)) : [];
+    if (!tester) return html(reply, "Not found", 404);
+    return html(reply, deleteConfirmView(tester, await deleteCounts(opts.db, tester), name));
+  }));
   app.post("/console/testers/:id/delete", action(async (request, reply, name) => {
     const { id } = request.params;
     if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
     const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
     if (!tester) return reply.code(404).send({ error: "not found" });
-    const refuse = async (why: string) => ((await testerHtml(reply, id, "schedule", name, `Not deleted: ${why}`, 409)) ? reply : reply.code(409).send({ error: why }));
+    const refuse = async (why: string) => html(reply, deleteConfirmView(tester, await deleteCounts(opts.db, tester), name, why), 409);
     if ((request.body?.last4 ?? "").trim() !== tester.phone.slice(-4)) return refuse("those aren't the last 4 digits of this number.");
     const block = request.body?.block === "1";
     let filesLeft: string[];
@@ -286,8 +293,6 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       // #345: Checkpoint allow toggle + export button (any environment, any tester)
       checkpointPanels += checkpointAllowHtml(header.tester, id);
       if (header.tester.checkpointOk) checkpointPanels += checkpointExportHtml(header.tester, id);
-      // #432: Delete, below the everyday controls.
-      checkpointPanels += deletePanelHtml(header.tester, await deleteCounts(opts.db, header.tester), id);
       content = scheduleTabHtml(schedData, id, checkpointPanels);
     }
     else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);

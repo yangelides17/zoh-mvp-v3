@@ -423,7 +423,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   way. This reverses an earlier choice: a scheduled text that fails every attempt now alerts whoever created it,
   not only the founders' own and asked-for texts.
 - Deleting a tester (#432, after a spam number reached production on Dec 12 with no way to remove it). The
-  console's Delete (a tester's Schedule tab, confirmed by the number's last 4 digits) is the app's own path for
+  console's Delete (the menu on a tester's card on the home page, then a confirm page that takes the number's last 4
+  digits) is the app's own path for
   removing a number, on production too: it removes the tester and everything that cascades from it, the texts stored
   under the number, and its bucket files (the registry's storage-key columns, the number's `media/` folder, its
   `exports/`, and its own auto-saves and home checkpoint; named checkpoints are shared fixtures and stay). "Also block

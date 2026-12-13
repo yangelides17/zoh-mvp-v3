@@ -45,6 +45,9 @@ button.primary { background: var(--accent); color: var(--accent-fg); border-colo
 button.small { padding: 3px 10px; font-size: 13px; }
 .menu { position: relative; } .menu > summary { list-style: none; padding: 0 8px; font-size: 20px; line-height: 1; } .menu > summary::-webkit-details-marker { display: none; }
 .menu-items { position: absolute; right: 0; top: 28px; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); white-space: nowrap; }
+.tester-wrap { position: relative; } .card-menu { position: absolute; right: 8px; bottom: 8px; z-index: 2; } .card-menu[open] { z-index: 4; }
+.delete-warning { border: 2px solid var(--warn); background: var(--warn-soft); } .delete-warning h2 { margin-top: 0; color: var(--warn); }
+button.danger { background: var(--warn); color: #fff; border-color: var(--warn); font-weight: 600; }
 form.inline { display: inline; } details > summary { cursor: pointer; } details > summary::marker { color: var(--muted); }
 .ob .card { padding: 18px 20px; margin: 14px 0; } .ob h3 { margin: 0 0 12px; } .ob-head { margin: 18px 0 0; }
 .ob-rec { display: flex; flex-direction: column; gap: 10px; } .ob-rec h3 { margin: 0; } .ob-rec + * { margin-top: 16px; }

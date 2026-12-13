@@ -20,16 +20,28 @@ ${rows.length ? rows.join("\n") : `<p class="muted">No blocked numbers.</p>`}`;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** The Delete section: what will go, the block choice, and the last 4 digits to confirm. */
-export function deletePanelHtml(tester: Tester, counts: DeleteCounts, testerId: string): string {
-  const going = `${plural(counts.textsIn, "text")} in, ${counts.textsOut} out, ${plural(counts.files, "file")}, ${counts.scheduled ? `${counts.scheduled} scheduled` : "nothing scheduled"}`;
-  return `<details id="delete"><summary><strong>Delete tester</strong></summary>
-<div class="card-body">
-  <p>Removes everything stored for ${esc(maskNumber(tester.phone))}: ${esc(going)}, plus their memory, plan and call. <strong class="warn">This can't be undone.</strong> They get no text.</p>
-  <form method="post" action="/console/testers/${esc(testerId)}/delete" class="row mt">
-    <label><input type="checkbox" name="block" value="1" checked> Also block this number</label>
-    <input name="last4" inputmode="numeric" maxlength="4" placeholder="Last 4 digits of the number" autocomplete="off" required>
-    <button class="small warn">Delete tester</button>
-  </form>
-</div></details>`;
+/**
+ * The confirm step before a delete: who it is, what goes, that it's for good, the block choice, and the last 4
+ * digits to type. Loud on purpose: it should be hard to delete someone without meaning to.
+ */
+export function deleteConfirmView(tester: Tester, counts: DeleteCounts, name: string, error?: string): string {
+  const who = `${tester.name ?? "Unnamed"} (${maskNumber(tester.phone)})`;
+  const body = `${error ? `<div class="card warn"><strong>Not deleted:</strong> ${esc(error)}</div>` : ""}
+<div class="card delete-warning">
+<h2>⚠ Permanently delete ${esc(who)}?</h2>
+<p><strong>This cannot be undone. There is no backup and no way to bring them back.</strong></p>
+<p>Everything ZOH has stored for this number is removed for good:</p>
+<ul>
+<li><strong>${plural(counts.textsIn, "text")} from them and ${counts.textsOut} from ZOH</strong>: the whole conversation</li>
+<li><strong>${plural(counts.files, "file")}</strong>: photos, voice notes, attachments, call recordings</li>
+<li>Their memory, goal, plan, progress and onboarding call</li>
+<li>${counts.scheduled ? `<strong>${plural(counts.scheduled, "scheduled text")}</strong>, which will never be sent` : "Their schedule (nothing is scheduled right now)"}</li>
+</ul>
+<p>They are a tester since ${esc(day(tester.consentAt))}. They get no text about this. If this is a real tester and not spam, stop and check with each other first.</p>
+<form method="post" action="/console/testers/${esc(tester.id)}/delete">
+<p><label><input type="checkbox" name="block" value="1" checked> <strong>Also block this number</strong> <span class="muted">(for spam: its texts are dropped from now on. Untick for a real tester who asked to be deleted; unblock later in Settings.)</span></label></p>
+<p><label>To confirm, type the last 4 digits of their number:<br><input name="last4" inputmode="numeric" maxlength="4" autocomplete="off" required></label></p>
+<div class="row"><button class="danger">Delete ${esc(tester.name ?? "this tester")} permanently</button><a href="/console">Cancel, keep them</a></div>
+</form></div>`;
+  return layout("Delete tester · ZOH", body, { name });
 }
