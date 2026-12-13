@@ -109,6 +109,11 @@ describe("approved wording goes out exactly as approved (#434)", () => {
     expect(await founderEntries()).toEqual([]);
   });
 
+  it("approved words go with their reasoning", async () => {
+    await expect(nextStep({ reasoning: undefined })).rejects.toThrow(/reasoning/);
+    expect(await founderEntries()).toEqual([]);
+  });
+
   it("a reply before it goes never raises the next step in its own words", async () => {
     await nextStep({ at: SIX });
     model.script("Nice. Enjoy the afternoon.");
@@ -227,7 +232,7 @@ describe("every type works both ways (#434)", () => {
   });
 
   it("a question with approved wording is listened for: their answer comes back as an alert", async () => {
-    await doIt("plan_request", { what: "Ask whether the stool is working out", question: true, when: "own_text", text: "Is the kitchen stool working out, or is it awkward?" });
+    await doIt("plan_request", { what: "Ask whether the stool is working out", question: true, when: "own_text", why: REASONING, text: "Is the kitchen stool working out, or is it awkward?" });
     await tick(new Date(now.getTime() + 60_000));
     expect(sends()).toEqual(["Is the kitchen stool working out, or is it awkward?"]);
     const r = await theRequest();

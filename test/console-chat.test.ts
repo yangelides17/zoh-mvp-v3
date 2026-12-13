@@ -233,8 +233,10 @@ describe("console chat route", () => {
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
     expect(page.body).toContain("note for the coach");
     expect(page.body).toContain("Traveling next week");
-    expect(page.body).toContain("for the coach to bring up");
-    expect(page.body).toContain("Cancel</button>");
+    // #434: the card says who writes it and where it rides, with a quiet ✕ to cancel.
+    expect(page.body).toContain("ZOH writes it");
+    expect(page.body).toContain("next fitting text");
+    expect(page.body).toContain('aria-label="Cancel"');
     expect(page.body).toContain("ZOH is thinking");
     expect(page.body).not.toContain('name="exact"');
   });
@@ -702,10 +704,10 @@ describe("when a request goes: agreed in the console chat", () => {
     await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Shoes", exact: false, sendNow: false, delivery: "own_text", dueAt: at(TUE, "17:00"), expiresAt: at(TUE, "22:00"), at: now });
     await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Article", exact: false, sendNow: false, delivery: "morning", at: now });
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
-    expect(page.body).toContain("its own text");
+    expect(page.body).toContain("Text to Sam");
     expect(page.body).toContain("at Nov 3, 5:00 PM");
     expect(page.body).toContain("dropped if not out by Nov 3, 10:00 PM");
-    expect(page.body).toContain("with the morning text");
+    expect(page.body).toContain("morning text");
   });
 });
 
@@ -942,7 +944,8 @@ describe("#214: drafts under Needs You", () => {
     expect(html).toContain("Safe travels!");
     expect(html).toContain(`/drafts/${draft.id}/confirm`);
     expect(html).toContain(`/drafts/${draft.id}/cancel`);
-    expect(html).toContain(`draft [${draft.id.slice(0, 8)}]`);
+    // #434: the card no longer shows the draft's code.
+    expect(html).not.toContain(`draft [${draft.id.slice(0, 8)}]`);
     expect(html).toContain('<span class="badge">3</span>');
     expect(await t.db.select().from(suggestions)).toEqual([]);
     expect((await t.db.select().from(plans).where(eq(plans.testerId, tester.id)))[0]!.stepTime).toBe("19:00");
@@ -954,7 +957,7 @@ describe("#214: drafts under Needs You", () => {
     const tester = await seed();
     const draft = await draftPlanChange(tester);
     const before = await updates(tester, [draft.id]);
-    expect(before.cards![0]!.html).toContain("Do it");
+    expect(before.cards![0]!.html).toContain(">Approve<");
     expect(needsYou(before.side.html)).toContain(`/drafts/${draft.id}/confirm`);
     expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {}, cookieFor("Stamati"))).statusCode).toBe(303);
     const html = await page(tester);

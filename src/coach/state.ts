@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
@@ -349,7 +349,8 @@ export async function loadCoachState(
       await db
         .select({ ref: scheduleEntries.createdByRef })
         .from(scheduleEntries)
-        .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending"), sql`${scheduleEntries.exactText} is not null`, sql`${scheduleEntries.createdByRef} like 'suggestion:%'`))
+        // Claimed too: it's going out this minute.
+        .where(and(eq(scheduleEntries.testerId, tester.id), inArray(scheduleEntries.status, ["pending", "claimed"]), sql`${scheduleEntries.exactText} is not null`, sql`${scheduleEntries.createdByRef} like 'suggestion:%'`))
     ).map((e) => e.ref!.slice("suggestion:".length)),
     now: opts.now,
   };

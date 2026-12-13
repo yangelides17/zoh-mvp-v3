@@ -2,7 +2,7 @@ import type { ConsoleMessage, Goal, Message, Suggestion } from "../../db/schema.
 import { SUGGESTION_KINDS } from "../../db/schema.js";
 import { mediaKind } from "../../media/storage.js";
 import type { StreakRun } from "../../tracker/streak.js";
-import type { GoalView } from "../data.js";
+import type { CardText, GoalView } from "../data.js";
 import { decided } from "../suggestions.js";
 
 /** Pieces every console page uses. Every value is escaped. */
@@ -129,10 +129,74 @@ export function alertCard(a: ConsoleMessage, testerId: string, opts: { testerNam
 }
 
 /** A next step, with Approve / Change / Reject while it waits. The same card sits in the chat and under Pending. */
-export function suggestionCard(s: Suggestion, testerId: string, titles: Map<string, Goal>, opts: { id?: boolean } = {}): string {
+/**
+ * #434: one card for anything the founders send or approve: who it's to, its tags and where it stands on top, the
+ * message (or the brief) as the body, the Why folded under one line, the actions below. With `form`, the whole card
+ * is one form, so what's typed in the body goes with whichever button is pressed.
+ */
+export interface CardParts {
+  /** Extra classes and attributes of the card (`data-id`). */
+  cls?: string;
+  attrs?: string;
+  title: string;
+  /** Tags after the title, already HTML. */
+  tags: (string | false | null | undefined)[];
+  status: string;
+  warn?: boolean;
+  body: string;
+  why?: string;
+  notes?: string;
+  actions?: string;
+  foot?: string;
+  form?: string;
+}
+export function cardHtml(p: CardParts): string {
+  const inner = `<div class="card-top"><b>${p.title}</b>${p.tags.filter(Boolean).join("")}<span class="chip status${p.warn ? " warn" : ""}">${esc(p.status)}</span></div>
+${p.body}${p.why ? `<details class="card-why"><summary>Why</summary>${p.why}</details>` : ""}${p.notes ?? ""}${p.actions ? `<div class="card-actions">${p.actions}</div>` : ""}${p.foot ? `<div class="muted small card-foot">${p.foot}</div>` : ""}`;
+  return `<div class="event${p.cls ? ` ${p.cls}` : ""}"${p.attrs ? ` ${p.attrs}` : ""}>${p.form ? `<form method="post" action="${p.form}">${inner}</form>` : inner}</div>`;
+}
+export const tag = (text: string | false | null | undefined, warn = false): string => (text ? `<span class="chip${warn ? " warn" : ""}">${esc(text)}</span>` : "");
+/** The card's body, edited in place: it reads as the message until it's clicked into. */
+export function cardWords(id: string, value: string): string {
+  const rows = Math.min(12, Math.max(2, value.split("\n").reduce((n, line) => n + Math.ceil((line.length || 1) / 64), 0)));
+  return `<textarea class="card-body" id="card-${esc(id)}" name="text" maxlength="1000" rows="${rows}" required title="Click to edit">${esc(value)}</textarea>`;
+}
+export const cardText = (value: string): string => `<div class="card-body">${esc(value)}</div>`;
+/** Edit puts the cursor in the body, for anyone who didn't see it can be clicked into. */
+export const editButton = (id: string): string => `<label class="btn" for="card-${esc(id)}">Edit</label>`;
+/** A tag that's a switch (the lock, who writes it): pressing it saves the card with that one thing changed. */
+export const switchTag = (o: { name: string; value: string; to: string; label: string; title: string }): string =>
+  `<button class="chip switch" name="${o.name}" value="${o.value}" formaction="${o.to}" formnovalidate title="${esc(o.title)}">${esc(o.label)}</button>`;
+export const cancelButton = (to: string, inForm: boolean): string =>
+  inForm
+    ? `<button class="x" formaction="${to}" formnovalidate title="Cancel" aria-label="Cancel">✕</button>`
+    : `<form class="inline" method="post" action="${to}"><button class="x" title="Cancel" aria-label="Cancel">✕</button></form>`;
+export const lockTag = (locked: boolean, to?: string): string =>
+  to
+    ? switchTag({ name: "exactly", value: String(!locked), to, label: locked ? "🔒 exactly" : "🔓 ZOH may adjust", title: locked ? "Locked: it goes word for word. Press to let ZOH adjust it if they text first." : "If they text before it goes, ZOH reviews it. Press to lock it word for word." })
+    : tag(locked ? "🔒 exactly" : "🔓 ZOH may adjust");
+/** #434: what came of a queued text, for the card: what ZOH changed and why, or why it skipped it. */
+export function textOutcome(c: CardText, approved: string | null | undefined): string {
+  const e = c.entry;
+  if (e?.status === "skipped") return `<div class="card-note"><b>Skipped by ZOH:</b> ${esc(e.outcome ?? "")}</div>`;
+  if (e?.outcome?.startsWith("adjusted by ZOH") && approved && c.sent && c.sent !== approved) {
+    return `<div class="card-note"><b>${esc(e.outcome)}</b><br><span class="muted">Approved as: ${esc(approved)}</span></div>`;
+  }
+  return "";
+}
+
+/**
+ * One next step. #434: when the founders approved the words it's raised with, those are the body: editable while
+ * the text waits for its time, and afterwards what went, with a note if ZOH adjusted or skipped it.
+ */
+export function suggestionCard(s: Suggestion, testerId: string, titles: Map<string, Goal>, opts: { id?: boolean } & CardText = {}): string {
   const goal = (slug: string | null) => (slug ? esc(titles.get(slug)?.title ?? slug) : "");
-  const base = `/console/testers/${esc(testerId)}/suggestions/${esc(s.id)}/decide`;
+  const at = `/console/testers/${esc(testerId)}/suggestions/${esc(s.id)}`;
+  const base = `${at}/decide`;
   const final = decided(s);
+  const entry = opts.entry;
+  const words = entry?.exactText ?? undefined;
+  const queued = !!words && entry?.status === "pending";
   const history = [
     `Raised by ${esc(s.raisedByName ?? s.raisedBy)} ${esc(when(s.createdAt))}`,
     s.decision !== "waiting" && `${esc(s.decision)} by ${esc(s.decidedBy)} ${esc(when(s.decidedAt))}${s.decisionReason ? `: ${esc(s.decisionReason)}` : ""}`,
@@ -140,6 +204,8 @@ export function suggestionCard(s: Suggestion, testerId: string, titles: Map<stri
     s.outcome && `${esc(s.outcome)} ${esc(when(s.outcomeAt ?? s.deliveredAt))}`,
   ].filter(Boolean);
   const kinds = SUGGESTION_KINDS.map((k) => `<option value="${k}"${k === s.kind ? " selected" : ""}>${k}</option>`).join("");
+  // #394: approved and not raised yet, it can still be cancelled; once ZOH raised it, they'd have to be told.
+  const cancellable = (s.decision === "approved" || s.decision === "changed") && s.outcome === null;
   const decide =
     s.decision === "waiting"
       ? `<form method="post" action="${base}"><input name="reason" placeholder="Why (optional)" style="width:100%;margin:8px 0 6px">
@@ -147,10 +213,32 @@ export function suggestionCard(s: Suggestion, testerId: string, titles: Map<stri
 <details style="margin-top:6px"><summary class="muted">Change it</summary><form method="post" action="${base}"><input type="hidden" name="decision" value="changed">
 <p><label>Kind <select name="kind">${kinds}</select></label></p><p><textarea name="proposal" required>${esc(s.proposal)}</textarea></p>
 <p><input name="reason" placeholder="Why" style="width:100%"></p><button class="primary small">Approve the change</button></form></details>`
-      : // #394: approved and not raised yet, it can still be cancelled; once ZOH raised it, they'd have to be told.
-        (s.decision === "approved" || s.decision === "changed") && s.outcome === null
-        ? `<form class="inline" method="post" action="/console/testers/${esc(testerId)}/suggestions/${esc(s.id)}/cancel"><button class="small">Cancel</button></form>`
-        : "";
-  return `<div class="event idea${s.decision === "waiting" ? " waiting" : ""}"${opts.id ? ` data-id="${esc(s.id)}"` : ""}><div class="head"><span class="chip">next step · ${esc(s.kind.replace("_", " "))}</span><span class="chip">${goal(s.goalSlug)}${s.newGoalSlug ? ` → ${goal(s.newGoalSlug)}` : ""}</span><span class="chip${s.decision === "waiting" ? " warn" : ""}">${esc(s.decision)}</span></div>
-<div>${esc(s.proposal)}</div>${s.reasoning ? `<div class="muted">Reasoning: ${esc(s.reasoning)}</div>` : ""}<div class="muted">${history.join(" · ")}</div>${decide}</div>`;
+      : "";
+  const status =
+    s.decision === "waiting" ? "Waiting" : s.outcome === "delivered" ? "Raised" : s.outcome ? s.outcome[0]!.toUpperCase() + s.outcome.slice(1) : queued ? "Queued" : entry?.status === "skipped" ? "Skipped" : s.decision === "rejected" ? "Rejected" : "Approved";
+  const body = words
+    ? `${queued ? cardWords(s.id, words) : cardText(opts.sent ?? words)}<div class="muted small">Next step: ${esc(s.proposal)}</div>`
+    : cardText(s.proposal);
+  return cardHtml({
+    cls: `idea${s.decision === "waiting" ? " waiting" : ""}`,
+    ...(opts.id ? { attrs: `data-id="${esc(s.id)}"` } : {}),
+    title: "Next step",
+    tags: [
+      tag(s.kind.replace("_", " ")),
+      `<span class="chip">${goal(s.goalSlug)}${s.newGoalSlug ? ` → ${goal(s.newGoalSlug)}` : ""}</span>`,
+      entry?.status === "pending" && tag(`its own text · ${when(entry.dueAt)}`),
+      words && (queued ? lockTag(!entry!.adjustable, `${at}/edit`) : ""),
+    ],
+    status,
+    warn: s.decision === "waiting" || queued,
+    body,
+    ...(s.reasoning ? { why: `<div class="muted">${esc(s.reasoning)}</div>` } : {}),
+    notes: textOutcome(opts, words) + decide,
+    ...(queued
+      ? { form: `${at}/edit`, actions: `<button class="primary small">Save changes</button>${editButton(s.id)}${cancelButton(`${at}/cancel`, true)}` }
+      : cancellable
+        ? { actions: cancelButton(`${at}/cancel`, false) }
+        : {}),
+    foot: history.join(" · "),
+  });
 }

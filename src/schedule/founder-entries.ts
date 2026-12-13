@@ -8,9 +8,9 @@
  * each tick → past too_late_at → missed → founders alerted (founder entries always alert).
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { scheduleEntries, type Tester } from "../db/schema.js";
+import { consoleMessages, scheduleEntries, type Tester } from "../db/schema.js";
 import { addEntry, type AddEntryResult, type StoreError } from "./store.js";
 import { dayBounds, serviceDate, addDays } from "../time.js";
 import { withDaySteps } from "../tracker/quiet.js";
@@ -227,4 +227,31 @@ async function morningDueAt(db: Db, tester: Tester, now: Date): Promise<Date> {
 
   // Morning window already open: due in 1 second (the dispatcher sends it now).
   return new Date(now.getTime() + 1000);
+}
+
+/**
+ * #434: a founder edits a text that's waiting for its time: its approved words, its lock, or both. Only while it's
+ * still pending, in one step, so an edit either lands before the scheduler takes the text or is refused: it can
+ * never arrive half-applied or after the old words went. New words count as approved now, so only what the tester
+ * says after this sends it to ZOH for review. False: it's already going out (or gone).
+ */
+export async function editQueuedText(db: Db, o: { testerId: string; ref: string; text?: string; exactly?: boolean; at: Date }): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [entry] = await tx
+      .update(scheduleEntries)
+      .set({
+        // A plain text is named by its opening words (the Schedule tab shows them).
+        ...(o.text ? { exactText: o.text, reviewedAt: o.at, ...(o.ref.startsWith("request:") ? { purpose: `Founder text: ${o.text.slice(0, 80)}` } : {}) } : {}),
+        ...(o.exactly !== undefined ? { adjustable: !o.exactly } : {}),
+        updatedAt: o.at,
+      })
+      .where(and(eq(scheduleEntries.testerId, o.testerId), eq(scheduleEntries.createdByRef, o.ref), eq(scheduleEntries.status, "pending"), isNotNull(scheduleEntries.exactText)))
+      .returning({ id: scheduleEntries.id });
+    if (!entry) return false;
+    // A text's own card (its request) shows the words too.
+    if (o.text && o.ref.startsWith("request:")) {
+      await tx.update(consoleMessages).set({ body: o.text }).where(and(eq(consoleMessages.id, o.ref.slice("request:".length)), eq(consoleMessages.testerId, o.testerId)));
+    }
+    return true;
+  });
 }

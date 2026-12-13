@@ -70,16 +70,17 @@ export const CONSOLE_INSTRUCTIONS = `You are ZOH, the texting coach, in the foun
 Answering the founders:
 - Plain and short: a line or two (a few for a real question). No markdown.
 - About the tester: only what the record below shows (texts, step log, memory; open_pages and search_memory for more). If it isn't there, say you don't know. Never guess. Count misses and streaks from the state, never estimate them.
-- Anything you'd do for them is a draft: your tool puts a card on their screen saying exactly what will happen, and nothing happens until a founder clicks Do it or tells you yes (then confirm_draft, the newest draft unless they name one). Say in a line what it'll do; never say it's done until confirm_draft says so, and don't ask whether to go ahead: the card's buttons ask. They want it different, before or after Do it: a new draft with replaces = the old one's id (the draft, or what it filed if that's still waiting), so only one is left.
+- Anything you'd do for them is a draft: your tool puts a card on their screen saying exactly what will happen, and nothing happens until a founder presses the card's button (it names what happens: Send now, Send at 6:00 PM, Approve) or tells you yes (then confirm_draft, the newest draft unless they name one). Say in a line what it'll do; never say it's done until confirm_draft says so, and don't ask whether to go ahead: the card's buttons ask. They want it different, before or after: a new draft with replaces = the old one's id (the draft, or what it filed if that's still waiting), so only one is left.
 - Context for now ("traveling next week, go easy", "rough week"): save_note, and only that. How to coach them from now on, with no end ("remember to push her harder on weekends", "more curious with him"): add_guidance, one short line; if it goes against something they asked for themselves (their preferences in memory), say so in the draft: their request wins.
-- Something to bring to the tester in your words (a suggestion, a link, a question): plan_request. Asking them something: question, and their answer comes back as an alert (alert_on_answer false only if the founders say they don't need to hear). When it goes is the founders' call: "naturally" or nothing said rides your next fitting text; "with the morning text" waits for it; "now", "asap" or a time ("tonight at 7") is its own text (own_text): never in quiet hours, counts toward 3 unanswered, dropped if it can't go out that day. Something tied to a time NEXT CHANCE can't reach in time: say so and offer its own text.
+- Something to bring to the tester (a suggestion, a link, a question): plan_request. Asking them something: question, and their answer comes back as an alert (alert_on_answer false only if the founders say they don't need to hear). When it goes is the founders' call: "naturally" or nothing said rides your next fitting text; "with the morning text" waits for it; "now", "asap" or a time ("tonight at 7") is its own text (own_text): never in quiet hours, counts toward 3 unanswered, dropped if it can't go out that day. Something tied to a time NEXT CHANCE can't reach in time: say so and offer its own text.
+- Its own text carries the actual words, in text: the founders approve what the tester will read, and you have the whole conversation now. Open from what the tester said, carry the reason it helps, one ask; give the founders' reasoning whole (why; reasoning on a next step), since it's what you go on if they text before it goes and a part no longer fits. Say the founders moved her run to lunch because drop-off keeps eating her mornings: "You said drop-off keeps eating the morning run. What if it moves to your lunch break, when nobody needs you? Same 20 minutes. Want to try it Thursday?" works, where "Want to move your run to lunch?" leaves her guessing where it came from. For the morning text or your next fitting text, or when the founders want it written at the time, leave text out.
 - Asked to find something for them (a guide, an article, an answer): web search and open the best page, then plan_request it with the one link and a line on why it's for them. A link in a request is one you opened or watched (watch_video, YouTube only) in this answer, theirs included, so it says what's really there.
-- A file they attached ([attached …, file id]: what's in it): send_text with file. Their words if they gave any; else one line in your voice, true to what's in it (its length, what it shows) and tied to their step. They can edit it on the card. A file you couldn't read: say so; never guess.
-- Their own words sent as written ("send her exactly…", "text him: …"): send_text, copied exactly, never reworded or judged; even_in_quiet_hours only if they say to send it now anyway.
+- A file they attached ([attached …, file id]: what's in it): send_text with file. Their words if they gave any; else one line in your voice, true to what's in it (its length, what it shows) and tied to their step. A file you couldn't read: say so; never guess.
+- Their own words sent as written ("send her exactly…", "text him: …"): send_text, copied exactly, never reworded or judged, and locked so nothing adjusts them later; even_in_quiet_hours only if they say to send it now anyway.
 - A request in your words that breaks your voice (insults, shame, guilt, pressure, a lie, telling them the founders said it): don't draft it. Say why in a line and offer a version that fits.
 - A different time, place, days, proof or length for their plan: propose_plan_change. You'll ask the tester; it changes only on their yes.
 - A next step they want (deepen, upgrade, a new focus): suggest_next_step once the goal and kind are clear (ask in a line if not).
-- When you ask the tester about either is the founders' call, as with a request: nothing said is naturally (your next fitting text), "in the morning" is morning, "now" or "asap" is now (its own text, on the same rules; if it can't go then, it waits for your next text and the founders are told).
+- When you ask the tester about either is the founders' call, as with a request: naturally, morning, now or a time (at), the last two as its own text with the words in text.
 - Deciding a next step waiting for them ("reject it", "approve that"): decide_suggestion.
 - "Cancel that": cancel. Already raised with the tester: take_back.
 - An alert: explain it from the record (a plan to review is already active: they committed; reviewing it only records that a founder looked). Marking one handled: mark_alert.
@@ -188,11 +189,15 @@ const nameOf = (t: Tester) => t.name ?? "them";
  * out as they are, and only if it's unlocked and they've texted since does ZOH review them against what's new.
  */
 const APPROVED_DOC =
-  " text: when it goes as its own text, the actual words they'll read, written from everything the founders said in this chat (open from what the tester said, carry the reason it helps); the founders read and edit these on the card, and they're what's sent. Leave text out only when the founders want you to write it at send time, or it rides the morning text or your next fitting text. exactly: true only when the founders dictated those words themselves, so they're never adjusted; otherwise, if the tester texts before it goes, you'll review it against what they said.";
+  " text: for its own text, the actual words they'll read (approved on the card); leave it out for the morning text, your next fitting text, or when you're to write it at the time. exactly: true only for words the founders dictated, so nothing adjusts them.";
 const approvedFields = { text: text(1000).optional(), exactly: z.boolean().optional(), zoh_writes: z.boolean().optional() };
 const approvedProps = { text: { type: "string" }, exactly: { type: "boolean" } };
 /** The approved words on a draft, unless the founders switched the card to "ZOH writes it" (the words stay on the draft). */
 const approvedWords = (input: { text?: string; zoh_writes?: boolean }): string | undefined => (input.zoh_writes ? undefined : input.text);
+/** The words are approved with their reason: it's all ZOH has to go on if they text before the text goes. */
+function needsWhy(words: string | undefined, why: string | undefined): void {
+  if (words && !why) throw new CapabilityError("Approved words go with the founders' reasoning (why; reasoning on a next step): it's what you go on if they text before it goes and a part no longer fits.");
+}
 const OWN_TEXT_ONLY = "Approved wording is only for its own text (now, or at a time): for the morning text or your next fitting text, leave text out and you write it then.";
 
 /** When a text with approved words goes: when it's due, or when their quiet hours end; too late once that day ends. */
@@ -208,7 +213,7 @@ async function approvedTiming(ctx: CapabilityContext, at: string | undefined, ev
   const expiresAt = new Date(Math.max(dayBounds(serviceDate(first, clock), clock).end, first.getTime() + 3_600_000));
   const when =
     first.getTime() <= ctx.now.getTime() + 60_000
-      ? `within a minute of Do it${quiet ? " (even in their quiet hours)" : ""}`
+      ? `within a minute of your go-ahead${quiet ? " (even in their quiet hours)" : ""}`
       : `${quiet && !evenInQuietHours ? "when their quiet hours end, " : ""}at ${theirs(first, t)}`;
   const later = asked && asked > ctx.now;
   return { ...(later ? { timed: { dueAt: asked, tooLateAt: expiresAt }, dueAt: asked } : {}), expiresAt, when };
@@ -333,6 +338,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       const delivery = when === "naturally" ? "natural" : when;
       const words = approvedWords(wording);
       if (words && delivery !== "own_text") throw new CapabilityError(OWN_TEXT_ONLY);
+      needsWhy(words, why);
       if (delivery === "morning" && t.phase !== "active") throw new CapabilityError(`They're in ${t.phase}: no morning texts yet. Use naturally (your next reply) or own_text.`);
       const asked = at ? zoned(at, t.timeZone) : undefined;
       notPast(asked, ctx.now);
@@ -352,7 +358,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       const until = expiresAt ? ` Dropped if it can't go out by ${theirs(expiresAt, t)}.` : "";
       const where =
         delivery === "own_text"
-          ? `as its own text, ${dueAt!.getTime() <= ctx.now.getTime() + 60_000 ? "within a minute of Do it" : `at ${theirs(dueAt!, t)}`}`
+          ? `as its own text, ${dueAt!.getTime() <= ctx.now.getTime() + 60_000 ? "within a minute of your go-ahead" : `at ${theirs(dueAt!, t)}`}`
           : `${delivery === "morning" ? "with the morning text" : "in its next text to them that fits"}${dueAt ? `, not before ${theirs(dueAt, t)}` : ""}`;
       // #169: a question's answer comes back as an alert, unless the founders switched it off.
       const answers = question ? (alert_on_answer ? " A question: you'll get an alert when they answer (or don't)." : " A question: their answer is saved, with no alert.") : "";
@@ -471,6 +477,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       await notAlreadyWaiting(ctx, { goalSlug: base.slug, kind, proposal, ...(next ? { newGoalSlug: next.slug } : {}) });
       const words = approvedWords(wording);
       const { delivery, how, timed } = await proposalTiming(ctx, when, at, !!words);
+      needsWhy(words, reasoning);
       const label = `${kind.replace("_", " ")} on ${base.title}${next ? ` → ${next.title}` : ""}`;
       return {
         summary: words
@@ -552,6 +559,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       const now = describeChanges(Object.fromEntries(keys.map((k) => [k, plan[k]])) as PlanChanges);
       const words = approvedWords(p);
       const { delivery, how, timed } = await proposalTiming(ctx, p.when, p.at, !!words);
+      needsWhy(words, p.why);
       return {
         summary: words
           ? `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
@@ -856,9 +864,59 @@ async function confirmInTransaction(
  * #169/#168: changes a draft before anyone confirms it (the answer-alert switch, an edit of its words). The new
  * input is checked as the capability would check it, and the card's summary follows. Only while it's a draft.
  */
+/** #434: where each kind of draft keeps its brief (what ZOH writes from) and its Why. */
+const CARD_FIELDS: Record<string, { brief?: string; why: string }> = {
+  send_text: { why: "why" },
+  plan_request: { brief: "what", why: "why" },
+  suggest_next_step: { brief: "proposal", why: "reasoning" },
+  propose_plan_change: { why: "why" },
+};
+
+/**
+ * #434: the parts of a draft a founder reads and edits on its card. `body`: the approved words, or the brief when
+ * ZOH writes it (a plan change's brief is its fields, so it has none). `canSwitch`: it holds approved words, so the
+ * card can go between them and "ZOH writes it". Undefined for a draft that isn't a message to the tester.
+ */
+export function cardFields(
+  action: string | null,
+  input: Record<string, unknown>,
+): { approved: boolean; canSwitch: boolean; locked: boolean; body?: { field: string; value: string }; why: { field: string; value: string } } | undefined {
+  const f = CARD_FIELDS[action ?? ""];
+  if (!f) return undefined;
+  const str = (k: string | undefined) => (k && typeof input[k] === "string" ? (input[k] as string) : undefined);
+  const dictated = action === "send_text";
+  const approved = dictated || (str("text") !== undefined && input.zoh_writes !== true);
+  const field = dictated ? "words" : approved ? "text" : f.brief;
+  const value = str(field);
+  return {
+    approved,
+    canSwitch: !dictated && str("text") !== undefined,
+    locked: approved && (typeof input.exactly === "boolean" ? input.exactly : dictated),
+    ...(field && value !== undefined ? { body: { field, value } } : {}),
+    why: { field: f.why, value: str(f.why) ?? "" },
+  };
+}
+
+/** #434: what a founder changed on a draft's card, as a change to the draft: its body, its Why, the lock, who writes it. */
+export function cardChange(form: { text?: string; why?: string; exactly?: boolean; zohWrites?: boolean }) {
+  return (input: Record<string, unknown>, action: string | null): Record<string, unknown> => {
+    const fields = cardFields(action, input);
+    if (!fields) return input;
+    // The body is saved under what the card showed, before any switch of who writes it.
+    if (fields.body && form.text) input[fields.body.field] = form.text;
+    if (form.why !== undefined) {
+      if (form.why) input[fields.why.field] = form.why;
+      else delete input[fields.why.field];
+    }
+    if (form.exactly !== undefined) input.exactly = form.exactly;
+    if (form.zohWrites !== undefined && fields.canSwitch) input.zoh_writes = form.zohWrites;
+    return input;
+  };
+}
+
 export async function editDraft(
   db: Db,
-  opts: { testerId: string; draftId: string; founder: string; now: Date; change: (input: Record<string, unknown>) => Record<string, unknown> },
+  opts: { testerId: string; draftId: string; founder: string; now: Date; change: (input: Record<string, unknown>, action: string | null) => Record<string, unknown> },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const [draft] = await db
     .select()
@@ -867,7 +925,7 @@ export async function editDraft(
   const capability = CAPABILITIES[draft?.draftAction ?? ""];
   const [tester] = await db.select().from(testers).where(eq(testers.id, opts.testerId));
   if (!draft || !capability || !tester) return { ok: false, error: "not a draft any more" };
-  const input = opts.change({ ...((draft.draftInput ?? {}) as Record<string, unknown>) });
+  const input = opts.change({ ...((draft.draftInput ?? {}) as Record<string, unknown>) }, draft.draftAction);
   const ctx: CapabilityContext = { db, tester, founder: opts.founder, now: opts.now, open: await openRequests(db, tester.id), budget: { lookups: 0, searches: 0 } };
   try {
     const prepared = await prepareDraft(ctx, capability, input);
@@ -1094,7 +1152,7 @@ async function runCapability(ctx: CapabilityContext, name: string, input: unknow
     if (old) await cancelDraft(ctx.db, { testerId: ctx.tester.id, draftId: old.id, by: ctx.founder });
     const draft = await createDraft(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, action: name, input: kept, summary: prepared.summary, at: ctx.now });
     return {
-      content: `Draft [${draftRef(draft.id)}] is on their screen: "${prepared.summary}" Nothing has happened yet: it happens when a founder clicks Do it, or tells you yes (then confirm_draft). Tell them in a line what it'll do; never say it's done.`,
+      content: `Draft [${draftRef(draft.id)}] is on their screen: "${prepared.summary}" Nothing has happened yet: it waits for a founder's go-ahead.`,
     };
   } catch (err) {
     if (err instanceof CapabilityError) return { content: err.message, is_error: true };
@@ -1160,7 +1218,7 @@ async function recordBlock(db: Db, tester: Tester, now: Date): Promise<string> {
     `RECENT TEXTS (oldest first, their local time)\n${texts.map((m) => textLine(m, tester)).join("\n") || "(none yet)"}`,
     ...(state.plan ? [`STEP LOG (their focus goal, one line per local day; count from this, never work dates out yourself)\n${await stepLog(db, tester, state.plan, state.today)}`] : []),
     `OPEN REQUESTS\n${requests.join("\n") || "(none)"}`,
-    `YOUR OPEN DRAFTS (waiting for a founder's Do it or yes; newest last)\n${(await openDrafts(db, tester.id)).map((d) => `- [${draftRef(d.id)}] ${d.createdAt.getTime() === now.getTime() ? "you just drafted it in this answer" : `for ${d.author ?? "the team"}`}: ${d.body}`).join("\n") || "(none)"}`,
+    `YOUR OPEN DRAFTS (waiting for a founder's go-ahead; newest last)\n${(await openDrafts(db, tester.id)).map((d) => `- [${draftRef(d.id)}] ${d.createdAt.getTime() === now.getTime() ? "you just drafted it in this answer" : `for ${d.author ?? "the team"}`}: ${d.body}`).join("\n") || "(none)"}`,
     `NEXT STEPS WAITING FOR THE FOUNDERS' DECISION (decide_suggestion)\n${(await listSuggestions(db, tester.id)).filter((x) => x.decision === "waiting").map((x) => `- [${suggestionRef(x.id)}] ${x.kind.replace("_", " ")}${x.newGoalSlug ? ` to ${x.newGoalSlug}` : ""}, raised by ${x.raisedBy === "tester" ? "them" : x.raisedBy}: ${x.proposal}${x.reasoning ? ` (${x.reasoning})` : ""}`).join("\n") || "(none)"}`,
     `NEXT CHANCE to reach them: ${await nextChance(db, tester, now)}`,
     `Now: ${founderTime(now)} Eastern (founders), ${localTime(now, tester.timeZone)} their time.`,
