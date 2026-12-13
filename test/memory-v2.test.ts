@@ -192,11 +192,11 @@ describe("schema constraints", () => {
       pageId: root.id, testerId: tester.id, type: "milestone", status: "current",
       text: "Bad status", when: "2025-10-07", sourceMessageId: msgId,
     })).rejects.toThrow();
-    // milestone without when → rejected
-    await expect(db.insert(memoryEntries).values({
+    // #420: milestone without when → now allowed (undated milestones; dates live in the detail table)
+    await db.insert(memoryEntries).values({
       pageId: root.id, testerId: tester.id, type: "milestone", status: "open",
       text: "No date", sourceMessageId: msgId,
-    })).rejects.toThrow();
+    });
   });
 
   it("entries with only a sources-table row (no sourceMessageId) are allowed (#410)", async () => {

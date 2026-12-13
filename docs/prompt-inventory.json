@@ -6540,7 +6540,7 @@
    "change": "new"
   },
   {
-   "text": "Only dated types (todo, event, followup) can be closed, not ${entry.type}.",
+   "text": "Only closable types can be closed, not ${entry.type}.",
    "file": "src/memory/store.ts",
    "where": "closeEntry > error",
    "kind": "memory block",
