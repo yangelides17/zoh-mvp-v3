@@ -422,6 +422,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   wiring), so a broken read still fails a test loudly. A new piece of context gets all this by being read the same
   way. This reverses an earlier choice: a scheduled text that fails every attempt now alerts whoever created it,
   not only the founders' own and asked-for texts.
+- Deleting a tester (#432, after a spam number reached production on Dec 12 with no way to remove it). The
+  console's Delete (a tester's Schedule tab, confirmed by the number's last 4 digits) is the app's own path for
+  removing a number, on production too: it removes the tester and everything that cascades from it, the texts stored
+  under the number, and its bucket files (the registry's storage-key columns, the number's `media/` folder, its
+  `exports/`, and its own auto-saves and home checkpoint; named checkpoints are shared fixtures and stay). "Also block
+  this number" (on by default) adds it to `blocked_numbers` (one list per app): the webhook drops a blocked number's
+  texts before anything is stored; Settings (the console's corner menu) lists them with Unblock. Unticked, nothing is
+  kept, for a real tester who asks to be deleted. Every text ZOH sends passes `onlyToTesters` (wiring), so a text
+  that was being written when its tester was deleted never goes out; a delete waits 30 seconds for a reply in
+  progress and refuses if it's still running. Sendblue's own record of the conversation is outside this.
 - The launch plan doc is the source for timeline and strategy. The coach voice page in Yanni's
   Business Ideas doc is an older copy; `docs/coach-voice.md` is the real one.
 

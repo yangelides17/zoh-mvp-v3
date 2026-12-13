@@ -43,6 +43,8 @@ input, select, textarea, button { font: inherit; color: inherit; background: var
 textarea { width: 100%; min-height: 44px; resize: vertical; } button { cursor: pointer; } button:hover { border-color: var(--muted); }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 button.small { padding: 3px 10px; font-size: 13px; }
+.menu { position: relative; } .menu > summary { list-style: none; padding: 0 8px; font-size: 20px; line-height: 1; } .menu > summary::-webkit-details-marker { display: none; }
+.menu-items { position: absolute; right: 0; top: 28px; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); white-space: nowrap; }
 form.inline { display: inline; } details > summary { cursor: pointer; } details > summary::marker { color: var(--muted); }
 .ob .card { padding: 18px 20px; margin: 14px 0; } .ob h3 { margin: 0 0 12px; } .ob-head { margin: 18px 0 0; }
 .ob-rec { display: flex; flex-direction: column; gap: 10px; } .ob-rec h3 { margin: 0; } .ob-rec + * { margin-top: 16px; }
@@ -424,7 +426,7 @@ const SCRIPT = `(function () {
 
 export function layout(title: string, body: string, opts: { name?: string; wide?: boolean } = {}): string {
   const top = opts.name
-    ? `<nav class="top"><a class="brand" href="/console">ZOH</a><div class="row"><a href="/console/metrics">Metrics</a><span class="muted">${esc(opts.name)}</span><form class="inline" method="post" action="/console/logout"><button class="small">Log out</button></form></div></nav>`
+    ? `<nav class="top"><a class="brand" href="/console">ZOH</a><div class="row"><details class="menu"><summary aria-label="Menu">⋮</summary><div class="menu-items"><a href="/console/metrics">Metrics</a><a href="/console/settings">Settings</a></div></details><span class="muted">${esc(opts.name)}</span><form class="inline" method="post" action="/console/logout"><button class="small">Log out</button></form></div></nav>`
     : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
