@@ -172,6 +172,8 @@ describe("checkpoint registry coverage", () => {
     const tables = allTables();
     const suspicious: string[] = [];
     for (const { name, table } of tables) {
+      // Never copied into a bundle (#432: the blocked list's phone isn't a tester's data).
+      if (META_TABLES.has(name)) continue;
       const cols = columnsOf(table);
       for (const col of cols) {
         if (col.dataType !== "string") continue;
