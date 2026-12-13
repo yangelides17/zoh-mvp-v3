@@ -156,6 +156,15 @@ describe("a next step meant for ZOH's next fitting text (#434)", () => {
     expect(sends()).toEqual([]);
     expect(await suggestion(s.id)).toMatchObject({ outcome: null, deliveredAt: null });
   });
+
+  it("a morning text that recorded it but Sendblue refused leaves it not raised", async () => {
+    const s = await nextStep("morning");
+    await kickoff(WED);
+    model.script(raised(s), sendIt("Morning Mara. One idea: pages right after dinner, on the kitchen stool?"));
+    t.sendblue.failSend = true;
+    await tick(at(WED, "09:31"), true);
+    expect(await suggestion(s.id)).toMatchObject({ outcome: null, deliveredAt: null });
+  });
 });
 
 describe("a next step sent as its own text now (#434)", () => {

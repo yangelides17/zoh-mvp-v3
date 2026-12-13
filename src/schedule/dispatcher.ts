@@ -579,6 +579,8 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
   const sent = await deliver(deps, tester, entries, result.text, { outcome: result.reasoning ?? null, by: "wakeup", note: result.reasoning ?? "sent", timings }, now);
   if (!sent.ok) {
     await failEntries(deps, tester, entries, `send failed: ${sent.error}`, "A scheduled text didn't send", now);
+    // #434: a next step this text recorded as raised isn't: Sendblue refused the text.
+    await unraise(db, tester.id, now, raisedBefore);
     return;
   }
   // A send that failed leaves them claimed: it may have gone, so they're cancelled with an alert (#188), not asked twice.
