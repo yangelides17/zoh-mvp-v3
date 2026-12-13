@@ -61,34 +61,47 @@ export interface StallSignal {
 // ─── Summary lines ──────────────────────────────────────────────────────
 
 /** Compute adherence summary from step judgments for a goal page. */
-export async function computeAdherence(
+/** Query current judgments for steps on a goal page within a date range. */
+async function getJudgmentsForGoal(
   db: Db,
   goalPageId: string,
-  asOfDate: string,
-): Promise<string | null> {
-  // Get all steps on this goal page from the last 28 days with verdicts
-  const fourWeeksAgo = dateMinusDays(asOfDate, 28);
-
-  const steps = await db
-    .select({ entry: memoryEntries, detail: memoryEntryAccountability })
+  fromDate: string,
+  toDate: string,
+): Promise<{ stepWhen: string | null; verdict: Verdict }[]> {
+  // Alias for the step entries so we can filter by goal page and date
+  const rows = await db
+    .select({
+      verdict: memoryEntryAccountability.verdict,
+      stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+    })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(
       and(
         eq(memoryEntries.pageId, goalPageId),
-        eq(memoryEntries.type, "step"),
-        gte(memoryEntries.when, fourWeeksAgo),
-        lte(memoryEntries.when, asOfDate),
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
         sql`${memoryEntryAccountability.verdict} is not null`,
+        sql`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId}) >= ${fromDate}`,
+        sql`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId}) <= ${toDate}`,
       ),
-    )
-    .orderBy(asc(memoryEntries.when));
+    );
+  return rows.map((r) => ({ stepWhen: r.stepWhen, verdict: r.verdict as Verdict }));
+}
 
-  if (steps.length === 0) return null;
+export async function computeAdherence(
+  db: Db,
+  goalPageId: string,
+  asOfDate: string,
+): Promise<string | null> {
+  const fourWeeksAgo = dateMinusDays(asOfDate, 28);
+  const judgments = await getJudgmentsForGoal(db, goalPageId, fourWeeksAgo, asOfDate);
+
+  if (judgments.length === 0) return null;
 
   let kept = 0, partlyKept = 0, missed = 0, excused = 0;
-  for (const s of steps) {
-    switch (s.detail.verdict) {
+  for (const j of judgments) {
+    switch (j.verdict) {
       case "kept": kept++; break;
       case "partly_kept": partlyKept++; break;
       case "missed": missed++; break;
@@ -97,7 +110,7 @@ export async function computeAdherence(
   }
 
   const total = kept + partlyKept + missed + excused;
-  const streak = computeStreakFromSteps(steps.map((s) => s.detail));
+  const streak = computeStreakFromVerdicts(judgments.map((j) => j.verdict));
 
   const parts: string[] = [`last 4 weeks: ${kept + partlyKept} of ${total} kept`];
   if (excused > 0) parts.push(`${excused} excused`);
@@ -192,41 +205,49 @@ export async function computePatterns(
   const d28 = dateMinusDays(asOfDate, 28);
   const d7 = dateMinusDays(asOfDate, 7);
 
-  const steps = await db
-    .select({ detail: memoryEntryAccountability, when: memoryEntries.when })
+  // Query judgments with their step dates and constraint break notes
+  const judgments = await db
+    .select({
+      verdict: memoryEntryAccountability.verdict,
+      constraintBreakNotes: memoryEntryAccountability.constraintBreakNotes,
+      stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+    })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(
       and(
         eq(memoryEntries.pageId, goalPageId),
-        eq(memoryEntries.type, "step"),
-        gte(memoryEntries.when, d28),
-        lte(memoryEntries.when, asOfDate),
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
         sql`${memoryEntryAccountability.verdict} is not null`,
+        sql`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId}) >= ${d28}`,
+        sql`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId}) <= ${asOfDate}`,
       ),
-    )
-    .orderBy(asc(memoryEntries.when));
+    );
 
   let excused7d = 0, excused28d = 0, partlyKept7d = 0, partlyKept28d = 0;
   let currentMissRun = 0, maxMissRun = 0, constraintBreaks = 0;
 
-  for (const s of steps) {
-    const inLast7 = (s.when ?? "") >= d7;
-    if (s.detail.verdict === "excused") {
+  // Sort by step date for miss-run calculation
+  const sorted = [...judgments].sort((a, b) => (a.stepWhen ?? "").localeCompare(b.stepWhen ?? ""));
+
+  for (const j of sorted) {
+    const inLast7 = (j.stepWhen ?? "") >= d7;
+    if (j.verdict === "excused") {
       excused28d++;
       if (inLast7) excused7d++;
     }
-    if (s.detail.verdict === "partly_kept") {
+    if (j.verdict === "partly_kept") {
       partlyKept28d++;
       if (inLast7) partlyKept7d++;
     }
-    if (s.detail.verdict === "missed") {
+    if (j.verdict === "missed") {
       currentMissRun++;
       if (currentMissRun > maxMissRun) maxMissRun = currentMissRun;
     } else {
       currentMissRun = 0;
     }
-    if (s.detail.constraintBreakNotes) constraintBreaks++;
+    if (j.constraintBreakNotes) constraintBreaks++;
   }
 
   return { excused7d, excused28d, partlyKept7d, partlyKept28d, missRunLength: maxMissRun, constraintBreaks };
@@ -273,14 +294,14 @@ interface StreakResult {
   excused: number;
 }
 
-/** Compute streak from an array of detail rows (most recent first after reversal). */
-function computeStreakFromSteps(details: Pick<MemoryEntryAccountability, "verdict">[]): StreakResult {
+/** Compute streak from an ordered array of verdicts (oldest first). */
+function computeStreakFromVerdicts(verdicts: Verdict[]): StreakResult {
   let length = 0, partlyKept = 0, excused = 0;
   // Walk backward from the most recent
-  for (let i = details.length - 1; i >= 0; i--) {
-    const v = details[i]!.verdict;
+  for (let i = verdicts.length - 1; i >= 0; i--) {
+    const v = verdicts[i]!;
     if (v === "missed") break;
-    // Paused periods produce no steps, so they're naturally skipped
+    // Paused periods produce no steps/judgments, so they're naturally skipped
     if (v === "kept" || v === "partly_kept" || v === "excused") {
       length++;
       if (v === "partly_kept") partlyKept++;
@@ -290,27 +311,31 @@ function computeStreakFromSteps(details: Pick<MemoryEntryAccountability, "verdic
   return { length, partlyKept, excused };
 }
 
-/** Compute streak for a commitment (all its steps, ordered by period date). */
+/** Compute streak for a goal page (from current judgments on its steps, ordered by step date). */
 export async function computeStreak(
   db: Db,
   goalPageId: string,
   asOfDate: string,
 ): Promise<StreakResult> {
-  const steps = await db
-    .select({ detail: memoryEntryAccountability })
+  const judgments = await db
+    .select({
+      verdict: memoryEntryAccountability.verdict,
+      stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+    })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(
       and(
         eq(memoryEntries.pageId, goalPageId),
-        eq(memoryEntries.type, "step"),
-        lte(memoryEntries.when, asOfDate),
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
         sql`${memoryEntryAccountability.verdict} is not null`,
+        sql`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId}) <= ${asOfDate}`,
       ),
-    )
-    .orderBy(asc(memoryEntries.when));
+    );
 
-  return computeStreakFromSteps(steps.map((s) => s.detail));
+  const sorted = [...judgments].sort((a, b) => (a.stepWhen ?? "").localeCompare(b.stepWhen ?? ""));
+  return computeStreakFromVerdicts(sorted.map((j) => j.verdict as Verdict));
 }
 
 // ─── Goal page view ─────────────────────────────────────────────────────

@@ -10,6 +10,49 @@ import type { Db } from "../db/client.js";
 import { memoryEntries, memoryEntryAccountability } from "../db/schema.js";
 import { getMilestonesForCommitment } from "./milestone-tools.js";
 
+/** Refuse a second current judgment on the same step. A change must replace the existing one. */
+export async function checkDuplicateJudgment(
+  db: Db,
+  stepEntryId: string,
+): Promise<string | null> {
+  const existing = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
+        eq(memoryEntryAccountability.judgmentStepId, stepEntryId),
+      ),
+    )
+    .limit(1);
+  if (existing.length > 0) {
+    return "A current judgment already exists for this step. Use replaceEntry to change it.";
+  }
+  return null;
+}
+
+/** Get the current judgment for a step, if any. */
+export async function getStepJudgment(
+  db: Db,
+  stepEntryId: string,
+): Promise<{ entry: typeof memoryEntries.$inferSelect; detail: typeof memoryEntryAccountability.$inferSelect } | null> {
+  const [row] = await db
+    .select({ entry: memoryEntries, detail: memoryEntryAccountability })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
+        eq(memoryEntryAccountability.judgmentStepId, stepEntryId),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 /** Refuse a second log with the same message, milestone and amount. */
 export async function checkDuplicateLog(
   db: Db,

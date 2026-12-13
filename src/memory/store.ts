@@ -988,8 +988,16 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
     }
   }
 
-  // Delete knowledge entries (non-accountability, non-linked-to-do)
-  // First find linked to-dos (to-dos with a commitment link in the detail table)
+  // Find entries with detail rows (accountability kinds with structured data)
+  const detailEntryIds = new Set(
+    (await db
+      .select({ entryId: memoryEntryAccountability.entryId })
+      .from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.testerId, testerId))
+    ).map((r) => r.entryId),
+  );
+
+  // Find linked to-dos (to-dos with a commitment link in the detail table)
   const linkedTodoIds = await db
     .select({ entryId: memoryEntryAccountability.entryId })
     .from(memoryEntryAccountability)
@@ -1003,7 +1011,7 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
     );
   const linkedTodoIdSet = new Set(linkedTodoIds.map((r) => r.entryId));
 
-  // Get all entries, delete the ones that are knowledge kinds and not linked to-dos
+  // Get all entries, decide which to delete
   const allEntries = await db
     .select({ id: memoryEntries.id, type: memoryEntries.type, pageId: memoryEntries.pageId })
     .from(memoryEntries)
@@ -1011,9 +1019,12 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
 
   const deleteEntryIds: string[] = [];
   for (const e of allEntries) {
-    if (ACCOUNTABILITY_ENTRY_TYPES.has(e.type as MemoryEntryType)) continue;
+    // Keep accountability kinds that have a detail row
+    if (ACCOUNTABILITY_ENTRY_TYPES.has(e.type as MemoryEntryType) && detailEntryIds.has(e.id)) continue;
+    // Keep linked to-dos
     if (e.type === "todo" && linkedTodoIdSet.has(e.id)) continue;
-    if (e.type === "milestone") continue; // existing milestone entries are accountability
+    // Keep route milestones (milestones with a detail row); legacy milestones without detail rows are knowledge
+    if (e.type === "milestone" && detailEntryIds.has(e.id)) continue;
     deleteEntryIds.push(e.id);
   }
 

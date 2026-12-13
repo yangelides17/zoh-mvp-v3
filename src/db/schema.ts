@@ -986,7 +986,7 @@ export const memoryEntryAccountability = pgTable(
 
     // ── Milestone fields ──
     /** The commitment entry this milestone belongs to. */
-    commitmentId: uuid("commitment_id").references(() => memoryEntries.id, { onDelete: "cascade" }),
+    commitmentId: uuid("commitment_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** Hidden fractional order key for milestone ordering. String for arbitrary precision. */
     orderKey: text("order_key"),
     /** Measure type for progress tracking. */
@@ -1038,7 +1038,9 @@ export const memoryEntryAccountability = pgTable(
     /** The milestone it counts toward. */
     logMilestoneId: uuid("log_milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
 
-    // ── Judgment fields (written on a step entry's detail row) ──
+    // ── Judgment fields (separate judgment entry, one current per step) ──
+    /** The step this judgment is about. */
+    judgmentStepId: uuid("judgment_step_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** Verdict: kept, partly_kept, missed, excused. */
     verdict: text("verdict", { enum: VERDICTS }),
     verdictReason: text("verdict_reason"),
@@ -1057,6 +1059,7 @@ export const memoryEntryAccountability = pgTable(
     index("mea_log_milestone_idx").on(t.logMilestoneId),
     index("mea_rhythm_version_idx").on(t.rhythmVersionId),
     index("mea_order_key_idx").on(t.commitmentId, t.orderKey),
+    index("mea_judgment_step_idx").on(t.judgmentStepId),
   ],
 );
 export type MemoryEntryAccountability = typeof memoryEntryAccountability.$inferSelect;

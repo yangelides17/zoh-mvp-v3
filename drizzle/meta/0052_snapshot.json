@@ -1,5 +1,5 @@
 {
-  "id": "b2802019-1e92-4fb1-8635-129ac0c75f5e",
+  "id": "5a7e35b9-c0ad-4e4b-a6fc-16a0e062db97",
   "prevId": "553bdb17-0bac-4c7b-b35f-f1be416307dd",
   "version": "7",
   "dialect": "postgresql",
@@ -2036,6 +2036,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "judgment_step_id": {
+          "name": "judgment_step_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "verdict": {
           "name": "verdict",
           "type": "text",
@@ -2179,6 +2185,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "mea_judgment_step_idx": {
+          "name": "mea_judgment_step_idx",
+          "columns": [
+            {
+              "expression": "judgment_step_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -2231,7 +2252,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "memory_entry_accountability_closed_by_log_id_memory_entries_id_fk": {
@@ -2318,6 +2339,19 @@
           "tableTo": "memory_entries",
           "columnsFrom": [
             "log_milestone_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_judgment_step_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_judgment_step_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "judgment_step_id"
           ],
           "columnsTo": [
             "id"

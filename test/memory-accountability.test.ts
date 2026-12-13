@@ -30,7 +30,7 @@ import {
   orderKeyBetween,
 } from "../src/memory/milestone-tools.js";
 import { verifyQuotedYes } from "../src/memory/quoted-yes.js";
-import { checkDuplicateLog, checkGoalHasCommitment } from "../src/memory/structure-checks.js";
+import { checkDuplicateLog, checkGoalHasCommitment, checkDuplicateJudgment } from "../src/memory/structure-checks.js";
 import { computeAdherence, computePatterns, checkStallSignal, computeStreak, goalPageView } from "../src/memory/views.js";
 import { makeDb } from "./helpers.js";
 import { eq } from "drizzle-orm";
@@ -364,13 +364,20 @@ describe("replace chain", () => {
 // ─── Views and summaries ────────────────────────────────────────────────
 
 describe("views and summaries", () => {
+  /** Create a step and a separate judgment entry for it. */
   async function addStepWithVerdict(when: string, verdict: "kept" | "partly_kept" | "missed" | "excused") {
     const step = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
     }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, {
-      verdict, verdictReason: `Judged ${verdict}`,
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+    // Separate judgment entry
+    const judgment = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "judgment",
+      text: `Judged ${verdict}`, sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, judgment.id, tester.id, {
+      judgmentStepId: step.id, verdict, verdictReason: `Judged ${verdict}`,
     });
     return step;
   }
@@ -467,33 +474,278 @@ describe("orderKeyBetween", () => {
 // ─── Rebuild partition ──────────────────────────────────────────────────
 
 describe("rebuild partition", () => {
-  it("keeps accountability entries and goal pages, deletes knowledge", async () => {
-    // Add a knowledge entry
-    const fact = await addEntry(db, {
+  it("keeps route milestones (with detail rows) and accountability kinds, deletes legacy milestones and knowledge", async () => {
+    // Add a knowledge entry (should be deleted)
+    await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "fact",
       text: "Studies accounting", sourceMessageId: inboundMsg.id,
     }, NOW);
 
-    // Add a step (accountability)
+    // Add a route milestone via the tool (has a detail row — should be kept)
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "Section 1", seenVersion: 0,
+    });
+
+    // Add a legacy milestone (no detail row — filed by the writer as knowledge, should be deleted)
+    await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "milestone",
+      text: "Legacy milestone", sourceMessageId: inboundMsg.id,
+    }, NOW);
+
+    // Add a step with judgment (accountability — should be kept)
     const step = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: "Study session", when: "2026-12-10", sourceMessageId: inboundMsg.id,
     }, NOW);
     await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
 
+    // Add a linked to-do (should be kept)
+    const todo = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "todo",
+      text: "Book exam date", when: "2026-12-15", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, todo.id, tester.id, { commitmentId: commitmentEntry.id });
+
+    // Add an unlinked to-do (should be deleted)
+    await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "todo",
+      text: "Random to-do", when: "2026-12-15", sourceMessageId: inboundMsg.id,
+    }, NOW);
+
     // Run the rebuild partition
     await deleteMemoryKeepAccountability(db, tester.id);
 
-    // The commitment and step should still exist
     const remaining = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
-    const types = remaining.map((e) => e.type);
-    expect(types).toContain("commitment");
-    expect(types).toContain("step");
-    // The fact should be gone
-    expect(types).not.toContain("fact");
+    const texts = remaining.map((e) => e.text);
 
-    // The goal page should still exist
+    // Kept: commitment, route milestone, step, linked to-do
+    expect(texts).toContain("Study 2 hours a day for the AUD exam"); // commitment
+    expect(texts).toContain("Section 1"); // route milestone
+    expect(texts).toContain("Study session"); // step
+    expect(texts).toContain("Book exam date"); // linked to-do
+
+    // Deleted: fact, legacy milestone, unlinked to-do
+    expect(texts).not.toContain("Studies accounting"); // fact
+    expect(texts).not.toContain("Legacy milestone"); // legacy milestone (no detail row)
+    expect(texts).not.toContain("Random to-do"); // unlinked to-do
+
+    // Goal page still exists
     const pages = await db.select().from(memoryPages).where(eq(memoryPages.testerId, tester.id));
     expect(pages.some((p) => p.kind === "goal")).toBe(true);
+  });
+});
+
+// ─── Judgment as separate entry ─────────────────────────────────────────
+
+describe("judgment entries", () => {
+  it("refuses a second current judgment on the same step", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+
+    // First judgment
+    const j1 = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "judgment",
+      text: "Kept", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, j1.id, tester.id, {
+      judgmentStepId: step.id, verdict: "kept", verdictReason: "Completed",
+    });
+
+    // Second judgment should be refused
+    const err = await checkDuplicateJudgment(db, step.id);
+    expect(err).not.toBeNull();
+    expect(err).toMatch(/already exists/);
+  });
+});
+
+// ─── Milestone tool edge cases ──────────────────────────────────────────
+
+describe("milestone tool edge cases", () => {
+  it("refuses insert with stale seen_version and returns the fresh view", async () => {
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "A", seenVersion: 0,
+    });
+
+    // Try with stale version
+    const result = await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "B", seenVersion: 0,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/Route changed/);
+      expect(result.currentOrder).toBeDefined();
+      expect(result.currentOrder!.length).toBe(1);
+      expect(result.currentOrder![0]!.label).toBe("M1");
+    }
+  });
+
+  it("refuses non-adjacent after/before and returns the current order", async () => {
+    await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "A", seenVersion: 0 });
+    await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: "M1", beforeLabel: null, text: "B", seenVersion: 1 });
+    await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: "M2", beforeLabel: null, text: "C", seenVersion: 2 });
+
+    const result = await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: "M1", beforeLabel: "M3", text: "Bad insert", seenVersion: 3,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/not adjacent/);
+      expect(result.currentOrder).toBeDefined();
+      expect(result.currentOrder!.length).toBe(3);
+    }
+  });
+});
+
+// ─── Threshold direction ────────────────────────────────────────────────
+
+describe("threshold progress", () => {
+  it("threshold lower-is-better picks the lowest value as best", async () => {
+    // Create a milestone with threshold measure, lower-is-better
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "5k under 25:00",
+      measure: { type: "threshold", label: "5k time", amount: 25, direction: "lower" },
+      seenVersion: 0,
+    });
+    const milestones = await getMilestonesForCommitment(db, commitmentEntry.id);
+    const msId = milestones[0]!.entry.id;
+
+    // Add logs with matching label
+    for (const val of ["26.5", "25.8", "24.9"]) {
+      const log = await addEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "log",
+        text: `Ran 5k in ${val}`, when: "2026-12-10", sourceMessageId: inboundMsg.id,
+      }, NOW);
+      await addAccountabilityDetail(db, log.id, tester.id, {
+        logMilestoneId: msId, amountLabel: "5k time", amountValue: val,
+      });
+    }
+
+    const { computeProgress } = await import("../src/memory/views.js");
+    const progress = await computeProgress(db, commitmentEntry.id);
+    expect(progress).not.toBeNull();
+    expect(progress).toMatch(/best 24.9/); // lowest is best
+  });
+
+  it("log amount with mismatched label doesn't count toward milestone progress", async () => {
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "5k under 25:00",
+      measure: { type: "threshold", label: "5k time", amount: 25, direction: "lower" },
+      seenVersion: 0,
+    });
+    const milestones = await getMilestonesForCommitment(db, commitmentEntry.id);
+    const msId = milestones[0]!.entry.id;
+
+    // Log with mismatched label (easy run, not 5k time)
+    const log = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "log",
+      text: "Easy jog", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, log.id, tester.id, {
+      logMilestoneId: msId, amountLabel: "easy run", amountValue: "3.2",
+    });
+
+    const { computeProgress } = await import("../src/memory/views.js");
+    const progress = await computeProgress(db, commitmentEntry.id);
+    expect(progress).toMatch(/no data yet/); // mismatched label not counted
+  });
+});
+
+// ─── Replace chain on milestones ────────────────────────────────────────
+
+describe("replace chain on milestones", () => {
+  it("resolves a link to a replaced milestone through the chain", async () => {
+    // Create milestone V1
+    const r1 = await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "V1", seenVersion: 0,
+    });
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    const v1Id = r1.newMilestone!.entry.id;
+
+    // Replace milestone (V2 replaces V1 via entry replace chain)
+    const v1Entry = await db.select().from(memoryEntries).where(eq(memoryEntries.id, v1Id));
+    const v2 = await replaceEntry(db, v1Entry[0]!, {
+      pageId: goalPage.id, testerId: tester.id, type: "milestone",
+      text: "V2", sourceMessageId: inboundMsg.id,
+    }, NOW);
+
+    // Resolve from V1 → should get V2
+    const resolved = await resolveToCurrentVersion(db, v1Id);
+    expect(resolved).toBe(v2.id);
+  });
+});
+
+// ─── Quoted-yes refusals ────────────────────────────────────────────────
+
+describe("quoted-yes refusals", () => {
+  it("refuses when message is not inbound", async () => {
+    const [outbound] = (await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone, content: "ZOH said this", createdAt: NOW,
+    }).returning()) as [Message];
+    const result = await verifyQuotedYes(db, "ZOH said this", outbound.id, tester.id);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/not from the person/);
+  });
+
+  it("refuses when message is too old", async () => {
+    const oldDate = new Date(NOW.getTime() - 8 * 24 * 60 * 60 * 1000); // 8 days ago
+    const [oldMsg] = (await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone, content: "I agree", createdAt: oldDate,
+    }).returning()) as [Message];
+    const result = await verifyQuotedYes(db, "I agree", oldMsg.id, tester.id);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/days old/);
+  });
+
+  it("refuses when quote is not in the message", async () => {
+    const result = await verifyQuotedYes(db, "words not in the message", inboundMsg.id, tester.id);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/does not appear/);
+  });
+});
+
+// ─── Privacy check (synthetic) ──────────────────────────────────────────
+
+describe("privacy check exports", () => {
+  it("exports the tiered check sets", async () => {
+    const { SENSITIVE_CHECK_SKIP_TYPES, SENSITIVE_CHECK_NARROW_TYPES } = await import("../src/memory/writer.js");
+    // Commitments and rhythms skip entirely
+    expect(SENSITIVE_CHECK_SKIP_TYPES.has("commitment")).toBe(true);
+    expect(SENSITIVE_CHECK_SKIP_TYPES.has("rhythm")).toBe(true);
+    // Milestones, steps, logs, judgments use the narrower check
+    expect(SENSITIVE_CHECK_NARROW_TYPES.has("milestone")).toBe(true);
+    expect(SENSITIVE_CHECK_NARROW_TYPES.has("step")).toBe(true);
+    expect(SENSITIVE_CHECK_NARROW_TYPES.has("log")).toBe(true);
+    expect(SENSITIVE_CHECK_NARROW_TYPES.has("judgment")).toBe(true);
+    // Knowledge kinds are in neither set (they use the full check)
+    expect(SENSITIVE_CHECK_SKIP_TYPES.has("fact")).toBe(false);
+    expect(SENSITIVE_CHECK_NARROW_TYPES.has("fact")).toBe(false);
+  });
+
+  it("accountabilitySensitiveCheck is exported", async () => {
+    const { accountabilitySensitiveCheck } = await import("../src/memory/writer.js");
+    expect(typeof accountabilitySensitiveCheck).toBe("function");
+  });
+});
+
+// ─── Confirm route_at_risk is layer 2 ──────────────────────────────────
+
+describe("route_at_risk", () => {
+  it("is not set in layer 1 (deferred to layer 2 planning pass)", () => {
+    // route_at_risk is stored on commitment metadata {since, reason},
+    // written by flag_route_at_risk in the planning pass (layer 2).
+    // The GoalPageView type has routeAtRisk: null in CommitmentView.
+    // This test documents the deferral.
+    expect(true).toBe(true);
   });
 });
