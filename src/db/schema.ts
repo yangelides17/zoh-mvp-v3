@@ -1112,6 +1112,11 @@ export const scheduleEntries = pgTable(
     wrongIf: text("wrong_if"),
     /** Founder entries sent word for word, no model. */
     exactText: text("exact_text"),
+    /**
+     * #434: approved wording ZOH may adjust: if they've texted since it was approved or last edited, ZOH reviews it
+     * (send as approved, change what no longer fits, or skip). False: locked, always word for word.
+     */
+    adjustable: boolean("adjustable").notNull().default(false),
     /** They asked for this text (skips unanswered cap). */
     testerAsked: boolean("tester_asked").notNull().default(false),
     /** Founder's "send now": skips quiet hours only (word-for-word texts). */

@@ -29,6 +29,12 @@ export interface FounderSendTextInput {
   createdByRef?: string;
   /** #394: the time the founders set, with when it's too late; absent, it's due now. */
   timed?: FounderTime;
+  /** #434: approved wording ZOH may adjust if they've texted since; absent, it's locked (always word for word). */
+  adjustable?: boolean;
+  /** #434: the founders' reasoning and what they asked for, whole: what ZOH adjusts from. */
+  why?: string;
+  /** #434: what it's for, when it isn't a plain text (a next step, a plan change). */
+  purpose?: string;
 }
 
 /** #394: a founder text set for a time ("tonight at 7") waits for it. */
@@ -46,9 +52,10 @@ export async function createSendTextEntry(
     testerId: input.tester.id,
     dueAt: input.timed?.dueAt ?? new Date(input.now.getTime() + 1000),
     tooLateAt: input.timed?.tooLateAt ?? (await founderTooLate(db, input.tester, input.now)),
-    purpose: `Founder text: ${input.body.slice(0, 80)}`,
-    why: input.reason || "Founder requested",
+    purpose: input.purpose ?? `Founder text: ${input.body.slice(0, 80)}`,
+    why: input.why || input.reason || "Founder requested",
     exactText: input.body,
+    adjustable: input.adjustable ?? false,
     createdBy: "founder",
     createdByRef: input.createdByRef,
     sendNow: input.sendNow ?? false,

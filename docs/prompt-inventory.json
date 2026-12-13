@@ -1662,6 +1662,13 @@
    "change": "new"
   },
   {
+   "text": "The app already checked stops, breaks and quiet hours. End with one decision: send_this_text or skip_this_text. Only the words you hand to send_this_text reach them; anything else you write here is your own thinking.",
+   "file": "src/coach/coach.ts",
+   "where": "REVIEW_NOTE",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
    "text": "The app already checked stops, breaks and quiet hours. End with one decision: send_this_text, skip_this_text or move_this_text. Only the words you hand to send_this_text reach them; anything else you write here is your own thinking.",
    "file": "src/coach/coach.ts",
    "where": "DECIDE_NOTE",
@@ -2064,6 +2071,27 @@
    "text": "The whole text, word for word as they'll read it.",
    "file": "src/coach/coach.ts",
    "where": "SEND_THIS_TEXT_TOOL > send_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "Send this text to them now. They get exactly the words in `text` and nothing else you wrote: the approved words as they are, or with only the part that no longer fits changed.",
+   "file": "src/coach/coach.ts",
+   "where": "SEND_REVIEWED_TEXT_TOOL > send_this_text > description",
+   "kind": "coach note",
+   "change": "new"
+  },
+  {
+   "text": "The whole text, word for word as they'll read it.",
+   "file": "src/coach/coach.ts",
+   "where": "SEND_REVIEWED_TEXT_TOOL > send_this_text > description",
+   "kind": "coach note",
+   "change": "moved from src/coach/coach.ts (SEND_THIS_TEXT_TOOL > send_this_text > description)"
+  },
+  {
+   "text": "Only if you changed the approved words: one line for the team on what they said that made the change needed.",
+   "file": "src/coach/coach.ts",
+   "where": "SEND_REVIEWED_TEXT_TOOL > send_this_text > description",
    "kind": "coach note",
    "change": "new"
   },

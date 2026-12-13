@@ -160,6 +160,8 @@ export interface CoachState {
   texts: TextSetting[];
   /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
   pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
+  /** #434: next steps whose approved words are still queued as their own text: ZOH doesn't raise those in its own words first. */
+  approvedTextQueued: string[];
   /** #344: pieces of this sheet that couldn't be loaded (the last try only); what they'd show is unknown, not empty. */
   missing?: string[];
   /** #344: one of them is a piece the saves work from, so `runTool` saves nothing. */
@@ -343,6 +345,12 @@ export async function loadCoachState(
           )),
       [],
     ),
+    approvedTextQueued: (
+      await db
+        .select({ ref: scheduleEntries.createdByRef })
+        .from(scheduleEntries)
+        .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending"), sql`${scheduleEntries.exactText} is not null`, sql`${scheduleEntries.createdByRef} like 'suggestion:%'`))
+    ).map((e) => e.ref!.slice("suggestion:".length)),
     now: opts.now,
   };
   if (missed?.missing.size) {

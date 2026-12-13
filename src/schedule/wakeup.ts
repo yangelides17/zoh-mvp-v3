@@ -74,8 +74,11 @@ export async function runWakeUp(
     return { text: null, reasoning: "the week's recap was already given today" };
   }
 
+  // #434: words the founders approved, reviewed because they've texted since (the dispatcher decides that).
+  const approved = entry.exactText ?? undefined;
+  let changedBecause: string | undefined;
   // #434: a founder's entry names what it's for in a short label; the whole of it is read fresh through its link.
-  const whole = await Promise.all(entries.map((e) => founderBrief(db, e)));
+  const whole = approved ? [] : await Promise.all(entries.map((e) => founderBrief(db, e)));
   // Build the goal: everything the coach needs to decide and write.
   const goalParts = [
     `Purpose: ${whole[0] ?? entry.purpose}`,
@@ -89,7 +92,7 @@ export async function runWakeUp(
       : "",
   ];
   // #311: the planner's brief isn't added here: it's in the person context every reply and text reads.
-  const goal = goalParts.filter(Boolean).join(". ");
+  const goal = approved ? reviewGoal(approved, entry.why) : goalParts.filter(Boolean).join(". ");
 
   // Load the conversation for the coach.
   const history = await coachHistory(db, tester, now, COACH_HISTORY_CAP);
@@ -122,6 +125,7 @@ export async function runWakeUp(
       moment,
       goal,
       wakeUp: true,
+      ...(approved ? { approved: { onChanged: (because: string) => (changedBecause = because) } } : {}),
       onCall: collectCall,
       onToolCall: collectToolCall,
       onStateSheet: (sheet, changed) => {
@@ -179,7 +183,7 @@ export async function runWakeUp(
       return { text: null, reasoning: `moved: ${moved.reason}`, movedTo: { time: moved.time, reason: moved.reason }, timings };
     }
 
-    return { text: result as string, reasoning: `${entry.purpose}`, timings };
+    return { text: result as string, reasoning: approved ? changedBecause : `${entry.purpose}`, timings };
   } catch (err) {
     log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.startText failed");
     throw err;
@@ -189,6 +193,23 @@ export async function runWakeUp(
       await alertGaps(db, tester.id, missing, "a scheduled text was written without it", now);
     }
   }
+}
+
+/**
+ * #434: the goal for a review of words the team approved. The team chose these words with the tester in mind, so
+ * the default is to send them untouched; ZOH is only here because the tester has texted since, and something they
+ * said may have made a part of it wrong.
+ */
+function reviewGoal(approved: string, background: string): string {
+  return [
+    `The team approved this text for them, word for word: "${approved}"`,
+    `What it's for: ${background}`,
+    "They've texted since the team approved it, so read what they said before it goes",
+    "If it all still holds, send it exactly as approved: the team chose these words, and a rewording they didn't ask for is a text they never agreed to",
+    "If something they said makes a part of it wrong (a time that no longer works, news that changes what's being asked), change only that part, keep the rest of the team's words, and say in changed_because what made it necessary, so the team can see why their text went out different",
+    "Skip it only if sending it no longer makes sense at all, because the team can't be asked right now and a skipped text is one they have to send again",
+    'For instance: approved "Want to try the 6:15 walk tonight?" and they said they\'re away until tomorrow → "Want to try the 6:15 walk tomorrow, once you\'re back?"; approved a text about a stretching guide and they said work is busy → it still holds, so it goes as approved',
+  ].join(". ");
 }
 
 /**

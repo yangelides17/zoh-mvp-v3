@@ -52,6 +52,8 @@ export interface AddEntryInput {
   why: string;
   wrongIf?: string;
   exactText?: string;
+  /** #434: approved wording ZOH may adjust if they've texted since (with `exactText`). */
+  adjustable?: boolean;
   testerAsked?: boolean;
   /** Founder's "send now": skips quiet hours only (word-for-word texts). */
   sendNow?: boolean;
@@ -262,6 +264,7 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
       why,
       wrongIf: input.wrongIf ?? null,
       exactText: input.exactText ?? null,
+      adjustable: input.adjustable ?? false,
       testerAsked: input.testerAsked ?? false,
       sendNow: input.sendNow ?? false,
       createdBy,
