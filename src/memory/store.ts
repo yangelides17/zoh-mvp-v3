@@ -486,13 +486,17 @@ export async function closeEntry(
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
 ): Promise<StoreResult<MemoryEntry>> {
+  // #420: step status is derived from its judgment — refuse direct close
+  if (entry.type === "step") {
+    return { ok: false, error: "Step status is derived from its judgment. Use a judgment entry to change it." };
+  }
   // #420: accountability kinds with open/done/dropped status can also be closed
-  const closableTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "step", "log"];
+  const closableTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "log"];
   if (!closableTypes.includes(entry.type)) {
     return { ok: false, error: `Only closable types can be closed, not ${entry.type}.` };
   }
-  if (entry.status !== "open") {
-    return { ok: false, error: `Entry is already ${entry.status}, not open.` };
+  if (entry.status !== "open" && entry.status !== "paused") {
+    return { ok: false, error: `Entry is already ${entry.status}, not open or paused.` };
   }
   const [updated] = await db
     .update(memoryEntries)
@@ -921,6 +925,84 @@ export async function updateAccountabilityDetail(
     .returning();
   if (!row) throw new Error(`updateAccountabilityDetail: no row for entry ${entryId}`);
   return row;
+}
+
+/**
+ * #420: Write a judgment for a step, deriving the step's status in the same operation.
+ * Any verdict → step status "done". Replaces any existing current judgment (via replace chain).
+ * Returns the new judgment entry.
+ */
+export async function writeJudgment(
+  db: Db,
+  opts: {
+    stepEntryId: string;
+    goalPageId: string;
+    testerId: string;
+    verdict: string;
+    verdictReason: string;
+    verdictLogIds?: string[];
+    constraintBreakNotes?: string;
+    sourceMessageId?: string;
+  },
+  at: Date,
+  changelog?: ChangelogCtx,
+): Promise<MemoryEntry> {
+  // Check if there's an existing current judgment to replace
+  const [existingJudgment] = await db
+    .select()
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
+        eq(memoryEntryAccountability.judgmentStepId, opts.stepEntryId),
+      ),
+    )
+    .limit(1);
+
+  let judgmentEntry: MemoryEntry;
+  if (existingJudgment) {
+    // Replace the existing judgment (old one becomes expired via replaceEntry)
+    judgmentEntry = await replaceEntry(db, existingJudgment.memory_entries, {
+      pageId: opts.goalPageId,
+      testerId: opts.testerId,
+      type: "judgment",
+      text: `${opts.verdict}: ${opts.verdictReason}`,
+      sourceMessageId: opts.sourceMessageId,
+    }, at, changelog);
+    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
+      judgmentStepId: opts.stepEntryId,
+      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+    });
+  } else {
+    // Create a new judgment
+    judgmentEntry = await addEntry(db, {
+      pageId: opts.goalPageId,
+      testerId: opts.testerId,
+      type: "judgment",
+      text: `${opts.verdict}: ${opts.verdictReason}`,
+      sourceMessageId: opts.sourceMessageId,
+    }, at, changelog);
+    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
+      judgmentStepId: opts.stepEntryId,
+      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+    });
+  }
+
+  // Derive step status: any verdict → done
+  await db
+    .update(memoryEntries)
+    .set({ status: "done", updatedAt: at })
+    .where(eq(memoryEntries.id, opts.stepEntryId));
+
+  return judgmentEntry;
 }
 
 // ─── #420: Replace chain ────────────────────────────────────────────────

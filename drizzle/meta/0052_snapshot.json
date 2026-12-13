@@ -1,5 +1,5 @@
 {
-  "id": "5a7e35b9-c0ad-4e4b-a6fc-16a0e062db97",
+  "id": "c0fe6348-b286-458b-a283-45f5d4ca5d5f",
   "prevId": "553bdb17-0bac-4c7b-b35f-f1be416307dd",
   "version": "7",
   "dialect": "postgresql",
@@ -1816,11 +1816,11 @@
         },
         "memory_entries_status_check": {
           "name": "memory_entries_status_check",
-          "value": "\"memory_entries\".\"status\" in ('current', 'expired', 'open', 'done', 'dropped')"
+          "value": "\"memory_entries\".\"status\" in ('current', 'expired', 'open', 'done', 'dropped', 'paused')"
         },
         "memory_entries_type_status_check": {
           "name": "memory_entries_type_status_check",
-          "value": "(\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and \"memory_entries\".\"status\" in ('current', 'expired'))\n          or (\"memory_entries\".\"type\" in ('todo', 'event', 'followup', 'milestone', 'commitment', 'rhythm', 'step', 'log') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped'))"
+          "value": "(\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and \"memory_entries\".\"status\" in ('current', 'expired'))\n          or (\"memory_entries\".\"type\" in ('commitment', 'rhythm') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped', 'paused'))\n          or (\"memory_entries\".\"type\" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped'))"
         },
         "memory_entries_when_check": {
           "name": "memory_entries_when_check",

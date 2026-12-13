@@ -41,6 +41,7 @@ CREATE TABLE "memory_entry_accountability" (
 );
 --> statement-breakpoint
 ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_type_check";--> statement-breakpoint
+ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_status_check";--> statement-breakpoint
 ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_type_status_check";--> statement-breakpoint
 ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_when_check";--> statement-breakpoint
 ALTER TABLE "memory_pages" DROP CONSTRAINT "memory_pages_status_check";--> statement-breakpoint
@@ -68,7 +69,9 @@ CREATE INDEX "mea_judgment_step_idx" ON "memory_entry_accountability" USING btre
 ALTER TABLE "memory_pages" ADD CONSTRAINT "memory_pages_linked_goal_page_id_memory_pages_id_fk" FOREIGN KEY ("linked_goal_page_id") REFERENCES "public"."memory_pages"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "memory_entries_replaces_idx" ON "memory_entries" USING btree ("replaces_id");--> statement-breakpoint
 ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_type_check" CHECK ("memory_entries"."type" in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone', 'commitment', 'rhythm', 'step', 'log', 'judgment'));--> statement-breakpoint
+ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_status_check" CHECK ("memory_entries"."status" in ('current', 'expired', 'open', 'done', 'dropped', 'paused'));--> statement-breakpoint
 ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_type_status_check" CHECK (("memory_entries"."type" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and "memory_entries"."status" in ('current', 'expired'))
-          or ("memory_entries"."type" in ('todo', 'event', 'followup', 'milestone', 'commitment', 'rhythm', 'step', 'log') and "memory_entries"."status" in ('open', 'done', 'dropped')));--> statement-breakpoint
+          or ("memory_entries"."type" in ('commitment', 'rhythm') and "memory_entries"."status" in ('open', 'done', 'dropped', 'paused'))
+          or ("memory_entries"."type" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and "memory_entries"."status" in ('open', 'done', 'dropped')));--> statement-breakpoint
 ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_when_check" CHECK ("memory_entries"."type" in ('fact', 'note', 'unsure', 'commitment', 'rhythm', 'judgment', 'milestone') or "memory_entries"."when" is not null);--> statement-breakpoint
 ALTER TABLE "memory_pages" ADD CONSTRAINT "memory_pages_status_check" CHECK ("memory_pages"."status" in ('active', 'paused', 'done', 'dropped', 'past'));

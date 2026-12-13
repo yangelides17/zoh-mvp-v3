@@ -18,7 +18,7 @@ import {
   type Message,
   type Tester,
 } from "../src/db/schema.js";
-import { addEntry, addAccountabilityDetail, getAccountabilityDetail, updateAccountabilityDetail, resolveToCurrentVersion, createPage, replaceEntry, deleteMemoryKeepAccountability } from "../src/memory/store.js";
+import { addEntry, addAccountabilityDetail, getAccountabilityDetail, updateAccountabilityDetail, resolveToCurrentVersion, createPage, replaceEntry, closeEntry, deleteMemoryKeepAccountability, writeJudgment } from "../src/memory/store.js";
 import {
   insertMilestone,
   moveMilestone,
@@ -33,7 +33,24 @@ import { verifyQuotedYes } from "../src/memory/quoted-yes.js";
 import { checkDuplicateLog, checkGoalHasCommitment, checkDuplicateJudgment } from "../src/memory/structure-checks.js";
 import { computeAdherence, computePatterns, checkStallSignal, computeStreak, goalPageView } from "../src/memory/views.js";
 import { makeDb } from "./helpers.js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+
+/** Create a step + judgment entry (usable outside describe blocks). */
+async function addStepWithVerdictGlobal(
+  db: Db, goalPage: MemoryPage, tester: Tester, inboundMsg: Message,
+  when: string, verdict: "kept" | "partly_kept" | "missed" | "excused", now: Date,
+) {
+  const step = await addEntry(db, {
+    pageId: goalPage.id, testerId: tester.id, type: "step",
+    text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
+  }, now);
+  await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+  await writeJudgment(db, {
+    stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+    verdict, verdictReason: `Judged ${verdict}`,
+  }, now);
+  return step;
+}
 
 let db: Db;
 let client: PGlite;
@@ -735,6 +752,145 @@ describe("privacy check exports", () => {
   it("accountabilitySensitiveCheck is exported", async () => {
     const { accountabilitySensitiveCheck } = await import("../src/memory/writer.js");
     expect(typeof accountabilitySensitiveCheck).toBe("function");
+  });
+});
+
+// ─── Paused commitments and rhythms ─────────────────────────────────────
+
+describe("paused commitments and rhythms", () => {
+  it("allows paused status on a commitment entry", async () => {
+    // The commitment created in beforeEach is open; pause it
+    await db
+      .update(memoryEntries)
+      .set({ status: "paused" })
+      .where(eq(memoryEntries.id, commitmentEntry.id));
+
+    const [entry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
+    expect(entry!.status).toBe("paused");
+  });
+
+  it("allows paused status on a rhythm entry", async () => {
+    const rhythm = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "rhythm",
+      text: "3 runs a week", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, rhythm.id, tester.id, {
+      servesCommitments: [commitmentEntry.id],
+    });
+
+    await db
+      .update(memoryEntries)
+      .set({ status: "paused" })
+      .where(eq(memoryEntries.id, rhythm.id));
+
+    const [entry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, rhythm.id));
+    expect(entry!.status).toBe("paused");
+  });
+
+  it("rejects paused status on a step entry", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+
+    await expect(
+      db.update(memoryEntries).set({ status: "paused" as "open" }).where(eq(memoryEntries.id, step.id)),
+    ).rejects.toThrow();
+  });
+
+  it("paused periods don't affect the streak (no steps produced)", async () => {
+    // Add steps before pause: kept, kept
+    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-01", "kept", NOW);
+    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-02", "kept", NOW);
+    // Gap: paused 12-03 to 12-05 — no steps
+    // After resume: kept
+    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-06", "kept", NOW);
+
+    const streak = await computeStreak(db, goalPage.id, "2026-12-10");
+    // All 3 are kept, no break — streak is 3
+    expect(streak.length).toBe(3);
+  });
+});
+
+// ─── Step status derived from judgment ──────────────────────────────────
+
+describe("step status derived from judgment", () => {
+  it("writeJudgment sets the step status to done", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study session", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+
+    expect(step.status).toBe("open");
+
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "kept", verdictReason: "Completed the session",
+    }, NOW);
+
+    const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
+    expect(updated!.status).toBe("done");
+  });
+
+  it("closeEntry refuses to close a step directly", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study session", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+
+    const result = await closeEntry(db, step, "done", NOW);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/derived from its judgment/);
+  });
+
+  it("step and judgment cannot disagree: verdict always sets step to done", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study session", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+
+    // Write a "missed" judgment — step should still become done (it has a judgment)
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "missed", verdictReason: "No reply",
+    }, NOW);
+
+    const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
+    expect(updated!.status).toBe("done");
+  });
+
+  it("replacing a judgment still derives the step status", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study session", when: "2026-12-10", sourceMessageId: inboundMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+
+    // First judgment: missed
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "missed", verdictReason: "No reply",
+    }, NOW);
+
+    // Replace with kept (late proof)
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "kept", verdictReason: "Late proof arrived",
+    }, NOW);
+
+    const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
+    expect(updated!.status).toBe("done");
+
+    // The old judgment should be expired (replaced)
+    const judgments = await db.select().from(memoryEntries).where(
+      and(eq(memoryEntries.pageId, goalPage.id), eq(memoryEntries.type, "judgment")),
+    );
+    const current = judgments.filter((j) => j.status === "current");
+    const expired = judgments.filter((j) => j.status === "expired");
+    expect(current).toHaveLength(1);
+    expect(expired).toHaveLength(1);
   });
 });
 

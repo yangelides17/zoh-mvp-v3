@@ -6540,6 +6540,13 @@
    "change": "new"
   },
   {
+   "text": "Step status is derived from its judgment. Use a judgment entry to change it.",
+   "file": "src/memory/store.ts",
+   "where": "closeEntry > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
    "text": "Only closable types can be closed, not ${entry.type}.",
    "file": "src/memory/store.ts",
    "where": "closeEntry > error",
@@ -6547,7 +6554,7 @@
    "change": "new"
   },
   {
-   "text": "Entry is already ${entry.status}, not open.",
+   "text": "Entry is already ${entry.status}, not open or paused.",
    "file": "src/memory/store.ts",
    "where": "closeEntry > error",
    "kind": "memory block",
@@ -6585,6 +6592,20 @@
    "text": "${d.step ?? \"step\"}: ${d.status}${how}",
    "file": "src/memory/store.ts",
    "where": "getResults > text",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "${opts.verdict}: ${opts.verdictReason}",
+   "file": "src/memory/store.ts",
+   "where": "writeJudgment > text",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "${opts.verdict}: ${opts.verdictReason}",
+   "file": "src/memory/store.ts",
+   "where": "writeJudgment > text",
    "kind": "memory block",
    "change": "new"
   },

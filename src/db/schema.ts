@@ -822,7 +822,7 @@ export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
 export const ACCOUNTABILITY_ENTRY_TYPES = new Set<MemoryEntryType>(["commitment", "rhythm", "step", "log", "judgment"]);
 /** #420: knowledge kinds that the rebuild deletes and re-files. */
 export const KNOWLEDGE_ENTRY_TYPES = new Set<MemoryEntryType>(["fact", "note", "unsure", "decision", "event", "followup", "result"]);
-export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
+export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped", "paused"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
 export const MEMORY_ORIGINS = ["stated", "inferred"] as const;
 export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
@@ -869,14 +869,16 @@ export const memoryEntries = pgTable(
     index("memory_entries_page_idx").on(t.pageId),
     index("memory_entries_tester_idx").on(t.testerId),
     check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone', 'commitment', 'rhythm', 'step', 'log', 'judgment')`),
-    check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped')`),
+    check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped', 'paused')`),
     // Valid type/status pairs:
     //   fact/note/unsure/result/decision/judgment → current|expired
-    //   todo/event/followup/milestone/commitment/rhythm/step/log → open|done|dropped
+    //   commitment/rhythm → open|done|dropped|paused (#420 spec 12.7: pausing stops steps/needs)
+    //   todo/event/followup/milestone/step/log → open|done|dropped
     check(
       "memory_entries_type_status_check",
       sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and ${t.status} in ('current', 'expired'))
-          or (${t.type} in ('todo', 'event', 'followup', 'milestone', 'commitment', 'rhythm', 'step', 'log') and ${t.status} in ('open', 'done', 'dropped'))`,
+          or (${t.type} in ('commitment', 'rhythm') and ${t.status} in ('open', 'done', 'dropped', 'paused'))
+          or (${t.type} in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
     // Dated types require a when. Undated: fact/note/unsure + commitment/rhythm/judgment/milestone (milestones hold dates in the detail table)
     check(
