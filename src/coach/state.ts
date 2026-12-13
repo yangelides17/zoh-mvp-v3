@@ -192,7 +192,9 @@ export async function loadCoachState(
   /** #344: given on the last try: a read that fails is left out and named on the sheet, instead of failing the text. */
   gaps?: Gaps,
 ): Promise<CoachState> {
-  // #344: what this load missed; the names are the ones ZOH and the founders read. `true`: a piece the saves work from.
+  // #344: what this load missed; the names are the ones ZOH and the founders read. `true`: a piece a save in `runTool`
+  // reads and would act wrongly on if it stood empty (every `state.` field tools.ts decides from; one it only looks a
+  // ref up in, like the team's requests, turns the call down by itself).
   const missed = gaps && newGaps();
   const piece = <T>(name: string, load: () => Promise<T>, fallback: T, holdsSaves = false) => read(missed, name, load, fallback, holdsSaves);
   // #48: their day (and its quiet hours) fits around the step: 12:30 am after an 11:50 pm step is still that night.
@@ -204,6 +206,7 @@ export async function loadCoachState(
     "approved next steps",
     () => db.select().from(suggestions).where(and(eq(suggestions.testerId, tester.id), since)).orderBy(asc(suggestions.createdAt)),
     [],
+    true,
   );
   const allGoals = await piece("their goal", () => db.select().from(goals).orderBy(asc(goals.sortOrder)), [], true);
   const goal = allGoals.find((g) => g.slug === tester.goalSlug);
@@ -264,7 +267,7 @@ export async function loadCoachState(
     nextRow: forCoach(nextRow),
     recentDays: recentDays.map((d) => forCoach(d)!),
     takeaways: recentTakeaways,
-    week: plan && tester.phase === "active" ? await piece("the week's look-back", () => loadWeek(db, tester, today, recentTakeaways, opts.now), undefined) : undefined,
+    week: plan && tester.phase === "active" ? await piece("the week's look-back", () => loadWeek(db, tester, today, recentTakeaways, opts.now), undefined, true) : undefined,
     days: goal ? await piece("their streak", () => loadDaySummary(db, tester.id, goal.slug, today), summarizeDays([], [])) : summarizeDays([], []),
     proof,
     reflection: plan && todayRow && !opts.nudgeMoment ? await piece("today's step", () => loadReflection(db, tester, plan, todayRow, proof, opts.now), undefined, true) : undefined,
@@ -317,6 +320,7 @@ export async function loadCoachState(
         return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
       },
       undefined,
+      true,
     ),
     planned: await piece(PLANNED_TEXTS, () => plannedTexts(db, tester, opts.now), []),
     unkept: await piece(PLANNED_TEXTS, () => unkeptTexts(db, tester, opts.now), []),

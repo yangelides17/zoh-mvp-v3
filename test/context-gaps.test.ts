@@ -139,6 +139,34 @@ describe("a reply with a piece of context broken (#344)", () => {
     expect(after!.name).toBe("Sam");
   });
 
+  it.each(["suggestions", "onboarding_calls"])("%s can't be read (a save decides from it): a save is turned down", async (table) => {
+    await breakTable(t.db, table);
+    model.script({ tools: [{ name: "save_name", input: { name: "Samuel" } }] }, "Can't save that just now.");
+    await text("call me Samuel");
+    expect(given()).toContain("Nothing was saved");
+    const [after] = await t.db.select().from(testers).where(eq(testers.id, tester.id));
+    expect(after!.name).toBe("Sam");
+  });
+
+  it("the founders' due text can't be read: the reply goes out, and that text is not marked as carried in it", async () => {
+    const added = await addEntry(t.db, {
+      testerId: tester.id, dueAt: new Date(NOW.getTime() - 60_000), tooLateAt: new Date(NOW.getTime() + 2 * 3_600_000),
+      purpose: "Ask how the new job is going", why: "Yanni asked", createdBy: "founder", reason: "From the console", now: new Date(NOW.getTime() - 3_600_000),
+    });
+    if (!("entry" in added)) throw new Error(`entry not added: ${JSON.stringify(added)}`);
+    // The sheet's own reads of it fail (as a missing column would make them); the table is still there to be updated.
+    await t.db.execute(sql.raw("ALTER TABLE schedule_entries RENAME COLUMN purpose TO purpose_gone"));
+    try {
+      await text();
+    } finally {
+      await t.db.execute(sql.raw("ALTER TABLE schedule_entries RENAME COLUMN purpose_gone TO purpose"));
+    }
+    expect(sent()).toEqual(["Nice!"]);
+    expect(given()).toContain("the team's requests");
+    const [entry] = await t.db.select().from(scheduleEntries).where(eq(scheduleEntries.id, added.entry.id));
+    expect(entry!.status).toBe("pending");
+  });
+
   it("only the person card missing: the same save goes through", async () => {
     await breakTable(t.db, "person_notes");
     model.script({ tools: [{ name: "save_name", input: { name: "Samuel" } }] }, "Samuel it is.");

@@ -406,8 +406,9 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   memory block goes through `read` (`src/coach/gaps.ts`), a read that fails is left out, and one line at the top of
   its block tells ZOH which pieces couldn't be loaded ("unknown, not empty"). A text ZOH starts does the same on the
   last of its three attempts. The founders get one alert per tester, piece and day. While a piece the saves work
-  from is missing (their goal, plan and answers, today's or the next step's record, the proof they sent), `runTool`
-  saves nothing and says so; anything else missing blocks nothing (decided in code, not by ZOH: the saving code
+  from is missing (their goal, plan and answers, today's or the next step's record, the proof they sent, approved
+  next steps, the week's look-back, their onboarding call: every piece a save decides from), `runTool` saves nothing
+  and says so; a reply with any gap marks none of the founders' due texts as carried in it; anything else missing blocks nothing (decided in code, not by ZOH: the saving code
   reads the same sheet). The request a text was started to carry is never a gap. Off by default (`allowGaps`, on in
   wiring), so a broken read still fails a test loudly. A new piece of context gets all this by being read the same
   way. This reverses an earlier choice: a scheduled text that fails every attempt now alerts whoever created it,

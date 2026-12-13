@@ -336,7 +336,8 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     latest.timings.trigger = JSON.stringify({ kind: "reply", inboundIds: batch.map((p) => p.inbound.id) });
     const reply = await sendReply(deps, tester, sendblue, batch, media, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
-    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, tester);
+    // #344: a reply written with gaps may not have seen the founders' due texts, so none count as carried in it.
+    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, outcome.gaps ? undefined : tester);
     else await releaseClaims(db, claimed);
     claimed = [];
     batch = [];
@@ -438,7 +439,7 @@ async function releaseClaims(db: Db, ids: readonly string[]): Promise<void> {
  * A finished draft carries the actions it took (#132), handed on if it's dropped before sending. `fromCoach`: the
  * coach wrote it (not the fallback or system-down text), so what it claimed is carried.
  */
-type DraftOutcome = { kind: "text"; text: string; actions: string[]; fromCoach: boolean } | { kind: "dropped"; draft: DroppedDraft };
+type DraftOutcome = { kind: "text"; text: string; actions: string[]; fromCoach: boolean; gaps?: boolean } | { kind: "dropped"; draft: DroppedDraft };
 
 /**
  * The reply text from the coach, or the fallback, with retries. Before the plan locks it reads the
@@ -517,6 +518,12 @@ async function draftReply(
   /** #344: the retries are spent and this try allows gaps; what it went without. */
   let gapsTry = false;
   let missing: Map<string, string> | undefined;
+  /** Says what a try went without, however it ended: sent, failed anyway, or dropped because they texted again. */
+  const reportGaps = async (how: string) => {
+    if (!missing) return;
+    log.error({ ...ctx, missing: [...missing] }, `A reply's context had gaps; ${how}`);
+    await alertGaps(db, tester.id, missing, how, now());
+  };
   for (let attempt = 1; ; attempt++) {
     try {
       // Reloaded each attempt: a failed attempt may already have saved answers or moved the tester on.
@@ -613,6 +620,7 @@ async function draftReply(
       fromCoach = true;
       break;
     } catch (err) {
+      if (err instanceof DraftDroppedError || interrupted()) await reportGaps("that draft was dropped when they texted again");
       if (err instanceof DraftDroppedError) return { kind: "dropped", draft: err.draft };
       // Failed while they texted again: the next round tries with everything.
       if (interrupted()) return { kind: "dropped", draft: { actions: [] } };
@@ -648,12 +656,9 @@ async function draftReply(
       if (interrupted()) return { kind: "dropped", draft: { actions: [] } };
     }
   }
-  if (missing) {
-    log.error({ ...ctx, missing: [...missing] }, "A reply was written without part of its context");
-    await alertGaps(db, tester.id, missing, "ZOH replied without it", now());
-  }
+  await reportGaps(fromCoach ? "ZOH replied without it" : "the reply failed even so, and they got a stand-in text");
   timings.claude_ms = now().getTime() - claudeStart.getTime();
-  return { kind: "text", text: replyText, actions, fromCoach };
+  return { kind: "text", text: replyText, actions, fromCoach, ...(missing ? { gaps: true } : {}) };
   }
 }
 
