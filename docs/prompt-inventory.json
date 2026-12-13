@@ -4524,6 +4524,174 @@
    "change": "new"
   },
   {
+   "text": "the team's requests",
+   "file": "src/coach/state.ts",
+   "where": "TEAM_REQUESTS",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "planned texts",
+   "file": "src/coach/state.ts",
+   "where": "PLANNED_TEXTS",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "today's step",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > clock",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their goal",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > testerGoalRows",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "approved next steps",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > suggestionRows",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their goal",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > allGoals",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their plan",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > inputs",
+   "kind": "status sheet",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designPlan > out)"
+  },
+  {
+   "text": "goals ZOH turned down",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > declined",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their plan",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > testerPlans",
+   "kind": "status sheet",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designPlan > out)"
+  },
+  {
+   "text": "their plan",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > earlierAnswers",
+   "kind": "status sheet",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designPlan > out)"
+  },
+  {
+   "text": "today's step",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > stepDay",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "recent lessons",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > recentTakeaways",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their recent step days",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > recentDays",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "the proof they sent",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > proof",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their plan",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > draftShown",
+   "kind": "status sheet",
+   "change": "moved from src/coach/coach.ts (createCoach > reply > replyLoop > designPlan > out)"
+  },
+  {
+   "text": "the week's look-back",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > week",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their streak",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > days",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "today's step",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > reflection",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "the team's notes",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > teamNotes",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "the team's coaching guidance",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > guidance",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their break",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > pause",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their stop",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > stopped > asked",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "items still open",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > openItems",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "their onboarding call",
+   "file": "src/coach/state.ts",
+   "where": "loadCoachState > state > onboardingCall",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
    "text": "${step}${minutes ? ` (${minutes} min)` : \"\"}; proof: ${proof}",
    "file": "src/coach/state.ts",
    "where": "todaysStepLine",
@@ -5308,81 +5476,46 @@
    "change": "moved from src/memory/context.ts (v2MemoryBlock > sections)"
   },
   {
-   "text": "${pageRef(coaching.id)} Coaching [coaching]",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > coachingLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "About: ${coaching.about}",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > coachingLines",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock > coachingLines)"
-  },
-  {
-   "text": "${pageRef(root.id)} ${root.title ?? tester.name ?? \"Root\"} [root]",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > rootLines",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "Map:",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
-  },
-  {
-   "text": "(also: ${p.otherNames.join(\", \")})",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > names",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock > names)"
-  },
-  {
-   "text": "${pageRef(p.id)} [${p.kind}] ${p.title}${names}${p.about ? ` — ${p.about}` : \"\"}",
+   "text": "their person card",
    "file": "src/memory/context.ts",
    "where": "memoryBlock",
    "kind": "memory block",
    "change": "new"
   },
   {
-   "text": "— ${p.about}",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
-  },
-  {
-   "text": "(also: ${c.otherNames.join(\", \")})",
-   "file": "src/memory/context.ts",
-   "where": "memoryBlock > cNames",
-   "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock > cNames)"
-  },
-  {
-   "text": "${pageRef(c.id)} [${c.kind}] ${c.title}${cNames}${c.about ? ` — ${c.about}` : \"\"}",
+   "text": "the planner's account of their week",
    "file": "src/memory/context.ts",
    "where": "memoryBlock",
    "kind": "memory block",
    "change": "new"
   },
   {
-   "text": "— ${c.about}",
+   "text": "their memory pages",
    "file": "src/memory/context.ts",
    "where": "memoryBlock",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v2MemoryBlock)"
+   "change": "new"
+  },
+  {
+   "text": "their step history",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "their recent days' summaries",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
   },
   {
    "text": "RECENT DAYS (newest first)",
    "file": "src/memory/context.ts",
-   "where": "memoryBlock > dailyLines",
+   "where": "memoryBlock",
    "kind": "memory block",
-   "change": "moved from src/memory/context.ts (v1MemoryBlock)"
+   "change": "moved from src/memory/context.ts (memoryBlock > dailyLines)"
   },
   {
    "text": "${d.date}: ${d.summary}",
@@ -5392,11 +5525,95 @@
    "change": "moved from src/memory/context.ts (v2MemoryBlock)"
   },
   {
+   "text": "the files they sent",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "their onboarding call's notes",
+   "file": "src/memory/context.ts",
+   "where": "memoryBlock",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
    "text": "FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)",
    "file": "src/memory/context.ts",
    "where": "memoryBlock",
    "kind": "memory block",
    "change": "new"
+  },
+  {
+   "text": "${pageRef(coaching.id)} Coaching [coaching]",
+   "file": "src/memory/context.ts",
+   "where": "pageSections > coachingLines",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock > coachingLines)"
+  },
+  {
+   "text": "About: ${coaching.about}",
+   "file": "src/memory/context.ts",
+   "where": "pageSections > coachingLines",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock > coachingLines)"
+  },
+  {
+   "text": "${pageRef(root.id)} ${root.title ?? tester.name ?? \"Root\"} [root]",
+   "file": "src/memory/context.ts",
+   "where": "pageSections > rootLines",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock > rootLines)"
+  },
+  {
+   "text": "Map:",
+   "file": "src/memory/context.ts",
+   "where": "pageSections",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock)"
+  },
+  {
+   "text": "(also: ${p.otherNames.join(\", \")})",
+   "file": "src/memory/context.ts",
+   "where": "pageSections > names",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock > names)"
+  },
+  {
+   "text": "${pageRef(p.id)} [${p.kind}] ${p.title}${names}${p.about ? ` — ${p.about}` : \"\"}",
+   "file": "src/memory/context.ts",
+   "where": "pageSections",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock)"
+  },
+  {
+   "text": "— ${p.about}",
+   "file": "src/memory/context.ts",
+   "where": "pageSections",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock)"
+  },
+  {
+   "text": "(also: ${c.otherNames.join(\", \")})",
+   "file": "src/memory/context.ts",
+   "where": "pageSections > cNames",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock > cNames)"
+  },
+  {
+   "text": "${pageRef(c.id)} [${c.kind}] ${c.title}${cNames}${c.about ? ` — ${c.about}` : \"\"}",
+   "file": "src/memory/context.ts",
+   "where": "pageSections",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock)"
+  },
+  {
+   "text": "— ${c.about}",
+   "file": "src/memory/context.ts",
+   "where": "pageSections",
+   "kind": "memory block",
+   "change": "moved from src/memory/context.ts (memoryBlock)"
   },
   {
    "text": "done (smaller)",
@@ -5768,6 +5985,13 @@
    "where": "draftReply > attempts",
    "kind": "not read by ZOH",
    "change": "moved from src/pipeline/inbound.ts (draftReply)"
+  },
+  {
+   "text": "ZOH replied without it",
+   "file": "src/pipeline/inbound.ts",
+   "where": "draftReply > attempts",
+   "kind": "not read by ZOH",
+   "change": "new"
   },
   {
    "text": "record reply: ${errorMessage(err)}",

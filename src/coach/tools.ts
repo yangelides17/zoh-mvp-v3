@@ -56,6 +56,7 @@ import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLA
 import { DESIGN_STEP_CHARS, DESIGN_WHY_CHARS, hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
 import { needsForDays, ruleMatchesDay, validWindow } from "../schedule/needs.js";
 import { plannedLabel } from "../schedule/planned.js";
+import { SAVES_HELD } from "./gaps.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, startRule as startScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, rulesWithKeys } from "../schedule/store.js";
 
 export const OFF_LIST_GOAL_FLAG = "off_list_goal";
@@ -546,6 +547,9 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
   }
   const input = parsed.data;
   const tester = state.tester;
+  // #344: the sheet this works from has a hole where their goal, plan, step record or proof should be: a save made
+  // from it could overwrite what's really there, so nothing runs and ZOH is told plainly.
+  if (state.savesHeld) return { ok: false, error: SAVES_HELD };
 
   switch (name as ToolName) {
     case "save_name": {

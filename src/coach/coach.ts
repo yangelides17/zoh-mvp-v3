@@ -36,6 +36,7 @@ import {
   type MemoryToolName,
 } from "../memory/coach-tools.js";
 import { memoryBlock, usesMemory } from "../memory/context.js";
+import { newGaps } from "./gaps.js";
 import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { getTester, updateTester } from "../testers/testers.js";
@@ -264,7 +265,7 @@ export function createCoach(opts: CoachOptions): Replier {
     return `${NEW_PARTS_HEADER}\n${instructionsFor(added, opts.voice).moments}`;
   };
   return {
-    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onToolFailure, onSections, onCall, onActivity, onLookup, onMemory, onToolCall, onStateSheet, interrupted, signal, dropped, media, carrying }: ReplyInput) {
+    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onToolFailure, onSections, onCall, onActivity, onLookup, onMemory, onToolCall, onStateSheet, onGaps, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
       // #16: the reply that replaces dropped drafts hears what they did and wrote (#309: in the opening app note).
@@ -291,8 +292,10 @@ export function createCoach(opts: CoachOptions): Replier {
         ...(found.length ? { found } : {}),
         ...(watched.length ? { watched } : {}),
       });
+      // #344: the last try (the caller asks what was missing): a background read that fails is left out, not fatal.
+      const gaps = onGaps ? newGaps() : undefined;
       // Read once per reply: it only changes overnight (or on a preference or forget, which the tool result reports).
-      const memory = usesMemory(initial) ? await memoryBlock(db, initial, now) : await planningNotesBlock(db, initial);
+      const memory = usesMemory(initial) ? await memoryBlock(db, initial, now, { gaps }) : await planningNotesBlock(db, initial, gaps);
       if (memory) {
         addSeen(allowed, memory);
         // #311: its size, kept with the message for later cost-per-tester work (no alert).
@@ -311,6 +314,7 @@ export function createCoach(opts: CoachOptions): Replier {
       try {
         return await replyLoop();
       } finally {
+        if (gaps?.missing.size) onGaps?.(gaps.missing);
         onUsage?.({ ...usage, watches: web.watches });
         onSections?.(loadedNames(initial.phase, parts));
         // #301: report the first state sheet and whether it changed during the reply.
@@ -362,7 +366,7 @@ export function createCoach(opts: CoachOptions): Replier {
 
       let tester: Tester = initial;
       let justFinished = false;
-      let state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying });
+      let state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
       // #162: the team's requests (and anything else on the sheet) may carry a link to pass on.
       addSeen(allowed, buildStateBlock(state));
       let fallbackText = "";
@@ -615,7 +619,7 @@ export function createCoach(opts: CoachOptions): Replier {
             result = { ok: false, error: TOOL_BROKE };
             // It may have saved part of its work before breaking: the sheet shows what's really there.
             tester = (await getTester(db, tester.id)) ?? tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
+            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
           }
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
@@ -632,11 +636,11 @@ export function createCoach(opts: CoachOptions): Replier {
             // #162: a document or memory it opened may hold a link to pass on.
             addSeen(allowed, result.message);
             tester = result.tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
+            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
             if (tester.phase === "onboarding" && onboardingComplete(state)) {
               tester = await updateTester(db, tester.id, { phase: "planning" });
               justFinished = true;
-              state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying });
+              state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
             }
             parts = grown(parts, partsFor(state, reach));
           } else {
@@ -681,7 +685,7 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup }: StartTextRequest) {
+    async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup, onGaps }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
       // #354: a planned text ends in a decision (send, skip or move); the first-step text is always written and sent.
@@ -690,8 +694,10 @@ export function createCoach(opts: CoachOptions): Replier {
       const ask = decides ? `The ${moment} text is due now.` : `Write the ${moment} text now.`;
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. ${ask}${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
-      let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment });
-      const memory = usesMemory(tester) ? await memoryBlock(db, tester, now) : await planningNotesBlock(db, tester);
+      // #344: as in a reply, the last attempt at a text goes on without a background read that fails.
+      const gaps = onGaps ? newGaps() : undefined;
+      let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment }, gaps);
+      const memory = usesMemory(tester) ? await memoryBlock(db, tester, now, { gaps }) : await planningNotesBlock(db, tester, gaps);
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
       const lookups = moment !== "call_first_step" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
@@ -723,6 +729,7 @@ export function createCoach(opts: CoachOptions): Replier {
       try {
         return await nudgeLoop();
       } finally {
+        if (gaps?.missing.size) onGaps?.(gaps.missing);
         onSections?.(loadedNames(tester.phase, parts));
         onStateSheet?.(firstSheet, stateSheetChanged);
       }
@@ -800,7 +807,7 @@ export function createCoach(opts: CoachOptions): Replier {
               ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
               : ({ ok: false, error: `Only ${[...startTools, ...(decides ? DECISION_TOOLS : [])].join(", ")} while writing a text you start.` } as const);
             if (result.ok) {
-              state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment });
+              state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment }, gaps);
               parts = grown(parts, partsFor(state));
             } else {
               othersOk = false;

@@ -74,7 +74,8 @@ export type WakeUpOutcome =
   | null;
 
 export interface WakeUpFn {
-  (db: Db, tester: Tester, entries: ScheduleEntry[], now: Date): Promise<WakeUpOutcome>;
+  /** #344: `allowGaps` on the last attempt: the text is written without a background read that fails. */
+  (db: Db, tester: Tester, entries: ScheduleEntry[], now: Date, opts?: { allowGaps?: boolean }): Promise<WakeUpOutcome>;
 }
 
 export interface DispatcherDeps {
@@ -94,6 +95,8 @@ export interface DispatcherDeps {
    * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
    */
   replying?: (phone: string) => boolean;
+  /** #344: the last wake-up attempt allows gaps in ZOH's context. On through wiring; off in tests, so a broken read fails loudly. */
+  allowGaps?: boolean;
   now?: () => Date;
 }
 
@@ -410,15 +413,13 @@ async function deliver(
   return { ok: true, ...(messageId ? { messageId } : {}) };
 }
 
-/** A send that failed: recorded, not retried (it may have gone); founders hear about their own and asked-for texts. */
+/** A send that failed: recorded, not retried (it may have gone); the founders hear of every one (#344: ZOH's own too). */
 async function failEntries(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], reason: string, alert: string, now: Date): Promise<void> {
   for (const entry of entries) {
     await markFailed(deps.db, entry.id, reason, now, deps.log);
-    if (entry.createdBy === "founder" || entry.testerAsked) {
-      await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
-      // Cancel the linked request so the console shows the failure.
-      await cancelLinkedRequest(deps.db, tester.id, entry, now);
-    }
+    await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
+    // Cancel the linked request so the console shows the failure.
+    if (entry.createdBy === "founder" || entry.testerAsked) await cancelLinkedRequest(deps.db, tester.id, entry, now);
   }
 }
 
@@ -469,7 +470,7 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
 
   let result: WakeUpOutcome;
   try {
-    result = await deps.wakeUp(db, tester, entries, now);
+    result = await deps.wakeUp(db, tester, entries, now, { allowGaps: !!deps.allowGaps && attemptCount >= MAX_WAKEUP_ATTEMPTS });
   } catch (err) {
     if (attemptCount >= MAX_WAKEUP_ATTEMPTS) {
       await failEntries(deps, tester, entries, `${MAX_WAKEUP_ATTEMPTS} attempts failed: ${errorText(err)}`, `A scheduled text failed after ${MAX_WAKEUP_ATTEMPTS} attempts`, now);

@@ -400,6 +400,18 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   PGlite at that version, migrations run forward, then the upgraded rows are imported. **Limit**: data migrations
   that use "now" (like 0042) run at import time, not at the checkpoint's moment — correct for a fresh export, noted
   for old checkpoints. `checkpoint_ok` set for George: "agreed on onboarding call, Dec 2026".
+- Context degrades instead of failing (#344, after a missing table made every staging reply the system-down
+  reply, Dec 5). Only the recent texts (and the tester's own record) are essential. A reply is tried as before,
+  retries included; once they're spent, one more try allows gaps: every other read of the status sheet and the
+  memory block goes through `read` (`src/coach/gaps.ts`), a read that fails is left out, and one line at the top of
+  its block tells ZOH which pieces couldn't be loaded ("unknown, not empty"). A text ZOH starts does the same on the
+  last of its three attempts. The founders get one alert per tester, piece and day. While a piece the saves work
+  from is missing (their goal, plan and answers, today's or the next step's record, the proof they sent), `runTool`
+  saves nothing and says so; anything else missing blocks nothing (decided in code, not by ZOH: the saving code
+  reads the same sheet). The request a text was started to carry is never a gap. Off by default (`allowGaps`, on in
+  wiring), so a broken read still fails a test loudly. A new piece of context gets all this by being read the same
+  way. This reverses an earlier choice: a scheduled text that fails every attempt now alerts whoever created it,
+  not only the founders' own and asked-for texts.
 - The launch plan doc is the source for timeline and strategy. The coach voice page in Yanni's
   Business Ideas doc is an older copy; `docs/coach-voice.md` is the real one.
 

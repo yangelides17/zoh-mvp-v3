@@ -19,7 +19,7 @@ import type { SendblueClient } from "../sendblue/client.js";
 import type { Transcriber } from "../transcription/speaches.js";
 import { isAllowed } from "../config.js";
 import { safeError } from "../errors.js";
-import { alertFailure, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
+import { alertFailure, alertGaps, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, OPT_OUT_CONFIRMATION, optOut } from "../testers/commands.js";
 import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
@@ -73,6 +73,11 @@ export interface PipelineDeps {
   now?: () => Date;
   /** Defaults to RETRY_DELAYS_MS; tests pass zeros. */
   retryDelaysMs?: number[];
+  /**
+   * #344: once the retries are spent, one more try that allows gaps in ZOH's context, before the system-down reply.
+   * On through wiring; off in tests, so a broken read fails loudly.
+   */
+  allowGaps?: boolean;
   /** #16: every tester's reply line (one draft at a time, typing holds); the app makes one. */
   lines?: ReplyLines;
   /** #163: a video or document still being read this long after it arrived gets a holding text; off when missing (tests, the eval). */
@@ -509,6 +514,9 @@ async function draftReply(
   let fromCoach = false;
   let emptyRetried = false;
   let failures = 0;
+  /** #344: the retries are spent and this try allows gaps; what it went without. */
+  let gapsTry = false;
+  let missing: Map<string, string> | undefined;
   for (let attempt = 1; ; attempt++) {
     try {
       // Reloaded each attempt: a failed attempt may already have saved answers or moved the tester on.
@@ -518,6 +526,7 @@ async function draftReply(
       const at = clock();
       claims.nows.push(at);
       replyText = await replier.reply({
+        ...(gapsTry ? { onGaps: (m: Map<string, string>) => (missing = m) } : {}),
         tester: fresh,
         turns,
         now: at,
@@ -620,6 +629,12 @@ async function draftReply(
         break;
       }
       const delay = searched ? undefined : delays[failures++];
+      if (delay === undefined && deps.allowGaps && !gapsTry && !searched) {
+        // #344: a background read may be what's broken: once more from their texts and whatever else loads.
+        gapsTry = true;
+        log.error({ ...ctx, err: safeError(err) }, "Claude reply failed after retries; trying once more with gaps allowed");
+        continue;
+      }
       if (delay === undefined) {
         replyText = SYSTEM_DOWN_REPLY;
         log.error({ ...ctx, err: safeError(err) }, "Claude reply failed after retries; sending the system-down reply");
@@ -632,6 +647,10 @@ async function draftReply(
       while (!interrupted() && Date.now() < retryAt) await line.wait(retryAt - Date.now());
       if (interrupted()) return { kind: "dropped", draft: { actions: [] } };
     }
+  }
+  if (missing) {
+    log.error({ ...ctx, missing: [...missing] }, "A reply was written without part of its context");
+    await alertGaps(db, tester.id, missing, "ZOH replied without it", now());
   }
   timings.claude_ms = now().getTime() - claudeStart.getTime();
   return { kind: "text", text: replyText, actions, fromCoach };
