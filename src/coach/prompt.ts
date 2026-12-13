@@ -4,7 +4,7 @@ import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { guidanceRef } from "../coaching/guidance.js";
 import { requestRef } from "../console/requests.js";
 import { approvedKind, approvedProposal, awaitingAnswer, readyToRaise, suggestionRef } from "./next-steps.js";
-import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, PLAN_FIELDS, TEXT_PROOF, textProved, type CoachState, type ReflectionClose } from "./state.js";
+import { dayStep, insideQuietHours, isDefaultQuietHours, localDate, localTime, morningText, PLAN_FIELDS, TEXT_PROOF, textProved, type CoachState, type ReflectionClose } from "./state.js";
 import { callPlaceholder, describePlan } from "./tools.js";
 import type { StartMoment } from "../schedule/moments.js";
 import { loadVoiceDoc, splitVoicePage, voiceSections, type RuleKey } from "./voice.js";
@@ -396,7 +396,7 @@ const raisable = (s: CoachState) =>
   s.suggestions.filter(
     (x) =>
       readyToRaise(x) &&
-      (x.delivery !== "morning" || (!!s.carry && "suggestionId" in s.carry && s.carry.suggestionId === x.id)),
+      (x.delivery !== "morning" || morningText(s.nudgeMoment) || (!!s.carry && "suggestionId" in s.carry && s.carry.suggestionId === x.id)),
   );
 
 /** #199: what this text has to carry, each marked whether the app records it or ZOH calls a tool. */
@@ -698,8 +698,9 @@ function threadLines(s: CoachState, plan: Plan | undefined): string[] {
   }
   if (!plan) return lines;
 
-  if (!s.nudgeMoment) {
-    for (const x of raisable(s)) lines.push(`Next step the team approved, not raised yet ${ref(x.id)} (${suggestionWhat(s, x)}).`);
+  // #434: a reply or the morning text raises it, from the team's reasoning as well as the proposal.
+  if (!s.nudgeMoment || morningText(s.nudgeMoment)) {
+    for (const x of raisable(s)) lines.push(`Next step the team approved, not raised yet ${ref(x.id)} (${suggestionWhat(s, x)}).${x.reasoning ? ` The team's reasoning: ${x.reasoning}` : ""}`);
   }
   for (const x of s.suggestions.filter(awaitingAnswer)) {
     const kind = approvedKind(x);

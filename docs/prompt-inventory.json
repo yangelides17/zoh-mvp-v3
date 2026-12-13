@@ -1347,7 +1347,14 @@
    "change": "new"
   },
   {
-   "text": "Next step the team approved, not raised yet ${ref(x.id)} (${suggestionWhat(s, x)}).",
+   "text": "Next step the team approved, not raised yet ${ref(x.id)} (${suggestionWhat(s, x)}).${x.reasoning ? ` The team's reasoning: ${x.reasoning}` : \"\"}",
+   "file": "src/coach/prompt.ts",
+   "where": "threadLines",
+   "kind": "status sheet",
+   "change": "new"
+  },
+  {
+   "text": "The team's reasoning: ${x.reasoning}",
    "file": "src/coach/prompt.ts",
    "where": "threadLines",
    "kind": "status sheet",

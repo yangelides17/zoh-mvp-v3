@@ -1030,12 +1030,12 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
   // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
   // The wake-up writes each entry; entries within 30 min wake together.
   // Deleted: '"now": the card says so; ZOH's own text asks it within a minute, once; the plan waits for their answer'
-  //   - The entry is created by createNowEntry; the dispatcher sends it. The suggestion-outcome bridge
-  //     (marking outcome "delivered" when the entry sends) is not yet wired.
+  //   - The entry is created by createNowEntry; the dispatcher sends it alone and marks the next step raised (#434,
+  //     test/founder-next-step-context.test.ts).
   // Deleted: '"now" mid-conversation: the reply carries it; after 10 quiet minutes it goes on its own'
   //   - The dispatcher blocks on "reply in progress" (2 min) then sends when clear.
   // Deleted: '"morning": never in a reply; the next morning text carries it, a rest day's included'
-  //   - The entry is created by createMorningEntry; the dispatcher sends it.
+  //   - #434: no entry (it went out on its own within a minute): it waits on the sheet for the morning text.
   // Deleted: '"morning" after a miss: the after-a-miss kickoff doesn't carry it; the next ordinary one does'
   //   - The planner decides when to place the entry; the dispatcher sends entries when due.
 

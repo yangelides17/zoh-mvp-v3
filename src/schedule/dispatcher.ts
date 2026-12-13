@@ -28,6 +28,7 @@ import { callHold } from "../onboarding/call.js";
 import { insertOutbound } from "../db/messages.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
 import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR, releaseRequest, requestsClaimed } from "../console/requests.js";
+import { markRaised, raisedAt, unraise, waitingToRaise } from "../console/suggestions.js";
 import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
@@ -36,8 +37,8 @@ import { activeRules, pendingEntries } from "./store.js";
 import { summarizeDays } from "../tracker/streak.js";
 import { loadCurrentPlan, loadRecentDays } from "../coach/state.js";
 import type { SendblueClient } from "../sendblue/client.js";
-import { MAX_UNANSWERED } from "./moments.js";
 import type { MediaStore } from "../media/storage.js";
+import { MAX_UNANSWERED } from "./moments.js";
 export { MAX_UNANSWERED };
 
 // ---- Constants ----
@@ -83,9 +84,9 @@ export interface DispatcherDeps {
   db: Db;
   log: Logger;
   sendblue?: SendblueClient;
-  allowedNumbers: string[];
   /** #407: the bucket a founder's file is read from as its text goes out. */
   media?: MediaStore;
+  allowedNumbers: string[];
   routing?: Routing;
   lineNumber?: string;
   dayKeeper: DayKeeper;
@@ -312,6 +313,8 @@ async function dispatchGroup(deps: DispatcherDeps, tester: Tester, entries: Sche
     // Atomic claim: UPDATE WHERE status = 'pending' RETURNING.
     if (!(await claimEntry(db, entry.id, now))) continue; // Another dispatcher got it.
     if (entry.exactText) await sendExact(deps, tester, entry, now);
+    // #434: a next step's own text goes alone, so that it went out means the next step was raised.
+    else if (suggestionOf(entry) && deps.wakeUp) await sendWithWakeUp(deps, tester, [entry], now);
     else shared.push(entry);
   }
   if (shared.length === 0) return;
@@ -325,6 +328,13 @@ async function dispatchGroup(deps: DispatcherDeps, tester: Tester, entries: Sche
 /** Per-entry send check; a blocked entry stays pending for the next tick. */
 async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<boolean> {
   const { db } = deps;
+  // #434: a next step a reply already raised (or the founders took back) no longer needs its own text.
+  const suggestionId = suggestionOf(entry);
+  if (suggestionId && !(await waitingToRaise(db, suggestionId))) {
+    await db.update(scheduleEntries).set({ status: "cancelled", outcome: "already raised or settled", updatedAt: now }).where(and(eq(scheduleEntries.id, entry.id), eq(scheduleEntries.status, "pending")));
+    await logEvent(db, entry.id, now, "cancelled", "dispatcher", "already raised or settled");
+    return false;
+  }
   const check = await checksFor(deps, tester, entry, now);
   if (!check.blocked) return true;
   // One "blocked" event per reason, not one a minute: the wake-up reads the events as what's new.
@@ -375,6 +385,7 @@ async function deliver(
   text: string,
   record: { outcome: string | null; by: string; note: string; timings?: Record<string, string | number> },
   now: Date,
+  file?: SentFile,
 ): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
   const { db, log } = deps;
   let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
@@ -385,13 +396,14 @@ async function deliver(
     return { ok: false, error: errorText(err) };
   }
   const ids = entries.map((e) => e.id);
-  file?: SentFile,
   try {
     await db.update(scheduleEntries).set({ status: "sent", outcome: record.outcome, updatedAt: now }).where(inArray(scheduleEntries.id, ids));
     const message = await insertOutbound(db, {
       contactNumber: tester.phone,
       lineNumber: deps.lineNumber ?? null,
       content: text,
+      // #407: the file that went with it, so the console's thread shows it (from our copy) and memory knows what it was.
+      ...(file ? { mediaUrl: file.url, mediaKey: file.key, mediaContentType: file.contentType, description: file.account } : {}),
       sendblueHandle: sent.messageHandle ?? null,
       status: sent.status ?? null,
       inReplyTo: null,
@@ -402,13 +414,13 @@ async function deliver(
     });
     messageId = message.id;
     await db.update(scheduleEntries).set({ messageId: message.id }).where(inArray(scheduleEntries.id, ids));
-      // #407: the file that went with it, so the console's thread shows it (from our copy) and memory knows what it was.
-      ...(file ? { mediaUrl: file.url, mediaKey: file.key, mediaContentType: file.contentType, description: file.account } : {}),
     for (const entry of entries) {
       await logEvent(db, entry.id, now, "sent", record.by, record.note);
       // Close the linked founder request so the console shows it went (word for word → "sent", own words → "done").
       if (entry.createdBy === "founder") {
         await closeLinkedRequest(db, tester.id, entry, entry.exactText ? "sent" : "done", message.id, now);
+        const suggestionId = suggestionOf(entry);
+        if (suggestionId) await markRaised(db, suggestionId, now);
       }
     }
   } catch (err) {
@@ -464,6 +476,31 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
   log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Exact text sent");
 }
 
+/** #434: the next step a founder entry is the own text of ("suggestion:<id>"), if it is one. */
+function suggestionOf(entry: ScheduleEntry): string | undefined {
+  return entry.createdByRef?.startsWith("suggestion:") ? entry.createdByRef.slice("suggestion:".length) : undefined;
+}
+
+/** A founder's file as it went out: Sendblue's link, and our own copy for the console. */
+interface SentFile {
+  url: string;
+  key: string;
+  contentType: string;
+  account: string | null;
+}
+
+/** #407: the file on the request behind a word-for-word text, put on Sendblue's media host. Throws when it can't be. */
+async function fileFor(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SentFile | undefined> {
+  const request = await findLinkedRequest(deps.db, tester.id, entry, now);
+  if (!request?.mediaKey) return undefined;
+  const object = await deps.media?.get(request.mediaKey);
+  if (!object) throw new Error("the file isn't in storage");
+  const contentType = request.mediaContentType ?? object.contentType;
+  const url = await deps.sendblue!.uploadFile({ bytes: object.bytes, contentType, name: request.mediaName ?? "file" });
+  await deps.db.update(consoleMessages).set({ sendblueMediaUrl: url }).where(eq(consoleMessages.id, request.id));
+  return { url, key: request.mediaKey, contentType, account: request.mediaAccount };
+}
+
 // ---- Send with wake-up ----
 
 /** One wake-up for the claimed group: one text, a skip, or a move of the first entry. */
@@ -483,6 +520,8 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
   const attemptCount = (attempts[0]?.n ?? 0) + 1;
   for (const entry of entries) await logEvent(db, entry.id, now, "woke", "dispatcher", `attempt ${attemptCount}`);
 
+  // #434: next steps an earlier text of this tick raised; any this text records and then doesn't send are taken back.
+  const raisedBefore = await raisedAt(db, tester.id, now);
   let result: WakeUpOutcome;
   try {
     result = await deps.wakeUp(db, tester, entries, now, { allowGaps: !!deps.allowGaps && attemptCount >= MAX_WAKEUP_ATTEMPTS });
@@ -495,6 +534,7 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
       log.warn({ contact: maskNumber(tester.phone), entryId: lead.id, attempt: attemptCount, err: safeError(err) }, "Wake-up attempt failed; will retry");
     }
     for (const r of await requestsClaimed(db, tester.id, { at: [now] })) await releaseRequest(db, r.id);
+    await unraise(db, tester.id, now, raisedBefore);
     return;
   }
 
@@ -502,6 +542,8 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
   // and go back to pending when nothing went (a skip or a move), to ride the next reply or morning text.
   const carried = await requestsClaimed(db, tester.id, { at: [now] });
   if (!result || !("text" in result)) for (const r of carried) await releaseRequest(db, r.id);
+  // #434: the same for a next step the text recorded as raised: nothing went, so it isn't.
+  if (!result || !("text" in result)) await unraise(db, tester.id, now, raisedBefore);
 
   if (!result || "skipped" in result) {
     // Wake-up decided to skip (#354: with ZOH's own reason), or ended with no decision.
@@ -823,7 +865,7 @@ async function cancelLinkedRequest(db: Db, testerId: string, entry: ScheduleEntr
   const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
     await db.update(consoleMessages).set({ requestStatus: "cancelled", doneAt: now }).where(eq(consoleMessages.id, match.id));
-    await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Couldn't send your text (${founderTime(now)})`, at: now });
+    await addThreadLine(db, { testerId, kind: "coach", author: APP_AUTHOR, body: `Couldn't send your text: ${reason} (${founderTime(now)})`, at: now });
   }
 }
 

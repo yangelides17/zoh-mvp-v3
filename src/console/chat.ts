@@ -49,6 +49,7 @@ import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, cancelSuggestion, decided, decideSuggestion, identicalOpen, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
 import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
+import type { AddEntryResult, StoreError } from "../schedule/store.js";
 import { MAX_DAYS_AHEAD_MS, pendingEntries } from "../schedule/store.js";
 
 /**
@@ -305,7 +306,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           if (delivery === "own_text") {
             // #394: one set for a time waits for it (it used to be due right away).
             const timed = asked && asked > ctx.now ? { dueAt: asked, tooLateAt: expiresAt! } : undefined;
-            await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) });
+            queued(await createOwnTextEntry(ctx.db, { tester: t, body: what, reason: `Founder request [${requestRef(row.id)}]`, now: ctx.now, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) }));
           }
           return `Queued [${requestRef(row.id)}] ${where}.`;
         },
@@ -365,7 +366,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           // #261 PR 2: also create a schedule entry for the dispatcher. #394: linked to the request (a cancel reaches
           // it), and one set for a time waits for it.
           const timed = asked && asked > ctx.now ? { dueAt: asked, tooLateAt: expiresAt } : undefined;
-          await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) });
+          queued(await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours, createdByRef: `request:${row.id}`, ...(timed ? { timed } : {}) }));
           return `Queued word for word [${requestRef(row.id)}], ${when}, unless ZOH already has 3 texts they haven't answered.`;
         },
       };
@@ -413,12 +414,11 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `File a next step for ${nameOf(ctx.tester)} (${kind.replace("_", " ")} on ${base.title}${next ? ` → ${next.title}` : ""}): "${proposal}". ZOH raises it as its own idea, ${how}, and asks first.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: ctx.tester.id, goalSlug: base.slug, kind, proposal, reasoning, newGoalSlug: next?.slug, delivery, by: ctx.founder, at: ctx.now });
-          // #261 PR 2: create a schedule entry for the dispatcher. #394: linked to the next step, so cancelling that cancels it.
-          const ref = `suggestion:${s.id}`;
+          // #434: only its own text is a scheduled text, linked to the next step (#394: cancelling that cancels it; the
+          // wake-up reads the whole of it through the link). One for the morning or ZOH's next fitting text waits on
+          // the sheet for that text: as an entry it went out on its own within a minute.
           if (delivery === "own_text") {
-            await createNowEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
-          } else {
-            await createMorningEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: ref });
+            queued(await createNowEntry(ctx.db, { tester: ctx.tester, purpose: `Suggestion: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: ${kind.replace("_", " ")}`, now: ctx.now, createdByRef: `suggestion:${s.id}` }));
           }
           return `Filed [${suggestionRef(s.id)}], approved by ${ctx.founder}: ZOH raises it ${how}.`;
         },
@@ -487,12 +487,9 @@ export const CAPABILITIES: Record<string, Capability> = {
         summary: `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
-          // #261 PR 2: create a schedule entry for the dispatcher. #394: linked to the plan change, so cancelling that cancels it.
-          const ref = `suggestion:${s.id}`;
+          // #434: only its own text is a scheduled text (see suggest_next_step).
           if (delivery === "own_text") {
-            await createNowEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: ref });
-          } else {
-            await createMorningEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: ref });
+            queued(await createNowEntry(ctx.db, { tester: t, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, now: ctx.now, createdByRef: `suggestion:${s.id}` }));
           }
           return `Proposed [${suggestionRef(s.id)}]: ZOH raises it ${how}.`;
         },
@@ -663,6 +660,12 @@ function ampm(hhmm: string): string {
 /** #394: the new item couldn't be filed after its original was cancelled: the whole Do it is undone. */
 class ReplaceUndone extends Error {}
 
+/** #404: the text behind a card couldn't be scheduled: the whole Do it is undone, so nothing reads "queued" with no text behind it. */
+class NotQueued extends Error {}
+function queued(result: AddEntryResult | StoreError): void {
+  if (!("entry" in result)) throw new NotQueued(`Its text couldn't be scheduled (${result.error}), so nothing was filed.`);
+}
+
 /** #394: something still waiting that a draft can replace: an open request, or an approved next step ZOH hasn't raised. */
 async function waitingItem(ctx: CapabilityContext, ref: string): Promise<{ ref: string; what: string; cancel(): Promise<boolean> }> {
   const by = { testerId: ctx.tester.id, at: ctx.now, by: ctx.founder };
@@ -708,9 +711,9 @@ export async function confirmDraft(
   try {
     return await confirmInTransaction(db, opts);
   } catch (err) {
-    if (!(err instanceof ReplaceUndone)) throw err;
+    if (!(err instanceof ReplaceUndone) && !(err instanceof NotQueued)) throw err;
     // The transaction rolled back (the original is waiting again); the card says why nothing happened.
-    const why = `${err.message} Nothing was replaced.`;
+    const why = err instanceof ReplaceUndone ? `${err.message} Nothing was replaced.` : err.message;
     await db.update(consoleMessages).set({ draftStatus: "failed", draftResult: why }).where(and(eq(consoleMessages.id, opts.draftId), eq(consoleMessages.testerId, opts.testerId), eq(consoleMessages.draftStatus, "draft")));
     return { ok: false, error: why };
   }
@@ -990,9 +993,6 @@ async function runCapability(ctx: CapabilityContext, name: string, input: unknow
     if (old && old.draftStatus !== "draft") {
       throw new CapabilityError(`That draft was already ${old.draftStatus}${old.draftResult ? ` (${old.draftResult})` : ""}. To change what it filed, replaces = that item's id, if it's still waiting; otherwise tell the founders.`);
     }
-    const kept = typeof replaces === "string" && !old ? { ...rest, replaces } : rest;
-    const prepared = await prepareDraft(ctx, capability, kept);
-    if (old) await cancelDraft(ctx.db, { testerId: ctx.tester.id, draftId: old.id, by: ctx.founder });
     // #407: a text re-made from one with a file keeps the file, unless the founders dropped it (file: "none").
     if (name === "send_text") {
       if (rest.file === undefined && typeof replaces === "string") {
@@ -1000,6 +1000,9 @@ async function runCapability(ctx: CapabilityContext, name: string, input: unknow
         if (file) rest.file = file;
       } else if (rest.file === NO_FILE) delete rest.file;
     }
+    const kept = typeof replaces === "string" && !old ? { ...rest, replaces } : rest;
+    const prepared = await prepareDraft(ctx, capability, kept);
+    if (old) await cancelDraft(ctx.db, { testerId: ctx.tester.id, draftId: old.id, by: ctx.founder });
     const draft = await createDraft(ctx.db, { testerId: ctx.tester.id, author: ctx.founder, action: name, input: kept, summary: prepared.summary, at: ctx.now });
     return {
       content: `Draft [${draftRef(draft.id)}] is on their screen: "${prepared.summary}" Nothing has happened yet: it happens when a founder clicks Do it, or tells you yes (then confirm_draft). Tell them in a line what it'll do; never say it's done.`,

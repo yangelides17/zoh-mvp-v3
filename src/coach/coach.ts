@@ -703,7 +703,8 @@ export function createCoach(opts: CoachOptions): Replier {
       const lookups = moment !== "call_first_step" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
-      const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done"] : START_TEXT_TOOLS;
+      // #434: and raises the team's next steps as a reply does, recording each one it raises.
+      const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done", "record_next_step"] : START_TEXT_TOOLS;
       const nudgeTools = [
         ...toolsFor(tester, state.goals).filter((t) => startTools.includes(t.name)),
         ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),

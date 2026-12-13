@@ -195,9 +195,18 @@ anything here (a new service or variable, a reversed decision, a new outside lim
 - Founders' files (#168, Yanni, Nov 18): attached in the console chat (+ or a drop, one file, at most 100 MB), kept in
   the bucket under `console/<tester id>/`, read once before the console coach answers (videos by Gemini, documents as
   text, images by Claude). A file goes only as a word-for-word text (never riding a reply or the morning text): ZOH
-  writes the line on the card, a founder can edit it, and at Do it the file is uploaded to Sendblue's media host
-  (`POST /api/upload-file`) so a failed upload queues nothing. Cards show queued → sent → delivered (Sendblue's
-  status, which only moves forward) → answered. Uses `@fastify/multipart` for the chat form.
+  writes the line on the card, and a founder can edit it. The file goes up to Sendblue's media host
+  (`POST /api/upload-file`) as the text goes out (#407: from our copy, so a text set for days ahead never rides an old
+  link) and out with it; one that can't go stops the text too, and the thread line says why. The sent text keeps our
+  copy's key, so the console thread shows the file. A text re-made from one with a file keeps the file. Cards show
+  queued → sent → delivered (Sendblue's status, which only moves forward) → answered. Uses `@fastify/multipart` for
+  the chat form.
+- Founders' next steps and plan changes (#434, Dec 13): only one sent as its own text ("now") is a scheduled text,
+  linked to the next step; it goes alone and the app marks it raised when it's out. One for the morning or ZOH's next
+  fitting text waits on the status sheet (as an entry it went out on its own within a minute): a reply or the morning
+  text raises it and records that (`record_next_step`), taken back if that text never goes. ZOH always reads the whole
+  proposal and the founders' reasoning, through the entry's link, never the entry's 100-character label. A Do it
+  whose text can't be scheduled is undone whole (#404).
 - Pause (#12): a break the tester asks for, kept in `pauses` (separate from the automatic pause after
   3 silent days). The coach asks why and pushes back once on a weak reason. While one is open ZOH starts
   no texts (founder requests included) but always replies; a step day that ends inside it is never a
