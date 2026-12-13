@@ -22,6 +22,7 @@ import { coachHistory } from "../memory/context.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import { toTurns } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
+import { alertGaps } from "../console/alerts.js";
 
 export interface WakeUpDeps {
   db: Db;
@@ -57,6 +58,7 @@ export async function runWakeUp(
   tester: Tester,
   entries: ScheduleEntry[],
   now: Date,
+  opts: { allowGaps?: boolean } = {},
 ): Promise<WakeUpResult> {
   const { db, log, replier } = deps;
   if (!replier?.startText) return { text: null, reasoning: "no replier configured" };
@@ -105,8 +107,11 @@ export async function runWakeUp(
     arr.push(tc);
     timings.tool_calls = JSON.stringify(arr);
   };
+  /** #344: what the last attempt went without. */
+  let missing: Map<string, string> | undefined;
   try {
     const result = await replier.startText({
+      ...(opts.allowGaps ? { onGaps: (m: Map<string, string>) => (missing = m) } : {}),
       tester,
       turns,
       now,
@@ -174,6 +179,11 @@ export async function runWakeUp(
   } catch (err) {
     log.error({ err: safeError(err), entryId: entry.id }, "Wake-up replier.startText failed");
     throw err;
+  } finally {
+    if (missing) {
+      log.error({ entryId: entry.id, missing: [...missing] }, "A scheduled text was written without part of its context");
+      await alertGaps(db, tester.id, missing, "a scheduled text was written without it", now);
+    }
   }
 }
 
@@ -181,8 +191,8 @@ export async function runWakeUp(
  * Create a WakeUpFn compatible with the dispatcher's interface.
  */
 export function createWakeUpFn(deps: WakeUpDeps): import("./dispatcher.js").WakeUpFn {
-  return async (db, tester, entries, now) => {
-    const result = await runWakeUp({ ...deps, db }, tester, entries, now);
+  return async (db, tester, entries, now, opts) => {
+    const result = await runWakeUp({ ...deps, db }, tester, entries, now, opts);
     if (result.movedTo) return { moved: result.reasoning ?? "moved", timings: result.timings };
     if (!result.text) return { skipped: result.reasoning ?? "wake-up skipped", ...(result.alert ? { alert: true } : {}) };
     return { text: result.text, reasoning: result.reasoning, timings: result.timings };

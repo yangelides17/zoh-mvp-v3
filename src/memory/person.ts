@@ -35,6 +35,7 @@ import { addDays, localClock, weekdayOf } from "../time.js";
 import { safeError } from "../errors.js";
 import { getCall } from "../onboarding/call.js";
 import { plannedTexts } from "../schedule/planned.js";
+import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
 import { plannerCost } from "../schedule/planner.js";
 import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
 import { forgottenMessageIds } from "../schedule/portrait.js";
@@ -133,8 +134,14 @@ export async function notesSections(db: Db, tester: Tester): Promise<string[]> {
  * Before their plan locks (re-planning after a goal switch), ZOH reads no memory block, but it does read the notes:
  * the person it already knows. None before their first night, and none after a reset.
  */
-export async function planningNotesBlock(db: Db, tester: Tester): Promise<string | undefined> {
-  const sections = await notesSections(db, tester);
+export async function planningNotesBlock(db: Db, tester: Tester, gaps?: Gaps): Promise<string | undefined> {
+  // #344: on a last try, a card that can't be read is named in its place.
+  const missed = gaps && newGaps();
+  const sections = await read(missed, "their person card", () => notesSections(db, tester), []);
+  if (missed?.missing.size) {
+    noteGaps(gaps, missed);
+    sections.push(gapsLine(missed.missing.keys()));
+  }
   return sections.length ? ["MEMORY (from before this new plan: who they are and what matters to them now)", ...sections].join("\n\n") : undefined;
 }
 

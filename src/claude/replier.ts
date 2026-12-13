@@ -48,6 +48,11 @@ export interface ReplyInput {
   onSections?: (sections: string[]) => void;
   /** #311: told the person context's size in characters, for the message's timings (no alert). */
   onMemory?: (chars: number) => void;
+  /**
+   * #344: given on the last try only, and so allows gaps: a background read that fails is left out (ZOH is told which)
+   * instead of failing the text. Told once, at the end, what was missing (piece → error), for the log and the alert.
+   */
+  onGaps?: (missing: Map<string, string>) => void;
   /** #308: told each Claude call's effort and why it stopped, for the message's timings. */
   onCall?: (call: CallRecord) => void;
   /** #162: told the moment a web search, page read or video watch starts, for a status text. */
@@ -136,6 +141,11 @@ export interface StartTextRequest {
   onUsage?: (usage: TokenUsage) => void;
   /** #301: told each lookup (search, page open, video watch) for the record. */
   onLookup?: (line: string) => void;
+  /**
+   * #344: given on the last try only, and so allows gaps: a background read that fails is left out (ZOH is told which)
+   * instead of failing the text. Told once, at the end, what was missing (piece → error), for the log and the alert.
+   */
+  onGaps?: (missing: Map<string, string>) => void;
 }
 
 /** #308: one Claude call, for the record: how hard it thought, and why it stopped (`max_tokens` is a cut-off). */

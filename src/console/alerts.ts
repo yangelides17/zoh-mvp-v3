@@ -115,3 +115,17 @@ export async function alertFailure(db: Db, testerId: string, what: string, at: D
     return false;
   }
 }
+
+/**
+ * #344: pieces of ZOH's context that couldn't be loaded, so a text was written without them. One alert per tester,
+ * piece and day, however many texts it touches (`alertFailure`'s hourly key would swallow a second piece).
+ */
+export async function alertGaps(db: Db, testerId: string, missing: Map<string, string>, what: string, at: Date): Promise<void> {
+  for (const [piece, error] of missing) {
+    try {
+      await raiseAlert(db, { testerId, topic: "failure", key: `gap:${testerId}:${piece}:${at.toISOString().slice(0, 10)}`, body: `Couldn't load ${piece}; ${what} (${error.slice(0, 120)})`, at });
+    } catch {
+      // The alert is best effort: the text it's about still goes out.
+    }
+  }
+}

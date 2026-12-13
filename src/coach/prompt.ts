@@ -9,6 +9,7 @@ import { callPlaceholder, describePlan } from "./tools.js";
 import type { StartMoment } from "../schedule/moments.js";
 import { loadVoiceDoc, splitVoicePage, voiceSections, type RuleKey } from "./voice.js";
 import { evidenceText, type WeekLookback } from "./week.js";
+import { gapsLine } from "./gaps.js";
 
 /**
  * The coach's instructions. The voice page (docs/coach-voice.md) holds the voice and, under headings
@@ -742,6 +743,8 @@ export function buildStateBlock(s: CoachState, { full = false }: { full?: boolea
   const now = moments(s);
   return [
     STATE_HEADER,
+    // #344: pieces that couldn't be loaded on a last try, said as a fact so nothing below reads as "they have none".
+    ...(s.missing?.length ? [gapsLine(s.missing)] : []),
     `Phase: ${t.phase}`,
     ...(s.nudgeMoment ? [`NUDGE MOMENT: ${s.nudgeMoment}. They haven't texted: this is a text you start.`] : []),
     ...(now.length ? [`Moments now: ${now.join("; ")}`] : []),

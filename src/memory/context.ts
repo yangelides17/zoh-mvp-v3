@@ -3,6 +3,7 @@ import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
 import { memoryForgotten, messages, onboardingCalls, stepDays, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { currentBrief } from "../schedule/brief.js";
+import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
 import { notesSections } from "./person.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
@@ -69,14 +70,57 @@ export async function coachHistory(db: Db, tester: Tester, now: Date, cap: numbe
  * facts (the plan, today, yesterday, the streak) are on the status sheet. Built once per reply with the reply's clock,
  * and cached between its calls (one block: any overnight change re-caches all of it, whatever the order).
  */
-export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date(), opts: { stepHistoryDays?: number } = {}): Promise<string> {
-  const { root, coaching } = await ensureRequiredPages(db, tester, now);
-  const allPages = await getPages(db, tester.id);
+export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date(), opts: { stepHistoryDays?: number; gaps?: Gaps } = {}): Promise<string> {
+  // #344: on a last try (`opts.gaps`), a section whose read fails is left out and named in a line under the header.
+  const missed = opts.gaps && newGaps();
+  const section = (name: string, load: () => Promise<string[]>) => read(missed, name, load, []);
   const sections: string[] = ["MEMORY (a tree of what you know about them; updated overnight)"];
 
   // 1. The person card and Current priorities (#311 PR B; none before their first night), then the planner's brief.
-  sections.push(...(await notesSections(db, tester)));
-  sections.push(...(await briefSection(db, tester)));
+  sections.push(...(await section("their person card", () => notesSections(db, tester))));
+  sections.push(...(await section("the planner's account of their week", () => briefSection(db, tester))));
+  sections.push(...(await section("their memory pages", () => pageSections(db, tester, now))));
+
+  // 5. The step history before yesterday.
+  sections.push(
+    ...(await section("their step history", async () => {
+      const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
+      return stepHistory(db, tester, yesterday, opts.stepHistoryDays ?? STEP_HISTORY_DAYS);
+    })),
+  );
+
+  // 6. Last 7 daily summaries
+  sections.push(
+    ...(await section("their recent days' summaries", async () => {
+      const dailies = await getDailies(db, tester.id, DAILY_DOCS_SHOWN);
+      return dailies.length ? [[`RECENT DAYS (newest first)`, ...dailies.map((d) => `${d.date}: ${d.summary}`)].join("\n")] : [];
+    })),
+  );
+
+  // 7. Their recent files.
+  sections.push(...(await section("the files they sent", () => fileIndex(db, tester))));
+
+  // 8. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
+  // into the pages above from its transcripts and the founders' approved card.
+  sections.push(
+    ...(await section("their onboarding call's notes", async () => {
+      const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+      return call?.notes && !call.filedAt ? [`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`] : [];
+    })),
+  );
+
+  if (missed?.missing.size) {
+    sections.splice(1, 0, gapsLine(missed.missing.keys()));
+    noteGaps(opts.gaps, missed);
+  }
+  return sections.join("\n\n");
+}
+
+/** The tree itself: the Coaching page in full, the root's entries and map, and the focus goal's page. */
+async function pageSections(db: Db, tester: Tester, now: Date): Promise<string[]> {
+  const { root, coaching } = await ensureRequiredPages(db, tester, now);
+  const allPages = await getPages(db, tester.id);
+  const sections: string[] = [];
 
   // 2. Coaching page: rendered in full (About + current entries)
   const coachingEntries = (await getEntries(db, coaching.id)).filter((e) => e.status === "current" || e.status === "open");
@@ -117,28 +161,7 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
       await renderGoalSection(db, tester, goalPage, allPages, sections);
     }
   }
-
-  // 5. The step history before yesterday.
-  const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
-  sections.push(...(await stepHistory(db, tester, yesterday, opts.stepHistoryDays ?? STEP_HISTORY_DAYS)));
-
-  // 6. Last 7 daily summaries
-  const dailies = await getDailies(db, tester.id, DAILY_DOCS_SHOWN);
-  if (dailies.length) {
-    const dailyLines = [`RECENT DAYS (newest first)`];
-    for (const d of dailies) dailyLines.push(`${d.date}: ${d.summary}`);
-    sections.push(dailyLines.join("\n"));
-  }
-
-  // 7. Their recent files.
-  sections.push(...(await fileIndex(db, tester)));
-
-  // 8. #282: their onboarding call's notes, in full on every reply until (#284) the overnight pass has filed the call
-  // into the pages above from its transcripts and the founders' approved card.
-  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
-  if (call?.notes && !call.filedAt) sections.push(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`);
-
-  return sections.join("\n\n");
+  return sections;
 }
 
 const STATUS: Record<NonNullable<StepDay["status"]>, string> = { done: "done", done_reduced: "done (smaller)", missed: "missed" };

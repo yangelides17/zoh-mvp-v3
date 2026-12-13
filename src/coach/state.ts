@@ -45,6 +45,7 @@ import { activePause } from "../testers/pauses.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { loadGoalDays, loadTesterGoals } from "../testers/goals.js";
 import { loadWeek, type WeekLookback } from "./week.js";
+import { newGaps, noteGaps, read, type Gaps } from "./gaps.js";
 import { startedTextsSince } from "../schedule/store.js";
 import { plannedTexts, textSettings, unkeptTexts, type PlannedText, type TextSetting, type UnkeptText } from "../schedule/planned.js";
 
@@ -159,8 +160,17 @@ export interface CoachState {
   texts: TextSetting[];
   /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
   pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
+  /** #344: pieces of this sheet that couldn't be loaded (the last try only); what they'd show is unknown, not empty. */
+  missing?: string[];
+  /** #344: one of them is a piece the saves work from, so `runTool` saves nothing. */
+  savesHeld?: boolean;
   now: Date;
 }
+
+const TEAM_REQUESTS = "the team's requests";
+const PLANNED_TEXTS = "planned texts";
+/** #344: what stands in for the proof they sent when it couldn't be counted (saves are held, so nothing is checked against it). */
+const NO_PROOF: ProofSeen = { today: 0, latest: 0, zohTextsSince: 0 };
 
 /** #392: the morning text (a kickoff or a rest-day text) carries the team's natural and morning requests, as a reply does. */
 export const morningText = (moment: StartMoment | undefined): boolean => moment === "kickoff" || moment === "rest_day";
@@ -179,65 +189,66 @@ export async function loadCoachState(
     /** #169: requests earlier (dropped) drafts of this reply claimed: this text must still carry them. */
     carrying?: readonly string[];
   },
+  /** #344: given on the last try: a read that fails is left out and named on the sheet, instead of failing the text. */
+  gaps?: Gaps,
 ): Promise<CoachState> {
+  // #344: what this load missed; the names are the ones ZOH and the founders read. `true`: a piece a save in `runTool`
+  // reads and would act wrongly on if it stood empty (every `state.` field tools.ts decides from; one it only looks a
+  // ref up in, like the team's requests, turns the call down by itself).
+  const missed = gaps && newGaps();
+  const piece = <T>(name: string, load: () => Promise<T>, fallback: T, holdsSaves = false) => read(missed, name, load, fallback, holdsSaves);
   // #48: their day (and its quiet hours) fits around the step: 12:30 am after an 11:50 pm step is still that night.
-  const clock = await withDaySteps(db, tester, opts.now);
+  const clock = await piece("today's step", () => withDaySteps(db, tester, opts.now), tester, true);
   const today = serviceDate(opts.now, clock);
-  const testerGoalRows = await loadTesterGoals(db, tester.id);
+  const testerGoalRows = await piece("their goal", () => loadTesterGoals(db, tester.id), [], true);
   const since = gte(suggestions.createdAt, tester.contextStartedAt);
-  const suggestionRows = await db
-    .select()
-    .from(suggestions)
-    .where(and(eq(suggestions.testerId, tester.id), since))
-    .orderBy(asc(suggestions.createdAt));
-  const allGoals = await db.select().from(goals).orderBy(asc(goals.sortOrder));
+  const suggestionRows = await piece(
+    "approved next steps",
+    () => db.select().from(suggestions).where(and(eq(suggestions.testerId, tester.id), since)).orderBy(asc(suggestions.createdAt)),
+    [],
+    true,
+  );
+  const allGoals = await piece("their goal", () => db.select().from(goals).orderBy(asc(goals.sortOrder)), [], true);
   const goal = allGoals.find((g) => g.slug === tester.goalSlug);
   const inputs = goal
-    ? (
-        await db
-          .select()
-          .from(planInputs)
-          .where(and(eq(planInputs.testerId, tester.id), eq(planInputs.goalSlug, goal.slug)))
-          .limit(1)
-      )[0]
+    ? await piece(
+        "their plan",
+        async () => (await db.select().from(planInputs).where(and(eq(planInputs.testerId, tester.id), eq(planInputs.goalSlug, goal.slug))).limit(1))[0],
+        undefined,
+        true,
+      )
     : undefined;
-  const declined = await db
-    .select()
-    .from(flags)
-    .where(and(eq(flags.testerId, tester.id), eq(flags.kind, "off_list_goal")))
-    .orderBy(asc(flags.createdAt));
-  const testerPlans = await db.select().from(plans).where(eq(plans.testerId, tester.id)).orderBy(desc(plans.version));
+  const declined = await piece(
+    "goals ZOH turned down",
+    () => db.select().from(flags).where(and(eq(flags.testerId, tester.id), eq(flags.kind, "off_list_goal"))).orderBy(asc(flags.createdAt)),
+    [],
+  );
+  const testerPlans = await piece("their plan", () => db.select().from(plans).where(eq(plans.testerId, tester.id)).orderBy(desc(plans.version)), [], true);
   const earlierAnswers = goal
-    ? await db
-        .select()
-        .from(planInputs)
-        .where(and(eq(planInputs.testerId, tester.id), ne(planInputs.goalSlug, goal.slug)))
+    ? await piece("their plan", () => db.select().from(planInputs).where(and(eq(planInputs.testerId, tester.id), ne(planInputs.goalSlug, goal.slug))), [], true)
     : [];
-  const [todayRow] = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, today)))
-    .limit(1);
+  const stepDay = (date: string) =>
+    piece("today's step", async () => (await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date))).limit(1))[0], undefined, true);
+  const todayRow = await stepDay(today);
   const plan = goal ? currentPlan(testerPlans, goal.slug, today) : undefined;
   const nextDay = plan ? nextStepDay(plan, today) : undefined;
-  const [nextRow] = nextDay
-    ? await db
+  const nextRow = nextDay ? await stepDay(nextDay) : undefined;
+  const recentTakeaways = await piece(
+    "recent lessons",
+    () =>
+      db
         .select()
-        .from(stepDays)
-        .where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, nextDay)))
-        .limit(1)
-    : [];
-  const recentTakeaways = await db
-    .select()
-    .from(takeaways)
-    .where(and(eq(takeaways.testerId, tester.id), gte(takeaways.day, addDays(today, -14)), gte(takeaways.createdAt, tester.contextStartedAt)))
-    .orderBy(desc(takeaways.day), desc(takeaways.createdAt));
-  const recentDays = await loadRecentDays(db, tester, today);
-  const proof = await loadProof(db, clock, today, opts.now, todayRow?.doneAt ?? undefined);
+        .from(takeaways)
+        .where(and(eq(takeaways.testerId, tester.id), gte(takeaways.day, addDays(today, -14)), gte(takeaways.createdAt, tester.contextStartedAt)))
+        .orderBy(desc(takeaways.day), desc(takeaways.createdAt)),
+    [],
+  );
+  const recentDays = await piece("their recent step days", () => loadRecentDays(db, tester, today), []);
+  const proof = await piece("the proof they sent", () => loadProof(db, clock, today, opts.now, todayRow?.doneAt ?? undefined), NO_PROOF, true);
   const open = goal ? openQuestions(goal, inputs) : [];
   const draft = testerPlans.find((p) => p.status === "draft");
   const description = inputs?.extraNotes.goal_description;
-  return {
+  const state: CoachState = {
     tester,
     goals: allGoals,
     goal,
@@ -248,7 +259,7 @@ export async function loadCoachState(
     openRequired: open.filter((q) => q.required),
     openOptional: open.filter((q) => !q.required),
     draft,
-    draftShown: draft ? await planSentSince(db, tester, draft.id) : false,
+    draftShown: draft ? await piece("their plan", () => planSentSince(db, tester, draft.id), false, true) : false,
     plan,
     today,
     quietToday: quietOn(today, clock),
@@ -256,68 +267,90 @@ export async function loadCoachState(
     nextRow: forCoach(nextRow),
     recentDays: recentDays.map((d) => forCoach(d)!),
     takeaways: recentTakeaways,
-    week: plan && tester.phase === "active" ? await loadWeek(db, tester, today, recentTakeaways, opts.now) : undefined,
-    days: goal ? await loadDaySummary(db, tester.id, goal.slug, today) : summarizeDays([], []),
+    week: plan && tester.phase === "active" ? await piece("the week's look-back", () => loadWeek(db, tester, today, recentTakeaways, opts.now), undefined, true) : undefined,
+    days: goal ? await piece("their streak", () => loadDaySummary(db, tester.id, goal.slug, today), summarizeDays([], [])) : summarizeDays([], []),
     proof,
-    reflection: plan && todayRow && !opts.nudgeMoment ? await loadReflection(db, tester, plan, todayRow, proof, opts.now) : undefined,
+    reflection: plan && todayRow && !opts.nudgeMoment ? await piece("today's step", () => loadReflection(db, tester, plan, todayRow, proof, opts.now), undefined, true) : undefined,
     nudgeMoment: opts.nudgeMoment,
     carry: opts.carry,
     testerGoals: testerGoalRows,
     suggestions: suggestionRows,
     earlierAnswers,
-    teamNotes: await notesForCoach(db, tester, opts.now),
-    guidance: await listGuidance(db, tester.id),
-    pause: await activePause(db, tester.id),
-    stopped: tester.stoppedAt ? { since: tester.stoppedAt, asked: await repliedSinceStop(db, tester, tester.stoppedAt) } : undefined,
+    teamNotes: await piece("the team's notes", () => notesForCoach(db, tester, opts.now), []),
+    guidance: await piece("the team's coaching guidance", () => listGuidance(db, tester.id), []),
+    pause: await piece("their break", () => activePause(db, tester.id), undefined),
+    stopped: tester.stoppedAt ? { since: tester.stoppedAt, asked: await piece("their stop", () => repliedSinceStop(db, tester, tester.stoppedAt!), false) } : undefined,
     // A reply carries natural requests and due manual nudges; the morning text natural and morning ones (#392); any
     // other text ZOH starts only the one it was given (the carry).
     // #155: a request a nudge carries is claimed ("sending") while that text is written, so it's loaded by its id.
+    // #344: the request a text was started to carry is what the text is for, never a gap: without it, it fails.
     teamRequests:
       opts.carry && "requestId" in opts.carry
         ? await claimedRequest(db, tester.id, opts.carry.requestId)
         : !opts.nudgeMoment
-          ? await pendingRequests(db, tester.id, opts.now, REPLY_CARRIES)
+          ? await piece(TEAM_REQUESTS, () => pendingRequests(db, tester.id, opts.now, REPLY_CARRIES), [])
           : morningText(opts.nudgeMoment)
-            ? await pendingRequests(db, tester.id, opts.now, MORNING_CARRIES)
+            ? await piece(TEAM_REQUESTS, () => pendingRequests(db, tester.id, opts.now, MORNING_CARRIES), [])
             : [],
-    teamRequestsDone: opts.nudgeMoment && !morningText(opts.nudgeMoment) ? [] : await requestsClaimed(db, tester.id, { at: [opts.now], ids: opts.carrying }),
-    teamQuestions: opts.nudgeMoment ? [] : await listeningQuestions(db, tester, opts.now),
+    teamRequestsDone:
+      opts.nudgeMoment && !morningText(opts.nudgeMoment) ? [] : await piece(TEAM_REQUESTS, () => requestsClaimed(db, tester.id, { at: [opts.now], ids: opts.carrying }), []),
+    teamQuestions: opts.nudgeMoment ? [] : await piece(TEAM_REQUESTS, () => listeningQuestions(db, tester, opts.now), []),
     lastTesterText: opts.lastTesterText ?? "",
     lastZohText: opts.lastZohText ?? "",
     isFirstText: opts.isFirstText,
     justFinished: opts.justFinished ?? false,
-    openItems: await (async () => {
-          const { getOpenDated, entryRef } = await loadStore();
-          return (await getOpenDated(db, tester.id)).map((e) => ({
-            type: e.type,
-            text: e.text,
-            when: e.when!,
-            pagePath: e.pagePath,
-            ref: entryRef(e.id),
-          }));
-        })(),
-    onboardingCall: await (async () => {
-      const call = await getCall(db, tester.id);
-      return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
-    })(),
-    planned: await plannedTexts(db, tester, opts.now),
-    unkept: await unkeptTexts(db, tester, opts.now),
-    texts: tester.phase === "active" ? await textSettings(db, tester) : [],
+    openItems: await piece(
+      "items still open",
+      async () => {
+        const { getOpenDated, entryRef } = await loadStore();
+        return (await getOpenDated(db, tester.id)).map((e) => ({
+          type: e.type,
+          text: e.text,
+          when: e.when!,
+          pagePath: e.pagePath,
+          ref: entryRef(e.id),
+        }));
+      },
+      [],
+    ),
+    onboardingCall: await piece(
+      "their onboarding call",
+      async () => {
+        const call = await getCall(db, tester.id);
+        return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
+      },
+      undefined,
+      true,
+    ),
+    planned: await piece(PLANNED_TEXTS, () => plannedTexts(db, tester, opts.now), []),
+    unkept: await piece(PLANNED_TEXTS, () => unkeptTexts(db, tester, opts.now), []),
+    texts: tester.phase === "active" ? await piece(PLANNED_TEXTS, () => textSettings(db, tester), []) : [],
     // #334: pending founder entries with no exactText, due or past due. #392: not a request's own text: the request
     // is already on the sheet (FROM THE TEAM), and one thing listed twice was marked done by neither ZOH nor the app.
-    pendingFounderEntries: await db
-      .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })
-      .from(scheduleEntries)
-      .where(and(
-        eq(scheduleEntries.testerId, tester.id),
-        eq(scheduleEntries.createdBy, "founder"),
-        sql`${scheduleEntries.exactText} is null`,
-        sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
-        eq(scheduleEntries.status, "pending"),
-        lte(scheduleEntries.dueAt, opts.now),
-      )),
+    pendingFounderEntries: await piece(
+      TEAM_REQUESTS,
+      () =>
+        db
+          .select({ id: scheduleEntries.id, purpose: scheduleEntries.purpose, dueAt: scheduleEntries.dueAt })
+          .from(scheduleEntries)
+          .where(and(
+            eq(scheduleEntries.testerId, tester.id),
+            eq(scheduleEntries.createdBy, "founder"),
+            sql`${scheduleEntries.exactText} is null`,
+            sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
+            eq(scheduleEntries.status, "pending"),
+            lte(scheduleEntries.dueAt, opts.now),
+          )),
+      [],
+    ),
     now: opts.now,
   };
+  if (missed?.missing.size) {
+    state.missing = [...missed.missing.keys()];
+    state.savesHeld = missed.savesHeld;
+    noteGaps(gaps, missed);
+  }
+  return state;
 }
 
 /**

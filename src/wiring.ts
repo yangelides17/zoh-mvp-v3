@@ -65,6 +65,8 @@ export function appDeps(
       devCommands: pick("devCommands", () => config.devCommands),
       build: pick("build", buildInfo),
       typingIndicator: pick("typingIndicator", () => config.typingIndicator),
+      // #344: a reply's (and a scheduled text's) last try is written without a background read that fails.
+      allowGaps: pick("allowGaps", () => true),
       lines: pick("lines", () => new ReplyLines({ holdMs: config.typingHoldSeconds * 1000, graceMs: Math.round(config.replyGraceSeconds * 1000) })),
       sendblue,
       // #261: after a forget, the planner rebuilds their brief and entries in the background (through its lock).
@@ -193,6 +195,7 @@ export function dispatcherFor(deps: AppDeps, log: Logger, config: { lineNumber?:
     dayKeeper: dk,
     wakeUp,
     runPlanner: deps.runPlanner,
+    allowGaps: p.allowGaps,
     // #312: a scheduled text waits while a reply (a step design can take minutes) is being written for them.
     ...(p.lines ? { replying: (phone: string) => p.lines!.isReplying(phone) } : {}),
     now: p.now,
