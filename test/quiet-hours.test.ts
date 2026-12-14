@@ -20,7 +20,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, fakePlannerTick, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /**
@@ -303,29 +303,6 @@ describe("what the coach is told", () => {
     const block = buildStateBlock(await state(at(MON, "20:00")));
     expect(block).toMatch(/Quiet hours: \d\d:\d\d to 09:00 \(today's, moved to fit the step; usually 22:00 to 09:00\)/);
     expect(block).not.toContain("ask once whether to move them");
-  });
-
-  it("a plan change to a time inside default hours: mention it in a few words, no question", async () => {
-    await setup({ time: "19:00", minutes: 20 });
-    const result = await tool("change_plan", { time: "23:30" }, at(MON, "15:00"));
-    expect(result).toMatchObject({ ok: true, message: expect.stringContaining("with no question about it") });
-    expect(result).toMatchObject({ message: expect.stringContaining(`heads-up at ${clock(at(MON, "23:30").getTime() - CHECKIN_LEAD_MS)}`) });
-  });
-
-  it("hours they chose aren't moved without a yes, and the coach asks only once per step time", async () => {
-    await setup({ time: "22:30", minutes: 20, chosen: { start: "22:00", end: "08:00" } });
-    expect(buildStateBlock(await state(at(MON, "15:00")))).toContain("The step time 22:30 is inside the quiet hours they chose");
-    // A no: kept, and not asked again for 22:30.
-    expect(await tool("keep_quiet_hours", {}, at(MON, "15:05"))).toMatchObject({ ok: true });
-    expect(await me()).toMatchObject({ quietHoursStart: "22:00", quietHoursEnd: "08:00", quietHoursAskedFor: "22:30" });
-    expect(buildStateBlock(await state(at(MON, "15:10")))).not.toContain("inside the quiet hours they chose");
-    // A new step time asks once again; a yes moves them and answers it.
-    const changed = await tool("change_plan", { time: "23:00" }, at(MON, "16:00"));
-    expect(changed).toMatchObject({ message: expect.stringContaining("ask once whether to move them") });
-    expect(buildStateBlock(await state(at(MON, "16:01")))).toContain("The step time 23:00 is inside the quiet hours they chose");
-    expect(await tool("set_quiet_hours", { start: "23:45", end: "08:00" }, at(MON, "16:05"))).toMatchObject({ ok: true });
-    expect(await me()).toMatchObject({ quietHoursStart: "23:45", quietHoursChosen: true, quietHoursAskedFor: "23:00" });
-    expect(buildStateBlock(await state(at(MON, "16:10")))).not.toContain("inside the quiet hours they chose");
   });
 
   it("quiet hours they set themselves count as chosen", async () => {

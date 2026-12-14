@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { alertFailure } from "../src/console/alerts.js";
 import { addRequest } from "../src/console/requests.js";
@@ -10,7 +10,6 @@ import { zonedTime } from "../src/time.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import { SYSTEM_DOWN_REPLY, type Logger } from "../src/pipeline/inbound.js";
-import { goalMetrics } from "../src/testers/goals.js";
 import { activePause, pausedOn } from "../src/testers/pauses.js";
 import { getTester } from "../src/testers/testers.js";
 import { LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";

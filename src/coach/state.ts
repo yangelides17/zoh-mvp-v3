@@ -75,8 +75,6 @@ export const PLAN_FIELDS = {
   tracks_with: "tracksWith",
 } as const satisfies Record<PlanQuestionKey, keyof PlanInput>;
 
-export const PLAN_KEYS = Object.keys(PLAN_FIELDS) as PlanQuestionKey[];
-
 /** Everything the coach knows about one tester right now; rebuilt for every Claude round. */
 export interface CoachState {
   tester: Tester;

@@ -1,10 +1,10 @@
-import { asc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildStateBlock, GOALS, WEEK_LOOKBACK } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
-import { messages, nudges, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
+import { messages, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
 import type { StartMoment } from "../src/schedule/moments.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
@@ -367,35 +367,6 @@ describe("the state block on Sunday", () => {
     expect(later).not.toContain("the week's recap");
     expect(GOALS.lookbackText).toContain("Their reply leads into the week talk.");
     expect(WEEK_LOOKBACK).not.toContain("isn't given again that week");
-  });
-
-  it("after a Sunday step, the reflection's wrap-up turns to the week, and the next step waits for the week talk", async () => {
-    const sam = await setup({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] });
-    await done(sam, ...WEEK);
-    await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "", mediaUrl: "https://cdn.example/p.jpg", mediaContentType: "image/jpeg", createdAt: at(SUN2, "19:25"), sentAt: at(SUN2, "19:25") });
-    expect(await tool("mark_step_done", { how: "full", proof: "clear", seen: "Dune open at page 120" }, at(SUN2, "19:26"))).toMatchObject({ ok: true });
-    const first = await block(at(SUN2, "19:27"));
-    // #199: the sheet gives the facts (recap not given, the Sunday moment); when the week comes is the look-back's goal.
-    expect(first).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: not given yet.");
-    expect(first).toMatch(/Moments now: .*Sunday look-back/);
-    expect(WEEK_LOOKBACK).toContain('Talking on Sunday after a step: once today\'s reflection has landed ("After proof: reflecting with them"), turn to the week in place of the next step');
-    // The text that celebrates their proof can't record the recap; the next one can.
-    expect(await tool("record_week_recap", {}, at(SUN2, "19:27"))).toMatchObject({ ok: false, error: expect.stringContaining("today's reflection first") });
-    await say(sam, "outbound", at(SUN2, "19:28"), "Page 120! How did it feel?");
-    const second = await block(at(SUN2, "19:30"));
-    expect(second).toContain("Recap: not given yet.");
-    // #102: the text that ends the reflection carries the recap, even when they're done or rushed.
-    expect(WEEK_LOOKBACK).toContain("Tired or done still gets a short recap.");
-    // #211: the turn to the week is the reflection's wrap-up, so it waits until the reflection has landed.
-    expect(await tool("record_week_recap", {}, at(SUN2, "19:30"))).toMatchObject({ ok: false, error: expect.stringContaining("still open") });
-    await say(sam, "inbound", at(SUN2, "19:31"), "felt great, the chapter flew by");
-    await tool("save_reflection", { summary: "Felt great, the chapter flew by", how_it_went: true, take: "Full step." }, at(SUN2, "19:31"));
-    await say(sam, "outbound", at(SUN2, "19:32"), "Love that. What made it fly by?");
-    await say(sam, "inbound", at(SUN2, "19:33"), "the plot finally kicked in, I couldn't stop");
-    await tool("save_reflection", { summary: "Felt great once the plot kicked in", how_it_went: true, take: "Full step.", landed: "The plot kicking in made reading easy" }, at(SUN2, "19:34"));
-    expect(await tool("record_week_recap", {}, at(SUN2, "19:35"))).toMatchObject({ ok: true });
-    // Saturday: the usual wrap-up, the next step.
-    expect(await block(at(SAT, "19:27"))).not.toContain("WEEK LOOK-BACK");
   });
 
   it("nothing understood yet says so, and no block before 3 step days", async () => {

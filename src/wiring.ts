@@ -3,8 +3,6 @@ import { readFileSync } from "node:fs";
 import type { AppDeps } from "./app.js";
 import { COACH_BETAS, createClaudeModel, WEB_TIMEOUT_MS } from "./claude/replier.js";
 import { COACH_MAX_TOKENS, createCoach } from "./coach/coach.js";
-import { designOvernight } from "./coach/overnight.js";
-import { createStepDesigner, DESIGN_FINAL_MS, DESIGN_RESEARCH_MS, DESIGNER_MAX_TOKENS, type StepDesigner } from "./coach/designer.js";
 import { missingSettings, type Config } from "./config.js";
 import { CONSOLE_MAX_TOKENS, createConsoleCoach } from "./console/chat.js";
 import { CONSOLE_JOB_MAX_TOKENS, createConsoleJobs, type ConsoleJobs } from "./console/jobs.js";
@@ -16,9 +14,7 @@ import { createGeminiWatcher, type VideoWatcher } from "./video/gemini.js";
 import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage.js";
 import { createMediaDescriber } from "./memory/describe.js";
 import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memory/keeper.js";
-import { PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
 import { isTesterActiveForPlanner } from "./schedule/planner-guard.js";
-import { raiseAlert } from "./console/alerts.js";
 import { createDispatcher, type Dispatcher } from "./schedule/dispatcher.js";
 import { createWakeUpFn } from "./schedule/wakeup.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
@@ -323,24 +319,7 @@ function makeSendblue(config: Config) {
  */
 export const APP_NOTES = true;
 
-/**
- * #312: the step designer, on its own model and effort (`STEP_DESIGNER_MODEL`, `STEP_DESIGNER_EFFORT`). Each call
- * stops at the research deadline or its final minute, so the client's own timeout only backs that up.
- */
-export function makeDesigner(config: Config, db: Db, media?: MediaStore, watcher?: VideoWatcher): StepDesigner | undefined {
-  if (!config.claude.apiKey) return undefined;
-  const model = createClaudeModel({
-    apiKey: config.claude.apiKey,
-    model: config.claude.designerModel,
-    maxTokens: DESIGNER_MAX_TOKENS,
-    effort: config.claude.designerEffort,
-    timeoutMs: DESIGN_RESEARCH_MS + DESIGN_FINAL_MS,
-  });
-  return createStepDesigner({ db, model, modelName: config.claude.designerModel, effort: config.claude.designerEffort, media, watcher });
-}
-
 function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watcher: VideoWatcher | undefined, replan?: (tester: Tester, now: Date) => void, scheduleHook?: import("./memory/store.js").ScheduleHook) {
-  const designer = makeDesigner(config, db, media, watcher);
   return config.claude.apiKey
     ? createCoach({
         db,
@@ -350,7 +329,6 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         scheduleHook,
         // #443: Haiku checker for the tier 2 accountability sensitive check
         checker: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 }) : undefined,
-        ...(designer ? { designer } : {}),
         appNotes: APP_NOTES,
         model: createClaudeModel({
           apiKey: config.claude.apiKey,

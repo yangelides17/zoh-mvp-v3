@@ -3,7 +3,6 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { COACH_HISTORY_CAP, createCoach, DECLINE_NOTE, hasToolNameLine, MAX_ROUNDS, NOT_SENT_NOTE, readsAsSendDecision, TOOL_AS_TEXT_NOTE, withoutToolNames } from "../src/coach/coach.js";
 import {
-  buildStateBlock,
   OPENING_BRIEF,
   EXAMPLES,
   FIXED_INSTRUCTIONS,
@@ -18,12 +17,12 @@ import {
 } from "../src/coach/prompt.js";
 import { loadVoiceDoc, RULE_KEYS, splitVoicePage, voiceForCoach, VOICE_DOC_PATH } from "../src/coach/voice.js";
 import { readFileSync } from "node:fs";
-import { loadCoachState, onboardingComplete } from "../src/coach/state.js";
+import { loadCoachState } from "../src/coach/state.js";
 import { runTool, TOOL_DEFINITIONS } from "../src/coach/tools.js";
 import { WATCH_VIDEO_TOOL } from "../src/coach/web.js";
 import { MEMORY_TOOL_DEFINITIONS } from "../src/memory/coach-tools.js";
 import type { Db } from "../src/db/client.js";
-import { flags, messages, planInputs, type Tester } from "../src/db/schema.js";
+import { messages, planInputs, type Tester } from "../src/db/schema.js";
 import { FALLBACK_REPLY, SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
 import { OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
 import { getTesterByPhone, updateTester } from "../src/testers/testers.js";
@@ -113,17 +112,6 @@ describe("first text", () => {
     expect(sent()).toEqual(["Yo! I'm ZOH…"]);
   });
 
-  it("asks only for the name when the first text gives a goal without one", async () => {
-    model.script({ tools: [{ name: "choose_goal", input: { slug: "nutrition" } }] }, "150g a day, let's go! I'm ZOH… What's your name?");
-    await text(ME, "hey wanna hit 150g protein a day");
-    // #199: the facts on the sheet; skipping the list and asking the name are ONBOARDING's.
-    expect(model.stateOf()).toContain("First text from this tester: yes\n");
-    expect(model.stateOf()).toContain("Name: not given yet");
-    expect(model.stateOf()).toContain("Goal: Eat better");
-    expect(ONBOARDING).toContain("Goal known: skip the list; react to it in a few words inside the greeting");
-    expect(ONBOARDING).toContain("Then their name if not given, otherwise the next open question.");
-  });
-
   it("asks only for the goal when the first text gives a name without one", async () => {
     model.script({ tools: [{ name: "save_name", input: { name: "Pat" } }] }, "Pat! I'm ZOH…");
     await text(ME, "hi, I'm Pat");
@@ -140,24 +128,6 @@ describe("first text", () => {
     expect(model.stateOf()).toContain("First text from this tester: no");
   });
 
-  it("saves a name and goal given in the first text and keeps the state current within the reply", async () => {
-    model.script(
-      { tools: [{ name: "save_name", input: { name: "Maya" } }, { name: "choose_goal", input: { slug: "reading" } }] },
-      { tools: [{ name: "save_plan_inputs", input: { what: "stoic philosophy", where: "home", when: "mornings before work", how_long: "10 min" } }] },
-      "Maya! I'm ZOH…",
-    );
-    await text(ME, "hi! I'm Maya, I want to read about stoicism every morning at home before work, maybe 10 min");
-    expect(await tester()).toMatchObject({ name: "Maya", goalSlug: "reading" });
-    // #199: the sheet keeps up within the reply (facts); what to ask from them is ONBOARDING's.
-    expect(model.stateOf(0)).toContain("Name: not given yet");
-    expect(model.stateOf(0)).toContain("Goal: not chosen yet");
-    expect(model.stateOf(1)).toContain("First text from this tester: yes\n");
-    expect(model.stateOf(1)).toContain("Name: Maya");
-    expect(model.stateOf(1)).toContain("Goal: Read & learn more (books, ideas, any topic) [reading]");
-    // All of reading's required questions were answered at once, so this is already the recap turn.
-    expect((await tester()).phase).toBe("planning");
-    expect(model.stateOf()).toContain("ONBOARDING JUST FINISHED");
-  });
 });
 
 describe("tools", () => {
@@ -190,64 +160,6 @@ describe("tools", () => {
     expect((await tester()).name).toBe("Alex");
   });
 
-  it("choose_goal saves a listed goal and rejects an unknown slug", async () => {
-    expect(await run("choose_goal", { slug: "juggling" })).toMatchObject({ ok: false, error: expect.stringContaining("Unknown goal") });
-    expect((await tester()).goalSlug).toBeNull();
-    expect(await run("choose_goal", { slug: "exercise", accepted: true })).toMatchObject({ ok: false });
-    expect(await run("choose_goal", { slug: "exercise" })).toMatchObject({ ok: true });
-    expect((await tester()).goalSlug).toBe("exercise");
-    expect(await inputs()).toMatchObject({ goalSlug: "exercise", what: null });
-  });
-
-  it("a declined something-else saves an off_list_goal flag and no goal", async () => {
-    expect(await run("choose_goal", { slug: "something_else", description: "learn guitar" })).toMatchObject({ ok: false });
-    expect(await run("choose_goal", { slug: "something_else", description: "learn guitar", accepted: false })).toMatchObject({ ok: true });
-    expect((await tester()).goalSlug).toBeNull();
-    expect(await inputs()).toBeUndefined();
-    expect(await db.select().from(flags)).toEqual([expect.objectContaining({ kind: "off_list_goal", detail: "learn guitar" })]);
-    expect((await state()).declinedGoals).toEqual(["learn guitar"]);
-  });
-
-  it("an accepted something-else is stored with its description", async () => {
-    expect(await run("choose_goal", { slug: "something_else", description: "daily stretching", accepted: true })).toMatchObject({ ok: true });
-    expect((await tester()).goalSlug).toBe("something_else");
-    expect((await inputs())?.extraNotes).toEqual({ goal_description: "daily stretching" });
-    expect(await db.select().from(flags)).toHaveLength(0);
-    expect(buildStateBlock(await state())).toContain("Goal: Something else (daily stretching) [something_else]");
-  });
-
-  it("save_plan_inputs saves several answers at once and none of them shows as still open", async () => {
-    expect(await run("save_plan_inputs", { what: "lifting" })).toMatchObject({ ok: false, error: "Choose a goal first." });
-    await run("choose_goal", { slug: "exercise" });
-    expect(await run("save_plan_inputs", {})).toMatchObject({ ok: false });
-    expect(await run("save_plan_inputs", { what: "lifting", mood: "great" })).toMatchObject({ ok: false });
-    expect(await run("save_plan_inputs", { where: "home, dumbbells", when: "mornings 7:30", how_long: "20 min" })).toMatchObject({
-      ok: true,
-    });
-    expect(await inputs()).toMatchObject({ where: "home, dumbbells", when: "mornings 7:30", howLong: "20 min", what: null });
-    const s = await state();
-    expect(s.openRequired.map((q) => q.key)).toEqual(["what"]);
-    expect(s.openOptional.map((q) => q.key)).toEqual(["tracks_with"]);
-    const block = buildStateBlock(s);
-    expect(block).toContain("- where: home, dumbbells\n- when: mornings 7:30\n- how long: 20 min");
-    expect(block).toContain("Still open, required: what [what] (what they like and have done before;");
-    // #199: "ask only if it fits" is ONBOARDING's, not the sheet's.
-    expect(block).toContain("Still open, optional: tracks with [tracks_with] (any workout app or wearable they use)");
-    expect(ONBOARDING).toContain("Optional ones only when they fit");
-    // A later answer overwrites the earlier one.
-    await run("save_plan_inputs", { when: "evenings" });
-    expect(await inputs()).toMatchObject({ when: "evenings", where: "home, dumbbells" });
-  });
-
-  it("save_plan_inputs rejects a question the goal doesn't use", async () => {
-    await run("choose_goal", { slug: "ai" });
-    expect(await run("save_plan_inputs", { where: "the office" })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("where doesn't apply"),
-    });
-    expect((await inputs())?.where).toBeNull();
-  });
-
   it("set_time_zone only works when the status is needs_city, and only with a real zone", async () => {
     expect(await run("set_time_zone", { city: "Chicago", time_zone: "America/Chicago" })).toMatchObject({ ok: false });
     expect((await tester()).timeZone).toBe("America/New_York");
@@ -277,15 +189,6 @@ describe("tools", () => {
     expect(await run("propose_plan", {})).toMatchObject({ ok: false });
   });
 
-  it("sends a rejected call back to Claude as an error so it can fix it", async () => {
-    model.script({ tools: [{ name: "choose_goal", input: { slug: "juggling" } }] }, "Which one sounds best?");
-    await text(ME, "juggling");
-    const results = model.requests.at(-1)!.messages.at(-1)!;
-    expect(results.content).toEqual([
-      expect.objectContaining({ type: "tool_result", is_error: true, content: expect.stringContaining("Unknown goal") }),
-    ]);
-    expect(sent().at(-1)).toBe("Which one sounds best?");
-  });
 });
 
 describe("finishing onboarding", () => {
@@ -346,21 +249,6 @@ describe("finishing onboarding", () => {
     expect((await tester()).phase).toBe("planning");
   });
 
-  it("doesn't finish without a goal, or with optional questions only", async () => {
-    model.script({ tools: [{ name: "choose_goal", input: { slug: "nutrition" } }] }, "ok");
-    await text(ME, "nutrition");
-    model.script({ tools: [{ name: "save_plan_inputs", input: { what: "120g protein" } }] }, "ok");
-    await text(ME, "120g protein a day");
-    expect((await tester()).phase).toBe("onboarding");
-    // tracks_with is optional on every starter: it doesn't finish onboarding.
-    model.script({ tools: [{ name: "save_plan_inputs", input: { tracks_with: "MyFitnessPal" } }] }, "ok");
-    await text(ME, "I use MyFitnessPal");
-    expect((await tester()).phase).toBe("onboarding");
-    model.script({ tools: [{ name: "save_plan_inputs", input: { when: "8 pm", how_long: "10 min" } }] }, "recap");
-    await text(ME, "8pm, 10 min to log it");
-    expect((await tester()).phase).toBe("planning");
-  });
-
   it("requires what, when and how long on every starter, plus where for Get fitter; tracks_with is optional", async () => {
     await text(ME, "Start");
     const row = await tester();
@@ -388,26 +276,6 @@ describe("finishing onboarding", () => {
     for (const keys of Object.values(optional)) expect(keys).toContain("tracks_with");
   });
 
-  it("every starter can be chosen and finishes onboarding only once what, when and how long are saved; reflection is gone", async () => {
-    await text(ME, "Start");
-    const at = new Date("2026-10-27T15:00:00Z");
-    const state = async () => loadCoachState(t.db, await tester(), { now: at, isFirstText: false });
-    const run = async (name: string, input: unknown) => runTool(t.db, await state(), name, input, at);
-    const starters = (await state()).goals.map((g) => g.slug).filter((slug) => slug !== "something_else");
-    expect(starters).toHaveLength(9);
-    for (const slug of starters) {
-      expect(await run("choose_goal", { slug })).toMatchObject({ ok: true });
-      expect(await run("save_plan_inputs", { what: "something concrete", when: "7:30 am" })).toMatchObject({ ok: true });
-      expect(onboardingComplete(await state())).toBe(false);
-      expect(await run("save_plan_inputs", { how_long: "15 min" })).toMatchObject({ ok: true });
-      if (slug === "exercise") {
-        expect(onboardingComplete(await state())).toBe(false);
-        expect(await run("save_plan_inputs", { where: "the park" })).toMatchObject({ ok: true });
-      }
-      expect(onboardingComplete(await state())).toBe(true);
-    }
-    expect(await run("choose_goal", { slug: "reflection" })).toMatchObject({ ok: false, error: expect.stringContaining("Unknown goal") });
-  });
 });
 
 describe("memory", () => {

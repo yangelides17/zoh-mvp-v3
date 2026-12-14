@@ -7,7 +7,6 @@
 import { and, asc, eq, gt } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
-import { suggestionRef } from "../src/coach/next-steps.js";
 import { CAPABILITIES } from "../src/console/chat.js";
 import { ANSWER_ALERT, requestRef } from "../src/console/requests.js";
 import { consoleMessages, messages, plans, scheduleEntries, suggestions, testers, type Tester } from "../src/db/schema.js";
@@ -247,13 +246,4 @@ describe("every type works both ways (#434)", () => {
     expect(alerts).toHaveLength(1);
   });
 
-  it("a plan change with approved wording: raised when it's out, and their yes changes the plan", async () => {
-    await doIt("propose_plan_change", { time: "18:15", why: REASONING, when: "now", text: "Want to move the pages to 6:15, right after dinner?" });
-    await tick(new Date(now.getTime() + 60_000));
-    const s = await theSuggestion();
-    expect(s).toMatchObject({ outcome: "delivered" });
-    model.script({ tools: [{ name: "change_plan", input: { suggestion: suggestionRef(s.id) } }] }, "Done: 6:15 from tonight.");
-    await texts("yes let's do that", new Date(now.getTime() + 30 * 60_000));
-    expect(await theSuggestion()).toMatchObject({ outcome: "agreed" });
-  });
 });

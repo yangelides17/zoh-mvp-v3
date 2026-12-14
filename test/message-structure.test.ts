@@ -8,7 +8,7 @@ import { buildStateBlock, STATE_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { messages as messageRows, plans, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { DEV, FakeClaudeModel, ME, WESTERN, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
 
 /**
  * #309: app notes as system messages, and each reply only ever adds to what it sent. Every shape a reply can take is
@@ -183,30 +183,6 @@ describe("every shape a reply takes is valid and append-only", () => {
     expect(JSON.stringify(req!.messages[0])).not.toContain("They sent more");
     expect(model.notesOf(0)[0]).toContain("They sent more before your reply went out");
     expect(model.notesOf(0)[0]).toContain(model.stateOf(0));
-  });
-
-  it("onboarding finishing partway through a reply: the reply goes on with the fresh sheet, instructions unchanged", async () => {
-    await onTextOnboarding(t.db, ME, WESTERN, DEV);
-    model.script(
-      "intro",
-      { tools: [{ name: "save_name", input: { name: "Alex" } }, { name: "choose_goal", input: { slug: "exercise" } }] },
-      "Let's go, Alex. Have you lifted before?",
-      { tools: [{ name: "save_plan_inputs", input: { what: "dumbbells, used to lift in college" } }] },
-      "When are you free?",
-    );
-    await text(ME, "Start");
-    await text(ME, "Alex. Exercise, wanna get back to the gym");
-    await text(ME, "dumbbells, used to lift in college");
-    model.script({ tools: [{ name: "save_plan_inputs", input: { when: "mornings 7:30", how_long: "20 min" } }] }, "Where will you work out?");
-    await text(ME, "mornings 7:30, 20 min");
-    // Get fitter needs where: this one finishes onboarding partway through the reply.
-    const from = model.requests.length;
-    model.script({ tools: [{ name: "save_plan_inputs", input: { where: "home, has dumbbells" } }] }, "Which exercises do you like doing with the dumbbells?");
-    await text(ME, "at home, I've got dumbbells");
-    const finishing = model.requests.slice(from);
-    expect(finishing).toHaveLength(2);
-    expectAppendOnly(finishing);
-    expect(model.stateOf(-1)).toContain("ONBOARDING JUST FINISHED");
   });
 
   it("the call phase (#282): one app note, its own tools, no web tools", async () => {

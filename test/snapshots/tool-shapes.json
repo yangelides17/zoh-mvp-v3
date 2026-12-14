@@ -921,36 +921,5 @@
         "reason"
       ]
     }
-  },
-  {
-    "name": "design_step",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "purpose": {
-          "type": "string",
-          "enum": [
-            "next_step",
-            "week",
-            "step_change",
-            "plan",
-            "plan_change"
-          ]
-        },
-        "day": {
-          "type": "string",
-          "enum": [
-            "today",
-            "next"
-          ]
-        },
-        "said": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "purpose"
-      ]
-    }
   }
 ]

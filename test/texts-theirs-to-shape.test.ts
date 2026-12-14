@@ -308,7 +308,7 @@ describe("what ZOH sees", () => {
 });
 
 describe("the side-by-side page's \"What ZOH saved\"", () => {
-  it("shows what a run changed in their texts and passed to the team, and nothing when it changed nothing", async () => {
+  it("shows what a run changed in their texts, and nothing when it changed nothing", async () => {
     await planToday();
     const before = await savedIds({ db, phone: tester.phone });
     expect(await scheduleSaved(db, await fresh(), before)).toEqual([]);
@@ -317,8 +317,6 @@ describe("the side-by-side page's \"What ZOH saved\"", () => {
     await tool({ action: "change", rule_id: "followup", window: { from: "19:00", to: "20:00" } });
     await tool({ action: "stop_rule", rule_id: "extras" });
     await tool({ action: "create_reminder", due_at: `${TUE}T16:00`, purpose: "Call the dentist", why: "they asked", reason: "they asked" });
-    const state = await loadCoachState(db, await fresh(), { now: NINE, isFirstText: false });
-    await runTool(db, state, "suggest_next_step", { kind: "new_focus", asked_by: "tester", proposal: "A book club", reasoning: "maybe a book club too", new_goal: "reading" }, NINE);
 
     const saved = (await scheduleSaved(db, await fresh(), before)).join("\n");
     expect(saved).toContain('Repeating text "checkin": now off');
@@ -326,7 +324,6 @@ describe("the side-by-side page's \"What ZOH saved\"", () => {
     expect(saved).toContain("The planner's extra texts: now off");
     expect(saved).toMatch(/Text planned for 2026-12-01 4:00 PM \(they asked, pending\): Call the dentist/);
     expect(saved).toMatch(/Text for 2026-12-01 1:50 PM cancelled: checkin/);
-    expect(saved).toContain("For the team (new_focus, reading, they asked): A book club | maybe a book club too");
     // The kickoff, untouched, isn't listed.
     expect(saved).not.toContain('"kickoff"');
   });

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, max, or } from "drizzle-orm";
+import { and, eq, isNull, max } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { pauses, type Pause, type PauseEndReason, type Tester } from "../db/schema.js";
 import { raiseAlert } from "../console/alerts.js";
@@ -75,15 +75,6 @@ export async function lastPauseEnd(db: Db, testerId: string): Promise<Date | und
 /** Their end date has come: the pause lifts once that day's quiet hours are over. */
 export function pauseEnds(pause: Pause, now: Date, t: TesterClock): boolean {
   return pause.until !== null && now.getTime() >= zonedTime(pause.until, t.quietHoursEnd, t.timeZone).getTime();
-}
-
-/** Pauses open now or ended at or after `since`: enough to judge the days the scheduler closes. */
-export async function pausesSince(db: Db, testerId: string, since: Date): Promise<Pause[]> {
-  return db
-    .select()
-    .from(pauses)
-    .where(and(eq(pauses.testerId, testerId), or(isNull(pauses.endedAt), gte(pauses.endedAt, since))))
-    .orderBy(desc(pauses.startedAt));
 }
 
 /** A step day is paused when its end (quiet hours starting) fell inside a pause: it's never a miss. */

@@ -73,7 +73,6 @@ import { findPage, getForgetTopics } from "../memory/store.js";
 import { readTexts, formatText, forgottenMessageIds } from "../schedule/portrait.js";
 import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
-import { designsFor } from "../coach/designs.js";
 
 /**
  * The founder console (spec: GitHub issue "Founder console"): read every tester and decide on next
@@ -298,10 +297,9 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
       const texts = from ?? (await textsChunk(opts.db, header.tester));
-      const designs = await designsFor(opts.db, texts.map((m) => m.id));
       content = from
-        ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg, designs })
-        : textsTabHtml(texts, header.tester, now, CHUNK, { missing: msg !== undefined, designs });
+        ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg })
+        : textsTabHtml(texts, header.tester, now, CHUNK, { missing: msg !== undefined });
     }
     else if (tab === "memory") {
       const { data, timeline } = await memoryInspector(opts.db, header.tester, now);
@@ -526,7 +524,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const texts = await textsChunk(opts.db, tester, { before });
     return reply
       .header("cache-control", "no-store")
-      .send({ html: textItemsHtml(texts, testerNow(tester, clock()), undefined, await designsFor(opts.db, texts.map((m) => m.id))), before: texts.length >= CHUNK ? String(texts[0]!.createdAt.getTime()) : null });
+      .send({ html: textItemsHtml(texts, testerNow(tester, clock())), before: texts.length >= CHUNK ? String(texts[0]!.createdAt.getTime()) : null });
   }));
 
   // Live updates (#63): what's new after the page's cursors, checked every few seconds while it's visible.
@@ -559,7 +557,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const textsAfter = cursor(query(request).texts);
     if (textsAfter) {
       const texts = await textsChunk(opts.db, tester, { after: textsAfter }, LIVE_MAX);
-      out.texts = { html: textItemsHtml(texts, now, undefined, await designsFor(opts.db, texts.map((m) => m.id))), after: String(newest(texts.map((m) => m.createdAt), textsAfter).getTime()) };
+      out.texts = { html: textItemsHtml(texts, now), after: String(newest(texts.map((m) => m.createdAt), textsAfter).getTime()) };
     }
     return reply.header("cache-control", "no-store").send(out);
   }));

@@ -3,7 +3,6 @@ import type { Db } from "../db/client.js";
 import { consoleMessages, PLAN_ADJUST, SUGGESTION_KINDS, suggestions, type PlanChanges, type RequestDelivery, type Suggestion } from "../db/schema.js";
 import { cancelEntriesFor } from "../schedule/store.js";
 import { readyToRaise } from "../coach/next-steps.js";
-import { raiseAlert } from "./alerts.js";
 import { addThreadLine, APP_AUTHOR } from "./requests.js";
 
 /**
@@ -195,18 +194,6 @@ export async function identicalOpen(
     if (s.goalSlug !== next.goalSlug || d.kind !== next.kind) return false;
     return next.kind === PLAN_ADJUST ? changes(s.planChanges) === changes(next.planChanges) : same(d.proposal, next.proposal) && (s.newGoalSlug ?? "") === (next.newGoalSlug ?? "");
   });
-}
-
-/** #155: the founders hear the tester's answer to a next step they approved or proposed. */
-export const ANSWER_TOPIC = "next_step_answer";
-export async function alertAnswer(
-  db: Db,
-  opts: { suggestion: Suggestion; name: string | null; answer: "agreed" | "declined"; note?: string; at: Date },
-): Promise<void> {
-  const who = opts.name ?? "They";
-  const what = decided(opts.suggestion).proposal;
-  const body = opts.answer === "declined" ? `${who} said no: ${what}` : opts.note ? `${who} agreed, changed: ${opts.note}` : `${who} agreed: ${what}`;
-  await raiseAlert(db, { testerId: opts.suggestion.testerId, topic: ANSWER_TOPIC, key: `answer:${opts.suggestion.id}`, body, suggestionId: opts.suggestion.id, at: opts.at });
 }
 
 /** What the founders settled on: the changed kind and wording when they changed it. */

@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { createCoach, TOOL_BROKE } from "../src/coach/coach.js";
-import { consoleMessages, messages, plans, scheduleEntries, stepDays, testers, type Tester } from "../src/db/schema.js";
+import { consoleMessages, messages, plans, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
 import { SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
 import { activeRules, addEntry, pendingEntries } from "../src/schedule/store.js";
 import { setFocusGoal } from "../src/testers/goals.js";
@@ -146,20 +146,4 @@ describe("a tool that breaks mid-reply fails alone (#386)", () => {
     expect((await pendingEntries(t.db, tester.id)).filter((e) => e.ruleId === rules[0]!.id)).toHaveLength(1);
   });
 
-  it("a failed move, then valid proof: the step is marked done once, and no system-down text", async () => {
-    const opener = "For three years I've been the person my team calls when the numbers don't add up.";
-    model.script({ tools: [move()] }, "I couldn't move it, something broke on my side.");
-    await text("move my reminder to 8:30");
-    model.script(
-      { tools: [move(), { name: "mark_step_done", input: { how: "full", proof: "plausible", seen: opener, text_proof: true } }] },
-      "That opener lands. How did writing it feel?",
-    );
-    await text(`ok here's the opener: "${opener}"`);
-
-    expect(sent()).toEqual(["I couldn't move it, something broke on my side.", "That opener lands. How did writing it feel?"]);
-    const days = await t.db.select().from(stepDays).where(eq(stepDays.testerId, tester.id));
-    expect(days.filter((d) => d.status === "done").map((d) => d.date)).toEqual([MON]);
-    // Two calls for the first text, two for the second: the proof's reply ran once.
-    expect(model.requests).toHaveLength(4);
-  });
 });

@@ -104,33 +104,10 @@ const goal = (key: RuleKey): string => `${PAGE.headings[key]}\n\n${PAGE.rules[ke
 export const PLANNER_RULES = PAGE.rules.planner;
 /** Feature 5, plan agreement (spec: GitHub issue "Plan agreement"). In both prompts, so the handoff has no seam. */
 export const PLAN_AGREEMENT = [goal("plan"), goal("planChange")].join("\n\n");
-/**
- * #312: the step designer's instructions: the four parts of the voice page that bind every step (what ZOH is for, the
- * priorities without their chat examples, what it helps with and its limits, the lines it holds), then its own
- * section. It decides the step and ZOH writes the text, so how ZOH texts, asks and sounds stays out. Taken by heading
- * from the page, never a copy; a missing part stops the app like any broken page.
- */
-function designerVoice(voice: string): string {
-  const sections = voiceSections(voice);
-  const part = (heading: string) => {
-    const found = sections.find((v) => v.heading === heading);
-    if (!found) throw new Error(`Voice page: the step designer reads "${heading || "the opening"}", which is missing`);
-    return found.text;
-  };
-  const priorities = part("What comes first");
-  const cut = priorities.indexOf("\n\nHard moments, in pairs");
-  if (cut < 0) throw new Error('Voice page: "What comes first" lost the "Hard moments, in pairs" examples the step designer leaves out');
-  return [part(""), priorities.slice(0, cut), part("What ZOH helps with"), part("Lines it holds")].join("\n\n");
-}
-const DESIGNER_BASE = `ZOH is a texting coach (iMessage). The parts of its voice page that bind every step follow word for word, then your own instructions.\n\nVOICE PAGE\n${designerVoice(PAGE.voice)}\n\n${PAGE.rules.stepDesigner}`;
-/** #370: the designer's instructions for a daily step, and for a plan (or plan change), which adds "Designing a plan". */
-export const STEP_DESIGNER_INSTRUCTIONS = { step: DESIGNER_BASE, plan: `${DESIGNER_BASE}\n\n${goal("planDesigner")}` } as const;
 /** #314 PR 3: every moment's goal, by its rule key (tests and the planner's guidance read them by name). */
 export const GOALS: Readonly<Record<RuleKey, string>> = PAGE.rules;
 /** Each step day's own step (#76): the coach picks it. After onboarding only. */
 export const TODAYS_STEP = PAGE.rules.todaysStep;
-/** #314 PR 3: proof's voice section (it has no rule section: the whole moment is its goal and examples). */
-export const PROOF = voiceSections(PAGE.voice).find((v) => v.heading === "Proof")!.text;
 /** The Sunday look-back (#78): the week's progress, then the week talk. After onboarding only. */
 export const WEEK_LOOKBACK = PAGE.rules.weekLookback;
 
