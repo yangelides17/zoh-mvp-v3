@@ -828,7 +828,7 @@ export const ACCOUNTABILITY_ENTRY_TYPES = new Set<MemoryEntryType>(["commitment"
 export const KNOWLEDGE_ENTRY_TYPES = new Set<MemoryEntryType>(["fact", "note", "unsure", "decision", "event", "followup", "result"]);
 export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped", "paused"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
-export const MEMORY_ORIGINS = ["stated", "inferred"] as const;
+export const MEMORY_ORIGINS = ["stated", "inferred", "migrated"] as const;
 export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
 
 /**
@@ -889,7 +889,7 @@ export const memoryEntries = pgTable(
       "memory_entries_when_check",
       sql`${t.type} in ('fact', 'note', 'unsure', 'commitment', 'rhythm', 'judgment', 'milestone') or ${t.when} is not null`,
     ),
-    check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
+    check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred', 'migrated')`),
     // #410: source check dropped. sourceMessageId/sourceCallId stay for message/call sources (forget reads them).
     // file/step_day/design_run sources go in memory_entry_sources. Application code enforces at least one source
     // across the columns and the sources table.
@@ -961,7 +961,7 @@ export type MeasureDirection = (typeof MEASURE_DIRECTIONS)[number];
 export const STEP_PERIODS = ["day", "week"] as const;
 export type StepPeriod = (typeof STEP_PERIODS)[number];
 export const VERDICTS = ["kept", "partly_kept", "missed", "excused"] as const;
-export const JUDGED_BY = ["coach", "planning_pass"] as const;
+export const JUDGED_BY = ["coach", "planning_pass", "migration"] as const;
 export type JudgedBy = (typeof JUDGED_BY)[number];
 export type Verdict = (typeof VERDICTS)[number];
 export const STREAK_CHOICES = ["carry", "restart"] as const;
@@ -987,6 +987,8 @@ export const memoryEntryAccountability = pgTable(
     quotedYes: text("quoted_yes"),
     /** The message the quote came from. */
     quoteMessageId: uuid("quote_message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** #445: true when the migration couldn't find a verified yes; the coach gets a fresh one in conversation. */
+    needsConfirmation: boolean("needs_confirmation"),
     /** ended_reason: done | dropped | forgotten. Null while active/paused. */
     endedReason: text("ended_reason", { enum: ENDED_REASONS }),
     /** Route version: incremented on any milestone write for this commitment. For concurrency. */
