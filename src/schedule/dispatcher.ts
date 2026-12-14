@@ -272,9 +272,12 @@ export async function sendChecksForEntry(db: Db, tester: Tester, entry: Schedule
   if (!base.blocked) {
     // Mid-conversation (10 min): a founder's "ZOH texts about…" or ask-now waits for the chat to settle.
     // Word-for-word texts go as soon as the reply-in-progress check clears, as before.
-    if (entry.createdBy === "founder" && !entry.exactText) {
+    // #434: approved wording ZOH is about to review waits too: the review belongs after the chat settles, not in the
+    // middle. With nothing new from them since it was approved there's no review, so it goes like any exact text.
+    if (entry.createdBy === "founder" && (!entry.exactText || entry.adjustable)) {
       const lastIn = await lastInboundAt(db, tester);
-      if (lastIn && now.getTime() - lastIn.getTime() < MID_CONVERSATION_MS) return { blocked: true, reason: "mid-conversation" };
+      const due = !entry.exactText || textedSince(entry, lastIn);
+      if (due && lastIn && now.getTime() - lastIn.getTime() < MID_CONVERSATION_MS) return { blocked: true, reason: "mid-conversation" };
     }
     return base;
   }
@@ -310,12 +313,14 @@ async function dispatchGroup(deps: DispatcherDeps, tester: Tester, entries: Sche
   const shared: ScheduleEntry[] = [];
   for (const entry of entries) {
     if (!(await clearToSend(deps, tester, entry, now))) continue;
-    // Atomic claim: UPDATE WHERE status = 'pending' RETURNING.
-    if (!(await claimEntry(db, entry.id, now))) continue; // Another dispatcher got it.
-    if (entry.exactText) await sendExact(deps, tester, entry, now);
+    // Atomic claim: UPDATE WHERE status = 'pending' RETURNING. #434: the row as claimed is what's sent, so an edit
+    // a founder saved a moment ago is in it, and one that comes later finds it no longer pending.
+    const claimed = await claimEntry(db, entry.id, now);
+    if (!claimed) continue; // Another dispatcher got it.
+    if (claimed.exactText) await sendApproved(deps, tester, claimed, now);
     // #434: a next step's own text goes alone, so that it went out means the next step was raised.
-    else if (suggestionOf(entry) && deps.wakeUp) await sendWithWakeUp(deps, tester, [entry], now);
-    else shared.push(entry);
+    else if (suggestionOf(claimed) && deps.wakeUp) await sendWithWakeUp(deps, tester, [claimed], now);
+    else shared.push(claimed);
   }
   if (shared.length === 0) return;
   if (!deps.wakeUp) {
@@ -354,13 +359,13 @@ async function clearToSend(deps: DispatcherDeps, tester: Tester, entry: Schedule
 
 // ---- Atomic claim ----
 
-async function claimEntry(db: Db, entryId: string, now: Date): Promise<boolean> {
-  const result = await db
+async function claimEntry(db: Db, entryId: string, now: Date): Promise<ScheduleEntry | undefined> {
+  const [claimed] = await db
     .update(scheduleEntries)
     .set({ status: "claimed", updatedAt: now })
     .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")))
-    .returning({ id: scheduleEntries.id });
-  return result.length > 0;
+    .returning();
+  return claimed;
 }
 
 /** Put claimed entries back to pending (a retry, or the rest of a group whose first entry moved). */
@@ -418,7 +423,8 @@ async function deliver(
       await logEvent(db, entry.id, now, "sent", record.by, record.note);
       // Close the linked founder request so the console shows it went (word for word → "sent", own words → "done").
       if (entry.createdBy === "founder") {
-        await closeLinkedRequest(db, tester.id, entry, entry.exactText ? "sent" : "done", message.id, now);
+        const how = !entry.exactText ? "in ZOH's words" : text === entry.exactText ? "sent word for word" : "sent, adjusted by ZOH";
+        await closeLinkedRequest(db, tester.id, entry, entry.exactText ? "sent" : "done", how, message.id, now);
         const suggestionId = suggestionOf(entry);
         if (suggestionId) await markRaised(db, suggestionId, now);
       }
@@ -447,7 +453,53 @@ function errorText(err: unknown): string {
 
 // ---- Send exact text ----
 
-async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<void> {
+/**
+ * #434: a text whose words the founders approved. Locked, or nothing new from them since it was approved (or last
+ * edited): it goes word for word, no model. Otherwise ZOH reviews it against what they said: it sends it as
+ * approved, changes the part that no longer fits, or skips it. A review that fails or ends with no decision sends
+ * the approved words: the founders chose them, and a broken review is no reason to lose the text.
+ */
+async function sendApproved(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<void> {
+  const { db, log } = deps;
+  const lastIn = entry.adjustable && deps.wakeUp && deps.sendblue ? await lastInboundAt(db, tester) : undefined;
+  if (!textedSince(entry, lastIn)) return sendExact(deps, tester, entry, now);
+  // The review didn't happen: the approved words still go, and the entry says so (the founders can see it went unread).
+  const unreviewed = (why: string) => sendExact(deps, tester, entry, now, { text: entry.exactText!, outcome: `sent as approved: ${why}` });
+
+  await logEvent(db, entry.id, now, "woke", "dispatcher", "review of approved wording");
+  let result: WakeUpOutcome;
+  try {
+    result = await deps.wakeUp!(db, tester, [entry], now);
+  } catch (err) {
+    log.warn({ contact: maskNumber(tester.phone), entryId: entry.id, err: safeError(err) }, "Review of approved wording failed; sending it as approved");
+    return unreviewed(`ZOH's review failed (${errorText(err)})`);
+  }
+  if (result && "text" in result) {
+    const changed = result.text !== entry.exactText;
+    const outcome = changed ? `adjusted by ZOH: ${result.reasoning ?? "no reason given"}` : "sent as approved (ZOH reviewed it)";
+    return sendExact(deps, tester, entry, now, { text: result.text, outcome, timings: result.timings });
+  }
+  // Only its own clear skip holds an approved text back; anything else (no decision, a move it wasn't offered) sends it.
+  if (!result || "moved" in result || result.alert) return unreviewed("ZOH's review ended with no decision");
+  await db.update(scheduleEntries).set({ status: "skipped", outcome: result.skipped, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
+  await logEvent(db, entry.id, now, "skipped", "wakeup", result.skipped);
+  await notifyFounderSkip(db, tester.id, entry, result.skipped, now);
+  log.info({ event: "schedule.skipped", contact: maskNumber(tester.phone), entry_id: entry.id, reason: result.skipped }, "schedule.skipped");
+}
+
+/** #434: they've texted since these words were approved (or last changed), so there's something to review them against. */
+function textedSince(entry: ScheduleEntry, lastIn: Date | undefined): boolean {
+  return !!lastIn && lastIn > (entry.reviewedAt ?? entry.createdAt);
+}
+
+/** Sends a founder's text: its approved words, or (#434) what ZOH's review made of them. */
+async function sendExact(
+  deps: DispatcherDeps,
+  tester: Tester,
+  entry: ScheduleEntry,
+  now: Date,
+  reviewed?: { text: string; outcome: string; timings?: Record<string, string | number> },
+): Promise<void> {
   const { db, log } = deps;
   if (!deps.sendblue || !entry.exactText) {
     await markFailed(db, entry.id, "no sendblue or exact text", now, log);
@@ -456,6 +508,7 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
   // #301: turn ID and trigger for the outbound message.
   const tid = turnId();
   const timings: Record<string, string | number> = {
+    ...(reviewed?.timings ?? {}),
     turn_id: tid,
     trigger: JSON.stringify({ kind: "founder_request", entryId: entry.id }),
   };
@@ -468,7 +521,8 @@ async function sendExact(deps: DispatcherDeps, tester: Tester, entry: ScheduleEn
     await failEntries(deps, tester, [entry], `its file couldn't be sent: ${errorText(err)}`, "A scheduled text didn't send", now);
     return;
   }
-  const result = await deliver(deps, tester, [entry], entry.exactText, { outcome: null, by: "dispatcher", note: file ? "exact text sent with its file" : "exact text sent", timings }, now, file);
+  const note = reviewed?.outcome ?? (file ? "exact text sent with its file" : "exact text sent");
+  const result = await deliver(deps, tester, [entry], reviewed?.text ?? entry.exactText, { outcome: reviewed?.outcome ?? null, by: reviewed ? "wakeup" : "dispatcher", note, timings }, now, file);
   if (!result.ok) {
     await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now);
     return;
@@ -855,10 +909,11 @@ async function findLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry,
 }
 
 /** Close the linked founder request when the entry sends (exact text → "sent", others → "done"). */
-async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, status: "sent" | "done", messageId: string | undefined, now: Date): Promise<void> {
+async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, status: "sent" | "done", how: string, messageId: string | undefined, now: Date): Promise<void> {
   const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
-    await closeRequest(db, { request: match, status, at: now, messageId, line: doneLine(match.body ?? "", status === "sent" ? "sent word for word" : "in ZOH's words", now) });
+    // #434: a question sent in approved words is asked like any other: "done" is what its answer is listened for from.
+    await closeRequest(db, { request: match, status: match.question ? "done" : status, at: now, messageId, line: doneLine(match.body ?? "", how, now) });
   }
 }
 

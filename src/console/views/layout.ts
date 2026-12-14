@@ -117,6 +117,17 @@ section#chat { scroll-margin-top: 100vh; }
 .event.app { background: none; border: none; text-align: center; color: var(--muted); font-size: 12px; padding: 2px; }
 .event .head { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 4px; }
 .idea { border-left: 4px solid var(--accent); } .idea.waiting { border-left-color: var(--warn); }
+/* #434: the card for anything the founders send or approve: who and what on top, the message as the body, actions below. */
+.card-top { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; } .card-top .status { margin-left: auto; font-weight: 600; }
+.card-body { font-size: 16px; line-height: 1.45; white-space: pre-wrap; margin: 2px 0 6px; }
+textarea.card-body { display: block; width: calc(100% + 12px); margin: 0 -6px 6px; padding: 4px 6px; background: none; border-color: transparent; border-radius: 8px; resize: none; field-sizing: content; min-height: 0; }
+textarea.card-body:hover { border-color: var(--line); } textarea.card-body:focus { border-color: var(--accent); background: var(--card); outline: none; }
+.card-why > summary { color: var(--muted); font-size: 13px; } .card-why > * + * { margin-top: 6px; }
+.card-note { margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: var(--warn-soft); font-size: 13px; }
+.card-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; } .card-foot { margin-top: 6px; }
+.btn { display: inline-block; cursor: pointer; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 3px 10px; font-size: 13px; } .btn:hover { border-color: var(--muted); }
+button.chip.switch { border: none; cursor: pointer; } button.chip.switch:hover { outline: 1px solid var(--muted); }
+button.x { border: none; background: none; color: var(--muted); padding: 3px 8px; border-radius: 999px; } button.x:hover { background: var(--soft); color: var(--warn); }
 .typing { color: var(--muted); font-size: 13px; margin: 6px 4px; min-height: 1em; }
 /* #168: one rounded bar: + to attach on the left, the box, send on the right; a file dropped on the chat lands here. */
 .composer { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; padding: 6px; border: 1px solid var(--line); border-radius: 26px; background: var(--card); }

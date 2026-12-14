@@ -163,6 +163,8 @@ const MUST_SEND_NOTE = " This text goes out as you write it: they're waiting for
  * #354: what a planned text is told about its answer. Its words used to be sent unless code recognised a decline in
  * them, so "I'm skipping this one…" and reasoning in front of a reminder reached testers; now only a decision acts.
  */
+/** #434: the same for a review of approved words: it can't be moved, since the founders set its time. */
+const REVIEW_NOTE = " The app already checked stops, breaks and quiet hours. End with one decision: send_this_text or skip_this_text. Only the words you hand to send_this_text reach them; anything else you write here is your own thinking.";
 const DECIDE_NOTE = " The app already checked stops, breaks and quiet hours. End with one decision: send_this_text, skip_this_text or move_this_text. Only the words you hand to send_this_text reach them; anything else you write here is your own thinking.";
 
 /** #354: told once when a planned text's answer ended with no decision (words only, or nothing). */
@@ -685,12 +687,12 @@ export function createCoach(opts: CoachOptions): Replier {
      * day's step can be saved first; #196: a tool it can't use isn't offered), and a note in place
      * of a tester text naming the moment (the state block says it too).
      */
-    async startText({ tester, turns, now, moment, goal, previous, wakeUp, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup, onGaps }: StartTextRequest) {
+    async startText({ tester, turns, now, moment, goal, previous, wakeUp, approved, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup, onGaps }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
       // #354: a planned text ends in a decision (send, skip or move); the first-step text is always written and sent.
       const decides = !!wakeUp && moment !== "call_first_step";
-      const decline = moment === "call_first_step" ? MUST_SEND_NOTE : decides ? DECIDE_NOTE : DECLINE_NOTE;
+      const decline = moment === "call_first_step" ? MUST_SEND_NOTE : approved ? REVIEW_NOTE : decides ? DECIDE_NOTE : DECLINE_NOTE;
       const ask = decides ? `The ${moment} text is due now.` : `Write the ${moment} text now.`;
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. ${ask}${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
@@ -705,14 +707,18 @@ export function createCoach(opts: CoachOptions): Replier {
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
       // #434: and raises the team's next steps as a reply does, recording each one it raises.
       const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done", "record_next_step"] : START_TEXT_TOOLS;
-      const nudgeTools = [
-        ...toolsFor(tester, state.goals).filter((t) => startTools.includes(t.name)),
-        ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
-        ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
-        ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
-      ];
-      // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline).
-      let parts = wakeUp ? grown(partsFor(state), ["wakeup"]) : partsFor(state);
+      // #434: a review of approved words only sends or skips: nothing else to save, look up or move.
+      const nudgeTools = approved
+        ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
+        : [
+            ...toolsFor(tester, state.goals).filter((t) => startTools.includes(t.name)),
+            ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
+            ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
+            ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
+          ];
+      // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline); a
+      // review of approved words has its own, in its goal.
+      let parts = wakeUp && !approved ? grown(partsFor(state), ["wakeup"]) : partsFor(state);
       let inline = !notesOn();
       const fixedParts = parts;
       let shownParts = parts;
@@ -739,6 +745,7 @@ export function createCoach(opts: CoachOptions): Replier {
       function decision(name: string, input: Record<string, unknown>): { result: string | HeldText | MovedText } | { error: string } {
         if (name === "send_this_text") {
           const text = plainText(withoutToolNames(String(input.text ?? ""), ALL_TOOL_NAMES));
+          if (text && approved && String(input.changed_because ?? "").trim()) approved.onChanged(String(input.changed_because).trim());
           return text ? { result: text } : { error: "There was no text to send. Hand over the exact words, or skip_this_text." };
         }
         if (name === "skip_this_text") return { result: { held: true, wrote: String(input.reason ?? "").trim() || "no reason given" } };
@@ -971,6 +978,20 @@ const SEND_THIS_TEXT_TOOL: Anthropic.Tool = {
   input_schema: {
     type: "object" as const,
     properties: { text: { type: "string", description: "The whole text, word for word as they'll read it." } },
+    required: ["text"],
+  },
+};
+
+/** #434: the same, for words the founders approved: sent as they are, or with the one part that no longer fits changed. */
+const SEND_REVIEWED_TEXT_TOOL: Anthropic.Tool = {
+  name: "send_this_text",
+  description: "Send this text to them now. They get exactly the words in `text` and nothing else you wrote: the approved words as they are, or with only the part that no longer fits changed.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      text: { type: "string", description: "The whole text, word for word as they'll read it." },
+      changed_because: { type: "string", description: "Only if you changed the approved words: one line for the team on what they said that made the change needed." },
+    },
     required: ["text"],
   },
 };

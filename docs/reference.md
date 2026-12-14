@@ -176,7 +176,8 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   cover the tester's answer to a next step or plan change the founders approved (agreed, changed,
   declined) and a founder text or request that couldn't go out; a sent text only updates its card.
 - Console chat (#155): ZOH is the founders' go-between, and everything it would do for them (a note, a
-  text, a plan change, a decision) is a draft card until a founder clicks Do it or types a yes. The
+  text, a plan change, a decision) is a draft card until a founder presses its button (named for what happens:
+  Send now, Send at 6:00 PM, Approve; #434) or types a yes. The
   "Send exactly this" and "Send now" boxes are gone: word-for-word texts go through a draft too. A
   founder's change to the tester's plan is only a proposal ZOH raises; the plan changes on the tester's
   yes (with their tweak), with no plan-review alert. A stop cancels queued texts and open proposals.
@@ -205,8 +206,16 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   linked to the next step; it goes alone and the app marks it raised when it's out. One for the morning or ZOH's next
   fitting text waits on the status sheet (as an entry it went out on its own within a minute): a reply or the morning
   text raises it and records that (`record_next_step`), taken back if that text never goes. ZOH always reads the whole
-  proposal and the founders' reasoning, through the entry's link, never the entry's 100-character label. A Do it
+  proposal and the founders' reasoning, through the entry's link, never the entry's 100-character label. A go-ahead
   whose text can't be scheduled is undone whole (#404).
+- Approved wording (#434, Dec 13): any text of its own (a text, a question, a next step, a plan change; now or at a
+  set time) can carry the actual words the founders approved on the card (`exact_text`), with their reasoning in the
+  entry's `why`. Locked (`adjustable` false: the default for words a founder dictated), or nothing from the tester
+  since it was approved or last edited (`reviewed_at`): it goes word for word, no model. Otherwise ZOH reviews it
+  alone (send as approved, change the part that no longer fits and say why, or skip; it can't move it), and a review
+  that fails or doesn't decide sends the approved words. A skipped next step stays open for ZOH to raise in its own
+  words. The morning text and the next fitting reply never carry approved words: ZOH writes those. A queued card is
+  edited in one step with its entry, only while the entry is pending.
 - Pause (#12): a break the tester asks for, kept in `pauses` (separate from the automatic pause after
   3 silent days). The coach asks why and pushes back once on a weak reason. While one is open ZOH starts
   no texts (founder requests included) but always replies; a step day that ends inside it is never a

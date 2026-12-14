@@ -8,9 +8,9 @@
  * each tick → past too_late_at → missed → founders alerted (founder entries always alert).
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { scheduleEntries, type Tester } from "../db/schema.js";
+import { consoleMessages, scheduleEntries, type Tester } from "../db/schema.js";
 import { addEntry, type AddEntryResult, type StoreError } from "./store.js";
 import { dayBounds, serviceDate, addDays } from "../time.js";
 import { withDaySteps } from "../tracker/quiet.js";
@@ -29,6 +29,12 @@ export interface FounderSendTextInput {
   createdByRef?: string;
   /** #394: the time the founders set, with when it's too late; absent, it's due now. */
   timed?: FounderTime;
+  /** #434: approved wording ZOH may adjust if they've texted since; absent, it's locked (always word for word). */
+  adjustable?: boolean;
+  /** #434: the founders' reasoning and what they asked for, whole: what ZOH adjusts from. */
+  why?: string;
+  /** #434: what it's for, when it isn't a plain text (a next step, a plan change). */
+  purpose?: string;
 }
 
 /** #394: a founder text set for a time ("tonight at 7") waits for it. */
@@ -46,9 +52,10 @@ export async function createSendTextEntry(
     testerId: input.tester.id,
     dueAt: input.timed?.dueAt ?? new Date(input.now.getTime() + 1000),
     tooLateAt: input.timed?.tooLateAt ?? (await founderTooLate(db, input.tester, input.now)),
-    purpose: `Founder text: ${input.body.slice(0, 80)}`,
-    why: input.reason || "Founder requested",
+    purpose: input.purpose ?? `Founder text: ${input.body.slice(0, 80)}`,
+    why: input.why || input.reason || "Founder requested",
     exactText: input.body,
+    adjustable: input.adjustable ?? false,
     createdBy: "founder",
     createdByRef: input.createdByRef,
     sendNow: input.sendNow ?? false,
@@ -220,4 +227,33 @@ async function morningDueAt(db: Db, tester: Tester, now: Date): Promise<Date> {
 
   // Morning window already open: due in 1 second (the dispatcher sends it now).
   return new Date(now.getTime() + 1000);
+}
+
+/**
+ * #434: a founder edits a text that's waiting for its time: its approved words, its lock, or both. Only while it's
+ * still pending, in one step, so an edit either lands before the scheduler takes the text or is refused: it can
+ * never arrive half-applied or after the old words went. New words count as approved now, so only what the tester
+ * says after this sends it to ZOH for review. False: it's already going out (or gone).
+ */
+export async function editQueuedText(db: Db, o: { testerId: string; ref: string; text?: string; exactly?: boolean; at: Date }): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [entry] = await tx
+      .update(scheduleEntries)
+      .set({
+        // A plain text is named by its opening words (the Schedule tab shows them).
+        // Only changed words are a new approval: the card posts its words with every switch, and unlocking a text
+        // because of something they said mustn't mark that as already read.
+        ...(o.text ? { exactText: o.text, reviewedAt: sql`case when ${scheduleEntries.exactText} is distinct from ${o.text} then ${o.at.toISOString()}::timestamptz else ${scheduleEntries.reviewedAt} end`, ...(o.ref.startsWith("request:") ? { purpose: `Founder text: ${o.text.slice(0, 80)}` } : {}) } : {}),
+        ...(o.exactly !== undefined ? { adjustable: !o.exactly } : {}),
+        updatedAt: o.at,
+      })
+      .where(and(eq(scheduleEntries.testerId, o.testerId), eq(scheduleEntries.createdByRef, o.ref), eq(scheduleEntries.status, "pending"), isNotNull(scheduleEntries.exactText)))
+      .returning({ id: scheduleEntries.id });
+    if (!entry) return false;
+    // A text's own card (its request) shows the words too.
+    if (o.text && o.ref.startsWith("request:")) {
+      await tx.update(consoleMessages).set({ body: o.text }).where(and(eq(consoleMessages.id, o.ref.slice("request:".length)), eq(consoleMessages.testerId, o.testerId)));
+    }
+    return true;
+  });
 }

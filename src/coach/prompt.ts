@@ -396,6 +396,8 @@ const raisable = (s: CoachState) =>
   s.suggestions.filter(
     (x) =>
       readyToRaise(x) &&
+      // #434: the founders approved the words it's raised with, and that text is still queued.
+      !s.approvedTextQueued.includes(x.id) &&
       (x.delivery !== "morning" || morningText(s.nudgeMoment) || (!!s.carry && "suggestionId" in s.carry && s.carry.suggestionId === x.id)),
   );
 

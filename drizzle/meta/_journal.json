@@ -379,6 +379,13 @@
       "when": 1797208663325,
       "tag": "0053_hesitant_revanche",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797209588259,
+      "tag": "0054_young_lady_deathstrike",
+      "breakpoints": true
     }
   ]
 }

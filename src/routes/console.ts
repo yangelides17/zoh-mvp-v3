@@ -40,7 +40,11 @@ import { asTab, testerView, type Tab } from "../console/views/tester.js";
 import { checkpointsPanelHtml, checkpointAllowHtml, checkpointExportHtml } from "../console/views/checkpoints.js";
 import { coachThinking, consoleTabHtml, itemHtml, newest, sideHtml, textItemsHtml, textsTabHtml, thinkingLabel, threadItemsHtml, type ThreadContext } from "../console/views/threads.js";
 import { turnPanelHtml } from "../console/views/turn-panel.js";
-import { confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
+import { cardChange, cardFields, confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
+import { editQueuedText } from "../schedule/founder-entries.js";
+import type { TesterHeader } from "../console/data.js";
+import { quietNow } from "../time.js";
+import { withDaySteps } from "../tracker/quiet.js";
 import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
@@ -218,6 +222,29 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return html(reply, metricsView(await metricsPage(opts.db, clock(), { includeTest }), name, includeTest));
   }));
 
+  /** What the thread's cards need (#434): who they're to, their time zone, and whether it's their quiet hours now. */
+  const threadContext = async (header: TesterHeader, now: Date): Promise<ThreadContext> => ({
+    testerId: header.tester.id,
+    titles: header.titles,
+    now,
+    to: header.tester.name ?? "them",
+    zone: header.tester.timeZone,
+    quiet: quietNow(now, await withDaySteps(opts.db, header.tester, now)),
+  });
+
+  /**
+   * #434: what a founder typed or switched on a card, sent with whichever of its buttons they pressed. Undefined
+   * when the form carries nothing from the card; an error when the words or the Why are too long.
+   */
+  const cardForm = (body: Form | undefined): { text?: string; why?: string; exactly?: boolean; zohWrites?: boolean } | { error: string } | undefined => {
+    const text = body?.text?.trim() || undefined;
+    const why = body?.why?.trim();
+    const flag = (v: string | undefined) => (v === "true" ? true : v === "false" ? false : undefined);
+    if ((text?.length ?? 0) > 1000 || (why?.length ?? 0) > 500) return { error: "the words take up to 1000 characters and the Why up to 500" };
+    const form = { text, why, exactly: flag(body?.exactly), zohWrites: flag(body?.zoh_writes) };
+    return Object.values(form).some((v) => v !== undefined) ? form : undefined;
+  };
+
   // #432: Settings holds the blocked list; Unblock lets the number start again as a brand-new one.
   app.get("/console/settings", page(async (_request, reply, name) => html(reply, settingsView(await listBlocked(opts.db), name))));
   app.post("/console/settings/blocked/:id/unblock", action(async (request, reply) => {
@@ -261,7 +288,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const header = await testerHeader(opts.db, id, now);
     if (!header) return undefined;
     const tab = asTab(want, header.onboarding);
-    const ctx: ThreadContext = { testerId: id, titles: header.titles, now };
+    const ctx = await threadContext(header, now);
     let content: string;
     if (tab === "onboarding") {
       content = onboardingPanelHtml(header.tester, header.call, await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
@@ -486,7 +513,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const header = await testerHeader(opts.db, id, now);
     if (!header) return reply.code(404).send({ error: "not found" });
     const items = await threadChunk(opts.db, id, { before });
-    const html = threadItemsHtml(items, { testerId: id, titles: header.titles, now });
+    const html = threadItemsHtml(items, await threadContext(header, now));
     return reply.header("cache-control", "no-store").send({ html, before: items.length >= CHUNK ? String(items[0]!.at.getTime()) : null });
   }));
 
@@ -513,7 +540,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const threadAfter = cursor(query(request).thread);
     if (threadAfter) {
       const header = await testerHeader(opts.db, id, now);
-      const ctx: ThreadContext = { testerId: id, titles: header!.titles, now };
+      const ctx = await threadContext(header!, now);
       const items = await threadChunk(opts.db, id, { after: threadAfter }, LIVE_MAX);
       out.thread = { html: threadItemsHtml(items, ctx), after: String(newest(items.map((i) => i.at), threadAfter).getTime()) };
       out.thinking = thinkingLabel(coachThinking(await recentLines(opts.db, id), now));
@@ -523,7 +550,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const ids = String(query(request).live ?? "").split(",").filter(isUuid).slice(0, LIVE_CARDS);
     if (ids.length) {
       const header = await testerHeader(opts.db, id, now);
-      const ctx: ThreadContext = { testerId: id, titles: header!.titles, now };
+      const ctx = await threadContext(header!, now);
       out.cards = (await liveItems(opts.db, id, ids)).map((item) => {
         const html = itemHtml(item, ctx);
         return { id: item.id, sig: /data-sig="([^"]+)"/.exec(html)?.[1] ?? "", html };
@@ -805,6 +832,12 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't act for them.`;
       return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     }
+    // #434: what's on the card when the button is pressed is what's confirmed, edits included.
+    const form = cardForm(request.body);
+    if (form) {
+      const saved = "error" in form ? { ok: false as const, error: form.error } : await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), change: cardChange(form) });
+      if (!saved.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${saved.error}.`, 409)) ? reply : reply.code(409).send({ error: saved.error });
+    }
     const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), files: { media: opts.media, sendblue: opts.sendblue } });
     if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
@@ -815,23 +848,58 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const { id, did } = request.params;
     if (!isUuid(id) || !isUuid(did)) return reply.code(404).send({ error: "not found" });
     const on = request.body?.on === "true";
-    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input) => ({ ...input, alert_on_answer: on }) });
+    // #434: the switch sits on the card, so whatever else is typed there is kept with it.
+    const form = cardForm(request.body);
+    const typed = form && !("error" in form) ? cardChange(form) : undefined;
+    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input, action) => ({ ...(typed ? typed(input, action) : input), alert_on_answer: on }) });
     if (!done.ok) return reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
 
-  // #168: a founder edits a card's words before Do it (a word-for-word text, or what ZOH brings up).
+  // #434 (was #168): a founder saves what's on a draft card without sending it: its words or brief, the Why, the
+  // lock, or who writes it. The card's switches come here; its main button saves and confirms in one go.
   app.post("/console/testers/:id/drafts/:did/edit", action(async (request, reply, name) => {
     const { id, did } = request.params;
     if (!isUuid(id) || !isUuid(did)) return reply.code(404).send({ error: "not found" });
-    const words = request.body?.text?.trim();
-    if (!words || words.length > 1000) return reply.code(400).send({ error: "1 to 1000 characters are needed" });
+    const form = cardForm(request.body);
+    if (!form) return reply.code(400).send({ error: "1 to 1000 characters are needed" });
+    if ("error" in form) return reply.code(400).send({ error: form.error });
     const [draft] = await opts.db.select().from(consoleMessages).where(and(eq(consoleMessages.id, did), eq(consoleMessages.testerId, id), eq(consoleMessages.kind, "draft")));
-    const field = draft?.draftAction === "send_text" ? "words" : draft?.draftAction === "plan_request" ? "what" : undefined;
-    if (!field) return reply.code(409).send({ error: "only a text's or a request's words can be edited here" });
-    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input) => ({ ...input, [field]: words }) });
+    if (!draft || !cardFields(draft.draftAction, (draft.draftInput ?? {}) as Record<string, unknown>)) return reply.code(409).send({ error: "only a message to them can be edited here" });
+    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: cardChange(form) });
     if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
+  }));
+
+  /** #434: a text waiting for its time, edited from its card: refused once the scheduler has taken it. */
+  const editQueued = async (request: FastifyRequest<{ Params: Params; Body: Form }>, reply: FastifyReply, name: string, ref: string) => {
+    const { id } = request.params;
+    const form = cardForm(request.body);
+    if (!form || "error" in form || (!form.text && form.exactly === undefined)) return reply.code(400).send({ error: form && "error" in form ? form.error : "1 to 1000 characters are needed" });
+    const saved = await editQueuedText(opts.db, { testerId: id, ref, text: form.text, exactly: form.exactly, at: await nowFor(id) });
+    if (saved) return back(reply, id, "chat");
+    const why = "it's already going out (or gone), so it can't be edited";
+    return (await testerHtml(reply, id, "console", name, `Not saved: ${why}.`, 409)) ? reply : reply.code(409).send({ error: why });
+  };
+
+  app.post("/console/testers/:id/requests/:rid/edit", action(async (request, reply, name) => {
+    const { id, rid } = request.params;
+    if (!isUuid(id) || !isUuid(rid)) return reply.code(404).send({ error: "not found" });
+    const [row] = await opts.db.select().from(consoleMessages).where(and(eq(consoleMessages.id, rid), eq(consoleMessages.testerId, id), eq(consoleMessages.kind, "request")));
+    if (!row) return reply.code(404).send({ error: "not found" });
+    if (row.exact) return editQueued(request, reply, name, `request:${rid}`);
+    // A brief ZOH writes from is read fresh when it writes, so the request itself is what's edited.
+    const text = request.body?.text?.trim();
+    if (!text || text.length > 1000) return reply.code(400).send({ error: "1 to 1000 characters are needed" });
+    const [saved] = await opts.db.update(consoleMessages).set({ body: text }).where(and(eq(consoleMessages.id, rid), eq(consoleMessages.requestStatus, "pending"))).returning({ id: consoleMessages.id });
+    if (!saved) return reply.code(409).send({ error: "not pending any more" });
+    return back(reply, id, "chat");
+  }));
+
+  app.post("/console/testers/:id/suggestions/:sid/edit", action(async (request, reply, name) => {
+    const { id, sid } = request.params;
+    if (!isUuid(id) || !isUuid(sid)) return reply.code(404).send({ error: "not found" });
+    return editQueued(request, reply, name, `suggestion:${sid}`);
   }));
 
   // #168: a file the founders attached in the chat, streamed from our private bucket.

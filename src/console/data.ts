@@ -12,12 +12,14 @@ import {
   suggestions,
   takeaways,
   testers,
+  scheduleEntries,
   type ConsoleMessage,
   type Goal,
   type Message,
   type OnboardingCall,
   type Pause,
   type Plan,
+  type ScheduleEntry,
   type StepDay,
   type Suggestion,
   type Tester,
@@ -200,17 +202,42 @@ export interface ChunkCursor {
 }
 
 /** One item in the console chat: a thread line (alerts live in their own section) or a next-step suggestion as a card. */
+/** #434: the text behind a card: its scheduled entry (the words, the lock, where it stands) and, once out, what went. */
+export interface CardText {
+  entry?: ScheduleEntry;
+  sent?: string;
+}
 export type ThreadItem =
   /** `delivery` (#168): Sendblue's status for the text that carried a request. */
-  | { type: "line"; id: string; at: Date; line: ConsoleMessage; delivery?: string | null }
-  | { type: "suggestion"; id: string; at: Date; suggestion: Suggestion };
+  | ({ type: "line"; id: string; at: Date; line: ConsoleMessage; delivery?: string | null } & CardText)
+  | ({ type: "suggestion"; id: string; at: Date; suggestion: Suggestion } & CardText);
 
-/** #168: each request's line, with Sendblue's status for the text that carried it. */
-async function lineItems(db: Db, lines: ConsoleMessage[]): Promise<ThreadItem[]> {
-  const ids = lines.flatMap((l) => (l.kind === "request" && l.messageId ? [l.messageId] : []));
-  const rows = ids.length ? await db.select({ id: messages.id, status: messages.status }).from(messages).where(inArray(messages.id, ids)) : [];
-  const status = new Map(rows.map((r) => [r.id, r.status]));
-  return lines.map((line) => ({ type: "line" as const, id: line.id, at: line.createdAt, line, ...(line.messageId ? { delivery: status.get(line.messageId) ?? null } : {}) }));
+/** #168: each request's line, with Sendblue's status for the text that carried it; #434: every card with its text. */
+async function threadItems(db: Db, lines: ConsoleMessage[], ideas: Suggestion[]): Promise<ThreadItem[]> {
+  const requests = lines.filter((l) => l.kind === "request");
+  const refs = [...requests.map((l) => `request:${l.id}`), ...ideas.map((s) => `suggestion:${s.id}`)];
+  // The newest entry per card: a replaced or re-queued one leaves older rows behind.
+  const entries = refs.length ? await db.select().from(scheduleEntries).where(inArray(scheduleEntries.createdByRef, refs)).orderBy(asc(scheduleEntries.createdAt)) : [];
+  const entryOf = new Map(entries.map((e) => [e.createdByRef, e]));
+  const ids = [...requests.map((l) => l.messageId), ...entries.map((e) => e.messageId)].filter((id): id is string => !!id);
+  const rows = ids.length ? await db.select({ id: messages.id, status: messages.status, content: messages.content }).from(messages).where(inArray(messages.id, ids)) : [];
+  const text = new Map(rows.map((r) => [r.id, r]));
+  const card = (ref: string, messageId: string | null | undefined): CardText => {
+    const entry = entryOf.get(ref);
+    const sent = text.get(messageId ?? entry?.messageId ?? "")?.content;
+    return { ...(entry ? { entry } : {}), ...(sent ? { sent } : {}) };
+  };
+  return [
+    ...lines.map((line) => ({
+      type: "line" as const,
+      id: line.id,
+      at: line.createdAt,
+      line,
+      ...(line.messageId ? { delivery: text.get(line.messageId)?.status ?? null } : {}),
+      ...(line.kind === "request" ? card(`request:${line.id}`, line.messageId) : {}),
+    })),
+    ...ideas.map((suggestion) => ({ type: "suggestion" as const, id: suggestion.id, at: suggestion.createdAt, suggestion, ...card(`suggestion:${suggestion.id}`, undefined) })),
+  ];
 }
 
 /**
@@ -233,10 +260,7 @@ export async function threadChunk(db: Db, testerId: string, cursor: ChunkCursor 
     .where(and(eq(suggestions.testerId, testerId), suggestionTime))
     .orderBy(desc(suggestions.createdAt))
     .limit(limit);
-  const items: ThreadItem[] = [
-    ...(await lineItems(db, lines)),
-    ...ideas.map((suggestion) => ({ type: "suggestion" as const, id: suggestion.id, at: suggestion.createdAt, suggestion })),
-  ];
+  const items = await threadItems(db, lines, ideas);
   return items
     .sort((a, b) => b.at.getTime() - a.at.getTime())
     .slice(0, limit)
@@ -346,10 +370,7 @@ export async function liveItems(db: Db, testerId: string, ids: string[]): Promis
     .from(consoleMessages)
     .where(and(eq(consoleMessages.testerId, testerId), inArray(consoleMessages.id, ids), ne(consoleMessages.kind, "alert")));
   const ideas = await db.select().from(suggestions).where(and(eq(suggestions.testerId, testerId), inArray(suggestions.id, ids)));
-  return [
-    ...(await lineItems(db, lines)),
-    ...ideas.map((suggestion) => ({ type: "suggestion" as const, id: suggestion.id, at: suggestion.createdAt, suggestion })),
-  ];
+  return threadItems(db, lines, ideas);
 }
 
 export interface ProgressTab {

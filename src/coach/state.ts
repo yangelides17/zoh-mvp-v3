@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
@@ -160,6 +160,8 @@ export interface CoachState {
   texts: TextSetting[];
   /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
   pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
+  /** #434: next steps whose approved words are still queued as their own text: ZOH doesn't raise those in its own words first. */
+  approvedTextQueued: string[];
   /** #344: pieces of this sheet that couldn't be loaded (the last try only); what they'd show is unknown, not empty. */
   missing?: string[];
   /** #344: one of them is a piece the saves work from, so `runTool` saves nothing. */
@@ -343,6 +345,13 @@ export async function loadCoachState(
           )),
       [],
     ),
+    approvedTextQueued: (
+      await db
+        .select({ ref: scheduleEntries.createdByRef })
+        .from(scheduleEntries)
+        // Claimed too: it's going out this minute.
+        .where(and(eq(scheduleEntries.testerId, tester.id), inArray(scheduleEntries.status, ["pending", "claimed"]), sql`${scheduleEntries.exactText} is not null`, sql`${scheduleEntries.createdByRef} like 'suggestion:%'`))
+    ).map((e) => e.ref!.slice("suggestion:".length)),
     now: opts.now,
   };
   if (missed?.missing.size) {

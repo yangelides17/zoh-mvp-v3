@@ -129,6 +129,11 @@ export interface StartTextRequest {
   previous?: string;
   /** #261 PR 2: this text is started by the wake-up; the move_this_text tool is available. */
   wakeUp?: boolean;
+  /**
+   * #434: a review of words the founders approved (they're in `goal`): it ends in send_this_text or skip_this_text
+   * only, with no other tool. Told why, when it sends them changed.
+   */
+  approved?: { onChanged: (because: string) => void };
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
