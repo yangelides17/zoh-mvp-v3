@@ -280,6 +280,13 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
           } finally { releaseLock(tester.id); }
         }
       : undefined,
+    // #442: the new planning pass, wired alongside the old planner. Layer 5 removes the old callbacks.
+    planningPass: plannerModel
+      ? async (tester, now) => {
+          const { runPlanningPass } = await import("./planning/pass.js");
+          await runPlanningPass({ db: p.db, log, model: plannerModel, checker: checkerModel, trigger: "nightly" }, tester, now);
+        }
+      : undefined,
     now: p.now,
   });
 }

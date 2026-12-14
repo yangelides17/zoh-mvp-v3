@@ -96,6 +96,11 @@ function commitmentHtml(c: CommitmentView): string {
     ? ` <span class="muted">(${esc(c.detail.endedReason)})</span>`
     : "";
 
+  // #442: route-at-risk flag
+  const riskBanner = c.detail.riskSince
+    ? `<div style="margin-left:16px;padding:4px 8px;background:#fff3cd;border-left:3px solid #ffc107;margin-top:4px"><strong>⚠ Route at risk</strong> since ${esc(c.detail.riskSince)}${c.detail.riskReason ? `: ${esc(c.detail.riskReason)}` : ""}</div>`
+    : "";
+
   const milestoneList = c.milestones.length > 0
     ? `<div style="margin-left:16px">${c.milestones.map(milestoneHtml).join("")}</div>`
     : "";
@@ -104,6 +109,7 @@ function commitmentHtml(c: CommitmentView): string {
   <strong>${esc(c.label)}</strong> ${statusChip(c.entry.status)}${endedInfo}
   <div>${esc(c.entry.text)}</div>
   ${quotedYes}
+  ${riskBanner}
   <div class="muted" style="font-size:0.85em">v${c.detail.routeVersion ?? 0}</div>
   ${milestoneList}
 </div>`;

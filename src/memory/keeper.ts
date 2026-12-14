@@ -80,6 +80,8 @@ export interface MemoryKeeperDeps {
   personNotes?: (tester: Tester, now: Date) => Promise<void>;
   /** #312: today's kickoff step designed, after the person notes and before the planner. Runs even if the pass failed. */
   stepDesign?: (tester: Tester, now: Date) => Promise<void>;
+  /** #442: the new planning pass (judge + design). Runs after the old planner; layer 5 removes the old callbacks. */
+  planningPass?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
   /** Connection pool for advisory locks. Required for the default lock; ignored when tryLock is overridden. */
   pool?: import("./tester-lock.js").LockPool;
@@ -218,6 +220,15 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         await deps.afterMemoryPass(tester, now, failed);
       } catch (err) {
         deps.log.error({ ...ctx, err: safeError(err) }, "Planner run failed");
+      }
+    }
+    // #442: the new planning pass (judge + design). Runs after the old planner.
+    // Layer 5 removes afterMemoryPass + stepDesign and makes this the only planner.
+    if (deps.planningPass) {
+      try {
+        await deps.planningPass(tester, now);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Planning pass failed");
       }
     }
     return written;
