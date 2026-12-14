@@ -313,7 +313,7 @@ export interface ProofSeen {
  * text from them.
  */
 async function loadReflection(db: Db, tester: Tester, step: TodayStep, proof: ProofSeen, now: Date): Promise<ReflectionNow> {
-  const note = await noteWithHead(db, step.goalPageId, reflectionHead(step.date));
+  const note = await noteWithHead(db, step.goalPageId, reflectionHead(step.date, step.ref));
   const last = proof.lastZohAt;
   const quiet = proof.zohTextsSince > 0 && !!last && now.getTime() - last.getTime() >= REFLECTION_QUIET_MINUTES * 60_000;
   const closedBy: ReflectionClose | undefined = note ? "landed" : (await startedSince(db, tester.id, step.judgedAt!)) ? "started" : quiet ? "quiet" : undefined;

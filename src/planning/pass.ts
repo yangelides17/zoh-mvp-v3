@@ -16,6 +16,7 @@ import { activePause } from "../testers/pauses.js";
 import { runDesigner, type DesignerResult } from "./designer.js";
 import { populateSilenceNeeds } from "./needs.js";
 import { checkPatterns } from "./risk.js";
+import { raiseAlert } from "../console/alerts.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { addDays, serviceDate } from "../time.js";
 
@@ -104,6 +105,8 @@ export async function runPlanningPass(
         log.info({ ...ctx, event: "planning.judge", stepsJudged: judge.stepsJudged, rounds: judge.rounds }, "Judge phase complete");
       } catch (err) {
         log.error({ ...ctx, err, event: "planning.judge.error" }, "Judge phase failed");
+        const date = serviceDate(now, tester);
+        await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `judge_failed:${tester.id}:${date}`, body: `The judge failed for ${maskNumber(tester.phone)} on ${date}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500), at: now });
         // Continue to designer even if judge fails — record as partial later
       }
     }
@@ -120,6 +123,8 @@ export async function runPlanningPass(
       }, "Designer phase complete");
     } catch (err) {
       log.error({ ...ctx, err, event: "planning.designer.error" }, "Designer phase failed");
+      const date = serviceDate(now, tester);
+      await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `designer_failed:${tester.id}:${date}`, body: `The designer failed for ${maskNumber(tester.phone)} on ${date}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500), at: now });
       failed = true;
     }
 

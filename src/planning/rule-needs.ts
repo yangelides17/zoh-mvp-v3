@@ -23,8 +23,8 @@ export interface RuleNeed extends Need {
   untilAStep: boolean;
 }
 
-/** A cancelled text doesn't meet a need; one that went, is waiting, was held or that ZOH chose to skip does. */
-const PLANNED = ["pending", "claimed", "sent", "skipped", "missed", "failed"] as const;
+/** Only texts still ahead or already delivered meet a need; a missed, failed or skipped one doesn't. */
+const PLANNED = ["pending", "claimed", "sent"] as const;
 
 /** Every need their active rules produce for `dates`, with where each stands. */
 export async function ruleNeeds(db: Db, tester: Tester, dates: string[], now: Date): Promise<RuleNeed[]> {

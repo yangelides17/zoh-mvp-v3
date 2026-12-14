@@ -8,7 +8,7 @@
  * when `daySemantics` is null.
  */
 
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { Rule } from "../db/schema.js";
 import { rhythmNeeds } from "../db/schema.js";
@@ -44,28 +44,48 @@ export type StepSchedule = Record<string, StepTime[]>;
 /** Load step schedule from rhythm_needs for a set of dates. */
 export async function loadStepSchedule(db: Db, testerId: string, dates: string[]): Promise<StepSchedule> {
   if (dates.length === 0) return {};
+  const sorted = [...dates].sort();
+  const earliest = sorted[0]!;
+  const latest = sorted[sorted.length - 1]!;
+
+  // Day-period needs: periodDate is the date itself.
+  // Week-period needs: periodDate is the week's Monday; the step covers all 7 days.
   const rows = await db.select({
     periodDate: rhythmNeeds.periodDate,
     period: rhythmNeeds.period,
     expectedWorkTimes: rhythmNeeds.expectedWorkTimes,
   }).from(rhythmNeeds).where(and(
     eq(rhythmNeeds.testerId, testerId),
-    inArray(rhythmNeeds.periodDate, dates),
     isNull(rhythmNeeds.declinedReason),
+    // Day needs whose date is in range, OR week needs whose 7-day span overlaps.
+    sql`(${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} IN (${sql.join(dates.map((d) => sql`${d}`), sql`, `)}))
+     OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${latest} AND ${rhythmNeeds.periodDate}::date + 6 >= ${earliest}::date)`,
   ));
 
   const schedule: StepSchedule = {};
+  const dateSet = new Set(dates);
+
   for (const row of rows) {
     const times = row.expectedWorkTimes ?? [];
-    // A day step with no expected time still makes its day a step day: the kickoff goes, the rest-day text doesn't.
-    // (A week step with none says nothing about any one day.)
-    if (times.length === 0 && row.period !== "day") continue;
-    const existing = schedule[row.periodDate] ?? [];
-    // Merge (a date may have multiple rhythm_needs rows from different rhythms).
-    for (const t of times) {
-      if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
+    if (row.period === "week") {
+      // A week step makes every day of its period a step day.
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(row.periodDate, i);
+        if (!dateSet.has(d)) continue;
+        const existing = schedule[d] ?? [];
+        for (const t of times) {
+          if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
+        }
+        schedule[d] = existing;
+      }
+    } else {
+      // A day step with no expected time still makes its day a step day.
+      const existing = schedule[row.periodDate] ?? [];
+      for (const t of times) {
+        if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
+      }
+      schedule[row.periodDate] = existing;
     }
-    schedule[row.periodDate] = existing;
   }
   return schedule;
 }

@@ -107,7 +107,7 @@ describe("the reflection follows a kept step (#211, #445)", () => {
     await say("inbound", at(MON, "19:32"), "harder than I thought, the hill in round 3. but slowing down on the flat parts worked");
     const saved = await tool("save_reflection", { summary: "Hill in round 3 was hard", went_well: "Slowing down on the flats kept them going" }, at(MON, "19:32"));
     expect(saved).toMatchObject({ ok: true, message: expect.stringContaining("landed") });
-    expect(await notes()).toEqual([`Reflection on ${MON} ("1 min easy jog, 2 min walk, 3 rounds around the block"): Hill in round 3 was hard. Went well: Slowing down on the flats kept them going`]);
+    expect(await notes()).toEqual([expect.stringMatching(new RegExp(`^Reflection on ${MON} \\(e:[0-9a-f]+\\) \\("1 min easy jog, 2 min walk, 3 rounds around the block"\\): Hill in round 3 was hard\\. Went well: Slowing down on the flats kept them going$`))]);
     const [note] = await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "note"));
     expect(note).toMatchObject({ pageId: c.goal.id, when: MON });
     expect((await state(at(MON, "19:33"))).reflection).toMatchObject({ open: false, closedBy: "landed" });
@@ -115,7 +115,7 @@ describe("the reflection follows a kept step (#211, #445)", () => {
 
     // The talk goes deeper: the next save is the one that stands.
     await tool("save_reflection", { summary: "Sprinted the hill's start and gassed halfway", gaps: "Pacing on hills" }, at(MON, "19:35"));
-    expect(await notes()).toEqual([`Reflection on ${MON} ("1 min easy jog, 2 min walk, 3 rounds around the block"): Sprinted the hill's start and gassed halfway. Still shaky: Pacing on hills`]);
+    expect(await notes()).toEqual([expect.stringMatching(new RegExp(`^Reflection on ${MON} \\(e:[0-9a-f]+\\) \\("1 min easy jog, 2 min walk, 3 rounds around the block"\\): Sprinted the hill's start and gassed halfway\\. Still shaky: Pacing on hills$`))]);
     // Nothing went to the old step-day rows.
     expect(await t.db.select().from(stepDays)).toEqual([]);
   });

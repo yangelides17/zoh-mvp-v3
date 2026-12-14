@@ -372,7 +372,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         can_do && `Can now: ${can_do}`,
         gaps && `Still shaky: ${gaps}`,
       ].filter(Boolean);
-      const head = reflectionHead(step.date);
+      const stepId = stepRef ?? state.reflection?.step.ref;
+      const head = reflectionHead(step.date, stepId);
       const note = await saveNote(db, tester, step.goalPageId, head, `${head} ("${step.text}"): ${parts.join(". ")}`, step.date, at, ctx?.checker);
       if (!note.ok) return note;
       return saved(tester, `Reflection for ${step.date} saved, and landed.`);

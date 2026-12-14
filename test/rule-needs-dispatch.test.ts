@@ -16,7 +16,7 @@ import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, echoWakeUp, makeDb, noopDayKeeper, seedCommitment, seedStep, type Committed } from "./helpers.js";
+import { FakeClaudeModel, echoWakeUp, makeDb, noopDayKeeper, seedCommitment, seedStep, seedWeekStep, type Committed } from "./helpers.js";
 
 const TZ = "America/New_York";
 /** A Tuesday. */
@@ -126,6 +126,29 @@ describe("two steps on one day", () => {
   });
 });
 
+describe("a week-period step", () => {
+  it("makes every day of its period a step day — no rest-day text; the kickoff anchors as for a no-time step", async () => {
+    // Week step starting Monday Dec 14 covers Mon–Sun. Tuesday (DAY = Dec 15) is inside it.
+    await seedWeekStep(db, tester, committed, "2026-12-14", [], "Run 3 times this week");
+
+    // Tuesday is a step day (no rest-day text), and the kickoff fires with a wake→day_end window.
+    const needs = await ruleNeeds(db, tester, [DAY], at("09:05"));
+    const titles = needs.map((n) => n.ruleTitle);
+    expect(titles).toContain("kickoff");
+    expect(titles).not.toContain("rest_day");
+
+    // The kickoff has no expected time, so it anchors to wake→day_end.
+    const kickoff = needs.find((n) => n.ruleTitle === "kickoff")!;
+    expect(kickoff.required).toBe(true);
+    expect(kickoff.aroundStep).toBeUndefined();
+
+    // Sunday Dec 20 is also inside the week: still a step day.
+    const sunday = await ruleNeeds(db, tester, ["2026-12-20"], at("09:05"));
+    expect(sunday.map((n) => n.ruleTitle)).toContain("kickoff");
+    expect(sunday.map((n) => n.ruleTitle)).not.toContain("rest_day");
+  });
+});
+
 describe("a step with no expected time (a rhythm that names no clock time)", () => {
   it("still brings the kickoff, never a rest-day text, and the required check runs the pass for it", async () => {
     await seedStep(db, tester, committed, DAY, [], "Read 10 pages");
@@ -192,6 +215,34 @@ describe("a required text with nothing planned", () => {
   });
 });
 
+describe("a missed or failed text does not meet the rule", () => {
+  it("after a kickoff misses its window, the need is open again so the next planning run sees it", async () => {
+    await seedStep(db, tester, committed, DAY, ["18:00"]);
+    // The first pass plans the kickoff; it sends.
+    const model = new FakeClaudeModel().script(
+      { tools: [wakeup("kickoff", "09:30")] },
+      "Planned.",
+    );
+    const { sent } = await day(["09:05", "09:35"], model);
+    expect(sent).toEqual(["Yo, kickoff"]);
+    expect((await ruleNeeds(db, tester, [DAY], at("10:00"))).find((n) => n.ruleTitle === "kickoff")!.status).toBe("met");
+
+    // The entry later fails (simulated: Sendblue couldn't deliver, or it was stuck).
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "sent"));
+    await db.update(scheduleEntries).set({ status: "failed", outcome: "send failed" }).where(eq(scheduleEntries.id, entry!.id));
+
+    // The need is "open" now — a failed text doesn't meet it.
+    expect((await ruleNeeds(db, tester, [DAY], at("11:00"))).find((n) => n.ruleTitle === "kickoff")!.status).toBe("open");
+
+    // Same for missed and skipped.
+    await db.update(scheduleEntries).set({ status: "missed", outcome: "window expired" }).where(eq(scheduleEntries.id, entry!.id));
+    expect((await ruleNeeds(db, tester, [DAY], at("11:00"))).find((n) => n.ruleTitle === "kickoff")!.status).toBe("open");
+
+    await db.update(scheduleEntries).set({ status: "skipped", outcome: "ZOH chose quiet" }).where(eq(scheduleEntries.id, entry!.id));
+    expect((await ruleNeeds(db, tester, [DAY], at("11:00"))).find((n) => n.ruleTitle === "kickoff")!.status).toBe("open");
+  });
+});
+
 describe("a migrated tester and a new one", () => {
   it("are called on for the same texts at the same times, and each gets its one planning run", async () => {
     // The migrated one: an old locked plan (6 pm, every day), rules in the old shape, then the migration.
@@ -233,5 +284,32 @@ describe("a migrated tester and a new one", () => {
     expect(new Set(runs)).toEqual(new Set([old.id, tester.id]));
     // Nothing left to send for either: no entries were planned by the stand-in.
     expect(await db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "sent"))).toEqual([]);
+  });
+});
+
+describe("judge failure", () => {
+  it("raises a deduped founder alert, once per tester per day", async () => {
+    // A step whose period ended yesterday → the nightly judge runs.
+    const yesterday = "2026-12-14";
+    await seedStep(db, tester, committed, yesterday, ["18:00"], "Read chapter 1");
+
+    // A model that throws when the judge calls it.
+    const broken = new FakeClaudeModel();
+    broken.script(new Error("model overloaded"));
+    // The nightly pass runs the judge, which throws → alert raised, designer still runs.
+    const { runPlanningPass: rpp } = await import("../src/planning/pass.js");
+    const result = await rpp({ db, model: broken, checker: new FakeClaudeModel("SAFE"), log, trigger: "nightly" }, await fresh(), at("03:00"));
+    // The judge failed but the pass continued (outcome is "ran" because the designer ran).
+    expect(result.outcome).toBe("ran");
+
+    const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "planning_error"));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.body).toContain("judge failed");
+
+    // A second run on the same day → same key → no duplicate.
+    broken.script(new Error("model overloaded again"));
+    await rpp({ db, model: broken, checker: new FakeClaudeModel("SAFE"), log, trigger: "nightly" }, await fresh(), at("03:30"));
+    const alerts2 = await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "planning_error"));
+    expect(alerts2).toHaveLength(1);
   });
 });

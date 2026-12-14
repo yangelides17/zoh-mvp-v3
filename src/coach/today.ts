@@ -116,8 +116,8 @@ export async function hasOpenCommitment(db: Db, testerId: string): Promise<boole
 
 // ---- Reflections, takeaways and the week's recap: notes on the goal page (#445, in place of step-day columns) ----
 
-/** How a reflection note opens, so the one for a step's day can be found again (a later save replaces it). */
-export const reflectionHead = (date: string) => `Reflection on ${date}`;
+/** How a reflection note opens, so the one for a step can be found again (a later save replaces it). Keyed by step ref, not date, so two steps on one day each keep their reflection. */
+export const reflectionHead = (date: string, stepRef?: string) => stepRef ? `Reflection on ${date} (${stepRef})` : `Reflection on ${date}`;
 /** How a takeaway note opens: "Takeaway (applied): …". */
 export const TAKEAWAY_HEAD = "Takeaway (";
 export const takeawayHead = (evidence: string) => `${TAKEAWAY_HEAD}${evidence}): `;
