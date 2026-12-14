@@ -1,0 +1,128 @@
+/**
+ * #442: Mechanical route facts, stall signal, and pattern detection.
+ *
+ * Code computes facts; the model decides whether the route is at risk.
+ * Pattern detection (>3 excused in 7 days) queues for founder review.
+ */
+
+import { and, eq, gte } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import {
+  memoryEntries,
+  memoryEntryAccountability,
+  type Tester,
+} from "../db/schema.js";
+import { computePatterns, checkStallSignal, type PatternCounts, type StallSignal } from "../memory/views.js";
+import { getActiveGoalPages } from "../memory/views.js";
+import { getCommitmentsForGoal, getCurrentMilestone } from "../memory/milestone-tools.js";
+import { alertFailure } from "../console/alerts.js";
+import { addDays, serviceDate } from "../time.js";
+
+/** Mechanical route facts for one commitment (shown to the model, not a decision). */
+export interface RouteFacts {
+  commitmentId: string;
+  milestoneText: string | null;
+  amountDone: number | null;
+  amountTarget: number | null;
+  amountLabel: string | null;
+  daysLeft: number | null;
+  recentPace7d: number | null;
+}
+
+/** Compute mechanical route facts for all active commitments of a tester. */
+export async function computeRouteFacts(
+  db: Db,
+  testerId: string,
+  asOfDate: string,
+): Promise<RouteFacts[]> {
+  const goalPages = await getActiveGoalPages(db, testerId, asOfDate);
+  const facts: RouteFacts[] = [];
+
+  for (const gp of goalPages) {
+    const commitments = await getCommitmentsForGoal(db, gp.id);
+    for (const c of commitments) {
+      if (c.entry.status !== "open") continue;
+      const ms = await getCurrentMilestone(db, c.entry.id);
+      if (!ms) {
+        facts.push({ commitmentId: c.entry.id, milestoneText: null, amountDone: null, amountTarget: null, amountLabel: null, daysLeft: null, recentPace7d: null });
+        continue;
+      }
+
+      let amountDone: number | null = null;
+      let amountTarget: number | null = null;
+      let amountLabel: string | null = null;
+      let recentPace7d: number | null = null;
+
+      if (ms.detail.measureType && ms.detail.measureAmount) {
+        amountTarget = parseFloat(ms.detail.measureAmount);
+        amountLabel = ms.detail.measureLabel;
+
+        // Sum logs toward this milestone
+        const logs = await db
+          .select({ val: memoryEntryAccountability.amountValue })
+          .from(memoryEntries)
+          .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+          .where(
+            and(
+              eq(memoryEntries.type, "log"),
+              eq(memoryEntryAccountability.logMilestoneId, ms.entry.id),
+              eq(memoryEntryAccountability.amountLabel, ms.detail.measureLabel!),
+            ),
+          );
+        amountDone = logs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
+
+        // 7-day pace
+        const weekAgo = addDays(asOfDate, -7);
+        const recentLogs = await db
+          .select({ val: memoryEntryAccountability.amountValue })
+          .from(memoryEntries)
+          .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+          .where(
+            and(
+              eq(memoryEntries.type, "log"),
+              eq(memoryEntryAccountability.logMilestoneId, ms.entry.id),
+              eq(memoryEntryAccountability.amountLabel, ms.detail.measureLabel!),
+              gte(memoryEntries.when, weekAgo),
+            ),
+          );
+        recentPace7d = recentLogs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
+      }
+
+      let daysLeft: number | null = null;
+      if (ms.detail.byDate) {
+        const today = new Date(asOfDate);
+        const target = new Date(ms.detail.byDate);
+        daysLeft = Math.ceil((target.getTime() - today.getTime()) / 86_400_000);
+      }
+
+      facts.push({
+        commitmentId: c.entry.id,
+        milestoneText: ms.entry.text,
+        amountDone, amountTarget, amountLabel, daysLeft, recentPace7d,
+      });
+    }
+  }
+  return facts;
+}
+
+/** Check for unusual patterns and queue founder review if needed. */
+export async function checkPatterns(
+  db: Db,
+  tester: Tester,
+  asOfDate: string,
+  now: Date,
+): Promise<void> {
+  const goalPages = await getActiveGoalPages(db, tester.id, asOfDate);
+  for (const gp of goalPages) {
+    const patterns = await computePatterns(db, gp.id, asOfDate);
+    // >3 excused in 7 days → founder review queue
+    if (patterns.excused7d > 3) {
+      await alertFailure(
+        db,
+        tester.id,
+        `Unusual pattern on "${gp.title}": ${patterns.excused7d} excused in the last 7 days. Check if the rhythm needs adjusting.`,
+        now,
+      );
+    }
+  }
+}
