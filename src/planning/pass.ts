@@ -80,6 +80,15 @@ export async function runPlanningPass(
   let failed = false;
 
   try {
+    // Phase 0 (nightly only): revert expired temporary rhythms
+    if (!isReview) {
+      try {
+        await revertExpiredTemporaryRhythms(db, tester, now, log);
+      } catch (err) {
+        log.error({ ...ctx, err, event: "planning.revert.error" }, "Temporary rhythm revert failed");
+      }
+    }
+
     // Phase 1: Judge (nightly only — review runs skip this)
     if (!isReview) {
       try {
@@ -130,4 +139,70 @@ export async function runPlanningPass(
   }
 
   return { outcome: failed ? "failed" : "ran", judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
+}
+
+/**
+ * #443: Revert expired temporary rhythms.
+ * When a rhythm has until_date <= today, find the most recent non-temporary version
+ * via the replaces_id chain. If found, create a new version reactivating it.
+ * If none, end the rhythm (the planning pass will flag it).
+ */
+async function revertExpiredTemporaryRhythms(
+  db: Db, tester: Tester, now: Date, log: Logger,
+): Promise<void> {
+  const { memoryEntries, memoryEntryAccountability } = await import("../db/schema.js");
+  const { and, eq, lte } = await import("drizzle-orm");
+  const { replaceEntry, addAccountabilityDetail } = await import("../memory/store.js");
+  const { onAccountabilityChange } = await import("../schedule/hooks.js");
+  const date = serviceDate(now, tester);
+
+  // Find active temporary rhythms that have expired
+  const expiredRhythms = await db.select({ entry: memoryEntries, detail: memoryEntryAccountability })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.testerId, tester.id),
+      eq(memoryEntries.type, "rhythm"),
+      eq(memoryEntries.status, "open"),
+      lte(memoryEntryAccountability.untilDate, date),
+    ));
+
+  for (const { entry, detail } of expiredRhythms) {
+    // Walk the replaces_id chain to find the most recent non-temporary version
+    let previousId = entry.replacesId;
+    let previousText: string | null = null;
+    let previousServes: string[] | null = null;
+    while (previousId) {
+      const [prev] = await db.select({ text: memoryEntries.text, replacesId: memoryEntries.replacesId })
+        .from(memoryEntries).where(eq(memoryEntries.id, previousId)).limit(1);
+      if (!prev) break;
+      const [prevDetail] = await db.select({ untilDate: memoryEntryAccountability.untilDate, serves: memoryEntryAccountability.servesCommitments })
+        .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, previousId)).limit(1);
+      if (!prevDetail?.untilDate) {
+        // Found a non-temporary version
+        previousText = prev.text;
+        previousServes = prevDetail?.serves ?? null;
+        break;
+      }
+      previousId = prev.replacesId;
+    }
+
+    if (previousText) {
+      // Revert: create a new version with the old text
+      const newEntry = await replaceEntry(db, entry, {
+        pageId: entry.pageId, testerId: tester.id, type: "rhythm",
+        text: previousText,
+      }, now);
+      await addAccountabilityDetail(db, newEntry.id, tester.id, {
+        servesCommitments: previousServes ?? detail.servesCommitments,
+      });
+      log.info({ contact: maskNumber(tester.phone), rhythmId: entry.id }, "Temporary rhythm expired; reverted to previous version");
+    } else {
+      // No non-temporary version: end the rhythm
+      await db.update(memoryEntries).set({ status: "done", updatedAt: now }).where(eq(memoryEntries.id, entry.id));
+      log.info({ contact: maskNumber(tester.phone), rhythmId: entry.id }, "Temporary rhythm expired; no previous version, rhythm ended");
+    }
+
+    await onAccountabilityChange(db, tester.id, now);
+  }
 }

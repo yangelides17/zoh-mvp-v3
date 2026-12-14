@@ -100,6 +100,7 @@ export async function resolveMilestoneRuleDate(
 
 /**
  * Check if a relative_milestone rule should fire today.
+ * Returns false when the commitment is paused (#443).
  */
 export async function milestoneRuleFiresOn(
   db: Db,
@@ -107,6 +108,12 @@ export async function milestoneRuleFiresOn(
   offsetDays: number,
   today: string,
 ): Promise<boolean> {
+  // #443: paused commitments don't fire rules
+  const { memoryEntries } = await import("../db/schema.js");
+  const [entry] = await db.select({ status: memoryEntries.status }).from(memoryEntries)
+    .where(eq(memoryEntries.id, commitmentId)).limit(1);
+  if (entry?.status === "paused") return false;
+
   const fireDate = await resolveMilestoneRuleDate(db, commitmentId, offsetDays);
   return fireDate === today;
 }

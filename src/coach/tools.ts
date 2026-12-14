@@ -200,6 +200,9 @@ const schemas = {
     new_due_at: z.string().optional(),
     new_purpose: text(300).optional(),
     reason: text(300).optional(),
+    // #443: link to a step or commitment so the wake-up counts toward needs
+    step_id: text(40).optional(),
+    commitment_id: text(40).optional(),
   }).strict(), // #366: a misnamed field is refused back to ZOH, never dropped without a word
   request_replan: z.object({ reason: text(500) }),
   // #443: accountability tools
@@ -1295,7 +1298,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     }
 
     case "manage_schedule": {
-      const { action, due_at, purpose, why, title, guidance, days, window, entry_id, rule_id, new_due_at, new_purpose, reason } =
+      const { action, due_at, purpose, why, title, guidance, days, window, entry_id, rule_id, new_due_at, new_purpose, reason, step_id, commitment_id } =
         input as z.infer<typeof schemas.manage_schedule>;
 
       switch (action) {
@@ -1322,6 +1325,22 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           });
           if ("ok" in result && !result.ok) return { ok: false, error: result.error };
           const entry = "entry" in result ? result.entry : undefined;
+          // #443: link to step/commitment so the wake-up counts toward needs
+          if (entry && (step_id || commitment_id)) {
+            const { schedulePointers } = await import("../db/schema.js");
+            const { getAccountabilityDetail } = await import("../memory/store.js");
+            if (step_id) {
+              const resolvedStep = step_id.replace(/^e:/, "").slice(0, 8);
+              await db.insert(schedulePointers).values({ entryId: entry.id, kind: "memory_entry", ref: resolvedStep }).onConflictDoNothing();
+              const detail = await getAccountabilityDetail(db, step_id.replace(/^e:/, "").slice(0, 36));
+              if (detail?.commitmentId) {
+                await db.insert(schedulePointers).values({ entryId: entry.id, kind: "memory_entry", ref: detail.commitmentId.slice(0, 8) }).onConflictDoNothing();
+              }
+            } else if (commitment_id) {
+              const resolvedCommitment = commitment_id.replace(/^e:/, "").slice(0, 8);
+              await db.insert(schedulePointers).values({ entryId: entry.id, kind: "memory_entry", ref: resolvedCommitment }).onConflictDoNothing();
+            }
+          }
           // #386: the whole id, here and in the list: it's what change and cancel look up.
           return saved(tester, `Reminder created${entry ? ` (${entry.id})` : ""} for ${due_at}.`);
         }
