@@ -24,6 +24,10 @@ export interface RuleDefaultDef {
   window: { from: string; to: string };
   required: boolean;
   phase: "onboarding" | "active";
+  /** #445: clock (absolute times), relative_rhythm (offset from expected work time). */
+  windowType: "clock" | "relative_rhythm" | "relative_milestone";
+  /** #445: when the rule applies. null = use the `days` field's old-style values. */
+  daySemantics: "rhythm_applies" | "rhythm_doesnt" | "weekdays" | null;
   version: number;
 }
 
@@ -49,7 +53,9 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     window: { from: "wake", to: "step_minus_60" },
     required: true,
     phase: "active",
-    version: 1,
+    windowType: "relative_rhythm",
+    daySemantics: "rhythm_applies",
+    version: 2,
   },
   {
     key: "checkin",
@@ -61,7 +67,9 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     window: { from: "step_minus_10", to: "step" },
     required: false,
     phase: "active",
-    version: 1,
+    windowType: "relative_rhythm",
+    daySemantics: "rhythm_applies",
+    version: 2,
   },
   {
     key: "followup",
@@ -73,7 +81,9 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     window: { from: "step_plus_done_plus_5", to: "day_end" },
     required: false,
     phase: "active",
-    version: 1,
+    windowType: "relative_rhythm",
+    daySemantics: "rhythm_applies",
+    version: 2,
   },
   {
     key: "rest_day",
@@ -85,7 +95,9 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     window: { from: "wake", to: "wake_plus_180" },
     required: false,
     phase: "active",
-    version: 1,
+    windowType: "clock",
+    daySemantics: "rhythm_doesnt",
+    version: 2,
   },
   {
     key: "week_lookback",
@@ -97,7 +109,9 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     window: { from: "18:00", to: "day_end" },
     required: false,
     phase: "active",
-    version: 1,
+    windowType: "clock",
+    daySemantics: "weekdays",
+    version: 2,
   },
   {
     key: "onboarding_followup",
@@ -107,6 +121,8 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
     window: { from: "wake", to: "day_end" },
     required: false,
     phase: "onboarding",
-    version: 1,
+    windowType: "clock",
+    daySemantics: null,
+    version: 2,
   },
 ];

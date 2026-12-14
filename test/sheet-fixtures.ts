@@ -1,5 +1,7 @@
-import type { Plan, StepDay, Tester } from "../src/db/schema.js";
+import type { Tester } from "../src/db/schema.js";
 import type { CoachState } from "../src/coach/state.js";
+import type { TodayStep } from "../src/coach/today.js";
+import type { JudgedStep } from "../src/memory/views.js";
 import type { WeekLookback } from "../src/coach/week.js";
 
 /**
@@ -27,32 +29,27 @@ export const tester = (o: Partial<Tester> = {}) =>
     ...o,
   }) as unknown as Tester;
 
-export const plan = (o: Partial<Plan> = {}) =>
-  ({
-    id: "p1",
-    goalSlug: "reading",
-    status: "locked",
-    version: 1,
-    step: "10 pages of Dune",
-    stepTime: "19:00",
-    days: ["mon", "tue", "wed", "thu", "fri", "sat"],
-    proof: "photo",
-    reason: "Ten pages a night builds the habit.",
-    minutes: 20,
-    destination: null,
-    commitment: "I'm in",
-    startDate: "2026-11-02",
-    endsOn: null,
-    ...o,
-  }) as unknown as Plan;
+/** One of today's steps, as the coach's state carries it: open, with no logs, unless given. */
+export const step = (o: Partial<TodayStep> = {}): TodayStep => ({
+  id: "11111111-0000-0000-0000-000000000000",
+  ref: "e:11111111",
+  text: "10 pages of Dune",
+  date: "2026-11-10",
+  goalPageId: "g1",
+  commitmentId: "c1",
+  logs: [],
+  ...o,
+});
 
-export const day = (o: Partial<StepDay>) => ({ date: "2026-11-10", status: null, ...o }) as unknown as StepDay;
+/** A judged step, as the week's look-back lists it. */
+export const judged = (date: string, verdict: JudgedStep["verdict"]): JudgedStep => ({ stepId: `s-${date}`, date, text: "10 pages of Dune", verdict, reason: null, goalPageId: "g1", judgedAt: at(`${date}T23:00:00Z`) });
 
 export const week = (o: Partial<WeekLookback> = {}): WeekLookback => ({
   from: "2026-11-09",
   to: "2026-11-15",
-  days: [day({ date: "2026-11-09", status: "done" }), day({ date: "2026-11-10", status: "missed" })],
-  learnings: { understood: [], explained: [] },
+  judged: [judged("2026-11-09", "kept"), judged("2026-11-10", "missed")],
+  logs: [],
+  takeaways: [],
   recapped: false,
   recappedNow: false,
   ...o,
@@ -60,27 +57,19 @@ export const week = (o: Partial<WeekLookback> = {}): WeekLookback => ({
 
 export const note = (id: string, body: string) => ({ id, body, createdAt: at("2026-11-10T14:00:00Z") }) as unknown as CoachState["teamNotes"][number];
 
-/** Tuesday Nov 10, 2026, 10 am in New York: an active tester on a step day, nothing happened yet. */
+/** Tuesday Nov 10, 2026, 10 am in New York: an active tester with a commitment running, nothing happened yet today. */
 export function state(o: Partial<CoachState> = {}): CoachState {
   const t = o.tester ?? tester();
   return {
     tester: t,
-    goals: [{ slug: "reading", title: "Read more", description: "reading", planQuestions: [] }] as unknown as CoachState["goals"],
     goal: { slug: "reading", title: "Read more", description: "reading", planQuestions: [] } as unknown as CoachState["goal"],
-    declinedGoals: [],
-    openRequired: [],
-    openOptional: [],
-    draftShown: false,
-    plan: t.phase === "active" ? plan() : undefined,
+    committed: t.phase === "active",
     today: "2026-11-10",
     quietToday: { start: "22:00", end: "09:00" },
-    recentDays: [],
-    takeaways: [],
-    days: { streak: 0, streakThrough: null, missesInARow: 0, reducedInARow: 0 } as unknown as CoachState["days"],
+    steps: [],
+    slips: [],
     proof: { today: 0, zohTextsSince: 0 } as unknown as CoachState["proof"],
-    testerGoals: [],
     suggestions: [],
-    earlierAnswers: [],
     teamNotes: [],
     guidance: [],
     teamRequests: [],
@@ -89,7 +78,6 @@ export function state(o: Partial<CoachState> = {}): CoachState {
     lastTesterText: "",
     lastZohText: "",
     isFirstText: false,
-    justFinished: false,
     openItems: [],
     planned: [],
     unkept: [],

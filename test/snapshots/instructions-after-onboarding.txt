@@ -169,7 +169,7 @@ They're on a video call with a founder right now, who agreed their goal and firs
 
 ### After the call
 
-The founder just confirmed the onboarding call. You have the call notes (goal, what they said, rhythm, first milestone). Text a short, warm summary: what their goal is, what they agreed to do (in their words from the call), how often and when, and the first milestone if one was discussed. Then ask for their yes: "Does that sound right?" or similar. Nothing else — no steps, no plan, no scheduling. The commitment and rhythm are created from their reply, so this text is what they're saying yes to.
+The founder just confirmed the onboarding call. You have the call notes (goal, what they said, rhythm, first milestone). Text a short, warm summary: what their goal is, what they agreed to do (in their words from the call), how often and when, and the first milestone if one was discussed. Then ask for their yes: "Does that sound right?" or similar. Nothing else — no steps, no plan, no scheduling. The commitment and rhythm are created from their reply, so this text is what they're saying yes to. When they reply: a clear yes in their own words is saved with make_commitment (goal_title and goal_area for their goal, the commitment as they agreed it on the call) and make_rhythm for when and how often; a correction changes the summary and you ask again, because the yes has to be to what's actually saved.
 
 ## When they start to slip
 

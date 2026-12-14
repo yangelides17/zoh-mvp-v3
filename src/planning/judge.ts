@@ -19,7 +19,8 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { entryRef, messageRef } from "../memory/store.js";
-import { addDays, localClock, serviceDate } from "../time.js";
+import { pausedOn, pausesSince } from "../testers/pauses.js";
+import { addDays, localClock, serviceDate, zonedTime } from "../time.js";
 import { JUDGE_TOOLS, executeJudgeTool, type ToolContext } from "./tools.js";
 import type { Logger } from "../pipeline/inbound.js";
 
@@ -158,7 +159,18 @@ export async function runJudge(
   log: Logger,
 ): Promise<JudgeResult> {
   const date = serviceDate(now, tester);
-  const endedSteps = await findEndedSteps(db, tester.id, date);
+  const ended = await findEndedSteps(db, tester.id, date);
+  // #445: a step whose period ended inside a break they asked for is never judged. It closes with no verdict, so
+  // the streak neither breaks nor grows.
+  const breaks = ended.length ? await pausesSince(db, tester.id, zonedTime(ended[0]!.entry.when ?? date, "00:00", tester.timeZone)) : [];
+  const endedSteps = [];
+  for (const s of ended) {
+    const lastDay = s.detail.period === "week" ? addDays(s.entry.when ?? date, 6) : (s.entry.when ?? date);
+    if (pausedOn(breaks, lastDay, tester)) {
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, s.entry.id));
+      log.info({ event: "planning.judge.on_break", step: entryRef(s.entry.id), date: lastDay }, "Step ended inside a break: closed with no verdict");
+    } else endedSteps.push(s);
+  }
   if (endedSteps.length === 0) return { stepsJudged: 0, rounds: 0, costUsd: 0 };
 
   // Build context for each step

@@ -6,7 +6,7 @@ import { coachingHistory } from "../src/coaching/history.js";
 import { CAPABILITIES, CONSOLE_INSTRUCTIONS, createConsoleCoach, nextChance, stepLog } from "../src/console/chat.js";
 import { addRequest, addThreadLine, APP_AUTHOR, claimRequest, COACH_AUTHOR, NOT_SENT_TOPIC, requestRef } from "../src/console/requests.js";
 import { createCoach } from "../src/coach/coach.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, GOALS, PLAN_AGREEMENT } from "../src/coach/prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, GOALS } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
@@ -18,7 +18,7 @@ import { zonedTime } from "../src/time.js";
 import { createDispatcher, MAX_UNANSWERED, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { DEV, echoWakeUp, FakeClaudeModel, startedText, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { DEV, echoWakeUp, FakeClaudeModel, startedText, LINE, ME, makeApp, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const PASSWORD = "open sesame";
@@ -94,6 +94,8 @@ async function seed(o: { stopped?: boolean; phase?: Tester["phase"] } = {}): Pro
     startDate: "2026-11-02",
     lockedAt: at("2026-11-01", "12:00"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester!, at("2026-11-01", "11:00"), "2026-11-02", 10, "19:00");
   await say(tester!, "inbound", at("2026-11-02", "19:30"), "10 down, page 40");
   await say(tester!, "outbound", at("2026-11-02", "19:31"), "Love it Sam");
   return tester!;
@@ -153,7 +155,7 @@ describe("console chat route", () => {
     expect(system).toContain(CONSOLE_INSTRUCTIONS);
     expect(system).toContain("VOICE PAGE TEXT");
     expect(system).toContain("Them: 10 down, page 40");
-    expect(system).toContain("Locked plan (version 1");
+    expect(system).toContain("# ACCOUNTABILITY STATE");
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
     expect(page.body).toContain("why did she miss Monday?");
     expect(page.body).toContain("Monday was done, page 40.");
@@ -366,7 +368,6 @@ describe("console coach capabilities", () => {
     await createConsoleCoach({ db: t.db, model }).answer(tester.id, new Date(now.getTime() + 1000));
     const system = model.requests.at(-1)!.system[0]!.text;
     expect(system).toContain(`VOICE PAGE (how you text testers)\n${splitVoicePage(loadVoiceDoc()).voice}`);
-    expect(system).not.toContain(PLAN_AGREEMENT);
     expect(system).not.toContain("<!-- rules:");
   });
 
@@ -376,37 +377,6 @@ describe("console coach capabilities", () => {
     const coach = createConsoleCoach({ db: t.db, model, voice: "v" });
     expect(await coach.answer(tester.id, now)).toBeUndefined();
     expect(model.requests).toHaveLength(1);
-  });
-
-  it("shows a dated step log: past days with how they went, rest days, today and the week ahead", async () => {
-    const tester = await seed();
-    const [plan] = await t.db
-      .update(plans)
-      .set({ days: ["mon", "wed", "fri"], startDate: "2026-10-26" })
-      .where(eq(plans.testerId, tester.id))
-      .returning();
-    await t.db.insert(stepDays).values([
-      { testerId: tester.id, date: "2026-10-28", planId: plan!.id, status: "missed" },
-      { testerId: tester.id, date: "2026-10-30", planId: plan!.id, status: "done_reduced", note: "half" },
-      { testerId: tester.id, date: "2026-11-02", planId: plan!.id, status: "done", step: "20 pages", stepKind: "harder" },
-    ]);
-    const log = await stepLog(t.db, tester, plan!, TUE);
-    const lines = log.split("\n");
-    expect(lines[0]).toBe("Tue, Oct 20: before this plan");
-    expect(lines).toContain("Mon, Oct 26: step day, nothing recorded");
-    expect(lines).toContain("Tue, Oct 27: rest day");
-    expect(lines).toContain("Wed, Oct 28: missed");
-    expect(lines).toContain("Fri, Oct 30: done (smaller version) (half)");
-    // Each day's step with its kind (#88).
-    expect(lines).toContain("Mon, Nov 2 (yesterday): done, step (harder): 20 pages");
-    expect(lines).toContain("Tue, Nov 3 (today): rest day");
-    expect(lines).toContain("Wed, Nov 4 (tomorrow): step day at 19:00");
-    expect(lines.at(-1)).toBe("Tue, Nov 10: rest day");
-
-    // The console coach gets it in its record.
-    await chat(tester, "how's her week?");
-    expect(model.requests[0]!.system.at(-1)!.text).toContain("STEP LOG (their focus goal");
-    expect(model.requests[0]!.system.at(-1)!.text).toContain("Wed, Oct 28: missed");
   });
 
   it("says when ZOH can next reach them", async () => {
@@ -911,7 +881,8 @@ describe("#69: marking an alert from the chat", () => {
     expect(draft!.body).toContain("Mark reviewed");
     await confirmNewest(tester);
     expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, alert!.id)))[0]).toMatchObject({ seenBy: "Yanni" });
-    expect((await t.db.select().from(plans).where(eq(plans.id, plan!.id)))[0]!.needsReview).toBe(false);
+    // #445: the old plan row is history: nothing writes to it.
+    expect((await t.db.select().from(plans).where(eq(plans.id, plan!.id)))[0]!.needsReview).toBe(true);
   });
 });
 

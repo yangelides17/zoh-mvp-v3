@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   ACCOUNTABILITY_ENTRY_TYPES,
@@ -717,44 +717,33 @@ export async function getOpenItems(db: Db, testerId: string, today: string): Pro
   };
 }
 
-/** #410: result entries combined with step_days for a goal, by date. */
+/** #410, #445: what they've logged toward a goal, newest first: logs with their labelled amounts, and any result entries still filed. */
 export async function getResults(
   db: Db,
   testerId: string,
   goalSlug: string,
-): Promise<{ date: string; kind: "result" | "step_day"; text: string; source: string }[]> {
-  const { stepDays, plans } = await import("../db/schema.js");
-  // Get the goal page and its subpages
-  const goalPage = await getGoalPage(db, testerId, goalSlug);
+): Promise<{ date: string; kind: "result" | "log"; text: string; source: string }[]> {
+  // Get the goal page and its subpages. A goal page made with their first commitment has no slug: its p: ref finds it.
+  const byRef = await findPage(db, testerId, goalSlug);
+  const goalPage = (await getGoalPage(db, testerId, goalSlug)) ?? (byRef?.kind === "goal" ? byRef : undefined);
   const goalPageIds = goalPage ? [goalPage.id, ...(await getChildren(db, goalPage.id)).map((c) => c.id)] : [];
+  if (goalPageIds.length === 0) return [];
 
-  // Result entries on the goal page and subpages
-  const resultEntries = goalPageIds.length > 0
-    ? await db.select().from(memoryEntries)
-        .where(and(inArray(memoryEntries.pageId, goalPageIds), eq(memoryEntries.type, "result"), eq(memoryEntries.status, "current")))
-        .orderBy(desc(memoryEntries.when))
-    : [];
+  const entries = await db.select().from(memoryEntries)
+    .where(and(inArray(memoryEntries.pageId, goalPageIds), or(and(eq(memoryEntries.type, "result"), eq(memoryEntries.status, "current")), eq(memoryEntries.type, "log"))))
+    .orderBy(desc(memoryEntries.createdAt));
+  const details = await getAccountabilityDetailBatch(db, entries.filter((e) => e.type === "log").map((e) => e.id));
 
-  // Step days for plans with this goal slug
-  const goalPlans = await db.select({ id: plans.id }).from(plans)
-    .where(and(eq(plans.testerId, testerId), eq(plans.goalSlug, goalSlug)));
-  const planIds = goalPlans.map((p) => p.id);
-  const days = planIds.length > 0
-    ? await db.select().from(stepDays)
-        .where(and(eq(stepDays.testerId, testerId), inArray(stepDays.planId, planIds)))
-        .orderBy(desc(stepDays.date))
-        .limit(30)
-    : [];
-
-  const results: { date: string; kind: "result" | "step_day"; text: string; source: string }[] = [];
-  for (const e of resultEntries) {
-    const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
-    results.push({ date: e.when ?? e.learnedOn ?? "", kind: "result", text: `${e.text}${val ? ` (${val})` : ""}`, source: entryRef(e.id) });
-  }
-  for (const d of days) {
-    if (!d.status) continue;
-    const how = d.note ? ` — ${d.note}` : "";
-    results.push({ date: d.date, kind: "step_day", text: `${d.step ?? "step"}: ${d.status}${how}`, source: `sd:${d.id.slice(0, 8)}` });
+  const results: { date: string; kind: "result" | "log"; text: string; source: string }[] = [];
+  for (const e of entries) {
+    if (e.type === "log") {
+      const d = details.get(e.id);
+      const amount = d?.amountLabel ? ` (${[d.amountValue, d.amountLabel].filter(Boolean).join(" ")})` : "";
+      results.push({ date: d?.logAsOf ?? e.when ?? e.learnedOn ?? e.createdAt.toISOString().slice(0, 10), kind: "log", text: `${e.text}${amount}`, source: entryRef(e.id) });
+    } else {
+      const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
+      results.push({ date: e.when ?? e.learnedOn ?? "", kind: "result", text: `${e.text}${val ? ` (${val})` : ""}`, source: entryRef(e.id) });
+    }
   }
   results.sort((a, b) => b.date.localeCompare(a.date));
   return results.slice(0, 50);

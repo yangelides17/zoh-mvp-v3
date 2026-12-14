@@ -3,20 +3,17 @@ import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryPage, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
-import { addDays, localClock, weekdayOf } from "../time.js";
+import { weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
-import { messageTime } from "./helpers.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
   addEntry,
   addEntrySource,
   deleteEntryWithHistory,
-  getEntrySources,
   getEntrySourcesBatch,
   REF_LENGTH,
-  addLink,
   closeEntry,
   getPage,
   moveEntry,
@@ -32,8 +29,6 @@ import {
   getEntries,
   getEntriesByTester,
   getEntryPeople,
-  getGoalPage,
-  getGoalSlugs,
   getLinks,
   getOpenDated,
   getPages,
@@ -283,7 +278,7 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all atoms are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
   { name: "dismiss_items", description: "Dismiss atoms you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
   { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency: overdue, today, this week, undated.", input_schema: obj({}, []) },
-  { name: "results", description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first.", input_schema: obj({ goal: str("goal slug") }, ["goal"]) },
+  { name: "results", description: "A goal's progress: what they've logged toward it, with amounts, and reported scores (result entries), newest first.", input_schema: obj({ goal: str("the goal page's p: ref, or the goal slug") }, ["goal"]) },
   { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 
@@ -1050,19 +1045,8 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
   const dailies = await getDailies(db, tester.id, 7);
   const dailyLines = dailies.map((d) => `${d.date}: ${d.summary}`);
 
-  // Tracker goals (so the writer knows the slugs)
-  const goalRows = await db.select().from(testerGoals).where(eq(testerGoals.testerId, tester.id));
-  const goalSlugs = goalRows.map((r) => r.goalSlug);
-  const goalInfos: string[] = [];
-  for (const slug of goalSlugs) {
-    const title = await getGoalTitle(db, slug);
-    const hasPage = await getGoalPage(db, tester.id, slug);
-    goalInfos.push(`${slug} "${title ?? slug}" (role: ${goalRows.find((r) => r.goalSlug === slug)?.role ?? "unknown"}${hasPage ? ", has goal page" : ", needs goal page"})`);
-  }
-
   const sections = [
     `TESTER: ${tester.name ?? "(name not given)"}, phase ${tester.phase}. Today you're filing ${weekdayOf(date)} ${date} (their time).`,
-    goalInfos.length > 0 ? `TRACKER GOALS (use the slug as goal_slug when creating a goal page)\n${goalInfos.join("\n")}` : "",
     `TREE MAP (every page's path, kind, status, About — no entries; use open_pages to read)\n${treeLines.join("\n") || "(no pages yet)"}`,
     openDated.length > 0 ? `OPEN DATED ITEMS (todos, events, follow-ups, milestones)\n${datedLines.join("\n")}` : "",
     dailies.length > 0 ? `LAST ${dailies.length} DAILY SUMMARIES\n${dailyLines.join("\n")}` : "",
@@ -1095,17 +1079,6 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
   }
 
   return sections.filter(Boolean).join("\n\n");
-}
-
-// ─── Goal page check (end of pass) ─────────────────────────────────────
-
-/** Check that every tracker goal has a goal page. Returns missing slugs. */
-async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
-  // Get all tracker goals for this tester
-  const testerGoalRows = await db.select({ goalSlug: testerGoals.goalSlug }).from(testerGoals).where(eq(testerGoals.testerId, tester.id));
-  const trackerSlugs = testerGoalRows.map((r) => r.goalSlug);
-  const existingSlugs = await getGoalSlugs(db, tester.id);
-  return trackerSlugs.filter((s) => !existingSlugs.includes(s));
 }
 
 // ─── Compare step (#421) ──────────────────────────────────────────────
@@ -1487,12 +1460,9 @@ export async function writeDay(
   // Collect inbound message IDs for source validation
   const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
 
-  // #410: fetch design runs and planner briefs from today
-  const designRows = await db.select().from(stepDesigns).where(and(eq(stepDesigns.testerId, tester.id), eq(stepDesigns.day, date)));
-  const designRuns = designRows
-    .filter((d) => d.result?.step)
-    .map((d) => ({ id: d.id, purpose: d.purpose, step: d.result!.step, why: d.result!.why }));
-  const designRunIds = new Set(designRows.map((d) => d.id));
+  // #445: steps are designed by the planning pass and filed as entries, so there are no design runs to file from.
+  const designRuns: { id: string; purpose: string; step: string; why: string }[] = [];
+  const designRunIds = new Set<string>();
 
   const [briefRow] = await db.select().from(plannerBriefs)
     .where(eq(plannerBriefs.testerId, tester.id))
@@ -1566,7 +1536,6 @@ export async function writeDay(
     log?.warn({ contact: maskNumber(tester.phone), date, unjudged: unjudgedFiles }, "Files with no atom from compare step");
   }
 
-  const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
@@ -1579,38 +1548,14 @@ export async function writeDay(
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
     { type: "text", text: await writerContextBlock(db, tester, date, contextOpts) },
   ];
+  const { loadDaySteps } = await import("../coach/today.js");
+  const { weekStart } = await import("../coach/week.js");
+  const daySteps = await loadDaySteps(db, tester.id, date, weekStart(date));
   const claudeMessages: Anthropic.MessageParam[] = [
-    { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
+    { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(daySteps)}` },
   ];
 
   await runWriterRounds(ctx, writerModel, system, claudeMessages, WRITER_TOOLS);
-
-  // End-of-pass: check for missing goal pages
-  const missing = await missingGoalPages(db, tester);
-  if (missing.length > 0) {
-    const goalDescs: string[] = [];
-    for (const slug of missing) {
-      const title = await getGoalTitle(db, slug);
-      goalDescs.push(`"${title ?? slug}" (goal_slug: "${slug}")`);
-    }
-    const suffix = ctx.wroteDaily ? "" : " Then write the daily summary and stop.";
-    const prompt = `These tracker goals still need a goal page (create each under the right area, creating the area if needed; use the goal_slug shown): ${goalDescs.join(", ")}.${suffix}`;
-    claudeMessages.push({ role: "user", content: prompt });
-    for (let round = 0; round < 4; round++) {
-      const response = await writerModel.create({ system, messages: claudeMessages, tools: WRITER_TOOLS, toolChoice: round === 3 ? "none" : "auto" });
-      const calls = response.content.filter((b) => b.type === "tool_use");
-      if (calls.length === 0) break;
-      const results: Anthropic.ToolResultBlockParam[] = [];
-      for (const call of calls) {
-        let outcome: ToolOutcome;
-        try { outcome = await runWriterTool(ctx, call.name, call.input); }
-        catch (err) { outcome = { ok: false, error: `Internal error: ${err instanceof Error ? err.message : String(err)}` }; }
-        results.push({ type: "tool_result", tool_use_id: call.id, ...(outcome.ok ? { content: outcome.message } : { content: outcome.error, is_error: true }) });
-      }
-      claudeMessages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
-      claudeMessages.push({ role: "user", content: results });
-    }
-  }
 
   // If writer never wrote the daily summary, write a plain one
   if (!ctx.wroteDaily) {

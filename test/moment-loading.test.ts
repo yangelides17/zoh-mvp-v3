@@ -17,9 +17,9 @@ const NOW = new Date("2026-11-10T17:00:00Z");
 const BASE_STATE = {
   tester: { phase: "active", timeZone: "America/New_York" },
   today: "2026-11-10",
-  recentDays: [],
-  takeaways: [],
-  days: { streak: 0, missesInARow: 0, reducedInARow: 0 },
+  committed: true,
+  steps: [],
+  slips: [],
   proof: { today: 0, latest: 0, zohTextsSince: 0 },
   suggestions: [],
   teamNotes: [],
@@ -30,7 +30,6 @@ const BASE_STATE = {
   texts: [],
   pendingFounderEntries: [],
   approvedTextQueued: [],
-  testerGoals: [],
   now: NOW,
 } as unknown as CoachState;
 
@@ -49,10 +48,11 @@ describe("part loading (#443)", () => {
     expect(parts).toContain("reflection");
   });
 
-  it("onboardingCall loads during a call", () => {
-    const state = { ...BASE_STATE, onboardingCall: { notesReady: true } } as unknown as CoachState;
-    const parts = partsFor(state);
-    expect(parts).toContain("onboardingCall");
+  it("#445: in onboarding after a founder's call, the after-call instructions load (never text onboarding's)", () => {
+    const state = { ...BASE_STATE, tester: { phase: "onboarding", timeZone: "America/New_York" }, onboardingCall: { notesReady: true } } as unknown as CoachState;
+    expect(partsFor(state)).toEqual(["afterCall"]);
+    // Text onboarding (no call) keeps its own prompt: no parts.
+    expect(partsFor({ ...state, onboardingCall: undefined } as unknown as CoachState)).toEqual([]);
   });
 
   it("weekLookback loads on a Sunday look-back", () => {

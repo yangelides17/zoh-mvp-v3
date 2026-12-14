@@ -143,15 +143,16 @@ async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Test
 
   const isActive = await isTesterActiveForPlanner(db, tester, now);
   if (isActive && apiKey) {
-    console.log("Running planner...");
+    // #445: the planning pass (the one planner there is), not the old schedule planner that read plans.
+    console.log("Running the planning pass...");
     const { createClaudeModel } = await import("../claude/replier.js");
-    const { runPlanner } = await import("../schedule/planner.js");
+    const { runPlanningPass } = await import("../planning/pass.js");
     const plannerModel = createClaudeModel({ apiKey, model: WRITER_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
     const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("../pipeline/inbound.js").Logger;
-    const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "rebuild" }, tester);
-    console.log(`Planner: ${result.entriesCreated} entries, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}`);
-    cost = result.costUsd;
+    const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger: "rebuild" }, tester, now);
+    console.log(`Planning pass (${result.outcome}): ${result.judge.stepsJudged} steps judged, ${result.designer.stepsDesigned} designed, ${result.designer.wakeupsAdded} texts planned, $${result.totalCostUsd.toFixed(4)}`);
+    cost = result.totalCostUsd;
   } else if (!isActive) {
     console.log("Tester is inactive (stopped or no text in 14 days), skipping planner.");
   }

@@ -1,28 +1,16 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
-  flags,
   goals,
   messages,
-  planInputs,
-  plans,
   scheduleEntries,
-  stepDays,
   suggestions,
-  takeaways,
   WEEKDAYS,
   type ConsoleMessage,
   type Goal,
   type Pause,
-  type Plan,
   type Suggestion,
-  type TesterGoal,
-  type PlanInput,
-  type PlanQuestion,
-  type PlanQuestionKey,
-  type StepDay,
-  type Takeaway,
   type Tester,
   type Weekday,
   type CoachingGuidance,
@@ -34,98 +22,65 @@ import { mediaKind, type MediaKind } from "../media/storage.js";
 
 /** What counts as proof: photos and voice notes, and documents and videos since #163. */
 const PROOF_KINDS: MediaKind[] = ["image", "audio", "document", "video"];
-import { addDays, quietOn, serviceDate } from "../time.js";
-import { isStepDay, nextStepDay } from "../tracker/plan.js";
+import { quietOn, serviceDate } from "../time.js";
 import { type ReplyCarry, type StartMoment } from "../schedule/moments.js";
 // Loaded lazily to avoid circular import: state.ts → store.ts → store.ts → tools.ts → state.ts
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
-import { summarizeDays, type DaySummary } from "../tracker/streak.js";
 import { activePause } from "../testers/pauses.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
-import { loadGoalDays, loadTesterGoals } from "../testers/goals.js";
-import { loadWeek, type WeekLookback } from "./week.js";
+import { loadWeek, weekStart, type WeekLookback } from "./week.js";
 import { newGaps, noteGaps, read, type Gaps } from "./gaps.js";
 import { startedTextsSince } from "../schedule/store.js";
 import { plannedTexts, textSettings, unkeptTexts, type PlannedText, type TextSetting, type UnkeptText } from "../schedule/planned.js";
+import { hasOpenCommitment, loadDaySteps, loadSlips, noteWithHead, reflectionHead, type Slip, type TodayStep } from "./today.js";
 
 /** #211: this long without a text from them after ZOH's last one, a reflection closes (one setting, to extend later). */
 export const REFLECTION_QUIET_MINUTES = 30;
 
-/** #211: why a reflection is no longer open. #314 PR 3: "thin" and "long" are gone: ZOH decides when it has landed. */
+/** #211: why a reflection is no longer open. "landed": its note is saved (save_reflection). */
 export type ReflectionClose = "landed" | "quiet" | "started";
 
-/** #211: today's reflection, in a reply after today's step was marked done with proof (a step day). */
+/**
+ * #211, #445: the reflection that follows a kept step: in a reply after one of today's steps was judged kept or partly
+ * kept. Open until its note is saved, a text ZOH starts goes out, or they go quiet for a while.
+ */
 export interface ReflectionNow {
   open: boolean;
   closedBy?: ReflectionClose;
+  /** The step it's about. */
+  step: TodayStep;
+  /** What's saved for it so far (the note on the goal page), if anything. */
+  saved?: string;
 }
-
-/** #314 PR 3: how a step day proved by their own writing records its proof (no media to count). */
-export const TEXT_PROOF = "their writing (text)";
-/** Whether a step day was proved by their writing in a text. */
-export const textProved = (row: Pick<StepDay, "proofSeen"> | undefined): boolean => !!row?.proofSeen?.startsWith(TEXT_PROOF);
-
-/** Plan input columns by question key. */
-export const PLAN_FIELDS = {
-  what: "what",
-  where: "where",
-  when: "when",
-  how_long: "howLong",
-  tracks_with: "tracksWith",
-} as const satisfies Record<PlanQuestionKey, keyof PlanInput>;
-
-export const PLAN_KEYS = Object.keys(PLAN_FIELDS) as PlanQuestionKey[];
 
 /** Everything the coach knows about one tester right now; rebuilt for every Claude round. */
 export interface CoachState {
   tester: Tester;
-  goals: Goal[];
+  /** The goal a founder picked on their onboarding call, until they have a goal page of their own. */
   goal?: Goal;
-  inputs?: PlanInput;
-  /** Description of an accepted "something else" goal. */
-  goalDescription?: string;
-  /** Off-list goals ZOH declined. */
-  declinedGoals: string[];
-  /** Applicable questions not answered yet. */
-  openRequired: PlanQuestion[];
-  openOptional: PlanQuestion[];
-  /** The plan ZOH is proposing, not locked yet. */
-  draft?: Plan;
-  /** #37: a text with the draft's • list has gone out since it was last saved (a revision resets it). */
-  draftShown: boolean;
-  /** The latest locked plan for their current goal (a temporary one only until its end date). */
-  plan?: Plan;
-  /** Their local day (`serviceDate`): what "today" means for their step. */
+  /** #445: they have a commitment that's still running (what "their plan" means now). */
+  committed: boolean;
+  /** Their local day (`serviceDate`): what "today" means for their steps. */
   today: string;
   /** #48: today's quiet hours, stretched around today's step when theirs are the default. */
   quietToday: { start: string; end: string };
-  /** What's recorded for today's step: its step (#76), done, a moved time, "on it". */
-  todayRow?: StepDay;
-  /** The next step day's row, when its step was set ahead (#77: agreed after today's reflection). */
-  nextRow?: StepDay;
-  /** Closed step days before today, newest first (the last two weeks). */
-  recentDays: StepDay[];
-  /** Lessons from the last two weeks, newest first (#77). */
-  takeaways: Takeaway[];
-  /** Sundays with 3+ closed step days (#78): the week the look-back reads. */
+  /** #445: today's steps (and this week's, for a weekly rhythm), each with its verdict, logs and proof files. */
+  steps: TodayStep[];
+  /** #445: commitments whose most recent judged steps were missed, with how many in a row. */
+  slips: Slip[];
+  /** Sundays with 3+ judged steps behind them (#78): the week the look-back reads. */
   week?: WeekLookback;
-  /** Streak and in-a-row counts for the focus goal, today included once it's closed. */
-  days: DaySummary;
   /** Photos, screenshots and voice notes they sent: today, and in their texts since ZOH's last one. */
   proof: ProofSeen;
-  /** #211: today's reflection; unset outside one (no step done today, a rest day, a text ZOH starts). */
+  /** #211: the reflection on a step kept today; unset outside one (nothing kept today, a text ZOH starts). */
   reflection?: ReflectionNow;
   /** Set when ZOH is starting a text itself rather than replying. */
   nudgeMoment?: StartMoment;
   /** What that text also carries: an approved next step or a team request. */
   carry?: ReplyCarry;
-  /** Every goal they have, with its role (focus or dropped; "maintenance" rows from before #357 aren't live). */
-  testerGoals: TesterGoal[];
   /** Next steps since their context started, oldest first: the coach only ever sees approved ones. */
   suggestions: Suggestion[];
-  /** Answers saved for goals they switched away from, to reuse where they fit. */
-  earlierAnswers: PlanInput[];
   /** The founders' notes from the console: context, never quoted (spec "Founder console", rule 3). */
   teamNotes: ConsoleMessage[];
   /** #158: the team's lasting guidance on how to coach them, oldest first; read on every text. */
@@ -140,23 +95,21 @@ export interface CoachState {
   teamRequestsDone: ConsoleMessage[];
   /** #169: team questions ZOH asked, listening for their answer (replies only). */
   teamQuestions: ConsoleMessage[];
-  /** Their latest text: what lock_plan checks the commitment against. */
+  /** Their latest text. */
   lastTesterText: string;
-  /** #157: ZOH's last text before their latest: what a deepen or upgrade they agree to must have shown. */
+  /** #157: ZOH's last text before their latest. */
   lastZohText: string;
   /** No first reply has been sent since the tester's context started. */
   isFirstText: boolean;
-  /** Onboarding finished during this reply: it must be the recap turn. */
-  justFinished: boolean;
   /** #253: v2 open dated items (todo/event/followup), for the state block. Empty for v1. */
   openItems: { type: string; text: string; when: string; pagePath: string; ref: string }[];
-  /** #282: on while a founder's onboarding call is under way (confirmed, their plan not locked by text yet). */
+  /** #282: on while a founder's onboarding call is under way (confirmed, their first commitment not made by text yet). */
   onboardingCall?: { notesReady: boolean; founderNote?: string };
   /** #311: texts planned for the next week (plans that can change), soonest first. */
   planned: PlannedText[];
   /** #311: texts they asked for in the last week that couldn't go out. */
   unkept: UnkeptText[];
-  /** #366: their repeating texts, on and off, once their plan is running. */
+  /** #366: their repeating texts, on and off, once they have a commitment running. */
   texts: TextSetting[];
   /** #334: pending founder entries with no exactText, due or past due (ride in reply). */
   pendingFounderEntries: { id: string; purpose: string; dueAt: Date }[];
@@ -183,7 +136,6 @@ export async function loadCoachState(
   opts: {
     now: Date;
     isFirstText: boolean;
-    justFinished?: boolean;
     lastTesterText?: string;
     lastZohText?: string;
     nudgeMoment?: StartMoment;
@@ -200,9 +152,9 @@ export async function loadCoachState(
   const missed = gaps && newGaps();
   const piece = <T>(name: string, load: () => Promise<T>, fallback: T, holdsSaves = false) => read(missed, name, load, fallback, holdsSaves);
   // #48: their day (and its quiet hours) fits around the step: 12:30 am after an 11:50 pm step is still that night.
-  const clock = await piece("today's step", () => withDaySteps(db, tester, opts.now), tester, true);
+  const clock = await piece("today's steps", () => withDaySteps(db, tester, opts.now), tester, true);
   const today = serviceDate(opts.now, clock);
-  const testerGoalRows = await piece("their goal", () => loadTesterGoals(db, tester.id), [], true);
+  const active = tester.phase === "active";
   const since = gte(suggestions.createdAt, tester.contextStartedAt);
   const suggestionRows = await piece(
     "approved next steps",
@@ -210,74 +162,26 @@ export async function loadCoachState(
     [],
     true,
   );
-  const allGoals = await piece("their goal", () => db.select().from(goals).orderBy(asc(goals.sortOrder)), [], true);
-  const goal = allGoals.find((g) => g.slug === tester.goalSlug);
-  const inputs = goal
-    ? await piece(
-        "their plan",
-        async () => (await db.select().from(planInputs).where(and(eq(planInputs.testerId, tester.id), eq(planInputs.goalSlug, goal.slug))).limit(1))[0],
-        undefined,
-        true,
-      )
-    : undefined;
-  const declined = await piece(
-    "goals ZOH turned down",
-    () => db.select().from(flags).where(and(eq(flags.testerId, tester.id), eq(flags.kind, "off_list_goal"))).orderBy(asc(flags.createdAt)),
-    [],
-  );
-  const testerPlans = await piece("their plan", () => db.select().from(plans).where(eq(plans.testerId, tester.id)).orderBy(desc(plans.version)), [], true);
-  const earlierAnswers = goal
-    ? await piece("their plan", () => db.select().from(planInputs).where(and(eq(planInputs.testerId, tester.id), ne(planInputs.goalSlug, goal.slug))), [], true)
-    : [];
-  const stepDay = (date: string) =>
-    piece("today's step", async () => (await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date))).limit(1))[0], undefined, true);
-  const todayRow = await stepDay(today);
-  const plan = goal ? currentPlan(testerPlans, goal.slug, today) : undefined;
-  const nextDay = plan ? nextStepDay(plan, today) : undefined;
-  const nextRow = nextDay ? await stepDay(nextDay) : undefined;
-  const recentTakeaways = await piece(
-    "recent lessons",
-    () =>
-      db
-        .select()
-        .from(takeaways)
-        .where(and(eq(takeaways.testerId, tester.id), gte(takeaways.day, addDays(today, -14)), gte(takeaways.createdAt, tester.contextStartedAt)))
-        .orderBy(desc(takeaways.day), desc(takeaways.createdAt)),
-    [],
-  );
-  const recentDays = await piece("their recent step days", () => loadRecentDays(db, tester, today), []);
-  const proof = await piece("the proof they sent", () => loadProof(db, clock, today, opts.now, todayRow?.doneAt ?? undefined), NO_PROOF, true);
-  const open = goal ? openQuestions(goal, inputs) : [];
-  const draft = testerPlans.find((p) => p.status === "draft");
-  const description = inputs?.extraNotes.goal_description;
+  const goal = tester.goalSlug ? await piece("their goal", async () => (await db.select().from(goals).where(eq(goals.slug, tester.goalSlug!)))[0], undefined) : undefined;
+  const committed = active ? await piece("what they've committed to", () => hasOpenCommitment(db, tester.id), false, true) : false;
+  const steps = active ? await piece("today's steps", () => loadDaySteps(db, tester.id, today, weekStart(today)), [], true) : [];
+  // #211: the reflection is on the step kept most recently today; ZOH's texts count from its verdict.
+  const kept = steps.filter((s) => s.verdict === "kept" || s.verdict === "partly_kept").sort((a, b) => b.judgedAt!.getTime() - a.judgedAt!.getTime())[0];
+  const proof = await piece("the proof they sent", () => loadProof(db, clock, today, opts.now, kept?.judgedAt), NO_PROOF, true);
   const state: CoachState = {
     tester,
-    goals: allGoals,
     goal,
-    inputs,
-    goalDescription: typeof description === "string" ? description : undefined,
-    // Flags outlive a reset; only this context's requests matter here.
-    declinedGoals: declined.filter((f) => f.createdAt >= tester.contextStartedAt).map((f) => f.detail ?? ""),
-    openRequired: open.filter((q) => q.required),
-    openOptional: open.filter((q) => !q.required),
-    draft,
-    draftShown: draft ? await piece("their plan", () => planSentSince(db, tester, draft.id), false, true) : false,
-    plan,
+    committed,
     today,
     quietToday: quietOn(today, clock),
-    todayRow: forCoach(todayRow),
-    nextRow: forCoach(nextRow),
-    recentDays: recentDays.map((d) => forCoach(d)!),
-    takeaways: recentTakeaways,
-    week: plan && tester.phase === "active" ? await piece("the week's look-back", () => loadWeek(db, tester, today, recentTakeaways, opts.now), undefined, true) : undefined,
-    days: goal ? await piece("their streak", () => loadDaySummary(db, tester.id, goal.slug, today), summarizeDays([], [])) : summarizeDays([], []),
+    steps,
+    slips: active ? await piece("their recent steps", () => loadSlips(db, tester.id), []) : [],
+    week: committed ? await piece("the week's look-back", () => loadWeek(db, tester, today, opts.now), undefined, true) : undefined,
     proof,
-    reflection: plan && todayRow && !opts.nudgeMoment ? await piece("today's step", () => loadReflection(db, tester, plan, todayRow, proof, opts.now), undefined, true) : undefined,
+    reflection: kept && !opts.nudgeMoment ? await piece("today's steps", () => loadReflection(db, tester, kept, proof, opts.now), undefined, true) : undefined,
     nudgeMoment: opts.nudgeMoment,
     carry: opts.carry,
-    testerGoals: testerGoalRows,
     suggestions: suggestionRows,
-    earlierAnswers,
     teamNotes: await piece("the team's notes", () => notesForCoach(db, tester, opts.now), []),
     guidance: await piece("the team's coaching guidance", () => listGuidance(db, tester.id), []),
     pause: await piece("their break", () => activePause(db, tester.id), undefined),
@@ -300,7 +204,6 @@ export async function loadCoachState(
     lastTesterText: opts.lastTesterText ?? "",
     lastZohText: opts.lastZohText ?? "",
     isFirstText: opts.isFirstText,
-    justFinished: opts.justFinished ?? false,
     openItems: await piece(
       "items still open",
       async () => {
@@ -326,7 +229,7 @@ export async function loadCoachState(
     ),
     planned: await piece(PLANNED_TEXTS, () => plannedTexts(db, tester, opts.now), []),
     unkept: await piece(PLANNED_TEXTS, () => unkeptTexts(db, tester, opts.now), []),
-    texts: tester.phase === "active" ? await piece(PLANNED_TEXTS, () => textSettings(db, tester), []) : [],
+    texts: active ? await piece(PLANNED_TEXTS, () => textSettings(db, tester), []) : [],
     // #334: pending founder entries with no exactText, due or past due. #392: not a request's own text: the request
     // is already on the sheet (FROM THE TEAM), and one thing listed twice was marked done by neither ZOH nor the app.
     pendingFounderEntries: await piece(
@@ -383,74 +286,11 @@ async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<bo
   return row !== undefined;
 }
 
-/**
- * #37: whether ZOH sent a text showing the plan after the draft was last saved. Compared in the
- * database, where both sit on the same clock (`onTesterClock`); a failed send doesn't count. #314 PR 3: the plan has
- * no fixed format any more (no • list to spot), so the text that goes out after propose_plan saved it is the one that
- * shows it.
- */
-export async function planSentSince(db: Db, tester: Tester, draftId: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: messages.id })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.contactNumber, tester.phone),
-        eq(messages.direction, "outbound"),
-        gte(messages.createdAt, tester.contextStartedAt),
-        // At or after: a reply is always sent after its own save (the test database's clock is millisecond-grained).
-        sql`${messages.createdAt} >= (select ${plans.updatedAt} from ${plans} where ${plans.id} = ${draftId})`,
-        sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-/** #93: ZOH's take on a day is for the founders only, so it never reaches the coach's state (or its texts). */
-function forCoach(row: StepDay | undefined): StepDay | undefined {
-  return row && { ...row, coachTake: null };
-}
-
-
-/** Their closed step days before `date`, newest first: the last two weeks. */
-export async function loadRecentDays(db: Db, tester: Tester, date: string): Promise<StepDay[]> {
-  const rows = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, date), isNotNull(stepDays.status)))
-    .orderBy(desc(stepDays.date))
-    .limit(14);
-  return rows;
-}
-
-/** #163: today's step in a line, for watching a video against it; undefined before a plan. */
+/** #163: today's steps in a line, for watching a video against them; undefined when they have none today. */
 export async function todaysStepLine(db: Db, tester: Tester, now: Date): Promise<string | undefined> {
   const today = serviceDate(now, await withDaySteps(db, tester, now));
-  const plan = await loadCurrentPlan(db, tester, today);
-  if (!plan) return undefined;
-  const [row] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, today))).limit(1);
-  const { step, minutes, proof } = dayStep(plan, row);
-  return `${step}${minutes ? ` (${minutes} min)` : ""}; proof: ${proof}`;
-}
-
-/** A day's step (#76): its own when the coach set one, otherwise the plan's step, length and proof. */
-export function dayStep(
-  plan: Pick<Plan, "step" | "minutes" | "proof" | "proofNote">,
-  row?: Pick<StepDay, "step" | "stepMinutes" | "stepProof">,
-): { step: string; minutes: number | null; proof: string; own: boolean } {
-  return {
-    step: row?.step ?? plan.step,
-    minutes: row?.stepMinutes ?? plan.minutes,
-    proof: row?.stepProof ?? `${plan.proof}${plan.proofNote ? ` (${plan.proofNote})` : ""}`,
-    own: Boolean(row?.step),
-  };
-}
-
-/** The streak and in-a-row counts for one goal, from all its closed step days through `date`. */
-export async function loadDaySummary(db: Db, testerId: string, goalSlug: string, date: string): Promise<DaySummary> {
-  const { days, plans: goalPlans } = await loadGoalDays(db, testerId, goalSlug, date);
-  return summarizeDays(days.reverse(), goalPlans);
+  const steps = await loadDaySteps(db, tester.id, today, weekStart(today));
+  return steps.length ? steps.map((s) => s.text).join("; ") : undefined;
 }
 
 export interface ProofSeen {
@@ -468,24 +308,16 @@ export interface ProofSeen {
 }
 
 /**
- * #211: whether today's reflection is still open. It closes once ZOH lands it, when a text ZOH starts goes out after
- * the step was done, or after REFLECTION_QUIET_MINUTES without a text from them. #314 PR 3: no follow-up gate and no
- * cap on its length: ZOH decides when it has landed. Proof is in from media today or their writing (a text proof).
- * Days marked done before #211 have no done time.
+ * #211, #445: whether the reflection on a step kept today is still open. It closes once its note is saved
+ * (save_reflection), when a text ZOH starts goes out after the verdict, or after REFLECTION_QUIET_MINUTES without a
+ * text from them.
  */
-async function loadReflection(db: Db, tester: Tester, plan: Plan, row: StepDay, proof: ProofSeen, now: Date): Promise<ReflectionNow | undefined> {
-  const done = row.status === "done" || row.status === "done_reduced";
-  if (!done || !row.doneAt || (proof.today === 0 && !textProved(row)) || !isStepDay(plan, row.date, row)) return undefined;
+async function loadReflection(db: Db, tester: Tester, step: TodayStep, proof: ProofSeen, now: Date): Promise<ReflectionNow> {
+  const note = await noteWithHead(db, step.goalPageId, reflectionHead(step.date));
   const last = proof.lastZohAt;
   const quiet = proof.zohTextsSince > 0 && !!last && now.getTime() - last.getTime() >= REFLECTION_QUIET_MINUTES * 60_000;
-  const closedBy: ReflectionClose | undefined = row.landedAt
-    ? "landed"
-    : (await startedSince(db, tester.id, row.doneAt))
-      ? "started"
-      : quiet
-        ? "quiet"
-        : undefined;
-  return closedBy ? { open: false, closedBy } : { open: true };
+  const closedBy: ReflectionClose | undefined = note ? "landed" : (await startedSince(db, tester.id, step.judgedAt!)) ? "started" : quiet ? "quiet" : undefined;
+  return { open: !closedBy, ...(closedBy ? { closedBy } : {}), step, ...(note ? { saved: note.text } : {}) };
 }
 
 /** #211: a text ZOH started (a check-in, the Sunday recap) went out after `since`. */
@@ -533,43 +365,6 @@ export async function loadProof(db: Db, tester: Tester, today: string, now: Date
     zohTextsSince: from === undefined ? 0 : outTimes.filter((t) => t > from).length,
     ...(lastOutAt === undefined ? {} : { lastZohAt: new Date(lastOutAt) }),
   };
-}
-
-/**
- * The plan that applies on a local date: the newest locked version for the goal, skipping a
- * temporary lighter one whose end date has passed (the version before it applies again).
- */
-export function currentPlan(testerPlans: Plan[], goalSlug: string, date: string): Plan | undefined {
-  return testerPlans
-    .filter((p) => p.status === "locked" && p.goalSlug === goalSlug)
-    .sort((a, b) => (b.version ?? 0) - (a.version ?? 0))
-    .find((p) => !p.endsOn || p.endsOn >= date);
-}
-
-/** The latest locked plan for the tester's current goal on a local date (see `currentPlan`). */
-export async function loadCurrentPlan(db: Db, tester: Tester, date: string): Promise<Plan | undefined> {
-  if (!tester.goalSlug) return undefined;
-  const rows = await db
-    .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, tester.id), eq(plans.goalSlug, tester.goalSlug), eq(plans.status, "locked")))
-    .orderBy(desc(plans.version));
-  return currentPlan(rows, tester.goalSlug, date);
-}
-
-/** The goal's questions that have no saved answer yet. Questions a goal doesn't list never apply. */
-export function openQuestions(goal: Goal, inputs: PlanInput | undefined): PlanQuestion[] {
-  return goal.planQuestions.filter((q) => !answered(inputs, q.key));
-}
-
-export function answered(inputs: PlanInput | undefined, key: PlanQuestionKey): boolean {
-  const value = inputs?.[PLAN_FIELDS[key]];
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-/** Onboarding is done when a goal is chosen and every required question for it is answered. */
-export function onboardingComplete(state: Pick<CoachState, "goal" | "openRequired">): boolean {
-  return state.goal !== undefined && state.openRequired.length === 0;
 }
 
 /** "Tue 11:04 PM" in the tester's zone. */

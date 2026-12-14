@@ -42,6 +42,77 @@ export async function startedText(db: Db, tester: Pick<schema.Tester, "id" | "ph
   });
 }
 
+/** #445: what a tester has once they've agreed to something: a goal page, a commitment and the rhythm it runs on. */
+export interface Committed {
+  goal: schema.MemoryPage;
+  commitment: schema.MemoryEntry;
+  rhythm: schema.MemoryEntry;
+  /** The text their yes came from. */
+  yes: schema.Message;
+}
+
+/** #445: the fixture that replaces a locked plan row: their yes, a goal page, a commitment and a rhythm serving it. */
+export async function seedCommitment(
+  db: Db, tester: Pick<schema.Tester, "id" | "phone">, at: Date,
+  o: { goal?: string; commitment?: string; rhythm?: string; yes?: string; goalPage?: schema.MemoryPage } = {},
+): Promise<Committed> {
+  const { addAccountabilityDetail, addEntry, createPage } = await import("../src/memory/store.js");
+  const [yes] = await db.insert(schema.messages).values({ direction: "inbound", contactNumber: tester.phone, content: o.yes ?? "I'm in", createdAt: at, sentAt: at }).returning();
+  const page = async (kind: "root" | "area" | "goal", title: string, parentId?: string) => {
+    const made = await createPage(db, tester.id, { kind, title, ...(parentId ? { parentId } : {}) }, at);
+    if (!made.ok) throw new Error(made.error);
+    return made.value;
+  };
+  const goal = o.goalPage ?? (await page("goal", o.goal ?? "Read more", (await page("area", "Life", (await page("root", "Root")).id)).id));
+  const commitment = await addEntry(db, { pageId: goal.id, testerId: tester.id, type: "commitment", text: o.commitment ?? "Read 10 pages a day", sourceMessageId: yes!.id }, at);
+  await addAccountabilityDetail(db, commitment.id, tester.id, { quotedYes: yes!.content, quoteMessageId: yes!.id, routeVersion: 0 });
+  const rhythm = await addEntry(db, { pageId: goal.id, testerId: tester.id, type: "rhythm", text: o.rhythm ?? "Read 10 pages every day at 7 pm; a photo as proof", sourceMessageId: yes!.id }, at);
+  await addAccountabilityDetail(db, rhythm.id, tester.id, { servesCommitments: [commitment.id], quotedYes: yes!.content, quoteMessageId: yes!.id });
+  return { goal, commitment, rhythm, yes: yes! };
+}
+
+/** #445: a step as the planning pass designs one for a day, with the times the work is expected (what texts around the step anchor to). */
+export async function seedStep(
+  db: Db, tester: Pick<schema.Tester, "id">, c: Committed, date: string, times: string[] = [], text = "Read 10 pages",
+): Promise<schema.MemoryEntry> {
+  const { addAccountabilityDetail, addEntry } = await import("../src/memory/store.js");
+  const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+  const step = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "step", text, when: date, sourceMessageId: c.yes.id }, c.yes.createdAt);
+  await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c.commitment.id, period: "day", rhythmVersionId: c.rhythm.id });
+  await upsertRhythmNeed(db, tester.id, step.id, c.rhythm.id, c.commitment.id, date, "day", times);
+  return step;
+}
+
+/** #445: what a tester with a running plan has now: their commitment, and a step a day from `first` for `days` days, expected at `time`. */
+export async function seedCommittedDays(db: Db, tester: Pick<schema.Tester, "id" | "phone">, yesAt: Date, first: string, days: number, time: string, text?: string): Promise<Committed> {
+  const { addDays } = await import("../src/time.js");
+  const c = await seedCommitment(db, tester, yesAt);
+  for (let i = 0; i < days; i++) await seedStep(db, tester, c, addDays(first, i), [time], text);
+  return c;
+}
+
+/** #445: a step with its verdict: kept and partly kept rest on a log of theirs (as a verdict must); missed needs none. */
+export async function seedJudgedStep(db: Db, tester: Pick<schema.Tester, "id">, c: Committed, date: string, verdict: "kept" | "partly_kept" | "missed", o: { text?: string; log?: string; amount?: [string, string] } = {}): Promise<schema.MemoryEntry> {
+  if (verdict === "missed") return seedMissedStep(db, tester, c, date);
+  const { addAccountabilityDetail, addEntry, writeJudgment } = await import("../src/memory/store.js");
+  const { zonedTime } = await import("../src/time.js");
+  const at = zonedTime(date, "19:30", "America/New_York");
+  const step = await seedStep(db, tester, c, date, [], o.text ?? `Read 10 pages (${date})`);
+  const log = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "log", text: o.log ?? "Did it, photo sent", when: date, sourceMessageId: c.yes.id }, at);
+  await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id, ...(o.amount ? { amountValue: o.amount[0], amountLabel: o.amount[1] } : {}) });
+  await writeJudgment(db, { stepEntryId: step.id, goalPageId: c.goal.id, testerId: tester.id, verdict, verdictReason: "Their photo shows it", verdictLogIds: [log.id], judgedBy: "coach" }, at);
+  return step;
+}
+
+/** #445: a step the planning pass judged missed at 3 am the next day (the verdict that needs no log). */
+export async function seedMissedStep(db: Db, tester: Pick<schema.Tester, "id">, c: Committed, date: string, reason = "No reply that day"): Promise<schema.MemoryEntry> {
+  const { writeJudgment } = await import("../src/memory/store.js");
+  const { addDays, zonedTime } = await import("../src/time.js");
+  const step = await seedStep(db, tester, c, date, [], `Read 10 pages (${date})`);
+  await writeJudgment(db, { stepEntryId: step.id, goalPageId: c.goal.id, testerId: tester.id, verdict: "missed", verdictReason: reason, judgedBy: "planning_pass" }, zonedTime(addDays(date, 1), "03:10", "America/New_York"));
+  return step;
+}
+
 /** #261: echo wake-up for tests: returns the entry's purpose as the text. */
 export const echoWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async (_db, _t, entries) => ({
   text: `Yo, ${entries[0]!.purpose}`,
@@ -85,23 +156,21 @@ export function entryMoment(text: string): string {
  */
 export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date): Promise<void> {
   const { activeRules, pendingEntries, addEntry } = await import("../src/schedule/store.js");
-  const { needsForDays } = await import("../src/schedule/needs.js");
-  const { serviceDate } = await import("../src/time.js");
-  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { needsForDays, loadStepSchedule } = await import("../src/schedule/needs.js");
+  const { serviceDate, weekdayOf } = await import("../src/time.js");
   const { withDaySteps } = await import("../src/tracker/quiet.js");
   const { copyRulesForTester } = await import("../src/schedule/seed.js");
 
   const clock = await withDaySteps(db, tester, now);
   const date = serviceDate(now, clock);
-  const plan = await loadCurrentPlan(db, tester, date);
-  if (!plan) return;
   let testerRules = await activeRules(db, tester.id);
   if (testerRules.length === 0) {
     // Rules not yet copied for this tester (created after syncRuleDefaults).
     await copyRulesForTester(db, tester.id);
     testerRules = await activeRules(db, tester.id);
   }
-  const needs = needsForDays(testerRules, plan, tester, [date]);
+  const stepSchedule = await loadStepSchedule(db, tester.id, [date]);
+  const needs = needsForDays(testerRules, stepSchedule, tester, [date]);
   // Check ALL entries (pending, claimed, sent) — not just pending — to avoid duplicates.
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
   const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");

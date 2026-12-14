@@ -20,6 +20,7 @@ import { goalPageView, computeStreak, getActiveGoalPages, type GoalPageView, typ
 import { pageRef, entryRef } from "../memory/store.js";
 import { notesSections } from "../memory/person.js";
 import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
+import { ruleNeeds, ruleNeedsSection } from "./rule-needs.js";
 import { localDate } from "../coach/state.js";
 import { computeRouteFacts, type RouteFacts } from "./risk.js";
 
@@ -209,6 +210,9 @@ export async function buildPlanningPortrait(
       sections.push(`${dow} ${d} ${time}: ${e.purpose} — ${e.why ?? ""} [${e.id}]`);
     }
   }
+
+  // #445: the texts their rules call for today and tomorrow, resolved against the steps' expected times.
+  sections.push(...ruleNeedsSection(await ruleNeeds(db, tester, [date, addDays(date, 1)], now), tz));
 
   // Goal proposals pending
   const { goalProposals } = await import("../db/schema.js");

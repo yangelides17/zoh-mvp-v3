@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { and, eq, inArray } from "drizzle-orm";
-import { makeApp, ME, LINE, DEV, type TestApp } from "./helpers.js";
+import { eq } from "drizzle-orm";
+import { makeApp, ME, LINE, seedCommitment, type TestApp } from "./helpers.js";
 import { createDayKeeper, tickTesters, type DayKeeper } from "../src/tracker/day-keeper.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { zonedTime } from "../src/time.js";
@@ -37,7 +37,6 @@ afterEach(async () => {
 });
 
 async function setup() {
-  const lockedAt = at(SUN, "12:00");
   const [tester] = await t.db
     .insert(schema.testers)
     .values({
@@ -51,56 +50,21 @@ async function setup() {
       contextStartedAt: at(SUN, "10:00"),
     })
     .returning();
-  await t.db.insert(schema.plans).values({
-    testerId: tester!.id,
-    goalSlug: "reading",
-    status: "locked",
-    version: 1,
-    step: "10 pages of Dune",
-    place: "the couch",
-    stepTime: "19:00",
-    days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-    proof: "photo",
-    reason: "Ten pages a night builds the habit.",
-    minutes: 20,
-    startDate: MON,
-    commitment: "I'm in",
-    lockedAt,
-  });
-  await t.db.insert(schema.messages).values({ direction: "inbound", contactNumber: ME, content: "I'm in", createdAt: at(SUN, "11:59"), sentAt: at(SUN, "11:59") });
-  await t.db.insert(schema.messages).values({ direction: "outbound", contactNumber: ME, content: "LET'S GO", createdAt: lockedAt, sentAt: lockedAt });
   return tester!;
 }
 
-describe("day-keeper does the bookkeeping", () => {
-  it("records a missed step day", async () => {
-    await setup();
-    // Monday is a step day at 19:00, 20 minutes → done by ~19:20, quiet starts 22:00.
-    // After quiet hours start, the day-keeper records the miss.
-    await scheduler.tick(at(TUE, "09:01"));
-    const [row] = await t.db.select().from(schema.stepDays).where(eq(schema.stepDays.date, MON));
-    expect(row?.status).toBe("missed");
-  });
-});
+describe("two quiet days", () => {
+  const alerts = () => t.db.select().from(schema.consoleMessages).where(eq(schema.consoleMessages.kind, "alert"));
 
-describe("forTester no longer does bookkeeping", () => {
-  it("without the day-keeper, a step day is not recorded as missed by the nudge loop alone", async () => {
-    await setup();
-    // Create a scheduler without a day-keeper.
-    const noDayKeeper = createDispatcher({
-      db: t.db,
-      log: silent,
-      sendblue: t.sendblue,
-  
-      allowedNumbers: [ME],
-      lineNumber: LINE,
-      dayKeeper: { tick: async () => 0, tickTester: async () => {} },
-    });
-    await noDayKeeper.tick(at(TUE, "09:01"));
-    const rows = await t.db.select().from(schema.stepDays).where(eq(schema.stepDays.date, MON));
-    // The nudge loop alone does NOT record misses — only the day-keeper does.
-    expect(rows.length === 0 || rows[0]?.status === null).toBe(true);
-    await noDayKeeper.stop();
+  it("raise one alert for the founders once they have a commitment, and none before", async () => {
+    const tester = await setup();
+    await t.db.insert(schema.messages).values({ direction: "inbound", contactNumber: ME, content: "hi", createdAt: at(SUN, "11:00"), sentAt: at(SUN, "11:00") });
+    await dayKeeper.tick(at(TUE, "22:05"));
+    expect(await alerts()).toEqual([]);
+    await seedCommitment(t.db, tester, at(SUN, "11:59"));
+    await dayKeeper.tick(at(TUE, "22:05"));
+    await dayKeeper.tick(at(TUE, "22:10"));
+    expect((await alerts()).map((a) => [a.topic, a.body])).toEqual([["quiet", "No text from them since 2026-11-01"]]);
   });
 });
 

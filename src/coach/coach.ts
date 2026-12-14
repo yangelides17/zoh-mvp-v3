@@ -16,7 +16,6 @@ import {
   type TokenUsage,
   type Effort,
   type CallRecord,
-  type ToolCallRecord,
   THINKING_PER_CALL_CHARS,
 } from "../claude/replier.js";
 import { addSeen, allowance, linkKey, unseenLinks, withoutLinks } from "./links.js";
@@ -39,15 +38,13 @@ import { memoryBlock, usesMemory } from "../memory/context.js";
 import { newGaps } from "./gaps.js";
 import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
-import { getTester, updateTester } from "../testers/testers.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
+import { getTester } from "../testers/testers.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { ACCOUNTABILITY_INSTRUCTIONS } from "./accountability-prompt.js";
 import { effortFor } from "./effort.js";
-import { dayStep, loadCoachState, localTime, morningText, onboardingComplete, type CoachState } from "./state.js";
+import { loadCoachState, localTime, morningText, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
-import { nextStepDay } from "../tracker/plan.js";
-import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, planFallbackForCoach, planForCoach, questionForCoach, RETURN_DESIGN_TOOL, type DesignOutcome, type DesignRequest, type StepDesigner } from "./designer.js";
 
 /**
  * Claude calls per reply. The last one can't use tools, so it always ends in text. Five, so a
@@ -55,10 +52,6 @@ import { DESIGN_STEP_TOOL, designForCoach, designStepInput, fallbackForCoach, pl
  */
 export const MAX_ROUNDS = 5;
 
-/** #312: while a design runs, the typing bubble is shown again this often (no holding text: Yanni, Dec 4). */
-export const DESIGN_TYPING_MS = 15_000;
-/** #312: a design asked for again within this long (a redraft after they texted, a retry) is the same one, not a new run. */
-export const DESIGN_REUSE_MS = 10 * 60_000;
 
 /**
  * Messages the coach sees during onboarding and planning: the whole conversation since the
@@ -110,8 +103,6 @@ export function droppedDraftNote(d: DroppedDraft | undefined): string | null {
 /** Lines per finished action in a dropped draft: the tool and the first line of its result. */
 const ACTION_RESULT_CHARS = 200;
 
-/** Why no design came, in the words the reply reads. */
-const noDesignWhy = (out: { status: string }) => (out.status === "capped" ? "the day's designs are used up" : "the designer couldn't finish");
 
 /**
  * #131: told when a round writes text alongside tool calls. Only the final round's text is sent, but the
@@ -213,10 +204,6 @@ export interface CoachOptions {
   scheduleHook?: import("../memory/store.js").ScheduleHook;
   /** #443: Haiku model for the tier 2 accountability sensitive check on judge_step and design_step. */
   checker?: ClaudeModel;
-  /** #312: designs the next step in its own call (design_step); without it, ZOH chooses steps itself as before. */
-  designer?: StepDesigner;
-  /** #312: how often the typing bubble is shown again during a design (tests shorten it). */
-  designTypingMs?: number;
 }
 
 /**
@@ -232,7 +219,9 @@ export function createCoach(opts: CoachOptions): Replier {
   // block) so the API's 4-breakpoint limit isn't exceeded. Before this PR the fixed blocks were
   // [core, moments] + memory = 3; a separate ACCOUNTABILITY_INSTRUCTIONS would push it to 4+1.
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
-    if (phase === "onboarding") return [`${FIXED_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
+    // #445: in onboarding after a founder's call (the after-call part is loaded), the call's instructions apply, not
+    // text onboarding's.
+    if (phase === "onboarding" && !parts.includes("afterCall")) return [`${FIXED_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
     if (phase === "call") return [`${CALL_WAITING_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
     const { core, moments } = instructionsFor(parts, opts.voice);
     if (moments) return [core, `${moments}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
@@ -252,25 +241,9 @@ export function createCoach(opts: CoachOptions): Replier {
     if (/not supported/i.test(e.message)) notesUnsupported = true;
     return e.message.slice(0, 200);
   };
-  /**
-   * #312: designs running or just finished, by what was asked: a redraft (they texted mid-design) or a retry waits on
-   * the same design rather than starting another. A failed one is dropped, so a retry can try again; so is one a
-   * finished reply used, so a "no, something else" gets a new design.
-   */
-  const designs = new Map<string, { at: number; outcome: Promise<DesignOutcome> }>();
-  const designFor = (key: string, start: () => Promise<DesignOutcome>): Promise<DesignOutcome> => {
-    const at = Date.now();
-    for (const [k, v] of designs) if (at - v.at > DESIGN_REUSE_MS) designs.delete(k);
-    const known = designs.get(key);
-    if (known) return known.outcome;
-    const outcome = start();
-    designs.set(key, { at, outcome });
-    outcome.then((o) => !o.ok && designs.delete(key), () => designs.delete(key));
-    return outcome;
-  };
   /** #309: the moment instructions for parts reached partway through a reply, for its next app note. */
   const partsNote = (phase: Tester["phase"], added: readonly Part[]): string | undefined => {
-    if (added.length === 0 || (phase !== "planning" && phase !== "active")) return undefined;
+    if (added.length === 0 || phase !== "active") return undefined;
     return `${NEW_PARTS_HEADER}\n${instructionsFor(added, opts.voice).moments}`;
   };
   return {
@@ -289,8 +262,6 @@ export function createCoach(opts: CoachOptions): Replier {
       /** #162: links this draft's searches and pages turned up, and videos it watched, handed on if it's dropped. */
       const found: string[] = [];
       const watched: string[] = [];
-      /** #312: designs this reply used; once it's written they've been shown, so the next ask designs afresh. */
-      const usedDesigns: string[] = [];
       /** #16: a safe point. They texted again: stop here, before the next call, action or send. */
       const checkpoint = (text?: string) => {
         if (interrupted?.()) throw new DraftDroppedError(handOn(text));
@@ -385,14 +356,13 @@ export function createCoach(opts: CoachOptions): Replier {
       const lastZohText = turns.findLast((t) => t.role === "assistant")?.text ?? "";
 
       let tester: Tester = initial;
-      let justFinished = false;
       let state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
       // #162: the team's requests (and anything else on the sheet) may carry a link to pass on.
       addSeen(allowed, buildStateBlock(state));
       let fallbackText = "";
       // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: the old
       // way re-caps the web tools at what's left each round; #309: with app notes a spent one is withdrawn by a note.
-      const ownTools = [...toolsFor(initial, state.goals, !!opts.designer), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
+      const ownTools = [...toolsFor(initial), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
       const replyTools = initial.phase === "call" ? ownTools : [...ownTools, ...webTools(webBudget())];
       const withdrawn = new Set<string>();
@@ -422,99 +392,11 @@ export function createCoach(opts: CoachOptions): Replier {
       let nudgedPastLinks = false;
       const toolNames = ownTools.map((t) => t.name);
 
-      /**
-       * #312: design_step. The designer runs in its own call; a redraft or retry asking the same waits on the same
-       * design. The typing bubble is shown again every `DESIGN_TYPING_MS` while it runs. No design: the plan's usual step.
-       */
-      async function designStep(raw: unknown): Promise<{ text: string; error?: true }> {
-        const parsed = designStepInput.safeParse(raw ?? {});
-        if (!parsed.success) return { text: parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "), error: true };
-        const designer = opts.designer;
-        if (!designer) return { text: "No step designer here.", error: true };
-        const { purpose, said } = parsed.data;
-        if (purpose === "plan" || purpose === "plan_change") return designPlan(designer, purpose, said);
-        const plan = state.plan;
-        if (state.tester.phase !== "active" || !plan) return { text: "No locked plan yet.", error: true };
-        // #370: on the call the next step is the first day of their plan, so the two are one design and one yes.
-        if (state.onboardingCall && purpose === "next_step") {
-          return { text: "On the onboarding call the next step comes with their plan, as one design: design_step (plan).", error: true };
-        }
-        const day = purpose === "step_change" ? (parsed.data.day ?? "today") : "next";
-        if (day === "next" && state.reflection?.open) {
-          return { text: "Today's reflection is still open: the next step comes once it has landed (save_reflection landed first).", error: true };
-        }
-        const date = day === "next" ? nextStepDay(plan, state.today) : state.today;
-        if (!date) return { text: "No step day in the next week.", error: true };
-        const asked = { tester, purpose, targetDate: date, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}) };
-        const out = await runDesign(designer, asked, `the step for ${date}`);
-        if (out.ok) return { text: designForCoach(out.result, day, date) };
-        if (out.status === "asked") return { text: questionForCoach(out.ask, out.why, "step") };
-        const usual = dayStep(plan);
-        const doneStep = state.todayRow && isDoneRow(state.todayRow) ? state.todayRow.step : null;
-        const again = doneStep && doneStep !== usual.step ? doneStep : undefined;
-        return { text: fallbackForCoach(noDesignWhy(out), `${usual.step}${usual.minutes ? `, ${usual.minutes} min` : ""}`, again, day) };
-      }
-
-      /**
-       * PR B: a plan from the designer: their first one once every answer it needs is in, or a change to a locked plan
-       * beyond its time or length, with their words. #370: on an onboarding call too, once the first step's reflection
-       * has landed: the founder's Confirm only set a placeholder, and the designer asks for what it's missing.
-       */
-      async function designPlan(designer: StepDesigner, purpose: "plan" | "plan_change", said: string | undefined): Promise<{ text: string; error?: true }> {
-        const onCall = purpose === "plan" && !!state.onboardingCall && !!state.plan;
-        if (onCall) {
-          if (state.reflection?.open) return { text: "Today's reflection is still open: their plan comes once it has landed (save_reflection landed first).", error: true };
-        } else if (purpose === "plan") {
-          if (state.tester.phase === "active") return { text: "Their plan is locked: a change to it is plan_change, with their words.", error: true };
-          if (state.tester.phase !== "planning" || !state.goal) return { text: "Finish the onboarding questions first.", error: true };
-          if (state.openRequired.length) return { text: `Ask these first: ${state.openRequired.map((q) => q.key).join(", ")}`, error: true };
-        } else {
-          if (state.tester.phase !== "active" || !state.plan) return { text: "No locked plan yet: a plan before lock is purpose plan.", error: true };
-          if (!said) return { text: "plan_change needs said: their words asking for the change, exactly.", error: true };
-        }
-        const asked = { tester: state.tester, purpose, targetDate: state.today, ...(said ? { said } : {}), turns, sheet: buildStateBlock(state), now, ...(messageId ? { messageId } : {}), ...(onCall ? { onCall } : {}) };
-        const out = await runDesign(designer, asked, purpose === "plan" ? "their plan" : "the plan change");
-        if (out.ok) return { text: planForCoach(out.result, purpose, onCall) };
-        if (out.status === "asked") return { text: questionForCoach(out.ask, out.why, "plan") };
-        return { text: planFallbackForCoach(noDesignWhy(out), purpose) };
-      }
-
-      /** Runs a design (or waits on the same one a redraft or retry already started), keeping the bubble up meanwhile. */
-      async function runDesign(designer: StepDesigner, asked: DesignRequest, what: string): Promise<DesignOutcome> {
-        const key = `${asked.tester.id}|${asked.purpose}|${asked.targetDate}|${asked.said ?? ""}`;
-        usedDesigns.push(key);
-        const typing = setInterval(() => onActivity?.("thinking"), opts.designTypingMs ?? DESIGN_TYPING_MS);
-        let out: DesignOutcome;
-        try {
-          out = await designFor(key, () => designer.design(asked));
-        } finally {
-          clearInterval(typing);
-        }
-        if (!out.ok) {
-          onLookup?.(out.status === "asked" ? `the designer asked before designing ${what} (design ${out.id}): ${out.ask.slice(0, ACTION_RESULT_CHARS)}` : `no design for ${what} (${out.status}: ${out.error.slice(0, ACTION_RESULT_CHARS)})`);
-          return out;
-        }
-        for (const link of out.found) {
-          found.push(link);
-          allowed.seen.add(linkKey(link));
-        }
-        for (const url of out.watched) {
-          watched.push(url);
-          allowed.seen.add(linkKey(url));
-          allowed.watched.add(linkKey(url));
-        }
-        onLookup?.(`designed ${what} (${out.status}, design ${out.id}): ${out.result.step.slice(0, ACTION_RESULT_CHARS)}`);
-        const action = `design_step (${out.result.step.slice(0, ACTION_RESULT_CHARS)})`;
-        done.push(action);
-        onAction?.(action);
-        return out;
-      }
-
       for (let round = 1; round <= MAX_ROUNDS; round++) {
         const last = round === MAX_ROUNDS;
         checkpoint(fallbackText);
         // #308: decided again each round: a tool call that lands the reflection opens the next step at high effort.
-        const effort = effortFor(state, !!opts.designer);
+        const effort = effortFor(state);
         const once = async (): Promise<ModelResponse> => {
           try {
             return await ask({
@@ -592,7 +474,6 @@ export function createCoach(opts: CoachOptions): Replier {
             throw new NoReplyTextError(`Claude returned no text (stop_reason: ${response.stopReason}; rounds: ${trail.join(" | ") || "none"})`);
           }
           checkpoint(reply);
-          for (const key of usedDesigns) designs.delete(key);
           return reply;
         }
         if (text) fallbackText = withoutToolNames(text, ALL_TOOL_NAMES);
@@ -618,17 +499,11 @@ export function createCoach(opts: CoachOptions): Replier {
             results.push({ type: "tool_result", tool_use_id: call.id, ...(watchedNow.ok ? { content: watchedNow.message } : { content: watchedNow.error, is_error: true }) });
             continue;
           }
-          if (call.name === DESIGN_STEP_TOOL.name) {
-            const designed = await designStep(call.input);
-            onToolCall?.({ name: call.name, input: cap(JSON.stringify(call.input)), ...(designed.error ? { error: cap(designed.text) } : { result: cap(designed.text) }) });
-            results.push({ type: "tool_result", tool_use_id: call.id, content: designed.text, ...(designed.error ? { is_error: true } : {}) });
-            continue;
-          }
           const isMem = isMemoryTool(call.name);
           const run = () =>
             isMem
               ? runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
-              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer, scheduleHook: opts.scheduleHook, checker: opts.checker });
+              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, scheduleHook: opts.scheduleHook, checker: opts.checker });
           let result: Awaited<ReturnType<typeof run>>;
           try {
             result = await run();
@@ -639,7 +514,7 @@ export function createCoach(opts: CoachOptions): Replier {
             result = { ok: false, error: TOOL_BROKE };
             // It may have saved part of its work before breaking: the sheet shows what's really there.
             tester = (await getTester(db, tester.id)) ?? tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
+            state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
           }
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
@@ -656,19 +531,14 @@ export function createCoach(opts: CoachOptions): Replier {
             // #162: a document or memory it opened may hold a link to pass on.
             addSeen(allowed, result.message);
             tester = result.tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
-            if (tester.phase === "onboarding" && onboardingComplete(state)) {
-              tester = await updateTester(db, tester.id, { phase: "planning" });
-              justFinished = true;
-              state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
-            }
+            state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
             parts = grown(parts, partsFor(state, reach));
           } else {
             onRefusal?.(`${call.name}: ${result.error.slice(0, ACTION_RESULT_CHARS)}`);
           }
           // #163: open_file hands back the file itself (a photo, a PDF) after its words.
           const files = result.ok && "blocks" in result ? (result.blocks ?? []) : [];
-          const words = result.ok ? `${result.message}${progress(state, !!opts.designer)}` : "";
+          const words = result.ok ? result.message : "";
           results.push({
             type: "tool_result",
             tool_use_id: call.id,
@@ -729,7 +599,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
         : [
-            ...toolsFor(tester, state.goals).filter((t) => startTools.includes(t.name)),
+            ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
             ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
             ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
             ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
@@ -782,7 +652,7 @@ export function createCoach(opts: CoachOptions): Replier {
         // #354: a planned text keeps its decision tools to the end, and gets one call past its rounds to decide.
         const last = round >= rounds;
         const extra = round > rounds;
-        const effort = effortFor(state, !!opts.designer);
+        const effort = effortFor(state);
         const once = () => model.create({ ...build(), tools: nudgeTools, toolChoice: last && !decides ? "none" : "auto", effort });
         let response: ModelResponse;
         try {
@@ -1031,7 +901,7 @@ const SKIP_THIS_TEXT_TOOL: Anthropic.Tool = {
 /** #354: the three ways a planned text ends. */
 const DECISION_TOOLS: readonly string[] = [SEND_THIS_TEXT_TOOL.name, SKIP_THIS_TEXT_TOOL.name, MOVE_THIS_TEXT_TOOL.name];
 
-const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL, DESIGN_STEP_TOOL, RETURN_DESIGN_TOOL].map((t) => t.name);
+const ALL_TOOL_NAMES = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MOVE_THIS_TEXT_TOOL, SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL].map((t) => t.name);
 
 /** #162: Anthropic's web tools, whose caps change as a reply uses them. */
 const isWebTool = (name: string) => name === "web_search" || name === "web_fetch";
@@ -1067,27 +937,19 @@ function record(effort: Effort, r: ModelResponse): CallRecord {
 const grown = (had: readonly Part[], now: readonly Part[]): Part[] => PARTS.filter((p) => had.includes(p) || now.includes(p));
 
 /** #200: what a reply or text ZOH started read, for the log. */
-const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => (phase === "onboarding" || phase === "call" ? [phase] : ["core", ...parts]);
+const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => ((phase === "onboarding" && !parts.includes("afterCall")) || phase === "call" ? [phase] : ["core", ...parts]);
 
 /** #282: waiting for the call, ZOH only saves their name, passes feedback on, or stops. */
 const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
 
-/**
- * The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. #311:
- * switch_goal lists the goals (titles and slugs), which the sheet no longer carries after lock.
- */
-function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[], designer = false): Anthropic.Tool[] {
+/** The tools for a reply: the front desk's three while they wait for a call; once they've committed, the memory lookups, forget and their schedule. */
+function toolsFor(tester: Tester): Anthropic.Tool[] {
   if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
-  const base = (tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal")).map((t) =>
-    t.name === "switch_goal" ? { ...t, description: `${t.description} ${goalListFor(goals)}` } : t,
-  );
+  const base = TOOL_DEFINITIONS;
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   // #334: schedule tools only in active phase.
   const schedule = tester.phase === "active" ? [MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL] : [];
-  // #312: the step designer: steps once the plan is locked; PR B, the plan itself (onboarding included, for the text
-  // that finishes it and goes straight into the plan).
-  const design = designer ? [DESIGN_STEP_TOOL] : [];
-  return [...base, ...memory, ...schedule, ...design];
+  return [...base, ...memory, ...schedule];
 }
 
 function isMemoryTool(name: string): name is MemoryToolName {
@@ -1129,14 +991,3 @@ function addUsage(total: TokenUsage, u: TokenUsage | undefined): void {
   if (u.fetches) total.fetches = (total.fetches ?? 0) + u.fetches;
 }
 
-/** Short progress note on each successful tool result, so the next round sees what's left. */
-function progress(state: CoachState, designer: boolean): string {
-  if (!state.goal) return " Goal: not chosen yet.";
-  // #312 PR B: with the step designer, the first plan is its design (propose_plan refuses one without it).
-  if (state.justFinished && !state.draft) return ` Onboarding finished: ask the next thing the plan needs, or bridge into the plan with ${designer ? "design_step (plan)" : "propose_plan"}.`;
-  const open = state.openRequired.map((q) => q.key).join(", ");
-  return open ? ` Still open: ${open}.` : "";
-}
-
-/** #312: today's step done (in full or smaller), so the same step again is a fair offer when no design came. */
-const isDoneRow = (row: { status: string | null }) => row.status === "done" || row.status === "done_reduced";

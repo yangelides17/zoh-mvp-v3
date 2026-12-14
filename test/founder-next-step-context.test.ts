@@ -4,7 +4,7 @@
  * reasoning, and it counts as raised only once a text that raised it has gone out.
  * Everything is filed the way the console files it (a capability's Do it), so the records are the real ones.
  */
-import { and, asc, desc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { suggestionRef } from "../src/coach/next-steps.js";
@@ -17,7 +17,7 @@ import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { addEntry, MAX_PENDING } from "../src/schedule/store.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type FakeStep, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type FakeStep, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const TUE = "2026-11-03";
@@ -50,6 +50,8 @@ beforeEach(async () => {
     days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "photo", reason: "Ten pages a night builds the habit.", minutes: 20,
     startDate: "2026-11-02", lockedAt: at("2026-11-01", "12:00"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester, at("2026-11-01", "11:00"), "2026-11-02", 10, "19:00");
 });
 afterEach(async () => {
   await t?.close();
@@ -112,32 +114,6 @@ describe("a request in ZOH's words, as its own text (#407)", () => {
 });
 
 describe("a next step meant for ZOH's next fitting text (#434)", () => {
-  it("is never its own text a minute later: it waits, and a reply raises it from the whole proposal and the reasoning", async () => {
-    const s = await nextStep();
-    expect(await founderEntries()).toEqual([]);
-    model.script(sendIt("Quick idea for tonight."));
-    await tick(new Date(now.getTime() + 60_000));
-    expect(sends()).toEqual([]);
-
-    model.script(raised(s), "You said evenings fall apart once the couch wins. What if the ten pages happen right after dinner, on the kitchen stool?");
-    await texts("Skipped last night, the couch got me again");
-    expect(shown(0)).toContain("offer the kitchen stool as the spot");
-    expect(shown(0)).toContain("the one part of her day that never moves");
-    expect(await suggestion(s.id)).toMatchObject({ outcome: "delivered" });
-    expect(sends()).toHaveLength(1);
-  });
-
-  it("rides the morning text, which gets the whole of it and records raising it", async () => {
-    const s = await nextStep("morning");
-    expect(await founderEntries()).toEqual([]);
-    await kickoff(WED);
-    model.script(raised(s), sendIt("Morning Mara. Pages tonight, and one idea: right after dinner, on the kitchen stool, before the couch gets a say. Want to try it?"));
-    await tick(at(WED, "09:31"), true);
-    expect(shown(0)).toContain("offer the kitchen stool as the spot");
-    expect(shown(0)).toContain("the one part of her day that never moves");
-    expect(sends()).toHaveLength(1);
-    expect(await suggestion(s.id)).toMatchObject({ outcome: "delivered" });
-  });
 
   it("a morning text that doesn't raise it leaves it not raised", async () => {
     const s = await nextStep("morning");
@@ -214,32 +190,6 @@ describe("a next step sent as its own text now (#434)", () => {
     await tick(new Date(now.getTime() + 60_000));
     expect(sends()).toEqual(["What if the pages happen right after dinner, on the kitchen stool?"]);
     expect(await suggestion(s.id)).toMatchObject({ outcome: "delivered" });
-  });
-
-  it("a plan change raised this way: their yes is accepted and changes the plan", async () => {
-    const s = await planChange("now");
-    model.script(sendIt("Since evenings fall apart once you sit down: want to move the pages to 6:15, right after dinner?"));
-    await tick(new Date(now.getTime() + 60_000));
-    expect(shown(0)).toContain("the one part of her day that never moves");
-    expect(await suggestion(s.id)).toMatchObject({ outcome: "delivered" });
-
-    model.script({ tools: [{ name: "change_plan", input: { suggestion: suggestionRef(s.id) } }] }, "Done: 6:15 from tonight.");
-    await texts("yes let's do that", 30);
-    expect(await suggestion(s.id)).toMatchObject({ outcome: "agreed" });
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, tester.id)).orderBy(desc(plans.version));
-    expect(plan).toMatchObject({ status: "locked", stepTime: "18:15" });
-  });
-
-  it("raised in a reply first: the text still queued for it never goes", async () => {
-    const s = await nextStep("now");
-    model.script(raised(s), "Funny timing: what if the pages happen right after dinner, on the kitchen stool?");
-    await texts("the couch got me again last night", 0);
-    expect(await suggestion(s.id)).toMatchObject({ outcome: "delivered" });
-
-    model.script(sendIt("What if the pages happen right after dinner?"));
-    await tick(new Date(now.getTime() + 30 * 60_000));
-    expect(sends()).toHaveLength(1);
-    expect((await founderEntries())[0]).toMatchObject({ status: "cancelled" });
   });
 
   it("a reply that doesn't raise it leaves its text queued and the next step not raised", async () => {

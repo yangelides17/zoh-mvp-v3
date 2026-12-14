@@ -14,6 +14,7 @@ import type { Db } from "../db/client.js";
 import type { Tester } from "../db/schema.js";
 import { DESIGNER_TOOLS, executeDesignerTool, type ToolContext } from "./tools.js";
 import { buildPlanningPortrait } from "./portrait.js";
+import { GOALS } from "../coach/prompt.js";
 import { weekdayOf } from "../time.js";
 import { localDate } from "../coach/state.js";
 import type { Logger } from "../pipeline/inbound.js";
@@ -36,6 +37,11 @@ function designerInstructions(): string {
     "",
     "2. **Write wake-ups** for the schedule. One entry per step, per milestone date, per to-do date,",
     "   per rule need. For ZOH-delivered items (quiz, flash card), one entry per item — no doubles.",
+    "   The portrait lists the texts their rules call for (the morning kickoff, the check-in before a step,",
+    "   the follow-up after it, a rest-day text, the Sunday recap), each with its window. Those rules are how",
+    "   the person shapes ZOH's texts: they turn one off or move its time, so a text planned from a rule",
+    "   carries its rule_id and need_date and sits inside its window. design_step answers with the texts a",
+    "   new step calls for. A text around a step carries both its step_id and its rule_id.",
     "",
     "3. **Write the situation brief** (~150 words, forward-looking, every claim citing refs).",
     "",
@@ -59,6 +65,11 @@ function designerInstructions(): string {
     "- Stall signal: 14 days without progress on the current milestone — flag it if unaddressed.",
     "- Nothing that changes what someone agreed to happens without their quoted yes.",
     "- When in doubt, do less. Plan the texts most likely to get an honest reply, and little else.",
+    "",
+    // #445: how a step is designed, from the voice page (docs/coach-voice.md, "Designing steps").
+    "## Designing steps",
+    "",
+    GOALS.stepDesigner,
   ].join("\n");
 }
 

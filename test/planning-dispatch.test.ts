@@ -28,6 +28,7 @@ import { insertMilestone } from "../src/memory/milestone-tools.js";
 import { upsertRhythmNeed, populateSilenceNeeds, refreshSilenceNeed } from "../src/planning/needs.js";
 import { nightlyGate, runPlanningPass } from "../src/planning/pass.js";
 import { createDispatcher, type DispatcherDeps } from "../src/schedule/dispatcher.js";
+import { endPause, startPause } from "../src/testers/pauses.js";
 import { noopDayKeeper, makeDb, FakeClaudeModel } from "./helpers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { zonedTime } from "../src/time.js";
@@ -149,6 +150,34 @@ describe("rhythm need TZ", () => {
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
     for (let i = 0; i < 5; i++) await d.tick();
     expect(calls).toBe(1);
+  });
+});
+
+// ─── #445: on a break they asked for, nothing is owed ─────────────────
+
+describe("a break they asked for", () => {
+  it("an unmet need runs no planner while it's on, and one run once they're back", async () => {
+    await createStepWithNeed("2026-12-15", ["18:00"]);
+    await startPause(db, tester, { at: zonedTime("2026-12-15", "08:00", TZ), reason: "flu" });
+    let calls = 0;
+    const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
+    await d.tick();
+    expect(calls).toBe(0);
+    expect(await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "need_unmet")))).toEqual([]);
+
+    await endPause(db, tester.id, { at: zonedTime("2026-12-15", "18:30", TZ), by: "tester" });
+    await d.tick();
+    expect(calls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a review queued during it waits for them to be back", async () => {
+    await startPause(db, tester, { at: zonedTime("2026-12-15", "08:00", TZ) });
+    await db.update(testers).set({ reviewQueuedAt: zonedTime("2026-12-15", "09:00", TZ) }).where(eq(testers.id, tester.id));
+    let calls = 0;
+    const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
+    await d.tick();
+    expect(calls).toBe(0);
+    expect((await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!.reviewQueuedAt).not.toBeNull();
   });
 });
 

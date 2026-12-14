@@ -1,5 +1,4 @@
 import type { Plan, StepDay } from "../db/schema.js";
-import { addDays } from "../time.js";
 import { isStepDay } from "./plan.js";
 
 /**
@@ -10,32 +9,6 @@ import { isStepDay } from "./plan.js";
 export type DayRecord = Pick<StepDay, "date" | "status" | "planId">;
 /** Version and change kind are optional: without them, no version is an upgrade. */
 export type PlanTerms = Pick<Plan, "id" | "endsOn"> & Partial<Pick<Plan, "version" | "changeKind">>;
-
-export interface DaySummary {
-  /** Step days in a row that count, ending with the newest closed one. */
-  streak: number;
-  /** The newest day the streak counts, if it's still running: says whether today is already in it. */
-  streakThrough?: string;
-  /** Missed step days in a row, ending with the newest closed one. */
-  missesInARow: number;
-  /** Reduced days in a row, ending with the newest closed one. */
-  reducedInARow: number;
-}
-
-/**
- * `days`: step days with a status, newest first; an open day (no status yet) is left out by the caller.
- * The streak is the run that's still going (see `streakRuns`).
- */
-export function summarizeDays(days: DayRecord[], plans: PlanTerms[]): DaySummary {
-  const closed = days.filter((d) => d.status !== null);
-  const { current } = streakRuns(closed, plans);
-  return {
-    streak: current?.length ?? 0,
-    streakThrough: current?.to,
-    missesInARow: inARow(closed, "missed"),
-    reducedInARow: inARow(closed, "done_reduced"),
-  };
-}
 
 export interface StreakRun {
   length: number;
@@ -119,9 +92,4 @@ export function hitRate(days: DayRecord[], plans: Pick<Plan, "id" | "days" | "st
     return !plan || isStepDay(plan, d.date);
   });
   return { done: counted.filter((d) => d.status !== "missed").length, closed: counted.length };
-}
-
-function inARow(days: DayRecord[], status: DayRecord["status"]): number {
-  const firstOther = days.findIndex((d) => d.status !== status);
-  return firstOther === -1 ? days.length : firstOther;
 }

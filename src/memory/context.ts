@@ -1,16 +1,16 @@
-import { and, desc, eq, gt, gte, isNotNull, isNull, lt, notExists } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, notExists } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
-import { memoryForgotten, messages, onboardingCalls, stepDays, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { ACCOUNTABILITY_ENTRY_TYPES, memoryForgotten, messages, onboardingCalls, type Message, type Tester, type Verdict } from "../db/schema.js";
 import { currentBrief } from "../schedule/brief.js";
 import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
 import { notesSections } from "./person.js";
+import { getActiveGoalPages, judgedSteps } from "./views.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
-import { memoryStart, messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
+import { memoryStart, messageRef, sentTime } from "./helpers.js";
 import {
   ensureRequiredPages,
-  getChildren,
   getDailies,
   getEntries,
   getEntrySourcesBatch,
@@ -28,8 +28,10 @@ import type { MemoryEntry, MemoryPage } from "../db/schema.js";
 
 /** Daily docs shown on every reply, newest first. */
 export const DAILY_DOCS_SHOWN = 7;
-/** #311: step days shown in the step history (the days before yesterday; yesterday is on the sheet). */
+/** #311, #445: judged steps shown in the step history (before today; open steps are in the accountability state). */
 export const STEP_HISTORY_DAYS = 14;
+/** How far back the step history looks for judged steps. */
+const STEP_HISTORY_REACH_DAYS = 60;
 /** #311: files they sent, listed by ref so an earlier one can be opened. */
 export const FILES_SHOWN = 10;
 /** #311: the brief's label: what it is, and that its notes on what to send are for planned texts, not replies. */
@@ -81,11 +83,11 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
   sections.push(...(await section("the planner's account of their week", () => briefSection(db, tester))));
   sections.push(...(await section("their memory pages", () => pageSections(db, tester, now))));
 
-  // 5. The step history before yesterday.
+  // 5. The step history before today.
   sections.push(
     ...(await section("their step history", async () => {
-      const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
-      return stepHistory(db, tester, yesterday, opts.stepHistoryDays ?? STEP_HISTORY_DAYS);
+      const today = serviceDate(now, await withDaySteps(db, tester, now));
+      return stepHistory(db, tester, today, opts.stepHistoryDays ?? STEP_HISTORY_DAYS);
     })),
   );
 
@@ -154,48 +156,31 @@ async function pageSections(db: Db, tester: Tester, now: Date): Promise<string[]
   }
   sections.push(rootLines.join("\n"));
 
-  // 4. Focus goal page (if the tester has one): its parent area's About, its own About + entries, and its step path
-  if (tester.goalSlug) {
-    const goalPage = await getGoalPage(db, tester.id, tester.goalSlug);
-    if (goalPage) {
-      await renderGoalSection(db, tester, goalPage, allPages, sections);
-    }
-  }
+  // 4. Focus goal page (if the tester has one): its parent area's About, its own About + entries. #445: what they've
+  // committed to and where it stands is the accountability state, not here.
+  // A goal page made with their first commitment has no slug, so without one by slug it's their most recently active.
+  const goalPage =
+    (tester.goalSlug ? await getGoalPage(db, tester.id, tester.goalSlug) : undefined) ??
+    (await getActiveGoalPages(db, tester.id, serviceDate(now, tester), 1))[0];
+  if (goalPage) await renderGoalSection(db, tester, goalPage, allPages, sections);
   return sections;
 }
 
-const STATUS: Record<NonNullable<StepDay["status"]>, string> = { done: "done", done_reduced: "done (smaller)", missed: "missed" };
+const VERDICT: Record<Verdict, string> = { kept: "kept", partly_kept: "partly kept", missed: "missed", excused: "excused" };
 const dayLabel = (date: string) => `${weekdayOf(date).slice(0, 1).toUpperCase()}${weekdayOf(date).slice(1)} ${date}`;
-/** Texts from before "forget everything" are never read again; nor are step days or files from then. */
 
 /**
- * #311: closed step days before yesterday (up to 14; #312: the step designer reads 28), with how each went in their words. Never ZOH's private take or
- * what they can now do (those stay with the founders), nor days from before "forget everything".
+ * #311, #445: their judged steps before today (up to `days` of them), newest first, each with its verdict and the
+ * reason it was given. Open steps (today's, overdue) are in the accountability block. Never steps from before
+ * "forget everything".
  */
-async function stepHistory(db: Db, tester: Tester, yesterday: string, days: number): Promise<string[]> {
+async function stepHistory(db: Db, tester: Tester, today: string, days: number): Promise<string[]> {
   // The day of "forget everything" is left out whole: what they said that morning was forgotten too.
-  const since = tester.memorySince ? serviceDate(tester.memorySince, tester) : undefined;
-  const rows = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, yesterday), isNotNull(stepDays.status), ...(since ? [gt(stepDays.date, since)] : [])))
-    .orderBy(desc(stepDays.date))
-    .limit(days);
+  const since = tester.memorySince ? addDays(serviceDate(tester.memorySince, tester), 1) : addDays(today, -STEP_HISTORY_REACH_DAYS);
+  const rows = (await judgedSteps(db, tester.id, since, addDays(today, -1))).reverse().slice(0, days);
   if (!rows.length) return [];
-  const lines = rows.map((d) => {
-    const how = [
-      d.note && `they said: ${d.note}`,
-      d.proofSeen && `proof: ${d.proofSeen}`,
-      d.reflection && `reflection: ${d.reflection}`,
-      d.wentWell && `went well: ${d.wentWell}`,
-      d.inTheWay && `in the way: ${d.inTheWay}`,
-      d.differently && `differently: ${d.differently}`,
-      d.gaps && `gaps: ${d.gaps}`,
-    ].filter(Boolean);
-    const moved = d.movedTime ? `, moved to ${d.movedTime} that day` : "";
-    return `- ${dayLabel(d.date)}, ${STATUS[d.status!]}${moved}: ${d.step ? `"${d.step}"` : "the plan's step"}${how.length ? ` (${how.join("; ")})` : ""}`;
-  });
-  return [`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n${lines.join("\n")}`];
+  const lines = rows.map((j) => `- ${dayLabel(j.date)}, ${VERDICT[j.verdict]}: "${j.text}"${j.reason ? ` (${j.reason})` : ""}`);
+  return [`STEP HISTORY (before today, newest first; today's and overdue steps are in the accountability state)\n${lines.join("\n")}`];
 }
 
 /** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file).
@@ -271,7 +256,9 @@ function renderEntry(e: MemoryEntry, sourcesMap?: Map<string, { kind: string; re
 /** Render the focus goal's section: parent area context, the goal page, results, milestones and the live tracker. */
 async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, allPages: MemoryPage[], sections: string[]): Promise<void> {
   const parent = goalPage.parentId ? allPages.find((p) => p.id === goalPage.parentId) : undefined;
-  const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => e.status === "current" || e.status === "open");
+  // What they know and noted about the goal. Commitments, rhythms, steps, logs and verdicts are the accountability
+  // state and the step history (each capped there), so they are left out here.
+  const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => (e.status === "current" || e.status === "open") && !ACCOUNTABILITY_ENTRY_TYPES.has(e.type));
   // #422 fix: batch-load sources for goal entries
   const goalSourcesMap = await getEntrySourcesBatch(db, goalEntries.map((e) => e.id));
   const lines = [
@@ -307,23 +294,5 @@ async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, a
     lines.push(`Milestones: ${mLines.join("; ")}`);
   }
 
-  if (goalPage.goalSlug) {
-    const versions = await stepPath(db, tester.id, goalPage.goalSlug);
-    if (versions.length) {
-      const latest = versions.at(-1)!;
-      const steps = versions.map(
-        (v) => `v${v.version}: ${v.step}${v.destination ? ` → ${v.destination}` : ""}${v.endsOn ? ` (lighter, through ${v.endsOn})` : ""}${v.id === latest.id ? " (current)" : ""}`,
-      );
-      lines.push(`Step path: ${steps.join(" → ")}`);
-      // #311: the plan itself is on the sheet (it changes mid-reply); where it's headed and why it is what it is are here.
-      if (latest.destination) lines.push(`Destination: ${latest.destination}`);
-      lines.push(`Why this plan (v${latest.version}): ${latest.reason}`);
-    }
-    const reasons = await switchReasons(db, tester);
-    if (reasons.size > 0) {
-      const entries = [...reasons.entries()].map(([pair, r]) => `${pair}: ${r.reason}`);
-      lines.push(`Goal switches: ${entries.join("; ")}`);
-    }
-  }
   sections.push(lines.join("\n"));
 }
