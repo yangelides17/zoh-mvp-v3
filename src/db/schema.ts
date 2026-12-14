@@ -1044,6 +1044,8 @@ export const memoryEntryAccountability = pgTable(
     stepId: uuid("step_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** The milestone it counts toward. */
     logMilestoneId: uuid("log_milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** #444: true when the log's amount pushes the milestone total past its measure target. */
+    overDelivery: boolean("over_delivery"),
 
     // ── Judgment fields (separate judgment entry, one current per step) ──
     /** The step this judgment is about. */
@@ -1051,6 +1053,8 @@ export const memoryEntryAccountability = pgTable(
     /** Verdict: kept, partly_kept, missed, excused. */
     verdict: text("verdict", { enum: VERDICTS }),
     verdictReason: text("verdict_reason"),
+    /** #444: the rhythm text the verdict relies on (code checks it's a substring of the step's rhythm version). */
+    rhythmQuote: text("rhythm_quote"),
     /** Log entry refs used for this judgment. */
     verdictLogIds: text("verdict_log_ids").array(),
     /** Constraint break notes. */
