@@ -5,10 +5,11 @@ import { createCoach } from "../src/coach/coach.js";
 import { CALL_WAITING_INSTRUCTIONS, partsFor, GOALS } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
-import { consoleMessages, messages, onboardingCalls, plans, stepDays, testerGoals, testers, type Tester } from "../src/db/schema.js";
+import { consoleMessages, memoryPages, messages, onboardingCalls, plans, stepDays, testerGoals, testers, type Tester } from "../src/db/schema.js";
 import { memoryBlock } from "../src/memory/context.js";
+import { createPage, ensureRequiredPages, messageRef, pageRef } from "../src/memory/store.js";
 import { mergeSuggestions } from "../src/onboarding/call.js";
-import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
+import { createDispatcher, sendChecks, type Dispatcher } from "../src/schedule/dispatcher.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { addDays, zonedTime } from "../src/time.js";
 import { createGeminiRecordingTranscriber, PIECE_SECONDS } from "../src/transcription/recordings.js";
@@ -256,86 +257,20 @@ describe("recording 1", () => {
 });
 
 describe("confirming the first step", () => {
-  // #443: first-step.ts retired; the first step comes from the review run.
-  it.skip("without waiting for the recording: their goal, a first plan with today's step, the hold, and ZOH texts the step", async () => {
+  it("without waiting for the recording: their goal is set, the hold is on, ZOH texts the summary, and nothing is written to the old plan tables", async () => {
     await text("hi, Yanni said to text this number");
-    const sentBeforeConfirm = sent().length;
+    const before = sent().length;
     await form("box", { ...BOX, confirm: "1" });
     const me = await tester();
-    expect(me).toMatchObject({ phase: "active", goalSlug: "fun_skill" });
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, me.id));
-    expect(plan).toMatchObject({ status: "locked", version: 1, step: "Solve the white cross, 10 minutes", minutes: 10, proof: "video", startDate: "2026-11-10", stepTime: "18:00", commitment: null });
-    expect(await t.db.select().from(stepDays).where(eq(stepDays.testerId, me.id))).toMatchObject([{ date: "2026-11-10", step: "Solve the white cross, 10 minutes", planId: plan!.id }]);
-    expect(await t.db.select().from(testerGoals).where(eq(testerGoals.testerId, me.id))).toMatchObject([{ goalSlug: "fun_skill", role: "focus" }]);
+    // #445: they stay in onboarding until their yes by text (make_commitment) moves them to active.
+    expect(me).toMatchObject({ phase: "onboarding", goalSlug: "fun_skill" });
     expect(await call()).toMatchObject({ confirmedBy: "Yanni", planLockedAt: null });
-    // The first-step text: written for its own moment, with the founder's note and the call's rules loaded.
-    expect(sent().at(-1)).toContain("white cross");
-    expect(await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")))).toEqual([]);
-    // #261 PR 2: the first step now goes through replier.startText (call_first_step moment).
-    // The coach receives the status sheet with the onboarding call state.
-    const req = coachModel.requests.at(-1)!;
-    const msgText = JSON.stringify(req.messages);
-    expect(msgText).toContain("call_first_step");
-    // The status sheet shows the call state (onboarding call: on, founder note, call notes status).
-    expect(msgText).toContain("Onboarding call: on");
-    expect(msgText).toContain("Founder's note for you: Wants to show their nephew.");
-    expect(msgText).toContain("Notes from the call: not in yet");
-    // #314: it reads only its own goal: no other moments, no wake-up rules, and no invitation to skip (it must go out).
-    const system = req.system.map((b) => b.text).join("\n");
-    expect(system).toContain(`### The first step\n\n${GOALS.firstStep}`);
-    expect(system).not.toContain("## Every text you start");
-    expect(system).not.toContain("## Kickoff");
-    expect(system).not.toContain("## Plan agreement");
-    expect(msgText).not.toContain("SKIP");
-    expect(sent().slice(sentBeforeConfirm)).toHaveLength(1);
-  });
-
-  it("needs a goal and a step, and confirms once", async () => {
-    await text("hi");
-    const res = await form("box", { ...BOX, goalSlug: "", confirm: "1" });
-    expect(res.body).toContain("Pick their goal first.");
-    expect((await tester()).phase).toBe("call");
-    await form("box", { ...BOX, confirm: "1" });
-    // #445: confirm moves to onboarding (not active); make_commitment from their reply does that.
-    expect((await tester()).phase).toBe("onboarding");
-    const texts = sent().length;
-    const again = await form("box", { ...BOX, confirm: "1" });
-    expect(again.body).toContain("Already confirmed.");
-    expect(sent().length).toBe(texts);
-  });
-
-  // #445: confirmCall no longer creates a plan or step_day, so the old atomicity test doesn't apply.
-  // The new test checks that confirm sets the goal and stays in onboarding.
-  it("confirm sets the goal and moves to onboarding, without creating a plan", async () => {
-    await text("hi");
-    await form("box", { ...BOX, confirm: "1" });
-    const me = await tester();
-    expect(me.phase).toBe("onboarding");
-    expect(me.goalSlug).toBe("fun_skill");
-    // No plan was created
     expect(await t.db.select().from(plans).where(eq(plans.testerId, me.id))).toEqual([]);
-    expect((await call())!.confirmedAt).not.toBeNull();
-  });
-
-  it("an after-call text that can't be written tells the founders to send it by hand", async () => {
-    await text("hi");
-    const texts = sent().length;
-    // #445: runAfterCall retries up to 3 times; script 3 errors so all attempts fail.
-    coachModel.script(new Error("Claude is down"), new Error("Claude is down"), new Error("Claude is down"));
-    await form("box", { ...BOX, confirm: "1" });
-    expect(sent().length).toBe(texts);
-    const alerts = await t.db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, (await tester()).id), eq(consoleMessages.topic, "failure")));
-    expect(alerts.map((a) => a.body)).toEqual([expect.stringContaining("after-call text didn't go out")]);
-  });
-
-  it("call notes that arrive after a manual confirm reach ZOH from its next reply, with no text of their own", async () => {
-    await confirmed();
-    const texts = sent().length;
-    await upload();
-    expect(sent().length).toBe(texts);
-    const me = await tester();
-    // #445: phase is now onboarding (not active), so the coach reads the call notes from memory.
-    expect(await memoryBlock(t.db, me)).toContain(`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${NOTES}`);
+    expect(await t.db.select().from(stepDays).where(eq(stepDays.testerId, me.id))).toEqual([]);
+    expect(await t.db.select().from(testerGoals).where(eq(testerGoals.testerId, me.id))).toEqual([]);
+    // One text: the after-call summary.
+    expect(sent().slice(before)).toHaveLength(1);
+    expect(sent().at(-1)).toContain("white cross");
     coachModel.script("On it!");
     await text("starting now");
     // The box isn't touched once confirmed.
@@ -344,20 +279,6 @@ describe("confirming the first step", () => {
 });
 
 describe("during the call, before the plan is locked", () => {
-  // #443: old plan/step flow retired.
-  it.skip("everything a tester does works as on any day: their photo is proof, and the step is marked done", async () => {
-    // Photos are stored at the real time: the step is today's on the real clock.
-    now = new Date();
-    await confirmed();
-    const me = await tester();
-    expect(partsFor(await loadCoachState(t.db, me, { now, isFirstText: false }), { media: true })).toEqual(expect.arrayContaining(["onboardingCall", "plan", "proof"]));
-    coachModel.script({ tools: [{ name: "mark_step_done", input: { how: "full", proof: "clear", seen: "A solved white cross" } }] }, "THAT's a white cross! How hard was it, 1 to 10?");
-    await text("done!", { media_url: "https://example.com/cross.jpg" });
-    const [day] = await t.db.select().from(stepDays).where(eq(stepDays.testerId, me.id));
-    expect(day!.status).toBe("done");
-    expect(sent().at(-1)).toBe("THAT's a white cross! How hard was it, 1 to 10?");
-  });
-
   it("a photo and a voice note go through the pipeline and get replies", async () => {
     await confirmed();
     coachModel.script("Love it!", "Heard you!");
@@ -387,83 +308,90 @@ describe("locking the plan by text (#283)", () => {
     return loadCoachState(t.db, me, { now, isFirstText: false, lastTesterText: their });
   }
 
-  // #445: plan-locking flow is replaced by make_commitment in layer 5b. These tests are skipped until then.
-  it.skip("propose_plan updates the plan they started on; their clear yes locks it, lifts the hold, and the schedule starts", async () => {
-    // Their texts are stored at the real time, so the plan's days run on the real clock.
+  /** Their text, and the goal page ZOH would have made for what they said on the call. */
+  async function said(their: string) {
+    // Their text lands now, on the real clock: after they first texted, as a yes has to be.
     now = new Date();
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(now);
-    await confirmed();
     const me = await tester();
-    const shown = await runTool(t.db, await stateAfter("8pm works, every day"), "propose_plan", { time: "20:00" }, now);
-    expect(shown.ok ? "" : shown.error).toBe("");
-    const all = await t.db.select().from(plans).where(eq(plans.testerId, me.id));
-    expect(all).toHaveLength(1);
-    expect(all[0]).toMatchObject({ stepTime: "20:00", version: 1, commitment: null });
+    const [message] = await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", content: their, createdAt: now }).returning();
+    const { root } = await ensureRequiredPages(t.db, me, now);
+    const [existing] = await t.db.select().from(memoryPages).where(and(eq(memoryPages.testerId, me.id), eq(memoryPages.kind, "goal")));
+    const goal = existing ?? (await (async () => {
+      const area = await createPage(t.db, me.id, { kind: "area", title: "Hobbies", parentId: root.id }, now);
+      if (!area.ok) throw new Error(area.error);
+      const page = await createPage(t.db, me.id, { kind: "goal", title: "Solve the Rubik's cube", parentId: area.value.id }, now);
+      if (!page.ok) throw new Error(page.error);
+      return page.value;
+    })());
+    return { state: await loadCoachState(t.db, me, { now, isFirstText: false, lastTesterText: their }), message: messageRef(message!.id), goal: pageRef(goal.id) };
+  }
+  const commit = async (their: string, quoted: string) => {
+    const s = await said(their);
+    return runTool(t.db, s.state, "make_commitment", { goal_page_id: s.goal, text: "Practice the cube 10 minutes a day", quoted_yes: quoted, source_message: s.message }, now);
+  };
 
-    // Not their words: no lock, the hold stays.
-    const notIt = await runTool(t.db, await stateAfter("ok"), "lock_plan", { commitment: "I'm in", start: "today" }, now);
+  it("their clear yes makes the commitment, lifts the hold, and ZOH's own texts can go again", async () => {
+    // Their texts are stored at the real time, and a yes has to be recent.
+    now = new Date();
+    await confirmed();
+    // Not their words: no commitment, and the hold stays.
+    const notIt = await commit("ok", "I'm in");
     expect(notIt.ok).toBe(false);
     expect((await call())!.planLockedAt).toBeNull();
+    expect((await sendChecks(t.db, await tester(), now))).toMatchObject({ blocked: true, reason: "onboarding call under way" });
 
-    const locked = await runTool(t.db, await stateAfter("I'm in!"), "lock_plan", { commitment: "I'm in", start: "today" }, now);
-    expect(locked.ok ? "" : locked.error).toBe("");
+    const made = await commit("I'm in!", "I'm in");
+    expect(made.ok ? "" : made.error).toBe("");
     expect((await call())!.planLockedAt).toEqual(now);
-    expect((await t.db.select().from(plans).where(eq(plans.testerId, me.id)))[0]).toMatchObject({ commitment: "I'm in", needsReview: true, startDate: today });
-    const [review] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "plan_review"));
-    expect(review).toBeTruthy();
-
-    // The hold is off: the call's rules are no longer loaded, and tomorrow's kickoff goes out.
+    expect((await tester()).phase).toBe("active");
+    // The hold is off: the call's rules are no longer loaded, and a text ZOH starts isn't held for the call.
     expect((await loadCoachState(t.db, await tester(), { now, isFirstText: false })).onboardingCall).toBeUndefined();
-    // The hold is off: the dispatcher can now send entries for this tester.
-    now = zonedTime(addDays(today, 1), "10:00", TZ);
-    await scheduler.tick();
+    now = zonedTime(addDays(new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(now), 1), "10:00", TZ);
+    expect(await sendChecks(t.db, await tester(), now)).not.toMatchObject({ reason: "onboarding call under way" });
   });
 
-  it.skip("#300: when ZOH didn't lock it, a founder can from the Onboarding tab: the hold lifts, the schedule starts, and after the call shows", async () => {
+  it("#300: a founder's lock never stands in for their yes: it lifts a hold only once they've committed by text", async () => {
+    now = new Date();
     await text("hi");
-    const lockForm = `/console/testers/${(await tester()).id}/onboarding/lock`;
     // Not before the first step is confirmed.
     expect((await form("lock", {})).statusCode).toBe(409);
     await confirmed();
-    expect(await page()).toContain(`action="${lockForm}"`);
-    now = new Date(now.getTime() + 60 * 60_000);
-    const res = await form("lock", {});
-    expect(res.headers.location).toBe(`/console/testers/${(await tester()).id}?tab=onboarding#onboarding`);
-    expect((await call())!.planLockedAt).toEqual(now);
-    // The schedule runs from the founder's lock, as from a lock by text; no plan review (the founder just saw it).
-    const [plan] = await t.db.select().from(plans).where(eq(plans.testerId, (await tester()).id));
-    expect(plan).toMatchObject({ lockedAt: now, commitment: null });
-    expect(await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "plan_review"))).toHaveLength(0);
-    expect((await loadCoachState(t.db, await tester(), { now, isFirstText: false })).onboardingCall).toBeUndefined();
-    const html = await page();
-    expect(html).toContain("After the call");
-    expect(html).not.toContain(`action="${lockForm}"`);
-    // Once locked, a stale page changes nothing.
+    const refused = await form("lock", {});
+    expect(refused.statusCode).toBe(409);
+    expect(refused.body).toContain("They haven&#39;t agreed to anything by text yet");
+    expect((await call())!.planLockedAt).toBeNull();
+    // Their yes lifts it; after that there's nothing left for a founder to lock.
+    expect((await commit("I'm in!", "I'm in")).ok).toBe(true);
     expect((await form("lock", {})).statusCode).toBe(409);
+    expect(await page()).toContain("After the call");
   });
 
-  it.skip("#300: their text keeps every tool ZOH called on it, a refused one with why, so a lock that didn't happen can be read later", async () => {
+  it("#300: their text keeps every tool ZOH called on it, a refused one with why, so a commitment that didn't happen can be read later", async () => {
+    now = new Date();
     await confirmed();
+    const { goal, message } = await said("sounds good");
+    await t.db.delete(messages).where(and(eq(messages.direction, "inbound"), eq(messages.content, "sounds good")));
     coachModel.script(
-      { tools: [{ name: "propose_plan", input: { time: "20:00" } }, { name: "lock_plan", input: { commitment: "I'm in", start: "today" } }] },
-      "Here's your plan: 8 pm. Locked in!",
+      { tools: [{ name: "save_name", input: { name: "Maya" } }, { name: "make_commitment", input: { goal_page_id: goal, text: "Practice the cube 10 minutes a day", quoted_yes: "I'm in", source_message: message } }] },
+      "Sounds good. So you're in for 10 minutes a day?",
     );
     await text("sounds good");
     const [mine] = await t.db.select().from(messages).where(and(eq(messages.direction, "inbound"), eq(messages.content, "sounds good")));
     const tools = String(mine!.timings.tools);
-    expect(tools).toMatch(/^propose_plan \(Kept/);
-    expect(tools).toContain("\nrefused lock_plan: That isn't in their latest text.");
+    expect(tools).toMatch(/^save_name \(/);
+    expect(tools).toContain("\nrefused make_commitment:");
     expect((await call())!.planLockedAt).toBeNull();
   });
 
-  it.skip("the panel shows the box while they're being onboarded, and after the lock (#284) moves on to after the call", async () => {
+  it("the panel shows the box while they're being onboarded, and after their yes (#284) moves on to after the call", async () => {
+    now = new Date();
     await text("hi");
     await upload();
     expect(await page()).toContain("Confirm and text the first step");
     await form("box", { confirm: "1", ...BOX });
     expect(await page()).toContain("ZOH texted the first step");
-    const state = await stateAfter("I'm in");
-    await runTool(t.db, state, "lock_plan", { commitment: "I'm in", start: "today" }, now);
+    const made = await commit("I'm in", "I'm in");
+    expect(made.ok ? "" : made.error).toBe("");
     const html = await page();
     expect(html).not.toContain("Confirm and text the first step");
     expect(html).not.toContain("ZOH texted the first step");

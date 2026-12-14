@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
-import { makeDb, noopDayKeeper } from "./helpers.js";
+import { makeDb, noopDayKeeper, seedCommitment } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   consoleMessages, messages, onboardingCalls, plans, scheduleEntries, scheduleEvents,
@@ -342,10 +342,15 @@ describe("firstStep", () => {
     expect(sb.sent[0]!.content).toBe("Good morning!");
   });
 
-  it("founder lock from #304 ends the hold", async () => {
+  it("founder lock from #304 ends the hold, once they've committed by text (#445)", async () => {
     const tester = await insertTester({ phase: "active", confirmed: true });
 
-    // Lock the plan as a founder
+    // No commitment yet: a founder's click doesn't stand in for their yes.
+    expect(await founderLock(db, tester, baseNow)).toContain("haven't agreed to anything by text yet");
+    expect((await sendChecks(db, tester, baseNow)).blocked).toBe(true);
+
+    // With their commitment on record, a founder can lift a hold that's still on.
+    await seedCommitment(db, tester, new Date(baseNow.getTime() - 60 * 60_000));
     const err = await founderLock(db, tester, baseNow);
     expect(err).toBeUndefined();
 

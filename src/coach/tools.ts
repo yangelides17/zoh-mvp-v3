@@ -19,8 +19,6 @@ import { alertFeedback, alertRestart, saveFlag } from "../console/alerts.js";
 import { endPause, startPause } from "../testers/pauses.js";
 import { claimRequest, closeRequest, doneLine, findRequest, recordAnswer } from "../console/requests.js";
 import { optOut } from "../testers/commands.js";
-import { agreeNextStep, endHold } from "../onboarding/call.js";
-import { goalMetrics, setFocusGoal } from "../testers/goals.js";
 import {
   approvedKind,
   approvedProposal,

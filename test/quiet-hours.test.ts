@@ -18,7 +18,6 @@ import {
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
 import { LINE, ME, makeApp, echoWakeUp, entryMoment, seedCommitment, seedStep, stepScheduleWithFallback, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
@@ -85,7 +84,6 @@ async function setup(o: { time: string; minutes: number; chosen?: { start: strin
     commitment: "I'm in",
     lockedAt: at(SUN, "12:00"),
   });
-  await setFocusGoal(t.db, tester!.id, "bedtime", at(SUN, "12:00"), "remove");
   await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "LET'S GO", createdAt: at(SUN, "12:00"), sentAt: at(SUN, "12:00") });
   // #445: quiet hours fit around when each day's step is expected (the steps the planning pass designed).
   const committed = await seedCommitment(t.db, tester!, at(SUN, "11:59"));

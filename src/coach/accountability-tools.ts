@@ -104,6 +104,10 @@ export async function makeCommitment(
     const { updateTester } = await import("../testers/testers.js");
     await updateTester(db, tester.id, { phase: "active" });
   }
+  // #445: their yes after the onboarding call is what lock_plan's was: it lifts the call's hold, so ZOH's own texts
+  // and the planning pass start (nothing else lifts it).
+  const { callHold, endHold } = await import("../onboarding/call.js");
+  if (await callHold(db, tester.id)) await endHold(db, tester.id, now);
 
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
   await alertAccountabilityVersion(db, tester.id, "commitment", entry.id, input.text, now);

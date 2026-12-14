@@ -5,7 +5,6 @@ import { createCoach, TOOL_BROKE } from "../src/coach/coach.js";
 import { consoleMessages, messages, plans, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
 import { SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
 import { activeRules, addEntry, pendingEntries } from "../src/schedule/store.js";
-import { setFocusGoal } from "../src/testers/goals.js";
 import { zonedTime } from "../src/time.js";
 import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
 
@@ -61,7 +60,6 @@ beforeEach(async () => {
     commitment: "I'm in",
     lockedAt: at(SUN, "12:00"),
   });
-  await setFocusGoal(t.db, tester.id, "exercise", at(SUN, "12:00"), "remove");
   const added = await addEntry(t.db, {
     testerId: tester.id,
     dueAt: at(MON, "20:00"),

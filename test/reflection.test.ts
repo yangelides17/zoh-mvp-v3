@@ -7,7 +7,6 @@ import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
 import { runTool } from "../src/coach/tools.js";
 import { messages, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, resetTester, updateTester } from "../src/testers/testers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
@@ -63,7 +62,6 @@ async function setup(): Promise<Tester> {
     commitment: "I'm in",
     lockedAt: at(SUN, "12:00"),
   });
-  await setFocusGoal(t.db, tester!.id, "exercise", at(SUN, "12:00"), "remove");
   return tester!;
 }
 
