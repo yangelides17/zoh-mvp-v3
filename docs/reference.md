@@ -172,6 +172,18 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   by default (switchable on the card). ZOH asks once and listens for 7 days (a dodge too: never asked again, but a
   later answer counts). Answers, dodges and no answer after 24 hours go to Alerts (not Needs you), counted on the
   badge; nothing after a stop. Only questions alert, not every reply.
+- Text everyone (#435, Yanni, Dec 13): `/console/blast` sends one word-for-word text, with up to 5 files, to every
+  active tester (done onboarding, not stopped, texted in the last 3 days) or to the people named (who skip "active",
+  never stop or number ownership). A blast is a `blasts` row plus one founder schedule entry per person
+  (`created_by_ref` "blast:<id>"), so quiet hours, stop and breaks hold it like any founder text. Its files are stored
+  once under `console/blast/<id>/` (a tester's delete leaves them), read once, and uploaded to Sendblue once at send;
+  an upload that fails stops the blast before anyone is texted. A text carries one file, so further files follow as
+  their own texts. Failures show as a line under the blast, never as per-tester alerts.
+- **Reversed (#435, Yanni, Dec 13): the founders' texts pass the 3-unanswered cap.** The console spec's rule 1 (#10)
+  held the founders' exact texts at 3 unanswered. Now the cap and the went-quiet pause count and hold only texts ZOH
+  starts on its own; a founder's text (word for word, one ZOH writes at their ask, a blast) neither counts nor is
+  held. Stop, quiet hours (unless "send now"), an asked-for break and the onboarding call still hold it. Its card
+  shows "hasn't answered the last N texts".
 - Founders' files (#168, Yanni, Nov 18): attached in the console chat (+ or a drop, one file, at most 100 MB), kept in
   the bucket under `console/<tester id>/`, read once before the console coach answers (videos by Gemini, documents as
   text, images by Claude). A file goes only as a word-for-word text (never riding a reply or the morning text): ZOH
@@ -415,6 +427,11 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   upload endpoint, documented at "Maximum file size: 100 MB" (https://docs.sendblue.com/api-v2/media/); whether
   text plus file arrives as one message or two bubbles, and whether an SMS tester's file ever reports delivered,
   are to be checked live.
+  Sending speed (#435, from Sendblue's docs, Dec 13): about 10 sends a second (100 requests per 10 seconds per
+  account); a send over a limit is declined, not queued. Outbound-first plans also cap "new contacts" (no
+  conversation in 30 days) at 15 an hour and 50 a day per line; whether that applies to our AI Agent plan is
+  unconfirmed. A blast sends one person after another from the dispatcher's tick, well under these.
+  https://docs.sendblue.com/limits/
 - **Sendblue opt-out:** Sendblue keeps its own opt-out list (STOP, QUIT, END, REVOKE, OPT OUT,
   CANCEL, UNSUBSCRIBE; START opts back in) and refuses every send to a number on it, the stop
   confirmation included. When a stopped tester texts us again, the app calls

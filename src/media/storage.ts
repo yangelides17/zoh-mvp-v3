@@ -128,3 +128,6 @@ export const fetchMedia: MediaFetcher = async (url) => {
   if (bytes.byteLength > MAX_MEDIA_BYTES) throw new MediaTooBigError("Media is over the size cap");
   return { bytes, contentType: res.headers.get("content-type") ?? "application/octet-stream" };
 };
+
+/** #435: where a blast's files live. One copy is on every recipient's thread, so a tester's delete leaves them. */
+export const BLAST_FOLDER = "console/blast/";

@@ -1,9 +1,81 @@
 {
-  "id": "17883764-1558-47f6-b33f-f4d945699362",
-  "prevId": "19d2d648-3a7d-45d5-96eb-70cebae9d9b2",
+  "id": "02f96b04-ee64-4a21-a96b-fe314e834174",
+  "prevId": "f39994c2-3d9a-4493-a010-7f87a2faafa3",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.blasts": {
+      "name": "blasts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "author": {
+          "name": "author",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'draft'"
+        },
+        "files": {
+          "name": "files",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "named": {
+          "name": "named",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "not_queued": {
+          "name": "not_queued",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.blocked_numbers": {
       "name": "blocked_numbers",
       "schema": "",
@@ -1978,7 +2050,7 @@
         },
         "memory_entries_origin_check": {
           "name": "memory_entries_origin_check",
-          "value": "\"memory_entries\".\"origin\" in ('stated', 'inferred')"
+          "value": "\"memory_entries\".\"origin\" in ('stated', 'inferred', 'migrated')"
         }
       },
       "isRLSEnabled": false
@@ -2008,6 +2080,12 @@
         "quote_message_id": {
           "name": "quote_message_id",
           "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "needs_confirmation": {
+          "name": "needs_confirmation",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         },

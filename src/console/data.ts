@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import type { Db } from "../db/client.js";
 import {
@@ -454,4 +454,16 @@ export async function waitingAlerts(db: Db, testerIds?: string[]): Promise<Conso
       ),
     )
     .orderBy(desc(consoleMessages.createdAt));
+}
+
+/** #435: texts sent to them since their last reply (ZOH's and the founders'), for a founder text's card. */
+export async function textsSinceReply(db: Db, tester: Pick<Tester, "phone" | "contextStartedAt">): Promise<number> {
+  const at = sql<string>`coalesce(${messages.sentAt}, ${messages.createdAt})`;
+  const mine = and(eq(messages.contactNumber, tester.phone), gte(messages.createdAt, tester.contextStartedAt));
+  const [heard] = await db.select({ at: sql<string | null>`max(${at})` }).from(messages).where(and(mine, eq(messages.direction, "inbound")));
+  const [row] = await db
+    .select({ n: count() })
+    .from(messages)
+    .where(and(mine, eq(messages.direction, "outbound"), heard?.at ? sql`${at} > ${new Date(heard.at)}` : undefined));
+  return row?.n ?? 0;
 }

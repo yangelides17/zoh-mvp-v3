@@ -133,7 +133,7 @@ async function bookkeep(db: Db, log: Logger, stored: Tester, now: Date): Promise
     const lastInboundAt = inRow?.at ? new Date(inRow.at) : undefined;
     const midnight = zonedTime(date, "00:00", tester.timeZone);
     const since = lastInboundAt && lastInboundAt > midnight ? lastInboundAt : midnight;
-    unanswered = await startedTextsSince(db, tester.id, since);
+    unanswered = await startedTextsSince(db, tester.id, since, { zohOnly: true });
   }
   const blockedBy = tester.stoppedAt
     ? "they texted stop"
