@@ -602,46 +602,45 @@ function hasStepRelativeEnd(w: { from: string; to: string }): boolean {
  *
  * What we do:
  * - Rules with any step-relative window end → windowType "relative_rhythm", scoped to the
- *   active rhythm. The window keywords stay as they are (the dispatcher in 5b resolves them
- *   against the rhythm's expected_work_times instead of the plan's stepTime). Mixed ends
- *   (e.g. {from:"wake", to:"step_minus_60"}) are set to relative_rhythm: the dispatcher
- *   resolves "wake" and "day_end" as clock regardless of windowType.
- * - days "step_days" → daySemantics "rhythm_applies", scoped to rhythm.
- * - days "rest_days" → daySemantics "rhythm_doesnt", scoped to rhythm.
- * - Pure clock windows (all ends are HH:MM, wake, day_end, wake_plus_N) stay clock, unscoped.
+ *   The window keywords stay as they are (5b rewires the dispatcher to resolve them against
+ *   each step's expected_work_times instead of the plan's stepTime). Mixed ends (e.g.
+ *   {from:"wake", to:"step_minus_60"}) are set to relative_rhythm: the dispatcher resolves
+ *   "wake" and "day_end" as clock regardless of windowType.
+ * - days "step_days" → daySemantics "rhythm_applies" (at least one open step that day).
+ * - days "rest_days" → daySemantics "rhythm_doesnt" (no open step that day).
+ * - Rules stay **unscoped** — a tester with two goals keeps one kickoff/checkin set that
+ *   applies to all their steps (scoping to one rhythm would lose coverage for the second).
+ * - Pure clock windows (all HH:MM, wake, day_end, wake_plus_N) stay clock.
  */
 async function migrateRules(
   db: Db, tester: Tester,
-  activeRhythmId: string | null,
+  _activeRhythmId: string | null,
   result: MigrateResult,
 ): Promise<void> {
   const testerRules = await db.select().from(rules)
     .where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
 
   for (const rule of testerRules) {
-    // Skip rules already scoped to a memory entry (from layer 2+)
-    if (rule.scope) continue;
+    if (rule.scope) continue; // already scoped (from layer 2+)
 
     const window = rule.window as { from: string; to: string };
     const days = rule.days as string | string[];
     const stepRelative = hasStepRelativeEnd(window);
     const hasOldDays = days === "step_days" || days === "rest_days";
 
-    if (!stepRelative && !hasOldDays) continue; // pure clock rule, nothing to change
+    if (!stepRelative && !hasOldDays) continue;
 
     const updates: Record<string, unknown> = { updatedAt: new Date() };
 
-    if (stepRelative && activeRhythmId) {
+    if (stepRelative) {
       updates.windowType = "relative_rhythm";
-      updates.scope = activeRhythmId;
     }
 
-    if (hasOldDays && activeRhythmId) {
+    if (hasOldDays) {
       updates.daySemantics = days === "step_days" ? "rhythm_applies" : "rhythm_doesnt";
-      if (!updates.scope) updates.scope = activeRhythmId;
     }
 
-    if (Object.keys(updates).length > 1) { // more than just updatedAt
+    if (Object.keys(updates).length > 1) {
       await db.update(rules).set(updates).where(eq(rules.id, rule.id));
       result.rulesReScoped++;
     }

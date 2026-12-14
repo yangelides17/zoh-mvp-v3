@@ -269,10 +269,8 @@ describe("dropped goal", () => {
 // ─── Rules and pointers ─────────────────────────────────────────────────
 
 describe("rules and pointers", () => {
-  it("step-relative seeded rules become relative_rhythm scoped to the rhythm", async () => {
-    // The seeded defaults (kickoff, checkin, followup, rest_day, week_lookback) are copied
-    // to the tester by syncRuleDefaults (which runs in makeDb). Before migration they are
-    // unscoped, windowType "clock", days "step_days"/"rest_days".
+  it("step-relative seeded rules become relative_rhythm, unscoped; day semantics set", async () => {
+    // The seeded defaults are copied to the tester. Before migration: unscoped, clock, step_days/rest_days.
     const before = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
     const kickoffBefore = before.find((r) => r.title === "kickoff");
     expect(kickoffBefore).toBeDefined();
@@ -280,31 +278,31 @@ describe("rules and pointers", () => {
     expect(kickoffBefore!.windowType).toBe("clock");
 
     const result = await migrateTester(db, tester, opts);
-    // kickoff: {from:"wake", to:"step_minus_60"} — step_minus_60 is step-relative → relative_rhythm
-    // checkin: {from:"step_minus_10", to:"step"} — both step-relative → relative_rhythm
-    // followup: {from:"step_plus_done_plus_5", to:"day_end"} — step_plus_done_plus_5 → relative_rhythm
-    // rest_day: {from:"wake", to:"wake_plus_180"} — both clock, but days "rest_days" → scoped with daySemantics
+    // kickoff, checkin, followup: step-relative ends → relative_rhythm
+    // rest_day: clock ends, but days "rest_days" → daySemantics set
     expect(result.rulesReScoped).toBeGreaterThanOrEqual(4);
 
     const after = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+
     const kickoff = after.find((r) => r.title === "kickoff")!;
     expect(kickoff.windowType).toBe("relative_rhythm");
-    expect(kickoff.scope).not.toBeNull();
-    const [rhythmEntry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, kickoff.scope!));
-    expect(rhythmEntry!.type).toBe("rhythm");
+    expect(kickoff.scope).toBeNull(); // unscoped — applies to all steps
+    expect(kickoff.daySemantics).toBe("rhythm_applies");
 
     const checkin = after.find((r) => r.title === "checkin")!;
     expect(checkin.windowType).toBe("relative_rhythm");
-    expect(checkin.scope).toBe(kickoff.scope);
+    expect(checkin.scope).toBeNull();
 
     const restDay = after.find((r) => r.title === "rest_day")!;
+    expect(restDay.windowType).toBe("clock"); // {wake, wake_plus_180} — no step-relative ends
     expect(restDay.daySemantics).toBe("rhythm_doesnt");
-    expect(restDay.scope).toBe(kickoff.scope);
+    expect(restDay.scope).toBeNull();
 
     // week_lookback: {from:"18:00", to:"day_end"}, days:["sun"] — pure clock, unchanged
     const lookback = after.find((r) => r.title === "week_lookback")!;
     expect(lookback.windowType).toBe("clock");
     expect(lookback.scope).toBeNull();
+    expect(lookback.daySemantics).toBeNull();
   });
 
   it("pending schedule pointers from plans are rewritten to memory entries", async () => {
