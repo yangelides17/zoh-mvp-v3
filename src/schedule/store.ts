@@ -562,7 +562,7 @@ async function logEvent(db: Db, input: LogEventInput): Promise<void> {
  * Texts ZOH started (sent schedule entries) that went out after `since`. A group's entries share one text,
  * so texts are counted, not entries.
  */
-export async function startedTextsSince(db: Db, testerId: string, since: Date): Promise<number> {
+export async function startedTextsSince(db: Db, testerId: string, since: Date, opts: { zohOnly?: boolean } = {}): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(distinct ${messages.id})`.mapWith(Number) })
     .from(scheduleEntries)
@@ -571,6 +571,8 @@ export async function startedTextsSince(db: Db, testerId: string, since: Date): 
       and(
         eq(scheduleEntries.testerId, testerId),
         eq(scheduleEntries.status, "sent"),
+        // #435: the unanswered cap counts only texts ZOH started on its own, not the founders'.
+        opts.zohOnly ? ne(scheduleEntries.createdBy, "founder") : undefined,
         sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`,
       ),
     );

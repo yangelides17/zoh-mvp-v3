@@ -59,7 +59,18 @@ export async function readAttachment(db: Db, readers: AttachmentReaders, line: C
   return row ?? line;
 }
 
-async function describe(readers: AttachmentReaders, line: ConsoleMessage): Promise<{ account: string; partial: boolean }> {
+/** What a stored file is, as much as reading it needs. */
+type StoredFile = Pick<ConsoleMessage, "mediaKey" | "mediaContentType" | "mediaName">;
+
+/** #435: reads a file that isn't on a chat line (a blast's). Never throws: one it can't read is saved as such. */
+export async function readFile(readers: AttachmentReaders, file: { key: string; contentType: string; name: string }): Promise<string> {
+  const read = await describe(readers, { mediaKey: file.key, mediaContentType: file.contentType, mediaName: file.name }).catch((err: unknown) => ({
+    account: `Couldn't read it (${err instanceof Error ? err.message.slice(0, 120) : "unknown error"}).`,
+  }));
+  return read.account;
+}
+
+async function describe(readers: AttachmentReaders, line: StoredFile): Promise<{ account: string; partial: boolean }> {
   const object = readers.media ? await readers.media.get(line.mediaKey!) : undefined;
   if (!object) return { account: "Couldn't read it (the file isn't in storage).", partial: false };
   const contentType = line.mediaContentType ?? object.contentType;
