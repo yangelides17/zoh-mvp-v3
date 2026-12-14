@@ -930,6 +930,7 @@ export async function updateAccountabilityDetail(
 /**
  * #420: Write a judgment for a step, deriving the step's status in the same operation.
  * Any verdict → step status "done". Replaces any existing current judgment (via replace chain).
+ * Atomic: judgment + step status update happen in a single transaction.
  * Returns the new judgment entry.
  */
 export async function writeJudgment(
@@ -947,62 +948,64 @@ export async function writeJudgment(
   at: Date,
   changelog?: ChangelogCtx,
 ): Promise<MemoryEntry> {
-  // Check if there's an existing current judgment to replace
-  const [existingJudgment] = await db
-    .select()
-    .from(memoryEntries)
-    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-    .where(
-      and(
-        eq(memoryEntries.type, "judgment"),
-        eq(memoryEntries.status, "current"),
-        eq(memoryEntryAccountability.judgmentStepId, opts.stepEntryId),
-      ),
-    )
-    .limit(1);
+  return db.transaction(async (tx) => {
+    // Check if there's an existing current judgment to replace
+    const [existingJudgment] = await tx
+      .select()
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(
+        and(
+          eq(memoryEntries.type, "judgment"),
+          eq(memoryEntries.status, "current"),
+          eq(memoryEntryAccountability.judgmentStepId, opts.stepEntryId),
+        ),
+      )
+      .limit(1);
 
-  let judgmentEntry: MemoryEntry;
-  if (existingJudgment) {
-    // Replace the existing judgment (old one becomes expired via replaceEntry)
-    judgmentEntry = await replaceEntry(db, existingJudgment.memory_entries, {
-      pageId: opts.goalPageId,
-      testerId: opts.testerId,
-      type: "judgment",
-      text: `${opts.verdict}: ${opts.verdictReason}`,
-      sourceMessageId: opts.sourceMessageId,
-    }, at, changelog);
-    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
-      judgmentStepId: opts.stepEntryId,
-      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-      verdictReason: opts.verdictReason,
-      verdictLogIds: opts.verdictLogIds ?? null,
-      constraintBreakNotes: opts.constraintBreakNotes ?? null,
-    });
-  } else {
-    // Create a new judgment
-    judgmentEntry = await addEntry(db, {
-      pageId: opts.goalPageId,
-      testerId: opts.testerId,
-      type: "judgment",
-      text: `${opts.verdict}: ${opts.verdictReason}`,
-      sourceMessageId: opts.sourceMessageId,
-    }, at, changelog);
-    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
-      judgmentStepId: opts.stepEntryId,
-      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-      verdictReason: opts.verdictReason,
-      verdictLogIds: opts.verdictLogIds ?? null,
-      constraintBreakNotes: opts.constraintBreakNotes ?? null,
-    });
-  }
+    let judgmentEntry: MemoryEntry;
+    if (existingJudgment) {
+      // Replace the existing judgment (old one becomes expired via replaceEntry)
+      judgmentEntry = await replaceEntry(tx, existingJudgment.memory_entries, {
+        pageId: opts.goalPageId,
+        testerId: opts.testerId,
+        type: "judgment",
+        text: `${opts.verdict}: ${opts.verdictReason}`,
+        sourceMessageId: opts.sourceMessageId,
+      }, at, changelog);
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, {
+        judgmentStepId: opts.stepEntryId,
+        verdict: opts.verdict as MemoryEntryAccountability["verdict"],
+        verdictReason: opts.verdictReason,
+        verdictLogIds: opts.verdictLogIds ?? null,
+        constraintBreakNotes: opts.constraintBreakNotes ?? null,
+      });
+    } else {
+      // Create a new judgment
+      judgmentEntry = await addEntry(tx, {
+        pageId: opts.goalPageId,
+        testerId: opts.testerId,
+        type: "judgment",
+        text: `${opts.verdict}: ${opts.verdictReason}`,
+        sourceMessageId: opts.sourceMessageId,
+      }, at, changelog);
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, {
+        judgmentStepId: opts.stepEntryId,
+        verdict: opts.verdict as MemoryEntryAccountability["verdict"],
+        verdictReason: opts.verdictReason,
+        verdictLogIds: opts.verdictLogIds ?? null,
+        constraintBreakNotes: opts.constraintBreakNotes ?? null,
+      });
+    }
 
-  // Derive step status: any verdict → done
-  await db
-    .update(memoryEntries)
-    .set({ status: "done", updatedAt: at })
-    .where(eq(memoryEntries.id, opts.stepEntryId));
+    // Derive step status: any verdict → done
+    await tx
+      .update(memoryEntries)
+      .set({ status: "done", updatedAt: at })
+      .where(eq(memoryEntries.id, opts.stepEntryId));
 
-  return judgmentEntry;
+    return judgmentEntry;
+  });
 }
 
 // ─── #420: Replace chain ────────────────────────────────────────────────

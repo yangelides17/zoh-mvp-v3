@@ -6,7 +6,7 @@
  * The model never sees or sets order keys; it uses labels.
  */
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -127,33 +127,38 @@ async function getRouteVersion(db: Db, commitmentId: string): Promise<number> {
   return row?.routeVersion ?? 0;
 }
 
-/** Increment route version for a commitment. Returns the new version. */
-async function incrementRouteVersion(db: Db, commitmentId: string): Promise<number> {
-  const current = await getRouteVersion(db, commitmentId);
-  const next = current + 1;
-  await db
-    .update(memoryEntryAccountability)
-    .set({ routeVersion: next })
-    .where(eq(memoryEntryAccountability.entryId, commitmentId));
-  return next;
-}
-
-/** Check seen_version matches and return the current milestones if not. */
-async function checkVersion(
+/**
+ * Atomically increment route_version iff it still equals seenVersion.
+ * Uses UPDATE … WHERE route_version = seenVersion RETURNING so the check
+ * and the increment are a single statement — no TOCTOU race.
+ * Returns null on success (version bumped), or a MilestoneError with the
+ * current order when the version has moved on.
+ */
+async function guardRouteVersion(
   db: Db,
   commitmentId: string,
   seenVersion: number,
 ): Promise<MilestoneError | null> {
+  const [bumped] = await db
+    .update(memoryEntryAccountability)
+    .set({ routeVersion: sql<number>`route_version + 1` })
+    .where(
+      and(
+        eq(memoryEntryAccountability.entryId, commitmentId),
+        eq(memoryEntryAccountability.routeVersion, seenVersion),
+      ),
+    )
+    .returning({ routeVersion: memoryEntryAccountability.routeVersion });
+
+  if (bumped) return null;
+
   const current = await getRouteVersion(db, commitmentId);
-  if (current !== seenVersion) {
-    const milestones = await getMilestonesForCommitment(db, commitmentId);
-    return {
-      ok: false,
-      error: `Route changed since you last read it (seen version ${seenVersion}, current ${current}). Here is the current order.`,
-      currentOrder: milestones,
-    };
-  }
-  return null;
+  const milestones = await getMilestonesForCommitment(db, commitmentId);
+  return {
+    ok: false,
+    error: `Route changed since you last read it (seen version ${seenVersion}, current ${current}). Here is the current order.`,
+    currentOrder: milestones,
+  };
 }
 
 // ─── Milestone tools ────────────────────────────────────────────────────
@@ -176,100 +181,99 @@ export async function insertMilestone(
     changelog?: ChangelogCtx;
   },
 ): Promise<MilestoneResult> {
-  const versionErr = await checkVersion(db, opts.commitmentId, opts.seenVersion);
-  if (versionErr) return versionErr;
+  return db.transaction(async (tx) => {
+    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (versionErr) return versionErr;
 
-  const milestones = await getMilestonesForCommitment(db, opts.commitmentId);
+    const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
 
-  // Resolve labels to indices
-  const afterIdx = opts.afterLabel ? milestones.findIndex((m) => m.label === opts.afterLabel) : -1;
-  const beforeIdx = opts.beforeLabel ? milestones.findIndex((m) => m.label === opts.beforeLabel) : -1;
+    // Resolve labels to indices
+    const afterIdx = opts.afterLabel ? milestones.findIndex((m) => m.label === opts.afterLabel) : -1;
+    const beforeIdx = opts.beforeLabel ? milestones.findIndex((m) => m.label === opts.beforeLabel) : -1;
 
-  if (opts.afterLabel && afterIdx === -1) {
-    return { ok: false, error: `Label ${opts.afterLabel} not found.`, currentOrder: milestones };
-  }
-  if (opts.beforeLabel && beforeIdx === -1) {
-    return { ok: false, error: `Label ${opts.beforeLabel} not found.`, currentOrder: milestones };
-  }
-
-  // Check adjacency
-  if (opts.afterLabel && opts.beforeLabel) {
-    if (beforeIdx !== afterIdx + 1) {
-      return {
-        ok: false,
-        error: `${opts.afterLabel} and ${opts.beforeLabel} are not adjacent.`,
-        currentOrder: milestones,
-      };
+    if (opts.afterLabel && afterIdx === -1) {
+      return { ok: false, error: `Label ${opts.afterLabel} not found.`, currentOrder: milestones };
     }
-  }
-
-  // Check final constraint
-  if (opts.isFinal) {
-    const existingFinal = milestones.find((m) => m.detail.isFinal);
-    if (existingFinal) {
-      return { ok: false, error: `A final milestone already exists: ${existingFinal.label}.`, currentOrder: milestones };
+    if (opts.beforeLabel && beforeIdx === -1) {
+      return { ok: false, error: `Label ${opts.beforeLabel} not found.`, currentOrder: milestones };
     }
-    // Final must be last
-    if (opts.beforeLabel) {
-      return { ok: false, error: "A final milestone must be last in the order.", currentOrder: milestones };
+
+    // Check adjacency
+    if (opts.afterLabel && opts.beforeLabel) {
+      if (beforeIdx !== afterIdx + 1) {
+        return {
+          ok: false,
+          error: `${opts.afterLabel} and ${opts.beforeLabel} are not adjacent.`,
+          currentOrder: milestones,
+        };
+      }
     }
-  }
 
-  // Compute order key
-  let lowKey: string | null = null;
-  let highKey: string | null = null;
-  if (opts.afterLabel === null && opts.beforeLabel === null) {
-    // Append at end
-    lowKey = milestones.length > 0 ? milestones[milestones.length - 1]!.detail.orderKey : null;
-    highKey = null;
-  } else if (opts.afterLabel === null) {
-    // Insert before the first
-    highKey = milestones[beforeIdx]!.detail.orderKey;
-    lowKey = null;
-  } else if (opts.beforeLabel === null) {
-    // Insert after the last
-    lowKey = milestones[afterIdx]!.detail.orderKey;
-    highKey = null;
-  } else {
-    lowKey = milestones[afterIdx]!.detail.orderKey;
-    highKey = milestones[beforeIdx]!.detail.orderKey;
-  }
-  const newKey = orderKeyBetween(lowKey, highKey);
+    // Check final constraint
+    if (opts.isFinal) {
+      const existingFinal = milestones.find((m) => m.detail.isFinal);
+      if (existingFinal) {
+        return { ok: false, error: `A final milestone already exists: ${existingFinal.label}.`, currentOrder: milestones };
+      }
+      // Final must be last
+      if (opts.beforeLabel) {
+        return { ok: false, error: "A final milestone must be last in the order.", currentOrder: milestones };
+      }
+    }
 
-  // Create the milestone entry
-  const entry = await addEntry(db, {
-    pageId: opts.goalPageId,
-    testerId: opts.testerId,
-    type: "milestone",
-    text: opts.text,
-    when: opts.date?.by ?? opts.date?.from ?? undefined,
-    sourceMessageId: opts.sourceMessageId,
-  }, new Date(), opts.changelog);
+    // Compute order key
+    let lowKey: string | null = null;
+    let highKey: string | null = null;
+    if (opts.afterLabel === null && opts.beforeLabel === null) {
+      // Append at end
+      lowKey = milestones.length > 0 ? milestones[milestones.length - 1]!.detail.orderKey : null;
+      highKey = null;
+    } else if (opts.afterLabel === null) {
+      // Insert before the first
+      highKey = milestones[beforeIdx]!.detail.orderKey;
+      lowKey = null;
+    } else if (opts.beforeLabel === null) {
+      // Insert after the last
+      lowKey = milestones[afterIdx]!.detail.orderKey;
+      highKey = null;
+    } else {
+      lowKey = milestones[afterIdx]!.detail.orderKey;
+      highKey = milestones[beforeIdx]!.detail.orderKey;
+    }
+    const newKey = orderKeyBetween(lowKey, highKey);
 
-  // Create the detail row
-  const detail = await addAccountabilityDetail(db, entry.id, opts.testerId, {
-    commitmentId: opts.commitmentId,
-    orderKey: newKey,
-    measureType: opts.measure?.type ?? null,
-    measureLabel: opts.measure?.label ?? null,
-    measureAmount: opts.measure ? String(opts.measure.amount) : null,
-    measureDirection: opts.measure?.direction ?? null,
-    isFinal: opts.isFinal ?? null,
-    byDate: opts.date?.by ?? null,
-    fromDate: opts.date?.from ?? null,
-    toDate: opts.date?.to ?? null,
+    // Create the milestone entry
+    const entry = await addEntry(tx, {
+      pageId: opts.goalPageId,
+      testerId: opts.testerId,
+      type: "milestone",
+      text: opts.text,
+      when: opts.date?.by ?? opts.date?.from ?? undefined,
+      sourceMessageId: opts.sourceMessageId,
+    }, new Date(), opts.changelog);
+
+    // Create the detail row
+    await addAccountabilityDetail(tx, entry.id, opts.testerId, {
+      commitmentId: opts.commitmentId,
+      orderKey: newKey,
+      measureType: opts.measure?.type ?? null,
+      measureLabel: opts.measure?.label ?? null,
+      measureAmount: opts.measure ? String(opts.measure.amount) : null,
+      measureDirection: opts.measure?.direction ?? null,
+      isFinal: opts.isFinal ?? null,
+      byDate: opts.date?.by ?? null,
+      fromDate: opts.date?.from ?? null,
+      toDate: opts.date?.to ?? null,
+    });
+
+    // Rebalance if needed
+    if (needsRebalance(newKey)) await rebalance(tx, opts.commitmentId);
+
+    // Return fresh order
+    const freshMilestones = await getMilestonesForCommitment(tx, opts.commitmentId);
+    const newMs = freshMilestones.find((m) => m.entry.id === entry.id);
+    return { ok: true, milestones: freshMilestones, newMilestone: newMs };
   });
-
-  // Rebalance if needed
-  if (needsRebalance(newKey)) await rebalance(db, opts.commitmentId);
-
-  // Increment route version
-  await incrementRouteVersion(db, opts.commitmentId);
-
-  // Return fresh order
-  const freshMilestones = await getMilestonesForCommitment(db, opts.commitmentId);
-  const newMs = freshMilestones.find((m) => m.entry.id === entry.id);
-  return { ok: true, milestones: freshMilestones, newMilestone: newMs };
 }
 
 /** Move a milestone to a new position in the order. */
@@ -283,39 +287,40 @@ export async function moveMilestone(
     seenVersion: number;
   },
 ): Promise<MilestoneResult> {
-  const versionErr = await checkVersion(db, opts.commitmentId, opts.seenVersion);
-  if (versionErr) return versionErr;
+  return db.transaction(async (tx) => {
+    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (versionErr) return versionErr;
 
-  const milestones = await getMilestonesForCommitment(db, opts.commitmentId);
-  const target = milestones.find((m) => m.label === opts.milestoneLabel);
-  if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
+    const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
+    const target = milestones.find((m) => m.label === opts.milestoneLabel);
+    if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
 
-  // Resolve after/before
-  const others = milestones.filter((m) => m.label !== opts.milestoneLabel);
-  const afterIdx = opts.afterLabel ? others.findIndex((m) => m.label === opts.afterLabel) : -1;
-  const beforeIdx = opts.beforeLabel ? others.findIndex((m) => m.label === opts.beforeLabel) : -1;
+    // Resolve after/before
+    const others = milestones.filter((m) => m.label !== opts.milestoneLabel);
+    const afterIdx = opts.afterLabel ? others.findIndex((m) => m.label === opts.afterLabel) : -1;
+    const beforeIdx = opts.beforeLabel ? others.findIndex((m) => m.label === opts.beforeLabel) : -1;
 
-  if (opts.afterLabel && afterIdx === -1) return { ok: false, error: `Label ${opts.afterLabel} not found.`, currentOrder: milestones };
-  if (opts.beforeLabel && beforeIdx === -1) return { ok: false, error: `Label ${opts.beforeLabel} not found.`, currentOrder: milestones };
+    if (opts.afterLabel && afterIdx === -1) return { ok: false, error: `Label ${opts.afterLabel} not found.`, currentOrder: milestones };
+    if (opts.beforeLabel && beforeIdx === -1) return { ok: false, error: `Label ${opts.beforeLabel} not found.`, currentOrder: milestones };
 
-  if (opts.afterLabel && opts.beforeLabel && beforeIdx !== afterIdx + 1) {
-    return { ok: false, error: `${opts.afterLabel} and ${opts.beforeLabel} are not adjacent (after removing ${opts.milestoneLabel}).`, currentOrder: milestones };
-  }
+    if (opts.afterLabel && opts.beforeLabel && beforeIdx !== afterIdx + 1) {
+      return { ok: false, error: `${opts.afterLabel} and ${opts.beforeLabel} are not adjacent (after removing ${opts.milestoneLabel}).`, currentOrder: milestones };
+    }
 
-  // Final must stay last
-  if (target.detail.isFinal && opts.beforeLabel) {
-    return { ok: false, error: "A final milestone must be last in the order.", currentOrder: milestones };
-  }
+    // Final must stay last
+    if (target.detail.isFinal && opts.beforeLabel) {
+      return { ok: false, error: "A final milestone must be last in the order.", currentOrder: milestones };
+    }
 
-  const lowKey = opts.afterLabel ? others[afterIdx]!.detail.orderKey : null;
-  const highKey = opts.beforeLabel ? others[beforeIdx]!.detail.orderKey : null;
-  const newKey = orderKeyBetween(lowKey, highKey);
+    const lowKey = opts.afterLabel ? others[afterIdx]!.detail.orderKey : null;
+    const highKey = opts.beforeLabel ? others[beforeIdx]!.detail.orderKey : null;
+    const newKey = orderKeyBetween(lowKey, highKey);
 
-  await updateAccountabilityDetail(db, target.entry.id, { orderKey: newKey });
-  if (needsRebalance(newKey)) await rebalance(db, opts.commitmentId);
-  await incrementRouteVersion(db, opts.commitmentId);
+    await updateAccountabilityDetail(tx, target.entry.id, { orderKey: newKey });
+    if (needsRebalance(newKey)) await rebalance(tx, opts.commitmentId);
 
-  return { ok: true, milestones: await getMilestonesForCommitment(db, opts.commitmentId) };
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+  });
 }
 
 /** Replace a milestone's text, measure, or dates (keeps position). */
@@ -330,40 +335,41 @@ export async function replaceMilestone(
     seenVersion: number;
   },
 ): Promise<MilestoneResult> {
-  const versionErr = await checkVersion(db, opts.commitmentId, opts.seenVersion);
-  if (versionErr) return versionErr;
+  return db.transaction(async (tx) => {
+    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (versionErr) return versionErr;
 
-  const milestones = await getMilestonesForCommitment(db, opts.commitmentId);
-  const target = milestones.find((m) => m.label === opts.milestoneLabel);
-  if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
+    const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
+    const target = milestones.find((m) => m.label === opts.milestoneLabel);
+    if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
 
-  // Update entry text if provided
-  if (opts.text) {
-    await db
-      .update(memoryEntries)
-      .set({ text: opts.text, updatedAt: new Date() })
-      .where(eq(memoryEntries.id, target.entry.id));
-  }
+    // Update entry text if provided
+    if (opts.text) {
+      await tx
+        .update(memoryEntries)
+        .set({ text: opts.text, updatedAt: new Date() })
+        .where(eq(memoryEntries.id, target.entry.id));
+    }
 
-  // Update detail fields
-  const detailPatch: Partial<MemoryEntryAccountability> = {};
-  if (opts.measure) {
-    detailPatch.measureType = opts.measure.type;
-    detailPatch.measureLabel = opts.measure.label;
-    detailPatch.measureAmount = String(opts.measure.amount);
-    detailPatch.measureDirection = opts.measure.direction ?? null;
-  }
-  if (opts.date) {
-    detailPatch.byDate = opts.date.by ?? null;
-    detailPatch.fromDate = opts.date.from ?? null;
-    detailPatch.toDate = opts.date.to ?? null;
-  }
-  if (Object.keys(detailPatch).length > 0) {
-    await updateAccountabilityDetail(db, target.entry.id, detailPatch);
-  }
+    // Update detail fields
+    const detailPatch: Partial<MemoryEntryAccountability> = {};
+    if (opts.measure) {
+      detailPatch.measureType = opts.measure.type;
+      detailPatch.measureLabel = opts.measure.label;
+      detailPatch.measureAmount = String(opts.measure.amount);
+      detailPatch.measureDirection = opts.measure.direction ?? null;
+    }
+    if (opts.date) {
+      detailPatch.byDate = opts.date.by ?? null;
+      detailPatch.fromDate = opts.date.from ?? null;
+      detailPatch.toDate = opts.date.to ?? null;
+    }
+    if (Object.keys(detailPatch).length > 0) {
+      await updateAccountabilityDetail(tx, target.entry.id, detailPatch);
+    }
 
-  await incrementRouteVersion(db, opts.commitmentId);
-  return { ok: true, milestones: await getMilestonesForCommitment(db, opts.commitmentId) };
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+  });
 }
 
 /** Close a milestone by citing the log that reached it. */
@@ -373,31 +379,36 @@ export async function closeMilestone(
     commitmentId: string;
     milestoneLabel: string;
     logEntryId: string;
+    seenVersion: number;
   },
 ): Promise<MilestoneResult> {
-  const milestones = await getMilestonesForCommitment(db, opts.commitmentId);
-  const target = milestones.find((m) => m.label === opts.milestoneLabel);
-  if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
+  return db.transaction(async (tx) => {
+    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (versionErr) return versionErr;
 
-  if (target.entry.status !== "open") {
-    return { ok: false, error: `Milestone ${opts.milestoneLabel} is already ${target.entry.status}.`, currentOrder: milestones };
-  }
+    const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
+    const target = milestones.find((m) => m.label === opts.milestoneLabel);
+    if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
 
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+    if (target.entry.status !== "open") {
+      return { ok: false, error: `Milestone ${opts.milestoneLabel} is already ${target.entry.status}.`, currentOrder: milestones };
+    }
 
-  await db
-    .update(memoryEntries)
-    .set({ status: "done", updatedAt: now })
-    .where(eq(memoryEntries.id, target.entry.id));
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
 
-  await updateAccountabilityDetail(db, target.entry.id, {
-    closedByLogId: opts.logEntryId,
-    closedOn: today,
+    await tx
+      .update(memoryEntries)
+      .set({ status: "done", updatedAt: now })
+      .where(eq(memoryEntries.id, target.entry.id));
+
+    await updateAccountabilityDetail(tx, target.entry.id, {
+      closedByLogId: opts.logEntryId,
+      closedOn: today,
+    });
+
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
   });
-
-  await incrementRouteVersion(db, opts.commitmentId);
-  return { ok: true, milestones: await getMilestonesForCommitment(db, opts.commitmentId) };
 }
 
 /** Drop a milestone with a reason (kept as history). */
@@ -407,27 +418,32 @@ export async function dropMilestone(
     commitmentId: string;
     milestoneLabel: string;
     reason: string;
+    seenVersion: number;
   },
 ): Promise<MilestoneResult> {
-  const milestones = await getMilestonesForCommitment(db, opts.commitmentId);
-  const target = milestones.find((m) => m.label === opts.milestoneLabel);
-  if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
+  return db.transaction(async (tx) => {
+    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (versionErr) return versionErr;
 
-  if (target.entry.status !== "open") {
-    return { ok: false, error: `Milestone ${opts.milestoneLabel} is already ${target.entry.status}.`, currentOrder: milestones };
-  }
+    const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
+    const target = milestones.find((m) => m.label === opts.milestoneLabel);
+    if (!target) return { ok: false, error: `Label ${opts.milestoneLabel} not found.`, currentOrder: milestones };
 
-  await db
-    .update(memoryEntries)
-    .set({ status: "dropped", updatedAt: new Date() })
-    .where(eq(memoryEntries.id, target.entry.id));
+    if (target.entry.status !== "open") {
+      return { ok: false, error: `Milestone ${opts.milestoneLabel} is already ${target.entry.status}.`, currentOrder: milestones };
+    }
 
-  await updateAccountabilityDetail(db, target.entry.id, {
-    dropReason: opts.reason,
+    await tx
+      .update(memoryEntries)
+      .set({ status: "dropped", updatedAt: new Date() })
+      .where(eq(memoryEntries.id, target.entry.id));
+
+    await updateAccountabilityDetail(tx, target.entry.id, {
+      dropReason: opts.reason,
+    });
+
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
   });
-
-  await incrementRouteVersion(db, opts.commitmentId);
-  return { ok: true, milestones: await getMilestonesForCommitment(db, opts.commitmentId) };
 }
 
 /** Get the current milestone (first open one in order) for a commitment. */
