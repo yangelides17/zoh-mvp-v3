@@ -1758,3 +1758,17 @@ export const checkpoints = pgTable(
 );
 
 export type Checkpoint = typeof checkpoints.$inferSelect;
+
+/**
+ * #432: numbers a founder blocked when deleting their tester (spam). A text from one is dropped at the webhook,
+ * before anything is stored. Not linked to `testers`: the tester is gone. Each app keeps its own list.
+ */
+export const blockedNumbers = pgTable("blocked_numbers", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  phone: text("phone").notNull().unique(),
+  /** The founder's name. */
+  blockedBy: text("blocked_by").notNull(),
+  blockedAt: timestamp("blocked_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type BlockedNumber = typeof blockedNumbers.$inferSelect;

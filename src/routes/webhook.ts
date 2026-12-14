@@ -4,6 +4,7 @@ import { isAllowed, normalizePhone } from "../config.js";
 import { insertInboundOnce, updateStatusByHandle } from "../db/messages.js";
 import type { Db } from "../db/client.js";
 import { linesOf, processEnvReply, processInbound, maskNumber, routingOf, type PipelineDeps } from "../pipeline/inbound.js";
+import { isBlocked } from "../testers/blocked.js";
 import { ownsNumber, parseEnv, type AppEnv } from "../testers/env.js";
 import { getOrCreateTester, getTesterByPhone, updateTester } from "../testers/testers.js";
 import type { TaskQueue } from "../pipeline/task-queue.js";
@@ -77,6 +78,11 @@ export async function webhookRoutes(app: FastifyInstance, opts: WebhookRouteOpti
 
     const contact = normalizePhone(event.number ?? event.from_number ?? "");
     if (!contact) return reply.code(202).send({ ignored: "no sender number" });
+    // #432: a number a founder blocked: nothing is stored, answered or logged with the number.
+    if (await isBlocked(db, contact)) {
+      request.log.info("Text from a blocked number dropped");
+      return reply.code(200).send({ ok: true, ignored: "blocked" });
+    }
     const line = event.sendblue_number ?? event.to_number;
     const { devNumbers, allowedNumbers } = opts.pipeline;
     const routing = routingOf(opts.pipeline);

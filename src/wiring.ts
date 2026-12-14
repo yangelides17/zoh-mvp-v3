@@ -24,6 +24,7 @@ import { createWakeUpFn } from "./schedule/wakeup.js";
 import { createDayKeeper } from "./tracker/day-keeper.js";
 import { HOLDING_AFTER_MS, routingOf, type Logger } from "./pipeline/inbound.js";
 import { createSendblueClient, type SendblueClient } from "./sendblue/client.js";
+import { onlyToTesters } from "./testers/delete.js";
 import { createSpeachesTranscriber, SPEACHES_WAKE_RETRY_MS } from "./transcription/speaches.js";
 import { createGeminiRecordingTranscriber } from "./transcription/recordings.js";
 import { createJumper } from "./testers/jump.js";
@@ -52,7 +53,9 @@ export function appDeps(
   const media = pick("media", () => makeMedia(config));
   // One video watcher: the pipeline watches new videos, the coach re-watches one with a question (#163).
   const watcher = pick("watcher", () => (config.gemini.apiKey ? createGeminiWatcher({ apiKey: config.gemini.apiKey, model: config.gemini.model }) : undefined));
-  const sendblue = pick("sendblue", () => makeSendblue(config));
+  const client = pick("sendblue", () => makeSendblue(config));
+  // #432: every text ZOH sends passes this gate, so a deleted number never gets one that was already on its way.
+  const sendblue = client && onlyToTesters(db, client);
   // #334: schedule hooks for memory changes (replace, close) → queue planner review.
   const scheduleHook = { onReplace, onClose, onPlanChange };
   const deps: AppDeps = {

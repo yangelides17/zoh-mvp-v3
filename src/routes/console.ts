@@ -25,7 +25,7 @@ import {
 import { cancelSuggestion, decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
-import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
+import { ICON_SVG, layout, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
 import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
 import { personNotesHtml } from "../console/views/person.js";
@@ -51,6 +51,10 @@ import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
 import { testerNow } from "../testers/clock.js";
 import { NAME_MAX, updateTester } from "../testers/testers.js";
+import { maskNumber } from "../pipeline/inbound.js";
+import { listBlocked, unblockNumber } from "../testers/blocked.js";
+import { deleteCounts, DeleteError, deleteTester } from "../testers/delete.js";
+import { deleteConfirmView, settingsView } from "../console/views/settings.js";
 import { safeError } from "../errors.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UPLOAD_BYTES, type SendblueClient } from "../sendblue/client.js";
@@ -212,6 +216,43 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   app.get("/console/metrics", page(async (request, reply, name) => {
     const includeTest = (request.query as Record<string, string | undefined>).test === "1";
     return html(reply, metricsView(await metricsPage(opts.db, clock(), { includeTest }), name, includeTest));
+  }));
+
+  // #432: Settings holds the blocked list; Unblock lets the number start again as a brand-new one.
+  app.get("/console/settings", page(async (_request, reply, name) => html(reply, settingsView(await listBlocked(opts.db), name))));
+  app.post("/console/settings/blocked/:id/unblock", action(async (request, reply) => {
+    if (isUuid(request.params.id)) await unblockNumber(opts.db, request.params.id);
+    return reply.redirect("/console/settings", 303);
+  }));
+
+  // #432: delete a tester and everything stored for the number, confirmed by its last 4 digits.
+  // Reached from the menu on a tester's card on the home page.
+  app.get("/console/testers/:id/delete", page(async (request, reply, name) => {
+    const { id } = request.params;
+    const [tester] = isUuid(id) ? await opts.db.select().from(testers).where(eq(testers.id, id)) : [];
+    if (!tester) return html(reply, "Not found", 404);
+    return html(reply, deleteConfirmView(tester, await deleteCounts(opts.db, tester), name));
+  }));
+  app.post("/console/testers/:id/delete", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const refuse = async (why: string) => html(reply, deleteConfirmView(tester, await deleteCounts(opts.db, tester), name, why), 409);
+    if ((request.body?.last4 ?? "").trim() !== tester.phone.slice(-4)) return refuse("those aren't the last 4 digits of this number.");
+    const block = request.body?.block === "1";
+    let filesLeft: string[];
+    try {
+      ({ filesLeft } = await deleteTester(opts.db, opts.media, tester, { block, by: name, at: clock(), lines: opts.lines }));
+    } catch (err) {
+      if (err instanceof DeleteError) return refuse(err.message);
+      throw err;
+    }
+    makingCard.delete(id);
+    cardFailed.delete(id);
+    request.log.info({ event: "console.delete", contact: maskNumber(tester.phone), by: name, blocked: block, files_left: filesLeft.length }, "console.delete");
+    if (filesLeft.length) return html(reply, layout("Deleted · ZOH", `<div class="card warn">Deleted, but ${filesLeft.length} file${filesLeft.length === 1 ? "" : "s"} couldn't be removed from the bucket.</div><p><a href="/console">Back to testers</a></p>`, { name }));
+    return reply.redirect("/console", 303);
   }));
 
   /** A tester's page (#63): the header, then one tab. Undefined for an unknown tester. `msg`: the text to open the texts at (#218). */

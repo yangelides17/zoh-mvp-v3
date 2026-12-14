@@ -167,7 +167,7 @@ export async function makeDb(): Promise<{ db: Db; client: PGlite }> {
   })();
   const handle = await shared;
   // Goals are seed data from the migration, so they stay.
-  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules, checkpoints, memory_entry_accountability CASCADE");
+  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules, checkpoints, memory_entry_accountability, blocked_numbers CASCADE");
   return handle;
 }
 

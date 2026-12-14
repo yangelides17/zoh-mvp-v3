@@ -26,6 +26,7 @@ import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/
 import { saveCheckpoint, loadCheckpoint, clockReal, checkpointStatus, listCheckpoints } from "../checkpoint/operations.js";
 import { aheadBy, jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
 import { getOrCreateTester, getTester, resetTester, updateTester } from "../testers/testers.js";
+import { isBlocked } from "../testers/blocked.js";
 import { envReply, ownsNumber, type AppEnv, type BuildInfo, type Routing } from "../testers/env.js";
 
 export type Logger = Pick<FastifyBaseLogger, "info" | "warn" | "error" | "debug">;
@@ -192,6 +193,12 @@ async function handleInbound(deps: PipelineDeps, stored: Message): Promise<void>
   if (!(await ownsNumber(db, routingOf(deps), inbound.contactNumber))) {
     log.info({ messageId: inbound.id }, "Number moved to the other app before the reply; not answering");
     await updateMessage(db, inbound.id, { status: "RECEIVED_OTHER_APP" });
+    return;
+  }
+
+  // #432: blocked (and deleted) between the webhook and here: no tester is made again, nothing is answered.
+  if (await isBlocked(db, inbound.contactNumber)) {
+    log.info({ messageId: inbound.id }, "Number was blocked before the reply; not answering");
     return;
   }
 

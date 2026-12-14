@@ -87,8 +87,8 @@ export const PHONE_KEYED_TABLES = new Map<
 /** Shared/reference tables: never copied, references matched by key on the target. */
 export const SHARED_TABLES = new Set(["goals", "rule_defaults"]);
 
-/** The checkpoints table itself: never copied into a bundle. */
-export const META_TABLES = new Set(["checkpoints"]);
+/** Never copied into a bundle: the checkpoints table itself, and the app's own blocked list (#432). */
+export const META_TABLES = new Set(["checkpoints", "blocked_numbers"]);
 
 // ---- Phone columns ----
 

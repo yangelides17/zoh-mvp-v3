@@ -17,13 +17,14 @@ export function listPage(rows: TesterRow[], alerts: ConsoleMessage[], name: stri
         ? `<span>${r.lastText.direction === "inbound" ? "" : "ZOH: "}${esc((r.lastText.content || "(photo or voice note)").slice(0, 120))}</span>`
         : `<span>No texts yet</span>`;
       const status = [t.scenario && "synthetic", t.stoppedAt && "stopped", t.autoTextsPausedAt && "auto texts paused"].filter(Boolean).map((s) => `<span class="chip${s === "synthetic" ? "" : " warn"}">${esc(s)}</span>`).join("");
-      return `<a class="tester" href="/console/testers/${esc(t.id)}"><div class="card"><div class="row" style="flex-wrap:nowrap;align-items:flex-start;gap:12px">
+      // #432: the card's own menu sits beside the link, never inside it.
+      return `<div class="tester-wrap"><details class="menu card-menu"><summary aria-label="More for ${esc(t.name ?? "this tester")}">⋮</summary><div class="menu-items"><a class="warn" href="/console/testers/${esc(t.id)}/delete">Delete tester…</a></div></details><a class="tester" href="/console/testers/${esc(t.id)}"><div class="card"><div class="row" style="flex-wrap:nowrap;align-items:flex-start;gap:12px">
 <div class="avatar">${esc(initials(t.name))}</div>
 <div style="flex:1;min-width:0">
 <div class="row spread"><div class="row"><strong style="font-size:16px">${esc(t.name ?? "Unnamed")}</strong><span class="chip">${esc(phaseLabel(t.phase))}</span>${status}</div><div class="row">${r.lastText ? `<span class="muted">${esc(ago(messageTime(r.lastText), now))}</span>` : ""}${badge ? `<span class="badge" title="${r.alertsWaiting} alert${r.alertsWaiting === 1 ? "" : "s"}, ${r.suggestionsWaiting} more next step${r.suggestionsWaiting === 1 ? "" : "s"} waiting, ${r.draftsWaiting} draft${r.draftsWaiting === 1 ? "" : "s"} to confirm">${badge}</span>` : ""}</div></div>
 <div style="margin:2px 0">${r.focus ? `${esc(r.focus.focus)} <span class="muted">· ${esc(r.focus.category)}</span> · 🔥 ${r.focus.current?.length ?? 0} · <span class="muted">streak ${esc(streakText(r.focus.current))} · hit rate ${esc(hitRateText(r.focus))}</span>` : `<span class="muted">No focus goal yet</span>`}</div>
 <div class="preview">${last}</div>
-<div class="muted">${esc(maskNumber(t.phone))}${r.alertsWaiting ? ` · ${r.alertsWaiting} alert${r.alertsWaiting === 1 ? "" : "s"}` : ""}</div></div></div></div></a>`;
+<div class="muted">${esc(maskNumber(t.phone))}${r.alertsWaiting ? ` · ${r.alertsWaiting} alert${r.alertsWaiting === 1 ? "" : "s"}` : ""}</div></div></div></div></a></div>`;
     })
     .join("");
   const alertsHtml = alerts.length
