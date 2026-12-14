@@ -16,7 +16,7 @@ import {
   type MeasureType,
   type MeasureDirection,
 } from "../db/schema.js";
-import { addEntry, addAccountabilityDetail, updateAccountabilityDetail, type ChangelogCtx } from "./store.js";
+import { addEntry, addAccountabilityDetail, updateAccountabilityDetail, type ChangelogCtx, type ScheduleHook } from "./store.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -179,9 +179,10 @@ export async function insertMilestone(
     seenVersion: number;
     sourceMessageId?: string;
     changelog?: ChangelogCtx;
+    scheduleHook?: ScheduleHook;
   },
 ): Promise<MilestoneResult> {
-  return db.transaction(async (tx) => {
+  const txResult: MilestoneResult = await db.transaction(async (tx) => {
     const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
@@ -272,8 +273,20 @@ export async function insertMilestone(
     // Return fresh order
     const freshMilestones = await getMilestonesForCommitment(tx, opts.commitmentId);
     const newMs = freshMilestones.find((m) => m.entry.id === entry.id);
-    return { ok: true, milestones: freshMilestones, newMilestone: newMs };
+    return { ok: true as const, milestones: freshMilestones, newMilestone: newMs };
   });
+  if (txResult.ok) {
+    // #442: create pre-milestone rules when a commitment gets its first milestone
+    if (txResult.milestones.length === 1) {
+      const { createPreMilestoneRules } = await import("../planning/rules.js");
+      await createPreMilestoneRules(db, opts.testerId, opts.commitmentId);
+    }
+    // #442: fire the accountability hook after transaction commits
+    if (opts.scheduleHook?.onAccountabilityChange) {
+      await opts.scheduleHook.onAccountabilityChange(db, opts.testerId, new Date());
+    }
+  }
+  return txResult;
 }
 
 /** Move a milestone to a new position in the order. */
@@ -380,9 +393,10 @@ export async function closeMilestone(
     milestoneLabel: string;
     logEntryId: string;
     seenVersion: number;
+    scheduleHook?: ScheduleHook;
   },
 ): Promise<MilestoneResult> {
-  return db.transaction(async (tx) => {
+  const txResult: MilestoneResult = await db.transaction(async (tx) => {
     const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
@@ -407,8 +421,13 @@ export async function closeMilestone(
       closedOn: today,
     });
 
-    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
   });
+  if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
+    const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
+    if (detail) await opts.scheduleHook.onAccountabilityChange(db, detail.testerId, new Date());
+  }
+  return txResult;
 }
 
 /** Drop a milestone with a reason (kept as history). */
@@ -419,9 +438,10 @@ export async function dropMilestone(
     milestoneLabel: string;
     reason: string;
     seenVersion: number;
+    scheduleHook?: ScheduleHook;
   },
 ): Promise<MilestoneResult> {
-  return db.transaction(async (tx) => {
+  const txResult: MilestoneResult = await db.transaction(async (tx) => {
     const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
@@ -442,8 +462,13 @@ export async function dropMilestone(
       dropReason: opts.reason,
     });
 
-    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
   });
+  if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
+    const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
+    if (detail) await opts.scheduleHook.onAccountabilityChange(db, detail.testerId, new Date());
+  }
+  return txResult;
 }
 
 /** Get the current milestone (first open one in order) for a commitment. */

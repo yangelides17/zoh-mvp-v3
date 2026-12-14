@@ -74,12 +74,10 @@ export interface MemoryKeeperDeps {
   allowedNumbers: string[];
   /** Staging and production (#82): only numbers this app owns. Production-only when missing. */
   routing?: Routing;
-  /** #261: runs after the memory pass for each tester (the planner). Runs even if the memory pass failed. */
-  afterMemoryPass?: (tester: Tester, now: Date, memoryFailed: boolean) => Promise<void>;
   /** #311: the person notes, after the day is filed and before the planner; only when the pass didn't fail. */
   personNotes?: (tester: Tester, now: Date) => Promise<void>;
-  /** #312: today's kickoff step designed, after the person notes and before the planner. Runs even if the pass failed. */
-  stepDesign?: (tester: Tester, now: Date) => Promise<void>;
+  /** #442: the planning pass (judge + design). Runs once per local day after 3 am. */
+  planningPass?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
   /** Connection pool for advisory locks. Required for the default lock; ignored when tryLock is overridden. */
   pool?: import("./tester-lock.js").LockPool;
@@ -200,24 +198,17 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         deps.log.error({ ...ctx, err: safeError(err) }, "Person notes step failed");
       }
     }
-    if (deps.stepDesign) {
-      try {
-        await deps.stepDesign(tester, now);
-      } catch (err) {
-        deps.log.error({ ...ctx, err: safeError(err) }, "Overnight step design failed");
-      }
-    }
     // #301: structured log for the memory pass.
     if (written.length || failed) {
       deps.log.info({ event: "memory.pass", contact: maskNumber(tester.phone), days_written: written.length, failed }, "memory.pass");
     }
-    // #267: the nightly planner runs once per local day after 3 am, once the memory pass
-    // has tried (filed, nothing due, or failed).
-    if (deps.afterMemoryPass) {
+    // #442: the planning pass (judge + design). Runs once per local day after 3 am.
+    // The daily gate (nightlyAllowed) is in the callback — the keeper just calls it.
+    if (deps.planningPass) {
       try {
-        await deps.afterMemoryPass(tester, now, failed);
+        await deps.planningPass(tester, now);
       } catch (err) {
-        deps.log.error({ ...ctx, err: safeError(err) }, "Planner run failed");
+        deps.log.error({ ...ctx, err: safeError(err) }, "Planning pass failed");
       }
     }
     return written;

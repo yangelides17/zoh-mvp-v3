@@ -92,8 +92,8 @@ export interface DispatcherDeps {
   dayKeeper: DayKeeper;
   /** The wake-up writes the text; undefined means the dispatcher only handles exact_text. */
   wakeUp?: WakeUpFn;
-  /** Run the planner for a tester (on-demand, through the guard). */
-  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<void>;
+  /** Run the planner for a tester (on-demand, through the guard). Returns outcome if available. */
+  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "failed" | void>;
   /**
    * #312: whether a reply to this number is being written right now. A step design can take minutes, past the
    * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
@@ -804,49 +804,82 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   if (!deps.runPlanner || tester.phase !== "active" || tester.stoppedAt) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
-  const plan = await loadCurrentPlan(deps.db, tester, date);
-  if (!plan) return;
+  const tz = tester.timeZone;
 
-  const testerRules = await activeRules(deps.db, tester.id);
-  const needs = needsForDays(testerRules, plan, tester, [date]);
-  const pending = await pendingEntries(deps.db, tester.id);
+  // #442: accountability needs — rhythm needs and silence needs.
+  // "ran" burns the single attempt. "failed" retries up to MAX_REVIEW_ATTEMPTS, 15 min apart.
+  // "skipped_lock" retries on next tick (nothing marked).
+  // After the run, re-check the need and alert only if still unmet.
+  const { unmetRhythmNeeds, unmetSilenceNeeds, markRhythmNeedReviewed, markRhythmNeedFailed, markSilenceNeedReviewed, markSilenceNeedFailed, silenceKey, isRhythmNeedMet, isSilenceUnmet } = await import("../planning/needs.js");
 
-  for (const need of needs) {
-    if (!need.required) continue;
-    // Window has opened?
-    if (now.getTime() < need.windowFrom) continue;
-    // Any entry (pending or sent) meeting this need?
-    const met = pending.some((e) => e.ruleId === need.ruleId);
-    if (met) continue;
-    // Check in schedule_needs if already met or declined.
-    const existing = await deps.db
-      .select()
-      .from(scheduleNeeds)
-      .where(
-        and(
-          eq(scheduleNeeds.ruleId, need.ruleId),
-          eq(scheduleNeeds.testerId, tester.id),
-          eq(scheduleNeeds.date, date),
-        ),
-      );
-    if (existing.length > 0) continue;
-
-    // Run the planner (through the guard).
-    deps.log.info({ contact: maskNumber(tester.phone), ruleId: need.ruleId }, "Required need unmet; running planner");
-    try {
-      await deps.runPlanner(tester, now);
-    } catch (err) {
-      deps.log.error({ err: safeError(err) }, "Planner run for unmet need failed");
+  const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
+  for (const need of unmetRhythm) {
+    deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
+    let outcome: "ran" | "skipped_lock" | "failed" | void;
+    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
+    if (outcome === "ran") {
+      await markRhythmNeedReviewed(deps.db, need.id, now);
+      // Re-derive directly (not through the filtered query, which excludes exhausted needs)
+      if (!(await isRhythmNeedMet(deps.db, tester.id, need.stepId))) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after planning pass`, at: now });
+      }
+    } else if (outcome === "failed") {
+      const exhausted = await markRhythmNeedFailed(deps.db, need.id, now);
+      if (exhausted) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after 3 attempts`, at: now });
+      }
     }
-    // One alert per need.
-    await raiseAlert(deps.db, {
-      testerId: tester.id,
-      topic: "need_unmet",
-      key: `need_unmet:${need.ruleId}:${date}`,
-      body: `Required need "${need.ruleTitle}" has no entry and its window has opened`,
-      at: now,
-    });
-    break; // One planner run per tick.
+    // "skipped_lock" → retries on next tick (nothing marked)
+    break;
+  }
+
+  const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, now, tz);
+  for (const need of unmetSilence) {
+    deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
+    let outcome: "ran" | "skipped_lock" | "failed" | void;
+    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
+    const sKey = await silenceKey(deps.db, need.commitmentId, date);
+    if (outcome === "ran") {
+      await markSilenceNeedReviewed(deps.db, need.id, need.commitmentId, date);
+      // Re-derive directly
+      if (await isSilenceUnmet(deps.db, tester.id, need.commitmentId, date, tz)) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after planning pass`, at: now });
+      }
+    } else if (outcome === "failed") {
+      const exhausted = await markSilenceNeedFailed(deps.db, need.id, now);
+      if (exhausted) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after 3 attempts`, at: now });
+      }
+    }
+    break;
+  }
+
+  // #442: relative_milestone rules — fire only on their offset day.
+  // Dedupe: a pending wake-up with that rule_id, or a schedule_needs row (entryId set = met).
+  // Insert a schedule_needs row with null declined (not shown as a decline in the console).
+  const { milestoneRuleFiresOn } = await import("../planning/rules.js");
+  const allRules = await activeRules(deps.db, tester.id);
+  const milestoneRules = allRules.filter((r) => (r as { windowType?: string }).windowType === "relative_milestone");
+  const pending = await pendingEntries(deps.db, tester.id);
+  for (const rule of milestoneRules) {
+    const scope = (rule as { scope?: string }).scope;
+    const offset = (rule as { offsetDays?: number }).offsetDays;
+    if (!scope || offset == null) continue;
+    const fires = await milestoneRuleFiresOn(deps.db, scope, offset, date);
+    if (!fires) continue;
+    if (pending.some((e) => e.ruleId === rule.id)) continue;
+    const existing = await deps.db.select().from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, rule.id), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
+    if (existing.length > 0) continue;
+    // Mark triggered (null declined = not shown as decline in console)
+    await deps.db.insert(scheduleNeeds).values({ ruleId: rule.id, testerId: tester.id, date }).onConflictDoNothing();
+    deps.log.info({ contact: maskNumber(tester.phone), ruleId: rule.id, offset }, "Milestone rule fires today; running planner");
+    try { await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for milestone rule failed"); }
+    // Alert if no wake-up with this rule_id after the run
+    const afterPending = await pendingEntries(deps.db, tester.id);
+    if (!afterPending.some((e) => e.ruleId === rule.id)) {
+      await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `milestone_rule_unmet:${rule.id}:${date}`, body: `Milestone rule "${rule.title}" had no wake-up after planning pass`, at: now });
+    }
+    break;
   }
 }
 

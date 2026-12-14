@@ -16,8 +16,8 @@ import { createGeminiWatcher, type VideoWatcher } from "./video/gemini.js";
 import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage.js";
 import { createMediaDescriber } from "./memory/describe.js";
 import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memory/keeper.js";
-import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
-import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt } from "./schedule/planner-guard.js";
+import { PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
+import { isTesterActiveForPlanner } from "./schedule/planner-guard.js";
 import { raiseAlert } from "./console/alerts.js";
 import { createDispatcher, type Dispatcher } from "./schedule/dispatcher.js";
 import { createWakeUpFn } from "./schedule/wakeup.js";
@@ -30,7 +30,7 @@ import { createGeminiRecordingTranscriber } from "./transcription/recordings.js"
 import { createJumper } from "./testers/jump.js";
 import { ReplyLines } from "./pipeline/conversation.js";
 import type { BuildInfo } from "./testers/env.js";
-import { onReplace, onClose, onPlanChange } from "./schedule/hooks.js";
+import { onReplace, onClose, onPlanChange, onAccountabilityChange } from "./schedule/hooks.js";
 
 /**
  * Everything the app needs, built from config the way production runs it.
@@ -44,7 +44,7 @@ export function appDeps(
   config: Config,
   db: Db,
   overrides: Partial<AppDeps["pipeline"]> = {},
-  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean; ruleSeedError?: string } = {},
+  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean; ruleSeedError?: string; pool?: import("./memory/tester-lock.js").LockPool } = {},
 ): AppDeps {
   const pick = <K extends keyof AppDeps["pipeline"]>(key: K, make: () => AppDeps["pipeline"][K]): AppDeps["pipeline"][K] =>
     key in overrides ? (overrides[key] as AppDeps["pipeline"][K]) : make();
@@ -57,7 +57,7 @@ export function appDeps(
   // #432: every text ZOH sends passes this gate, so a deleted number never gets one that was already on its way.
   const sendblue = client && onlyToTesters(db, client);
   // #334: schedule hooks for memory changes (replace, close) → queue planner review.
-  const scheduleHook = { onReplace, onClose, onPlanChange };
+  const scheduleHook = { onReplace, onClose, onPlanChange, onAccountabilityChange };
   const deps: AppDeps = {
     pipeline: {
       ...overrides,
@@ -100,21 +100,29 @@ export function appDeps(
     },
     ...extra,
   };
-  // #261: wire the planner for on-demand console runs. Skip if rule seeding failed.
+  // #442: wire the planning pass for on-demand console/review/replan runs.
+  // Every call outside the keeper takes the per-tester advisory lock.
   if (config.claude.apiKey && !extra.ruleSeedFailed) {
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
+    const lockPool = extra.pool;
     deps.runPlanner = async (tester, now, trigger = "console") => {
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
-      if (!acquireLock(tester.id)) { log.info({ tester: tester.id }, "Planner already running, skipping console run"); return; }
-      const runId = await recordRunStart(db, tester.id, trigger, now);
-      try {
-        const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger, plannerRunId: runId }, tester);
-        await finishPlannerRun(db, runId, tester.id, result, now);
-      } catch (err) {
-        await recordRunEnd(db, runId, "failed", new Date(), undefined, String(err));
-        throw err;
-      } finally { releaseLock(tester.id); }
+      // Per-tester advisory lock: skip when the keeper or another CLI holds it
+      if (lockPool) {
+        const { tryLockTester } = await import("./memory/tester-lock.js");
+        const unlock = await tryLockTester(lockPool, tester.id);
+        if (!unlock) { log.info({ tester: tester.id, trigger }, "Skipping planning pass: advisory lock held"); return "skipped_lock"; }
+        try {
+          const { runPlanningPass } = await import("./planning/pass.js");
+          const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+          return result.outcome;
+        } finally { await unlock(); }
+      } else {
+        const { runPlanningPass } = await import("./planning/pass.js");
+        const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+        return result.outcome;
+      }
     };
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
@@ -155,18 +163,7 @@ export function appDeps(
   return deps;
 }
 
-/**
- * #261 follow-up #5: finish a planner run — mark succeeded or failed (no brief).
- * One place for the no-brief check, used by both the console and nightly paths.
- */
-async function finishPlannerRun(db: Db, runId: string, testerId: string, result: import("./schedule/planner.js").PlannerResult, now: Date): Promise<void> {
-  if (!result.briefWritten) {
-    await recordRunEnd(db, runId, "failed", now, result.costUsd, "write_brief not called");
-    await raiseAlert(db, { testerId, topic: "planner_no_brief", key: `planner_no_brief:${testerId}:${now.toISOString().slice(0, 10)}`, body: "Planner finished without writing a brief", at: now });
-    return;
-  }
-  await recordRunEnd(db, runId, "succeeded", now, result.costUsd);
-}
+// finishPlannerRun removed: the planning pass (pass.ts) handles its own run recording.
 
 /** The release (package.json) and commit (Railway) this app runs, for "env" and the console (#82). */
 export function buildInfo(): BuildInfo {
@@ -237,7 +234,6 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
         timeoutMs: 180_000,
       })
     : undefined;
-  const designer = makeDesigner(config, p.db, p.media, p.watcher);
   return createMemoryKeeper({
     db: p.db,
     pool: opts?.pool,
@@ -258,26 +254,12 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     personNotes: plannerModel && checkerModel
       ? (tester, now) => nightlyNotes({ db: p.db, model: plannerModel, checker: checkerModel, log }, tester, now)
       : undefined,
-    // #312: kickoffs without a step get one designed overnight, so the morning text needs no wait.
-    ...(designer ? { stepDesign: (tester: Tester, now: Date) => designOvernight({ db: p.db, designer, log }, tester, now) } : {}),
-    afterMemoryPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
+    // #442: the planning pass with the daily gate. One planner — no afterMemoryPass or stepDesign.
+    planningPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
-          if (!isPastMemoryRunAt(now, tester.timeZone)) return;
-          if (!(await isTesterActiveForPlanner(p.db, tester, now))) return;
-          const check = await nightlyAllowed(p.db, tester.id, now, tester.timeZone);
-          if (!check.allowed) {
-            await alertIfExhausted(p.db, tester.id, now, tester.timeZone, log);
-            return;
-          }
-          if (!acquireLock(tester.id)) return;
-          const runId = await recordRunStart(p.db, tester.id, "nightly", now);
-          try {
-            const result = await runPlanner({ db: p.db, log, model: plannerModel, checker: checkerModel, now, trigger: "nightly", plannerRunId: runId }, tester);
-            await finishPlannerRun(p.db, runId, tester.id, result, now);
-          } catch (err) {
-            await recordRunEnd(p.db, runId, "failed", new Date(), undefined, String(err));
-            log.error({ tester: tester.id, err: String(err) }, "Nightly planner run failed");
-          } finally { releaseLock(tester.id); }
+          const { nightlyGate, runPlanningPass } = await import("./planning/pass.js");
+          if (!(await nightlyGate(p.db, tester, now, log))) return;
+          await runPlanningPass({ db: p.db, log, model: plannerModel, checker: checkerModel, trigger: "nightly" }, tester, now);
         }
       : undefined,
     now: p.now,

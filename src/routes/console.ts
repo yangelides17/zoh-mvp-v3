@@ -93,8 +93,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   /** Staging and production (#82): the staging console says so on every page, and texts only numbers it owns. */
   routing?: Routing;
   build?: BuildInfo;
-  /** #261: run the planner for a tester on demand. */
-  runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  /** #442: run the planning pass for a tester on demand. */
+  runPlanner?: (tester: Tester, now: Date) => Promise<unknown>;
   /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */

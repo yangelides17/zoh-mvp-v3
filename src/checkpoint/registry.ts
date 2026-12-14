@@ -54,6 +54,9 @@ export const TESTER_ID_TABLES = new Map<
   [schema.memoryEntryAccountability, { tableName: "memory_entry_accountability", testerIdColumn: "tester_id" }],
   [schema.files, { tableName: "files", testerIdColumn: "tester_id" }],
   [schema.fileChunks, { tableName: "file_chunks", testerIdColumn: "tester_id" }],
+  [schema.rhythmNeeds, { tableName: "rhythm_needs", testerIdColumn: "tester_id" }],
+  [schema.silenceNeeds, { tableName: "silence_needs", testerIdColumn: "tester_id" }],
+  [schema.goalProposals, { tableName: "goal_proposals", testerIdColumn: "tester_id" }],
 ]);
 
 /**
@@ -171,6 +174,8 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "memory_daily", column: "metadata" }, // #421: atom records with ref prefixes, not full IDs
   { table: "goals", column: "plan_questions" },
   { table: "schedule_needs", column: "declined" }, // text, not jsonb, but in case
+  // #442: goal_proposals.refs contains ref prefixes (m:abc12345), not full IDs
+  { table: "goal_proposals", column: "refs" },
 ];
 
 /**
@@ -237,6 +242,15 @@ export const DEFERRED_FK_COLUMNS: { table: string; column: string; strategy: "de
   { table: "memory_entry_accountability", column: "todo_id", strategy: "defer" },
   { table: "memory_entry_accountability", column: "step_id", strategy: "defer" },
   { table: "memory_entry_accountability", column: "log_milestone_id", strategy: "defer" },
+  // #442: rules.scope references memory_entries (may be inserted later)
+  { table: "rules", column: "scope", strategy: "defer" },
+  // #442: rhythm_needs and silence_needs reference memory_entries
+  { table: "rhythm_needs", column: "rhythm_id", strategy: "defer" },
+  { table: "rhythm_needs", column: "commitment_id", strategy: "defer" },
+  { table: "rhythm_needs", column: "step_id", strategy: "defer" },
+  { table: "silence_needs", column: "commitment_id", strategy: "defer" },
+  { table: "silence_needs", column: "milestone_id", strategy: "defer" },
+  { table: "silence_needs", column: "next_wakeup_entry_id", strategy: "defer" },
 ];
 
 // ---- Columns explicitly known not to be FK or pointer ----
@@ -292,6 +306,9 @@ export const INSERT_ORDER: string[] = [
   "rules",
   "schedule_entries",
   "schedule_needs",
+  "rhythm_needs",
+  "silence_needs",
+  "goal_proposals",
   "planner_briefs",
   "planner_runs",
   "person_notes",
