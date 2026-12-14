@@ -270,7 +270,9 @@ describe("dropped goal", () => {
 
 describe("rules and pointers", () => {
   it("step-relative seeded rules become relative_rhythm, unscoped; day semantics set", async () => {
-    // The seeded defaults are copied to the tester. Before migration: unscoped, clock, step_days/rest_days.
+    // A tester from before the new rule shapes (defaults version 1, or a rule they customized, which the
+    // defaults sync leaves alone): unscoped, clock, step_days/rest_days, no day semantics.
+    await db.update(rules).set({ windowType: "clock", daySemantics: null }).where(eq(rules.testerId, tester.id));
     const before = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
     const kickoffBefore = before.find((r) => r.title === "kickoff");
     expect(kickoffBefore).toBeDefined();
