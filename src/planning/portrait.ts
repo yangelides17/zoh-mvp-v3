@@ -36,7 +36,7 @@ function formatRouteFacts(f: RouteFacts): string | null {
 
 // ─── Format helpers ───────────────────────────────────────────────────
 
-function formatGoal(gv: GoalPageView, streakTexts: Map<string, string>): string {
+function formatGoal(gv: GoalPageView, streakTexts: Map<string, string>, asOfDate: string): string {
   const lines: string[] = [];
   const p = gv.page;
   lines.push(`### ${p.title} [${pageRef(p.id)}] — ${p.status}`);
@@ -96,6 +96,11 @@ function formatGoal(gv: GoalPageView, streakTexts: Map<string, string>): string 
     lines.push(`⚠ Stall: ${s.daysSinceProgress} days without progress on commitment ${entryRef(s.commitmentId)}`);
   }
 
+  // #444: flag when every commitment on a goal is closed — the planning brief waits 3+ days before raising it.
+  if (gv.noLiveCommitment && gv.noLiveCommitmentSince && addDays(gv.noLiveCommitmentSince, 3) <= asOfDate) {
+    lines.push("⚠ No live commitment — every commitment is closed. The coach should ask the person whether the goal is finished or what's next.");
+  }
+
   return lines.join("\n");
 }
 
@@ -132,7 +137,7 @@ export async function buildPlanningPortrait(
     for (const cv of gv.commitments) {
       if (cv.entry.status !== "open") continue;
       const streak = await computeStreak(db, gv.page.id, date);
-      if (streak.length > 0) {
+      if (streak && streak.length > 0) {
         const parts = [`streak ${streak.length}`];
         if (streak.partlyKept) parts.push(`${streak.partlyKept} partly`);
         if (streak.excused) parts.push(`${streak.excused} excused`);
@@ -140,7 +145,7 @@ export async function buildPlanningPortrait(
       }
     }
 
-    sections.push(formatGoal(gv, streakTexts));
+    sections.push(formatGoal(gv, streakTexts, date));
   }
 
   // Mechanical route facts (one computeRouteFacts call for all commitments)

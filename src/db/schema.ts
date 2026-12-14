@@ -787,6 +787,10 @@ export const memoryPages = pgTable(
     goalSlug: text("goal_slug").references(() => goals.slug),
     /** #420: optional link to the goal page that produced this one (e.g. "decided on UX" → new goal "Land a UX job"). */
     linkedGoalPageId: uuid("linked_goal_page_id").references((): AnyPgColumn => memoryPages.id, { onDelete: "set null" }),
+    /** #444: goal pages only. When the nightly pass checked where the page sits (once, the night after it's created). */
+    placementCheckedAt: timestamp("placement_checked_at", { withTimezone: true }),
+    /** #444: goal pages only. When the nightly pass reviewed the page after the goal ended (once per ending). */
+    closingReviewedAt: timestamp("closing_reviewed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1044,6 +1048,8 @@ export const memoryEntryAccountability = pgTable(
     stepId: uuid("step_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** The milestone it counts toward. */
     logMilestoneId: uuid("log_milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** #444: true when the log's amount pushes the milestone total past its measure target. */
+    overDelivery: boolean("over_delivery"),
 
     // ── Judgment fields (separate judgment entry, one current per step) ──
     /** The step this judgment is about. */
@@ -1051,6 +1057,8 @@ export const memoryEntryAccountability = pgTable(
     /** Verdict: kept, partly_kept, missed, excused. */
     verdict: text("verdict", { enum: VERDICTS }),
     verdictReason: text("verdict_reason"),
+    /** #444: the rhythm text the verdict relies on (code checks it's a substring of the step's rhythm version). */
+    rhythmQuote: text("rhythm_quote"),
     /** Log entry refs used for this judgment. */
     verdictLogIds: text("verdict_log_ids").array(),
     /** Constraint break notes. */

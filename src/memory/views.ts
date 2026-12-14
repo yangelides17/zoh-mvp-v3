@@ -34,6 +34,10 @@ export interface CommitmentView {
 export interface GoalPageView {
   page: MemoryPage;
   commitments: CommitmentView[];
+  /** True when every commitment on this goal is closed (done/dropped/forgotten) — the coach should ask the person whether the goal is finished. */
+  noLiveCommitment: boolean;
+  /** The date (YYYY-MM-DD) the last commitment was closed, or null. The planning brief waits 3 days before flagging it. */
+  noLiveCommitmentSince: string | null;
   rhythms: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
   steps: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
   logs: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
@@ -110,17 +114,20 @@ export async function computeAdherence(
   }
 
   const total = kept + partlyKept + missed + excused;
-  const streak = computeStreakFromVerdicts(judgments.map((j) => j.verdict));
 
   const parts: string[] = [`last 4 weeks: ${kept + partlyKept} of ${total} kept`];
   if (excused > 0) parts.push(`${excused} excused`);
   if (missed > 0) parts.push(`${missed} missed`);
 
-  const streakParts: string[] = [];
-  if (streak.partlyKept > 0) streakParts.push(`${streak.partlyKept} partly`);
-  if (streak.excused > 0) streakParts.push(`${streak.excused} excused`);
-  const streakSuffix = streakParts.length > 0 ? ` (${streakParts.join(", ")})` : "";
-  parts.push(`streak ${streak.length}${streakSuffix}`);
+  // #444: streak is computed separately and may be null for route-only goals
+  const streak = await computeStreak(db, goalPageId, asOfDate);
+  if (streak) {
+    const streakParts: string[] = [];
+    if (streak.partlyKept > 0) streakParts.push(`${streak.partlyKept} partly`);
+    if (streak.excused > 0) streakParts.push(`${streak.excused} excused`);
+    const streakSuffix = streakParts.length > 0 ? ` (${streakParts.join(", ")})` : "";
+    parts.push(`streak ${streak.length}${streakSuffix}`);
+  }
 
   return parts.join(" · ");
 }
@@ -255,7 +262,11 @@ export async function computePatterns(
 
 // ─── Stall signal ───────────────────────────────────────────────────────
 
-/** Check for stall: 14 days without progress (a log counting toward the current milestone). */
+/**
+ * Check for stall: 14 days without progress (a log counting toward the current milestone).
+ * #444: not while a dated to-do or follow-up linked to the commitment is still open and not yet due.
+ * That is how "waiting on someone" is held: ZOH checks back on the date, and the stall returns after it.
+ */
 export async function checkStallSignal(
   db: Db,
   commitmentId: string,
@@ -263,6 +274,21 @@ export async function checkStallSignal(
 ): Promise<StallSignal | null> {
   const current = await getCurrentMilestone(db, commitmentId);
   if (!current) return null;
+
+  const [waiting] = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        inArray(memoryEntries.type, ["todo", "followup"]),
+        eq(memoryEntries.status, "open"),
+        eq(memoryEntryAccountability.commitmentId, commitmentId),
+        sql`${memoryEntries.when} >= ${asOfDate}`,
+      ),
+    )
+    .limit(1);
+  if (waiting) return null;
 
   const [lastLog] = await db
     .select({ when: memoryEntries.when })
@@ -311,16 +337,23 @@ function computeStreakFromVerdicts(verdicts: Verdict[]): StreakResult {
   return { length, partlyKept, excused };
 }
 
-/** Compute streak for a goal page (from current judgments on its steps, ordered by step date). */
+/**
+ * Compute streak for a goal page. #444: only count judgments on steps that carry a
+ * rhythm_version_id — route-only steps (no rhythm) never count, so route-only goals
+ * have no streak. When the step's rhythm version has streak_choice "restart", judgments
+ * before that version's createdAt are excluded.
+ */
 export async function computeStreak(
   db: Db,
   goalPageId: string,
   asOfDate: string,
-): Promise<StreakResult> {
+): Promise<StreakResult | null> {
+  // #444: join through the step to check for rhythm_version_id
   const judgments = await db
     .select({
       verdict: memoryEntryAccountability.verdict,
       stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+      rhythmVersionId: sql<string | null>`(select rhythm_version_id from memory_entry_accountability sa where sa.entry_id = ${memoryEntryAccountability.judgmentStepId})`,
     })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
@@ -334,7 +367,32 @@ export async function computeStreak(
       ),
     );
 
-  const sorted = [...judgments].sort((a, b) => (a.stepWhen ?? "").localeCompare(b.stepWhen ?? ""));
+  // Only count steps that carry a rhythm version
+  const withRhythm = judgments.filter((j) => j.rhythmVersionId != null);
+  if (withRhythm.length === 0) return null;
+
+  // #444: check for streak restart — if the step's rhythm version has streak_choice "restart",
+  // exclude judgments from before that version's createdAt
+  const latestRhythmIds = [...new Set(withRhythm.map((j) => j.rhythmVersionId!))];
+  let restartCutoff: Date | null = null;
+  for (const rvId of latestRhythmIds) {
+    const [rv] = await db.select({ streakChoice: memoryEntryAccountability.streakChoice, createdAt: memoryEntries.createdAt })
+      .from(memoryEntryAccountability)
+      .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(eq(memoryEntryAccountability.entryId, rvId)).limit(1);
+    if (rv?.streakChoice === "restart" && rv.createdAt) {
+      if (!restartCutoff || rv.createdAt > restartCutoff) restartCutoff = rv.createdAt;
+    }
+  }
+
+  let filtered = withRhythm;
+  if (restartCutoff) {
+    const cutoffDate = restartCutoff.toISOString().slice(0, 10);
+    filtered = withRhythm.filter((j) => (j.stepWhen ?? "") >= cutoffDate);
+  }
+  if (filtered.length === 0) return null;
+
+  const sorted = [...filtered].sort((a, b) => (a.stepWhen ?? "").localeCompare(b.stepWhen ?? ""));
   return computeStreakFromVerdicts(sorted.map((j) => j.verdict as Verdict));
 }
 
@@ -435,9 +493,19 @@ export async function goalPageView(
     if (stall) stallSignals.push(stall);
   }
 
+  const noLiveCommitment = commitments.length > 0 && commitments.every((c) => c.entry.status !== "open" && c.entry.status !== "paused");
+  const noLiveCommitmentSince = noLiveCommitment
+    ? commitments.reduce<string | null>((latest, c) => {
+        const d = c.entry.updatedAt.toISOString().slice(0, 10);
+        return !latest || d > latest ? d : latest;
+      }, null)
+    : null;
+
   return {
     page,
     commitments,
+    noLiveCommitment,
+    noLiveCommitmentSince,
     rhythms: rhythmsWithDetail,
     steps: stepsWithDetail,
     logs: logsWithDetail,

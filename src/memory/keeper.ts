@@ -11,7 +11,7 @@ import { addDays, localClock } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
-import { fileCall, writeDay } from "./writer.js";
+import { fileCall, reviewGoals, writeDay } from "./writer.js";
 import { callPieces, getCall, toFile } from "../onboarding/call.js";
 import { tryLockTester } from "./tester-lock.js";
 import { mediaLabel, messageRef, messageTime } from "./helpers.js";
@@ -188,6 +188,15 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         deps.log.error({ ...ctx, err: safeError(err) }, "Filing the onboarding call failed; will retry in an hour");
         retryAfter.set(tester.id, now.getTime() + RETRY_AFTER_MS);
         failed = true;
+      }
+    }
+    // #444: on a night a day was filed, goals that ended get their closing review and new goal pages a placement
+    // check, once each. After the day's texts, so tonight's filing is on the pages; before the notes and the planner.
+    if (!failed && written.length) {
+      try {
+        await reviewGoals(deps.db, deps.model, deps.checker, tester, now);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Goal review failed; it runs again tomorrow night");
       }
     }
     // #311: the person card and Current priorities, from what was just filed; the planner then reads them.

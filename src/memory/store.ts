@@ -17,6 +17,7 @@ import {
   messages,
   scheduleEntries,
   schedulePointers,
+  testers,
   type MemoryChangeKind,
   type MemoryDaily,
   type MemoryEntry,
@@ -240,6 +241,35 @@ export async function updatePage(
     .returning();
   if (!updated) throw new Error("updatePage found no row");
   return updated;
+}
+
+/** #444: move a page under another parent, under the same placement rules as creating it there. Its entries and subpages come with it. */
+export async function movePage(db: Db, page: MemoryPage, parent: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<StoreResult<MemoryPage>> {
+  if (PROTECTED_KINDS.includes(page.kind)) return { ok: false, error: `Cannot move a ${page.kind} page (protected).` };
+  const err = page.testerId !== parent.testerId ? "That parent belongs to someone else." : validatePagePlacement(parent, page.kind, page.tier);
+  if (err) return { ok: false, error: err };
+  // Cycle check: walk up from the proposed parent — if we meet the page itself, it's a cycle.
+  let ancestor: MemoryPage | undefined = parent;
+  while (ancestor) {
+    if (ancestor.id === page.id) return { ok: false, error: "Moving a page under itself or one of its descendants would create a cycle." };
+    ancestor = ancestor.parentId ? await getPage(db, ancestor.parentId) : undefined;
+  }
+  const [moved] = await db.update(memoryPages).set({ parentId: parent.id, updatedAt: at }).where(eq(memoryPages.id, page.id)).returning();
+  if (!moved) throw new Error("movePage found no row");
+  if (changelog) {
+    await recordChange(db, page.testerId, changelog.timeZone, "corrected", `moved page "${page.title}" under "${parent.title}"`, at, { pageId: page.id });
+  }
+  return { ok: true, value: moved };
+}
+
+/** #444: move an entry, with its history, to another of the tester's pages. Its source and dates are unchanged. */
+export async function moveEntry(db: Db, entry: MemoryEntry, target: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<void> {
+  if (entry.testerId !== target.testerId) throw new Error("Cannot move an entry to a page belonging to another tester.");
+  const ids = [entry.id, ...(await getReplacesChain(db, entry.id))];
+  await db.update(memoryEntries).set({ pageId: target.id, updatedAt: at }).where(inArray(memoryEntries.id, ids));
+  if (changelog) {
+    await recordChange(db, entry.testerId, changelog.timeZone, "corrected", `moved to ${target.title}: ${entry.text.slice(0, 150)}`, at, { entryId: entry.id, pageId: target.id });
+  }
 }
 
 export async function deletePage(db: Db, page: MemoryPage): Promise<StoreResult<void>> {
@@ -1074,6 +1104,7 @@ export async function writeJudgment(
     verdict: string;
     verdictReason: string;
     verdictLogIds?: string[];
+    rhythmQuote?: string;
     constraintBreakNotes?: string;
     sourceMessageId?: string;
     judgedBy?: "coach" | "planning_pass";
@@ -1081,6 +1112,81 @@ export async function writeJudgment(
   at: Date,
   changelog?: ChangelogCtx,
 ): Promise<MemoryEntry> {
+  const verdict = opts.verdict as MemoryEntryAccountability["verdict"];
+
+  // ── #444 Structural checks (like quoted-yes: code-enforced, not prompt-only) ──
+
+  // 1. kept/partly_kept require at least one log
+  if ((verdict === "kept" || verdict === "partly_kept") && (!opts.verdictLogIds || opts.verdictLogIds.length === 0)) {
+    throw new Error(`${verdict} requires at least one log (verdictLogIds)`);
+  }
+
+  const [stepRow] = await db
+    .select({ period: memoryEntryAccountability.period, when: memoryEntries.when, rhythmVersionId: memoryEntryAccountability.rhythmVersionId })
+    .from(memoryEntryAccountability)
+    .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(eq(memoryEntryAccountability.entryId, opts.stepEntryId))
+    .limit(1);
+
+  // 2. Each log belongs to this tester and is linked to this step, or falls within its period
+  //    (the step's day, or any day of its week).
+  if (opts.verdictLogIds?.length) {
+    const periodStart = stepRow?.when;
+    const periodEnd = periodStart && stepRow?.period === "week" ? addDays(periodStart, 6) : periodStart;
+    for (const logId of opts.verdictLogIds) {
+      const [log] = await db.select({
+        testerId: memoryEntries.testerId, stepId: memoryEntryAccountability.stepId, when: memoryEntries.when,
+      })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.id, logId), eq(memoryEntries.type, "log")))
+        .limit(1);
+      if (!log) throw new Error(`Log ${logId} not found`);
+      if (log.testerId !== opts.testerId) throw new Error(`Log ${logId} belongs to another tester`);
+      const linkedToStep = log.stepId === opts.stepEntryId;
+      const withinPeriod = !!periodStart && !!periodEnd && !!log.when && log.when >= periodStart && log.when <= periodEnd;
+      if (!linkedToStep && !withinPeriod) {
+        throw new Error(`Log ${logId} is not linked to this step and not within its period`);
+      }
+    }
+  }
+
+  // 3. A rhythm_quote must appear in the step's rhythm version text. A step with no rhythm has nothing to quote.
+  if (opts.rhythmQuote) {
+    if (!stepRow?.rhythmVersionId) throw new Error("rhythm_quote given, but this step has no rhythm to quote");
+    const [rhythm] = await db.select({ text: memoryEntries.text })
+      .from(memoryEntries).where(eq(memoryEntries.id, stepRow.rhythmVersionId)).limit(1);
+    const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!rhythm || !normalize(rhythm.text).includes(normalize(opts.rhythmQuote))) {
+      throw new Error("rhythm_quote is not a substring of the step's rhythm version text");
+    }
+  }
+
+  // 4. Excused needs a verified rhythm_quote, or a message from the person themselves within a window.
+  if (verdict === "excused" && !opts.rhythmQuote) {
+    const [msg] = opts.sourceMessageId
+      ? await db.select({ direction: messages.direction, sentAt: messages.sentAt, createdAt: messages.createdAt })
+          .from(messages)
+          .innerJoin(testers, eq(testers.phone, messages.contactNumber))
+          .where(and(eq(messages.id, opts.sourceMessageId), eq(testers.id, opts.testerId)))
+          .limit(1)
+      : [];
+    if (msg?.direction !== "inbound") {
+      throw new Error("Excused requires either a rhythm_quote (citing the rhythm's exception text) or a source_message from the person");
+    }
+    // The message must fall within 14 days before the step's period starts to 7 days after it ends.
+    if (stepRow?.when) {
+      const periodStart = stepRow.when;
+      const periodEnd = stepRow.period === "week" ? addDays(periodStart, 6) : periodStart;
+      const windowStart = addDays(periodStart, -14);
+      const windowEnd = addDays(periodEnd, 7);
+      const msgDate = (msg.sentAt ?? msg.createdAt).toISOString().slice(0, 10);
+      if (msgDate < windowStart || msgDate > windowEnd) {
+        throw new Error(`Excused message is outside the allowed window (${windowStart} to ${windowEnd})`);
+      }
+    }
+  }
+
   return db.transaction(async (tx) => {
     // Check if there's an existing current judgment to replace
     const [existingJudgment] = await tx
@@ -1096,9 +1202,29 @@ export async function writeJudgment(
       )
       .limit(1);
 
+    // 5. Changing a judgment needs at least one piece of evidence the old one didn't use
+    if (existingJudgment) {
+      const oldLogIds = new Set(existingJudgment.memory_entry_accountability.verdictLogIds ?? []);
+      const oldSourceMsg = existingJudgment.memory_entries.sourceMessageId;
+      const newLogs = (opts.verdictLogIds ?? []).filter((id) => !oldLogIds.has(id));
+      const newSource = opts.sourceMessageId && opts.sourceMessageId !== oldSourceMsg;
+      if (newLogs.length === 0 && !newSource) {
+        throw new Error("Changing a judgment requires at least one new piece of evidence (a log or message the old judgment didn't use)");
+      }
+    }
+
+    const detailFields = {
+      judgmentStepId: opts.stepEntryId,
+      verdict,
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      rhythmQuote: opts.rhythmQuote ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+      judgedBy: opts.judgedBy ?? null,
+    };
+
     let judgmentEntry: MemoryEntry;
     if (existingJudgment) {
-      // Replace the existing judgment (old one becomes expired via replaceEntry)
       judgmentEntry = await replaceEntry(tx, existingJudgment.memory_entries, {
         pageId: opts.goalPageId,
         testerId: opts.testerId,
@@ -1106,16 +1232,8 @@ export async function writeJudgment(
         text: `${opts.verdict}: ${opts.verdictReason}`,
         sourceMessageId: opts.sourceMessageId,
       }, at, changelog);
-      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, {
-        judgmentStepId: opts.stepEntryId,
-        verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-        verdictReason: opts.verdictReason,
-        verdictLogIds: opts.verdictLogIds ?? null,
-        constraintBreakNotes: opts.constraintBreakNotes ?? null,
-        judgedBy: opts.judgedBy ?? null,
-      });
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
     } else {
-      // Create a new judgment
       judgmentEntry = await addEntry(tx, {
         pageId: opts.goalPageId,
         testerId: opts.testerId,
@@ -1123,14 +1241,7 @@ export async function writeJudgment(
         text: `${opts.verdict}: ${opts.verdictReason}`,
         sourceMessageId: opts.sourceMessageId,
       }, at, changelog);
-      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, {
-        judgmentStepId: opts.stepEntryId,
-        verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-        verdictReason: opts.verdictReason,
-        verdictLogIds: opts.verdictLogIds ?? null,
-        constraintBreakNotes: opts.constraintBreakNotes ?? null,
-        judgedBy: opts.judgedBy ?? null,
-      });
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
     }
 
     // Derive step status: any verdict → done

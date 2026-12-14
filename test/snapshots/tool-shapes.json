@@ -528,6 +528,9 @@
             "type": "string"
           }
         },
+        "rhythm_quote": {
+          "type": "string"
+        },
         "constraint_break_notes": {
           "type": "string"
         },
@@ -693,6 +696,9 @@
         },
         "page": {
           "type": "string"
+        },
+        "commitment": {
+          "type": "string"
         }
       },
       "required": [
@@ -721,6 +727,32 @@
       "required": [
         "ref",
         "status"
+      ]
+    }
+  },
+  {
+    "name": "close_goal",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "done",
+            "dropped"
+          ]
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page",
+        "status",
+        "source_message"
       ]
     }
   },

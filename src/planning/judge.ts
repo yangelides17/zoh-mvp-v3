@@ -18,7 +18,7 @@ import {
   messages,
   type Tester,
 } from "../db/schema.js";
-import { entryRef } from "../memory/store.js";
+import { entryRef, messageRef } from "../memory/store.js";
 import { addDays, localClock, serviceDate } from "../time.js";
 import { JUDGE_TOOLS, executeJudgeTool, type ToolContext } from "./tools.js";
 import type { Logger } from "../pipeline/inbound.js";
@@ -85,7 +85,7 @@ async function messagesInPeriod(
   const from = new Date(`${fromDate}T00:00:00`);
   const to = new Date(`${toDate}T23:59:59`);
   const rows = await db
-    .select({ content: messages.content, direction: messages.direction })
+    .select({ id: messages.id, content: messages.content })
     .from(messages)
     .where(
       and(
@@ -96,7 +96,7 @@ async function messagesInPeriod(
       ),
     )
     .orderBy(asc(messages.createdAt));
-  return rows.map((m) => m.content ?? "").filter(Boolean);
+  return rows.filter((m) => m.content).map((m) => `${messageRef(m.id)} "${m.content!.slice(0, 200)}"`);
 }
 
 /** Build the judge prompt for a batch of ended steps. */
@@ -113,9 +113,11 @@ function buildJudgePrompt(
 ): string {
   const lines: string[] = [
     "Judge each step whose period has ended. For each step, call write_judgment with:",
-    "- verdict: kept (they did it), partly_kept (they did part), missed (they didn't), or excused (exception — needs rhythm exception text or a message from them; without one, it's missed)",
+    "- verdict: kept (they did it), partly_kept (they did part), missed (they didn't), or excused (an exception the rhythm allows, or one they told you about; without either, it's missed)",
     "- reason: cite the rhythm text and the logs (or lack of logs) that led to this verdict",
-    "- log_ids: the log refs used",
+    "- log_ids: the log refs used. Kept and partly_kept need at least one, because a verdict has to rest on something they sent",
+    "- rhythm_quote: the rhythm's own words the verdict relies on, copied exactly, so the verdict can be checked against what they agreed",
+    "- source_message: for excused without a rhythm exception, the m: ref of the message where they said why",
     "- constraint_break_notes: if kept but a constraint was broken, note it",
     "",
     "Steps to judge:",
@@ -131,7 +133,7 @@ function buildJudgePrompt(
       lines.push("  Logs: none");
     }
     if (s.personMessages.length > 0) {
-      lines.push(`  Their messages during this period: ${s.personMessages.map((m) => `"${m.slice(0, 200)}"`).join("; ")}`);
+      lines.push(`  Their messages during this period: ${s.personMessages.join("; ")}`);
     }
     lines.push("");
   }
@@ -215,7 +217,7 @@ export async function runJudge(
     for (const block of response.content) {
       if (block.type === "tool_use") {
         const result = await executeJudgeTool(toolCtx, block.name, block.input);
-        stepsJudged++;
+        if (result.startsWith("Judgment written")) stepsJudged++;
         toolResults.push({ type: "tool_result", tool_use_id: block.id, content: result });
       }
     }

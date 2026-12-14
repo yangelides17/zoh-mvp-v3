@@ -2937,12 +2937,12 @@
    "rule": false
   },
   {
-   "text": "Judge a step: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person.",
+   "text": "Judge a step: kept, partly_kept, missed, or excused. Kept and partly_kept need a log, and excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message), because a verdict has to rest on what they agreed or sent.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > judge_step > description",
    "kind": "tool description",
    "change": "new",
-   "rule": false
+   "reason": "because a verdict has to rest on what they agreed or sent"
   },
   {
    "text": "e: ref",
@@ -2951,6 +2951,14 @@
    "kind": "tool description",
    "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > history > description)",
    "rule": false
+  },
+  {
+   "text": "The rhythm's own words the verdict relies on, copied exactly so code can check them",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > judge_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "so code can check them"
   },
   {
    "text": "m: ref",
@@ -5054,11 +5062,43 @@
    "rule": false
   },
   {
-   "text": "Close an open item (todo or followup) when it's done or no longer relevant. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+   "text": "e: ref of the commitment it belongs to (optional). While it is open and not yet due, that commitment isn't flagged as stalled: use it when they're waiting on someone.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > add_item > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "use it when they're waiting on someone"
+  },
+  {
+   "text": "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > close_item > description)",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Needs their message saying so. The goal leaves the coach's daily view and gets a nightly closing review.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > close_goal > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "p: ref of the goal page",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > close_goal > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "m: ref of the person's message confirming it",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > close_goal > description",
+   "kind": "tool description",
+   "change": "new",
    "rule": false
   },
   {
@@ -5365,6 +5405,13 @@
    "change": "new"
   },
   {
+   "text": "reopened: ${reopened.join(\", \")}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "Forgotten${removed.length ? `: ${removed.join(\"; \")}` : \"\"}${forgetNote ? ` (won't keep: ${forgetNote})` : \"\"}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
@@ -5400,6 +5447,13 @@
    "change": "new"
   },
   {
+   "text": "No commitment ${commitment} for this tester.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
    "text": "No page ${page} for this tester.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
@@ -5429,6 +5483,48 @@
   },
   {
    "text": "Closed ${entryRef(entry.id)}: ${status}.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "No page ${ref} for this tester.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Only goal pages can be closed this way.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Goal is already ${goalPage.status}.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Message not found: ${source_message}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "That message is from ZOH, not from them.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Goal \"${goalPage.title}\" is now ${status}. The nightly pass will review it once.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
    "kind": "tool result",
@@ -6705,6 +6801,41 @@
    "text": "${input.kind}: ${input.title}",
    "file": "src/memory/store.ts",
    "where": "createPage",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Cannot move a ${page.kind} page (protected).",
+   "file": "src/memory/store.ts",
+   "where": "movePage > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "That parent belongs to someone else.",
+   "file": "src/memory/store.ts",
+   "where": "movePage > err",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Moving a page under itself or one of its descendants would create a cycle.",
+   "file": "src/memory/store.ts",
+   "where": "movePage > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "moved page \"${page.title}\" under \"${parent.title}\"",
+   "file": "src/memory/store.ts",
+   "where": "movePage",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "moved to ${target.title}: ${entry.text.slice(0, 150)}",
+   "file": "src/memory/store.ts",
+   "where": "moveEntry",
    "kind": "memory block",
    "change": "new"
   },

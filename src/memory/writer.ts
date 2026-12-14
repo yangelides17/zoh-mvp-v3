@@ -1,9 +1,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryDaily, memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { addDays, localClock, weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -18,6 +18,9 @@ import {
   REF_LENGTH,
   addLink,
   closeEntry,
+  getPage,
+  moveEntry,
+  movePage,
   correctEntry,
   createPage,
   ensureRequiredPages,
@@ -233,6 +236,9 @@ const schemas = {
   write_daily_summary: z.object({ text: text(2000) }).strict(),
   dismiss_items: z.object({ items: z.array(z.number().int().min(1)).min(1).max(50), reason: text(300) }).strict(),
   delete_entry: z.object({ entry: ref, why: text(300) }).strict(),
+  // #444: the goal reviews only
+  move_entry: z.object({ entry: ref, to: ref }).strict(),
+  move_page: z.object({ page: ref, parent: ref }).strict(),
   // #410: read-only query tools (shared with coach, designer, planner)
   open_items: z.object({}).strict(),
   results: z.object({ goal: text(40) }).strict(),
@@ -285,6 +291,13 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
 const CALL_TOOLS: Anthropic.Tool[] = [
   ...WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary"),
   { name: "delete_entry", description: "Delete an entry the approved card lists under \"Not true:\" (it's wrong). Only on opened pages.", input_schema: obj({ entry: str("e: ref"), why: str("The card's line it matches") }, ["entry", "why"]) },
+];
+
+/** #444: the goal reviews' tools: read, make a page when none fits, and move. Nothing is added, replaced or deleted. */
+const GOAL_REVIEW_TOOLS: Anthropic.Tool[] = [
+  ...WRITER_TOOLS.filter((t) => t.name === "open_pages" || t.name === "create_page"),
+  { name: "move_entry", description: "Move a knowledge entry (fact, note, unsure, decision, event, followup, result) to another page, with its history. Both pages must be opened or created this pass. The goal's own record (commitments, milestones, rhythms, steps, logs, judgments, to-dos) can't move.", input_schema: obj({ entry: str("e: ref"), to: str("p: ref of the page it belongs on") }, ["entry", "to"]) },
+  { name: "move_page", description: "Move a goal page under another area. Everything on the page moves with it.", input_schema: obj({ page: str("p: ref of the goal page"), parent: str("p: ref of the area it belongs under") }, ["page", "parent"]) },
 ];
 
 function str(description?: string) {
@@ -762,6 +775,31 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       await deleteEntryWithHistory(ctx.db, ctx.tester.id, entry.id);
       return { ok: true, message: `Deleted ${entryRef(entry.id)}: ${entry.text}` };
+    }
+
+    case "move_entry": {
+      const input = parsed.data as z.infer<typeof schemas.move_entry>;
+      const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
+      if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      if (!KNOWLEDGE_ENTRY_TYPES.has(entry.type)) return { ok: false, error: `A ${entry.type} is part of the goal's record and stays on its page.` };
+      const target = await findPage(ctx.db, ctx.tester.id, input.to);
+      if (!target) return { ok: false, error: `No page ${input.to} for this tester.` };
+      if (target.id === entry.pageId) return { ok: false, error: `${input.entry} is already on that page.` };
+      if (!isWritable(ctx, entry.pageId) || !isWritable(ctx, target.id)) return { ok: false, error: "Open both pages before moving an entry between them." };
+      await moveEntry(ctx.db, entry, target, ctx.at, { timeZone: ctx.tester.timeZone });
+      return { ok: true, message: `Moved ${entryRef(entry.id)} to ${pageRef(target.id)} ${target.title}` };
+    }
+
+    case "move_page": {
+      const input = parsed.data as z.infer<typeof schemas.move_page>;
+      const page = await findPage(ctx.db, ctx.tester.id, input.page);
+      if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
+      if (page.kind !== "goal") return { ok: false, error: "Only goal pages move." };
+      const parent = await findPage(ctx.db, ctx.tester.id, input.parent);
+      if (!parent) return { ok: false, error: `No page ${input.parent} for this tester.` };
+      const result = await movePage(ctx.db, page, parent, ctx.at, { timeZone: ctx.tester.timeZone });
+      if (!result.ok) return { ok: false, error: result.error };
+      return { ok: true, message: `Moved ${pageRef(page.id)} ${page.title} under ${pageRef(parent.id)} ${parent.title}` };
     }
 
     // #410: read-only query tools (same logic as coach-tools.ts, without the budget)
@@ -1316,8 +1354,8 @@ const CALL_FILING_ONE_PASS = `FILING AN ONBOARDING CALL (not a day of texts): th
 - Coaching holds only how they want to be coached (timing, tone, how hard to push, what not to do). Their life, job, schedule and habits go on the root or their area, by the same placement rules as texts.
 - No daily summary.`;
 
-/** The call's pass context: its source is the call, and there's no day of texts. */
-async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<WriterDayContext> {
+/** A pass context with no day of texts: the call's (its source is the call), or a goal review's (#444). */
+async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string | undefined, at: Date): Promise<WriterDayContext> {
   await ensureRequiredPages(db, tester, at);
   // #422: build file index for file pointer validation
   const { getTesterFiles } = await import("./files.js");
@@ -1377,6 +1415,59 @@ export async function fileCall(
     { role: "user", content: `${transcript}\n\nTHE APPROVED CARD\n${call.card}` },
   ];
   await runWriterRounds(ctx, writerModel, system, messages, CALL_TOOLS);
+}
+
+// ─── #444: the goal reviews ─────────────────────────────────────────────
+
+const GOAL_CLOSING_REVIEW = `REVIEWING A GOAL THAT JUST ENDED (not a day of texts): the goal "{TITLE}" was marked {STATUS}. While they worked on it, what ZOH learned was filed on its page, close to the work. From now on the page is history and the coach stops reading it each day, so anything on it that is still true about their life would be lost unless it moves somewhere ZOH still reads. This is the one chance to rescue it.
+- The goal page is below, already open. For each knowledge entry, ask: with the goal gone, would this still be true and useful a month from now? If so, open the page it belongs on and move_entry it there: the goal's parent topic, or higher when it's about them in general.
+- Leave what only mattered while the goal was running. It stays as the goal's history.
+- An entry that was filed here by mistake (a fact about their sister, say) moves to the page it belongs on, for the same reason.
+- If something worth keeping has no page that fits, create one under the placement rules above, then move it there.
+- The goal's own record (commitments, milestones, rhythms, steps, logs, judgments) stays: it is what happened, and code refuses to move it.
+Two examples from an exam goal. "Studies best before 7 am, before the kids are up" is about how they work, so it moves up to their root page. "Section 3's practice set is the hardest" only mattered for that exam, so it stays.
+When nothing needs moving, do nothing: most of a goal page is history, and that's fine.`;
+
+const GOAL_PLACEMENT_CHECK = `CHECKING WHERE A NEW GOAL PAGE SITS (not a day of texts): the goal page "{TITLE}" was just created under "{PARENT}". The tree is how ZOH finds things: a goal under the wrong topic gets read next to the wrong part of their life, and what's learned around it lands in the wrong place. Its spot was chosen in the moment, from a text or two; you have the whole tree and time to look.
+- Ask which part of their life this goal belongs to, by meaning. An exam for work belongs under their career, even if it was first mentioned between two texts about the gym.
+- Where it sits is usually right. Then do nothing.
+- If another area clearly fits better, move_page it there. If no area fits, create one under the root (create_page, kind "area") and move it. Everything on the page moves with it.
+- If two places fit about equally, leave it where it is: a move should have a clear reason, because the coach has already been reading it there.`;
+
+/** One review of one goal page: the writer's rules, the tree, the page in full, and the tools to move things. */
+async function reviewGoalPage(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, page: MemoryPage, instructions: string, at: Date): Promise<void> {
+  const ctx = await callContext(db, checker, tester, undefined, at);
+  ctx.openedPages.add(page.id);
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
+    { type: "text", text: instructions },
+  ];
+  await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: await renderPageFull(db, tester, page) }], GOAL_REVIEW_TOOLS);
+}
+
+/**
+ * #444 (§12.2, §12.6): once per goal, in the nightly memory pass. A goal that ended has its durable knowledge moved
+ * up the tree; every active goal page without a placement check gets one. A page is marked reviewed only
+ * after its review ran, so a failed night tries again. Returns how many reviews ran.
+ */
+export async function reviewGoals(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, at: Date): Promise<number> {
+  const goalPages = and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal"));
+  const ended = await db.select().from(memoryPages).where(and(goalPages, inArray(memoryPages.status, ["done", "dropped"]), isNull(memoryPages.closingReviewedAt)));
+  for (const page of ended) {
+    await reviewGoalPage(db, writerModel, checker, tester, page, GOAL_CLOSING_REVIEW.replaceAll("{TITLE}", page.title).replaceAll("{STATUS}", page.status), at);
+    await db.update(memoryPages).set({ closingReviewedAt: at }).where(eq(memoryPages.id, page.id));
+  }
+  const unchecked = await db.select().from(memoryPages).where(and(
+    goalPages, eq(memoryPages.status, "active"), isNull(memoryPages.placementCheckedAt),
+    lt(memoryPages.createdAt, at), // a page this very pass just made waits for tomorrow night
+  ));
+  for (const page of unchecked) {
+    const parent = page.parentId ? await getPage(db, page.parentId) : undefined;
+    await reviewGoalPage(db, writerModel, checker, tester, page, GOAL_PLACEMENT_CHECK.replaceAll("{TITLE}", page.title).replaceAll("{PARENT}", parent?.title ?? "the root"), at);
+    await db.update(memoryPages).set({ placementCheckedAt: at }).where(eq(memoryPages.id, page.id));
+  }
+  return ended.length + unchecked.length;
 }
 
 export async function writeDay(
