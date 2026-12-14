@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { consoleMessages, flags, plans, type ConsoleMessage, type Flag } from "../db/schema.js";
+import { consoleMessages, flags, type ConsoleMessage, type Flag } from "../db/schema.js";
 
 /**
  * Alerts for the founder console (spec: GitHub issue "Founder console"). Each event has a key, so it
@@ -55,9 +55,6 @@ export async function markAlertSeen(db: Db, opts: { testerId: string; alertId: s
       .update(consoleMessages)
       .set({ seenAt: opts.at, seenBy: opts.by })
       .where(and(eq(consoleMessages.id, alert.id), isNull(consoleMessages.seenAt)));
-  }
-  if (alert.topic === PLAN_REVIEW_TOPIC && alert.planId) {
-    await db.update(plans).set({ needsReview: false, updatedAt: opts.at }).where(eq(plans.id, alert.planId));
   }
   return alert;
 }

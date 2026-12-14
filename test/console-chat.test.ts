@@ -911,7 +911,8 @@ describe("#69: marking an alert from the chat", () => {
     expect(draft!.body).toContain("Mark reviewed");
     await confirmNewest(tester);
     expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, alert!.id)))[0]).toMatchObject({ seenBy: "Yanni" });
-    expect((await t.db.select().from(plans).where(eq(plans.id, plan!.id)))[0]!.needsReview).toBe(false);
+    // #445: the old plan row is history: nothing writes to it.
+    expect((await t.db.select().from(plans).where(eq(plans.id, plan!.id)))[0]!.needsReview).toBe(true);
   });
 });
 

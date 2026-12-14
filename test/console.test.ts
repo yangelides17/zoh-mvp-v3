@@ -956,8 +956,9 @@ describe("alerts", () => {
     expect(res.statusCode).toBe(303);
     const [alert] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, s.alertId));
     expect(alert).toMatchObject({ seenBy: "Stamati", seenAt: now });
+    // #445: the old plan row is history: marking the alert seen doesn't write to it.
     const [plan] = await t.db.select().from(plans).where(eq(plans.id, s.reviewPlan.id));
-    expect(plan!.needsReview).toBe(false);
+    expect(plan!.needsReview).toBe(true);
     // A second look keeps the first.
     now = new Date(now.getTime() + 60_000);
     await post(`/console/testers/${s.tester.id}/alerts/${s.alertId}/seen`, {}, cookieFor("Yanni"));
@@ -1249,7 +1250,7 @@ describe("#69: alert buttons say what they do, and Discuss in chat", () => {
     return html.slice(html.lastIndexOf('<div class="card"', at), html.indexOf('<div class="card"', at + 1) === -1 ? undefined : html.indexOf('<div class="card"', at + 1));
   };
 
-  it("a plan to review says Mark reviewed, says the plan is already active, and clears only that version", async () => {
+  it("a plan to review says Mark reviewed and that the plan is already active; marking it leaves the old plan rows as they were (#445)", async () => {
     const s = await seed();
     const [other] = await t.db.insert(plans).values({ testerId: s.tester.id, goalSlug: "reading", status: "locked", version: 4, step: "x", stepTime: "19:00", days: ["mon", "tue", "wed"], proof: "photo", reason: "r", needsReview: true, lockedAt: now }).returning();
     const plan = card(await side(s.tester.id), "Plan version 3 to review");
@@ -1258,8 +1259,9 @@ describe("#69: alert buttons say what they do, and Discuss in chat", () => {
     expect(plan).not.toContain(">Seen<");
     await post(`/console/testers/${s.tester.id}/alerts/${s.alertId}/seen`, {}, cookieFor("Yanni"));
     const rows = await t.db.select().from(plans).where(eq(plans.testerId, s.tester.id));
-    expect(rows.find((p) => p.id === s.reviewPlan.id)!.needsReview).toBe(false);
+    expect(rows.find((p) => p.id === s.reviewPlan.id)!.needsReview).toBe(true);
     expect(rows.find((p) => p.id === other!.id)!.needsReview).toBe(true);
+    expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, s.alertId)))[0]!.seenBy).toBe("Yanni");
   });
 
   it("an alert about a next step waiting for you points to its decision, with no Seen; deciding it clears the alert", async () => {
