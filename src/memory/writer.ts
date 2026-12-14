@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
@@ -797,7 +797,7 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (page.kind !== "goal") return { ok: false, error: "Only goal pages move." };
       const parent = await findPage(ctx.db, ctx.tester.id, input.parent);
       if (!parent) return { ok: false, error: `No page ${input.parent} for this tester.` };
-      const result = await movePage(ctx.db, page, parent, ctx.at);
+      const result = await movePage(ctx.db, page, parent, ctx.at, { timeZone: ctx.tester.timeZone });
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Moved ${pageRef(page.id)} ${page.title} under ${pageRef(parent.id)} ${parent.title}` };
     }
@@ -1446,12 +1446,9 @@ async function reviewGoalPage(db: Db, writerModel: ClaudeModel, checker: ClaudeM
   await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: await renderPageFull(db, tester, page) }], GOAL_REVIEW_TOOLS);
 }
 
-/** How long after a goal page is created the nightly pass still checks its placement. */
-const PLACEMENT_CHECK_WINDOW_MS = 48 * 60 * 60_000;
-
 /**
  * #444 (§12.2, §12.6): once per goal, in the nightly memory pass. A goal that ended has its durable knowledge moved
- * up the tree; a goal page created since the last night has its placement checked. A page is marked reviewed only
+ * up the tree; every active goal page without a placement check gets one. A page is marked reviewed only
  * after its review ran, so a failed night tries again. Returns how many reviews ran.
  */
 export async function reviewGoals(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, at: Date): Promise<number> {
@@ -1461,17 +1458,16 @@ export async function reviewGoals(db: Db, writerModel: ClaudeModel, checker: Cla
     await reviewGoalPage(db, writerModel, checker, tester, page, GOAL_CLOSING_REVIEW.replaceAll("{TITLE}", page.title).replaceAll("{STATUS}", page.status), at);
     await db.update(memoryPages).set({ closingReviewedAt: at }).where(eq(memoryPages.id, page.id));
   }
-  const fresh = await db.select().from(memoryPages).where(and(
+  const unchecked = await db.select().from(memoryPages).where(and(
     goalPages, eq(memoryPages.status, "active"), isNull(memoryPages.placementCheckedAt),
-    gte(memoryPages.createdAt, new Date(at.getTime() - PLACEMENT_CHECK_WINDOW_MS)),
     lt(memoryPages.createdAt, at), // a page this very pass just made waits for tomorrow night
   ));
-  for (const page of fresh) {
+  for (const page of unchecked) {
     const parent = page.parentId ? await getPage(db, page.parentId) : undefined;
     await reviewGoalPage(db, writerModel, checker, tester, page, GOAL_PLACEMENT_CHECK.replaceAll("{TITLE}", page.title).replaceAll("{PARENT}", parent?.title ?? "the root"), at);
     await db.update(memoryPages).set({ placementCheckedAt: at }).where(eq(memoryPages.id, page.id));
   }
-  return ended.length + fresh.length;
+  return ended.length + unchecked.length;
 }
 
 export async function writeDay(

@@ -23,6 +23,7 @@ import {
   findEntry,
   findMessageForSource,
   findPage,
+  updatePage,
   getDailiesWithMessages,
   getEntries,
   getForgetTopics,
@@ -63,6 +64,7 @@ const schemas = {
     .strict(),
   add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional(), commitment: text(40).optional() }).strict(),
   close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
+  close_goal: z.object({ page: text(40), status: z.enum(["done", "dropped"]), source_message: text(40) }).strict(),
   // #410: read-only query tools
   open_items: z.object({}).strict(),
   results: z.object({ goal: text(40) }).strict(),
@@ -151,6 +153,15 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
       type: "object",
       properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] } },
       required: ["ref", "status"],
+    },
+  },
+  {
+    name: "close_goal",
+    description: "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Needs their message saying so. The goal leaves the coach's daily view and gets a nightly closing review.",
+    input_schema: {
+      type: "object",
+      properties: { page: { type: "string", description: "p: ref of the goal page" }, status: { type: "string", enum: ["done", "dropped"] }, source_message: { type: "string", description: "m: ref of the person's message confirming it" } },
+      required: ["page", "status", "source_message"],
     },
   },
   {
@@ -592,6 +603,19 @@ ${memTree}`;
       const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+    }
+
+    case "close_goal": {
+      const { page: ref, status, source_message } = parsed.data as z.infer<typeof schemas.close_goal>;
+      const goalPage = await findPage(db, tester.id, ref);
+      if (!goalPage) return { ok: false, error: `No page ${ref} for this tester.` };
+      if (goalPage.kind !== "goal") return { ok: false, error: "Only goal pages can be closed this way." };
+      if (goalPage.status !== "active") return { ok: false, error: `Goal is already ${goalPage.status}.` };
+      const msg = await findMessage(db, tester, source_message);
+      if (!msg) return { ok: false, error: `Message not found: ${source_message}` };
+      if (msg.direction !== "inbound") return { ok: false, error: "That message is from ZOH, not from them." };
+      await updatePage(db, goalPage, { status }, at);
+      return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 
     case "open_items": {

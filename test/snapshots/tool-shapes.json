@@ -731,6 +731,32 @@
     }
   },
   {
+    "name": "close_goal",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "done",
+            "dropped"
+          ]
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "page",
+        "status",
+        "source_message"
+      ]
+    }
+  },
+  {
     "name": "open_items",
     "input_schema": {
       "type": "object",

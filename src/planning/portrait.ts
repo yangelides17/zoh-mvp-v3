@@ -96,6 +96,11 @@ function formatGoal(gv: GoalPageView, streakTexts: Map<string, string>): string 
     lines.push(`⚠ Stall: ${s.daysSinceProgress} days without progress on commitment ${entryRef(s.commitmentId)}`);
   }
 
+  // #444: flag when every commitment on a goal is closed — the coach should ask what's next
+  if (gv.noLiveCommitment) {
+    lines.push("⚠ No live commitment — every commitment is closed. The coach should ask the person whether the goal is finished or what's next.");
+  }
+
   return lines.join("\n");
 }
 

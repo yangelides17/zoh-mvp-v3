@@ -244,11 +244,21 @@ export async function updatePage(
 }
 
 /** #444: move a page under another parent, under the same placement rules as creating it there. Its entries and subpages come with it. */
-export async function movePage(db: Db, page: MemoryPage, parent: MemoryPage, at: Date): Promise<StoreResult<MemoryPage>> {
+export async function movePage(db: Db, page: MemoryPage, parent: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<StoreResult<MemoryPage>> {
+  if (PROTECTED_KINDS.includes(page.kind)) return { ok: false, error: `Cannot move a ${page.kind} page (protected).` };
   const err = page.testerId !== parent.testerId ? "That parent belongs to someone else." : validatePagePlacement(parent, page.kind, page.tier);
   if (err) return { ok: false, error: err };
+  // Cycle check: walk up from the proposed parent — if we meet the page itself, it's a cycle.
+  let ancestor: MemoryPage | undefined = parent;
+  while (ancestor) {
+    if (ancestor.id === page.id) return { ok: false, error: "Moving a page under itself or one of its descendants would create a cycle." };
+    ancestor = ancestor.parentId ? await getPage(db, ancestor.parentId) : undefined;
+  }
   const [moved] = await db.update(memoryPages).set({ parentId: parent.id, updatedAt: at }).where(eq(memoryPages.id, page.id)).returning();
   if (!moved) throw new Error("movePage found no row");
+  if (changelog) {
+    await recordChange(db, page.testerId, changelog.timeZone, "corrected", `moved page "${page.title}" under "${parent.title}"`, at, { pageId: page.id });
+  }
   return { ok: true, value: moved };
 }
 
@@ -608,14 +618,6 @@ export async function closeEntry(
     await stopScopedRules(db, entry.testerId, entry.id, at);
     // #443: cancel pending wake-ups pointing at this commitment, its milestones, or its steps.
     await cancelCommitmentWakeups(db, entry.testerId, entry.id, at);
-    // #444: a goal whose last live commitment ends is itself done or dropped. It leaves the coach's
-    // daily view, and the nightly memory pass reviews it once (the goal-closing review).
-    const [live] = await db.select({ id: memoryEntries.id }).from(memoryEntries)
-      .where(and(eq(memoryEntries.pageId, entry.pageId), eq(memoryEntries.type, "commitment"), inArray(memoryEntries.status, ["open", "paused"])))
-      .limit(1);
-    if (!live) {
-      await db.update(memoryPages).set({ status }).where(and(eq(memoryPages.id, entry.pageId), eq(memoryPages.kind, "goal")));
-    }
   }
   return { ok: true, value: updated };
 }
@@ -1159,10 +1161,10 @@ export async function writeJudgment(
     }
   }
 
-  // 4. Excused needs a verified rhythm_quote, or a message from the person themselves.
+  // 4. Excused needs a verified rhythm_quote, or a message from the person themselves within a window.
   if (verdict === "excused" && !opts.rhythmQuote) {
     const [msg] = opts.sourceMessageId
-      ? await db.select({ direction: messages.direction })
+      ? await db.select({ direction: messages.direction, sentAt: messages.sentAt, createdAt: messages.createdAt })
           .from(messages)
           .innerJoin(testers, eq(testers.phone, messages.contactNumber))
           .where(and(eq(messages.id, opts.sourceMessageId), eq(testers.id, opts.testerId)))
@@ -1170,6 +1172,17 @@ export async function writeJudgment(
       : [];
     if (msg?.direction !== "inbound") {
       throw new Error("Excused requires either a rhythm_quote (citing the rhythm's exception text) or a source_message from the person");
+    }
+    // The message must fall within 14 days before the step's period starts to 7 days after it ends.
+    if (stepRow?.when) {
+      const periodStart = stepRow.when;
+      const periodEnd = stepRow.period === "week" ? addDays(periodStart, 6) : periodStart;
+      const windowStart = addDays(periodStart, -14);
+      const windowEnd = addDays(periodEnd, 7);
+      const msgDate = (msg.sentAt ?? msg.createdAt).toISOString().slice(0, 10);
+      if (msgDate < windowStart || msgDate > windowEnd) {
+        throw new Error(`Excused message is outside the allowed window (${windowStart} to ${windowEnd})`);
+      }
     }
   }
 

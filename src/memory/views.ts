@@ -34,6 +34,8 @@ export interface CommitmentView {
 export interface GoalPageView {
   page: MemoryPage;
   commitments: CommitmentView[];
+  /** True when every commitment on this goal is closed (done/dropped/forgotten) — the coach should ask the person whether the goal is finished. */
+  noLiveCommitment: boolean;
   rhythms: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
   steps: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
   logs: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
@@ -489,9 +491,12 @@ export async function goalPageView(
     if (stall) stallSignals.push(stall);
   }
 
+  const noLiveCommitment = commitments.length > 0 && commitments.every((c) => c.entry.status !== "open" && c.entry.status !== "paused");
+
   return {
     page,
     commitments,
+    noLiveCommitment,
     rhythms: rhythmsWithDetail,
     steps: stepsWithDetail,
     logs: logsWithDetail,

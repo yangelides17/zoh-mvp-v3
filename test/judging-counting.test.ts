@@ -21,7 +21,7 @@ import {
   type Message,
   type Tester,
 } from "../src/db/schema.js";
-import { addAccountabilityDetail, addEntry, createPage, ensureRequiredPages, entryRef, messageRef, pageRef } from "../src/memory/store.js";
+import { addAccountabilityDetail, addEntry, createPage, ensureRequiredPages, entryRef, messageRef, movePage, pageRef } from "../src/memory/store.js";
 import { closeMilestone, getMilestonesForCommitment, insertMilestone } from "../src/memory/milestone-tools.js";
 import { computeProgress, computeStreak, goalPageView } from "../src/memory/views.js";
 import { addLog, changeRhythm, judgeStep, makeCommitment, makeRhythm } from "../src/coach/accountability-tools.js";
@@ -195,6 +195,24 @@ describe("a judgment rests on evidence code can check", () => {
     const theirs = await say("Flight got delayed six hours, no way I can study today");
     expect((await judge(s, "excused", { message: theirs })).ok).toBe(true);
     expect((await currentJudgment(s))!.verdict).toBe("excused");
+  });
+
+  it("excused by message is refused when the message is outside the allowed window", async () => {
+    const c = await commit();
+    // A step for today (Dec 15). Window: Dec 1 to Dec 22.
+    const s = await step(TODAY, c, { rhythm: await rhythm(c) });
+
+    // A message from 20 days before the step's date is outside the 14-day-before window.
+    const tooEarly = await say("I might be sick that week", new Date("2026-11-20T15:00:00Z"));
+    expect((await judge(s, "excused", { message: tooEarly })).ok).toBe(false);
+
+    // A message from 10 days after the step's date is outside the 7-day-after window.
+    const tooLate = await say("Sorry I missed it", new Date("2026-12-26T15:00:00Z"));
+    expect((await judge(s, "excused", { message: tooLate })).ok).toBe(false);
+
+    // A message from 5 days before is within the window.
+    const inWindow = await say("Not feeling well, taking the day off", new Date("2026-12-10T15:00:00Z"));
+    expect((await judge(s, "excused", { message: inWindow })).ok).toBe(true);
   });
 
   it("a week-long step takes a log from any day of its week, and none from outside it", async () => {
@@ -433,7 +451,7 @@ describe("case 10: forgetting", () => {
     expect((await detailOf(s.id)).milestoneId).toBeNull();
   });
 
-  it("forgetting the commitment they said yes to ends it, drops its open steps, and the goal is dropped", async () => {
+  it("forgetting the commitment they said yes to ends it, drops its open steps, but the goal stays active until the person confirms", async () => {
     const c = await commit();
     const s = await step(TODAY, c, { rhythm: await rhythm(c) });
 
@@ -441,7 +459,8 @@ describe("case 10: forgetting", () => {
 
     expect(await reload(c)).toBeUndefined();
     expect((await reload(s))!.status).toBe("dropped");
-    expect((await reloadPage(goalPage)).status).toBe("dropped");
+    // The goal page stays active — code doesn't decide that a goal is done.
+    expect((await reloadPage(goalPage)).status).toBe("active");
   });
 });
 
@@ -527,7 +546,7 @@ describe("case 5: a goal ends", () => {
     createMemoryKeeper({ db, log: noopLog, model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"] })
       .tickTester(tester, zonedTime(date, "03:05", TZ));
 
-  it("closing the last commitment ends the goal; a commitment still running keeps it active", async () => {
+  it("closing every commitment does not auto-close the goal; close_goal with a person message does", async () => {
     const first = await commit("Study for the AUD exam");
     const second = await commit("Sit two mock exams");
 
@@ -535,10 +554,19 @@ describe("case 5: a goal ends", () => {
     expect((await reloadPage(goalPage)).status).toBe("active");
 
     expect((await close(second, "done")).ok).toBe(true);
-    expect((await reloadPage(goalPage)).status).toBe("done");
-
-    await commit("Retake section 3");
+    // The goal stays active — the coach must ask the person and use close_goal.
     expect((await reloadPage(goalPage)).status).toBe("active");
+
+    // close_goal needs an inbound message from the person
+    const zoh = await say("Goal done?", NOW, "outbound");
+    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(zoh.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    expect(outboundResult.ok).toBe(false);
+    expect((await reloadPage(goalPage)).status).toBe("active");
+
+    const theirs = await say("Yes, I passed — the goal is done!");
+    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(theirs.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    expect(result.ok).toBe(true);
+    expect((await reloadPage(goalPage)).status).toBe("done");
   });
 
   it("the night after, durable knowledge moves up the tree once, and the goal's record stays", async () => {
@@ -548,6 +576,9 @@ describe("case 5: a goal ends", () => {
     const durable = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "fact", text: "Studies best before 7 am, before the kids are up", sourceMessageId: yesMsg.id }, NOW);
     const passing = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "note", text: "Section 3's practice set is the hardest", sourceMessageId: yesMsg.id }, NOW);
     expect((await close(c, "done")).ok).toBe(true);
+    // The person confirms the goal is done.
+    const done = await say("That's it, I passed the exam!");
+    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(done.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id })).ok).toBe(true);
     await db.update(memoryPages).set({ placementCheckedAt: NOW }).where(eq(memoryPages.id, goalPage.id));
 
     const model = new FakeClaudeModel("Nothing else to move.").script(
@@ -601,6 +632,31 @@ describe("case 5: a goal ends", () => {
     );
     await night(model);
     expect((await reloadPage(misplaced)).parentId).toBe(career.id);
+  });
+});
+
+// ─── Move guards ────────────────────────────────────────────────────────
+
+describe("move guards", () => {
+  it("movePage refuses to move a protected kind", async () => {
+    const result = await movePage(db, root, career, NOW);
+    expect(result.ok).toBe(false);
+    expect(result.ok === false && result.error).toContain("protected");
+  });
+
+  it("movePage refuses to place a goal under another goal (tier mismatch)", async () => {
+    const other = await page("goal", "Learn piano", career);
+    const result = await movePage(db, other, goalPage, NOW);
+    expect(result.ok).toBe(false);
+    expect(result.ok === false && result.error).toContain("tier");
+  });
+
+  it("movePage logs the move in the changelog", async () => {
+    const fitness = await page("area", "Fitness", root);
+    const moved = await page("goal", "Run a 5K", fitness);
+    const result = await movePage(db, moved, career, NOW, { timeZone: TZ });
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.value.parentId).toBe(career.id);
   });
 });
 

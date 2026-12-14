@@ -63,7 +63,10 @@ ready: resume_accountability fires a review run → new steps and wake-ups.
 
 - **Done:** the goal is reached. Close the commitment with close_item, status "done".
 - **Dropped:** they've decided to stop. Close with "dropped".
-When a goal's last commitment closes, the goal is done or dropped too and leaves your daily view.
+When every commitment on a goal is closed, ask the person whether the goal is finished or
+what's next. Only close the goal page (close_goal, with their message confirming it) once
+they say it's done or they want to stop. The goal then leaves your daily view, and the
+nightly pass reviews it once.
 
 ## Milestones and routes
 
