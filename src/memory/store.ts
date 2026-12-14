@@ -1074,6 +1074,7 @@ export async function writeJudgment(
     verdict: string;
     verdictReason: string;
     verdictLogIds?: string[];
+    rhythmQuote?: string;
     constraintBreakNotes?: string;
     sourceMessageId?: string;
     judgedBy?: "coach" | "planning_pass";
@@ -1081,6 +1082,63 @@ export async function writeJudgment(
   at: Date,
   changelog?: ChangelogCtx,
 ): Promise<MemoryEntry> {
+  const verdict = opts.verdict as MemoryEntryAccountability["verdict"];
+
+  // ── #444 Structural checks (like quoted-yes: code-enforced, not prompt-only) ──
+
+  // 1. kept/partly_kept require at least one log
+  if ((verdict === "kept" || verdict === "partly_kept") && (!opts.verdictLogIds || opts.verdictLogIds.length === 0)) {
+    throw new Error(`${verdict} requires at least one log (verdictLogIds)`);
+  }
+
+  // 2. Validate each log belongs to this tester and links to this step or falls within its period
+  if (opts.verdictLogIds?.length) {
+    const stepDetail = await db.select({ period: memoryEntryAccountability.period, when: memoryEntries.when })
+      .from(memoryEntryAccountability)
+      .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(eq(memoryEntryAccountability.entryId, opts.stepEntryId))
+      .limit(1);
+    const stepWhen = stepDetail[0]?.when;
+    for (const logId of opts.verdictLogIds) {
+      const [log] = await db.select({
+        testerId: memoryEntries.testerId, stepId: memoryEntryAccountability.stepId, when: memoryEntries.when,
+      })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.id, logId), eq(memoryEntries.type, "log")))
+        .limit(1);
+      if (!log) throw new Error(`Log ${logId} not found`);
+      if (log.testerId !== opts.testerId) throw new Error(`Log ${logId} belongs to another tester`);
+      // Log must be linked to this step, or fall within the step's period
+      const linkedToStep = log.stepId === opts.stepEntryId;
+      const withinPeriod = stepWhen && log.when && log.when === stepWhen;
+      if (!linkedToStep && !withinPeriod) {
+        throw new Error(`Log ${logId} is not linked to this step and not within its period`);
+      }
+    }
+  }
+
+  // 3. Validate rhythm_quote: when set, check it's a substring of the step's rhythm version text
+  if (opts.rhythmQuote) {
+    const [stepDetail] = await db.select({ rhythmVersionId: memoryEntryAccountability.rhythmVersionId })
+      .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.stepEntryId)).limit(1);
+    if (stepDetail?.rhythmVersionId) {
+      const [rhythm] = await db.select({ text: memoryEntries.text })
+        .from(memoryEntries).where(eq(memoryEntries.id, stepDetail.rhythmVersionId)).limit(1);
+      if (rhythm) {
+        const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+        if (!normalize(rhythm.text).includes(normalize(opts.rhythmQuote))) {
+          throw new Error("rhythm_quote is not a substring of the step's rhythm version text");
+        }
+      }
+    }
+  }
+
+  // 4. Excused needs a verified rhythm_quote OR a source message from the person
+  if (verdict === "excused" && !opts.rhythmQuote && !opts.sourceMessageId) {
+    throw new Error("Excused requires either a rhythm_quote (citing the rhythm's exception text) or a source_message from the person");
+  }
+
   return db.transaction(async (tx) => {
     // Check if there's an existing current judgment to replace
     const [existingJudgment] = await tx
@@ -1096,9 +1154,29 @@ export async function writeJudgment(
       )
       .limit(1);
 
+    // 5. Changing a judgment needs at least one piece of evidence the old one didn't use
+    if (existingJudgment) {
+      const oldLogIds = new Set(existingJudgment.memory_entry_accountability.verdictLogIds ?? []);
+      const oldSourceMsg = existingJudgment.memory_entries.sourceMessageId;
+      const newLogs = (opts.verdictLogIds ?? []).filter((id) => !oldLogIds.has(id));
+      const newSource = opts.sourceMessageId && opts.sourceMessageId !== oldSourceMsg;
+      if (newLogs.length === 0 && !newSource) {
+        throw new Error("Changing a judgment requires at least one new piece of evidence (a log or message the old judgment didn't use)");
+      }
+    }
+
+    const detailFields = {
+      judgmentStepId: opts.stepEntryId,
+      verdict,
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      rhythmQuote: opts.rhythmQuote ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+      judgedBy: opts.judgedBy ?? null,
+    };
+
     let judgmentEntry: MemoryEntry;
     if (existingJudgment) {
-      // Replace the existing judgment (old one becomes expired via replaceEntry)
       judgmentEntry = await replaceEntry(tx, existingJudgment.memory_entries, {
         pageId: opts.goalPageId,
         testerId: opts.testerId,
@@ -1106,16 +1184,8 @@ export async function writeJudgment(
         text: `${opts.verdict}: ${opts.verdictReason}`,
         sourceMessageId: opts.sourceMessageId,
       }, at, changelog);
-      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, {
-        judgmentStepId: opts.stepEntryId,
-        verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-        verdictReason: opts.verdictReason,
-        verdictLogIds: opts.verdictLogIds ?? null,
-        constraintBreakNotes: opts.constraintBreakNotes ?? null,
-        judgedBy: opts.judgedBy ?? null,
-      });
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
     } else {
-      // Create a new judgment
       judgmentEntry = await addEntry(tx, {
         pageId: opts.goalPageId,
         testerId: opts.testerId,
@@ -1123,14 +1193,7 @@ export async function writeJudgment(
         text: `${opts.verdict}: ${opts.verdictReason}`,
         sourceMessageId: opts.sourceMessageId,
       }, at, changelog);
-      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, {
-        judgmentStepId: opts.stepEntryId,
-        verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-        verdictReason: opts.verdictReason,
-        verdictLogIds: opts.verdictLogIds ?? null,
-        constraintBreakNotes: opts.constraintBreakNotes ?? null,
-        judgedBy: opts.judgedBy ?? null,
-      });
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
     }
 
     // Derive step status: any verdict → done

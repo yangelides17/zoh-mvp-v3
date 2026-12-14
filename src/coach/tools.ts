@@ -227,6 +227,7 @@ const schemas = {
   judge_step: z.object({
     step: text(40), verdict: z.enum(["kept", "partly_kept", "missed", "excused"]),
     reason: text(500), log_ids: z.array(text(40)).optional(),
+    rhythm_quote: text(300).optional(),
     constraint_break_notes: text(300).optional(), source_message: text(40).optional(),
   }).strict(),
   accept_goal_proposal: z.object({ proposal_id: text(40) }).strict(),

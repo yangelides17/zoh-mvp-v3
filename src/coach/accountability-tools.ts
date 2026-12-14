@@ -69,6 +69,12 @@ async function resolveFileRef(db: Db, testerId: string, ref: string): Promise<st
 
 type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
+/** #444: raise a founder-console alert for a new commitment or rhythm version. Deduped by entry ID. */
+async function alertAccountabilityVersion(db: Db, testerId: string, type: "commitment" | "rhythm", entryId: string, text: string, at: Date): Promise<void> {
+  const { raiseAlert } = await import("../console/alerts.js");
+  await raiseAlert(db, { testerId, topic: "accountability_review", key: `${type}:${entryId}`, body: `New ${type}: "${text.slice(0, 150)}"`, at });
+}
+
 // ─── make_commitment ──────────────────────────────────────────────────
 
 export async function makeCommitment(
@@ -97,6 +103,7 @@ export async function makeCommitment(
   }
 
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
+  await alertAccountabilityVersion(db, tester.id, "commitment", entry.id, input.text, now);
   return { ok: true, message: `Commitment created: ${entryRef(entry.id)} "${input.text}"` };
 }
 
@@ -133,6 +140,7 @@ export async function changeCommitment(
     return entry;
   });
 
+  await alertAccountabilityVersion(db, tester.id, "commitment", newEntry.id, input.text, now);
   return { ok: true, message: `Commitment updated: ${entryRef(oldEntry.id)} → ${entryRef(newEntry.id)} "${input.text}"` };
 }
 
@@ -169,6 +177,7 @@ export async function makeRhythm(
   });
 
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
+  await alertAccountabilityVersion(db, tester.id, "rhythm", entry.id, input.text, now);
   return { ok: true, message: `Rhythm created: ${entryRef(entry.id)} "${input.text}"` };
 }
 
@@ -220,6 +229,12 @@ export async function changeRhythm(
     return entry;
   });
 
+  await alertAccountabilityVersion(db, tester.id, "rhythm", newEntry.id, input.text, now);
+  // #444: streak restart gets its own alert
+  if (input.streak_choice === "restart" && input.streak_reason) {
+    const { raiseAlert } = await import("../console/alerts.js");
+    await raiseAlert(db, { testerId: tester.id, topic: "accountability_review", key: `streak_restart:${newEntry.id}`, body: `Rhythm changed with streak restart: ${input.streak_reason.slice(0, 200)}`, at: now });
+  }
   return { ok: true, message: `Rhythm updated: ${entryRef(oldEntry.id)} → ${entryRef(newEntry.id)} "${input.text}"` };
 }
 
@@ -336,6 +351,28 @@ export async function addLog(
     ...(input.as_of ? { asOf: input.as_of } : {}),
   }, now);
 
+  // #444: check over-delivery — cumulative amounts exceed the milestone's measure target
+  let overDelivery = false;
+  if (milestoneId && input.amount_value && input.amount_label) {
+    const [msDetail] = await db.select({
+      measureType: memoryEntryAccountability.measureType,
+      measureAmount: memoryEntryAccountability.measureAmount,
+      measureLabel: memoryEntryAccountability.measureLabel,
+    }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, milestoneId)).limit(1);
+    if (msDetail?.measureType === "total" && msDetail.measureAmount && msDetail.measureLabel === input.amount_label) {
+      const existing = await db.select({ value: memoryEntryAccountability.amountValue })
+        .from(memoryEntryAccountability)
+        .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(
+          eq(memoryEntryAccountability.logMilestoneId, milestoneId),
+          eq(memoryEntryAccountability.amountLabel, input.amount_label),
+          eq(memoryEntries.type, "log"),
+        ));
+      const sum = existing.reduce((acc, r) => acc + (Number(r.value) || 0), 0) + (Number(input.amount_value) || 0);
+      overDelivery = sum > Number(msDetail.measureAmount);
+    }
+  }
+
   await addAccountabilityDetail(db, entry.id, tester.id, {
     stepId: stepId ?? null,
     logMilestoneId: milestoneId ?? null,
@@ -343,6 +380,7 @@ export async function addLog(
     amountLabel: input.amount_label ?? null,
     amountValue: input.amount_value ?? null,
     logAsOf: input.as_of ?? null,
+    overDelivery: overDelivery || null,
   });
 
   // Proof file pointer (f: ref → memory_entry_sources)
@@ -361,8 +399,9 @@ export async function addLog(
     }
   }
 
+  const overNote = overDelivery ? " (over-delivery)" : "";
   const warning = !stepId && !milestoneId ? " (warning: this log isn't linked to a step or milestone)" : "";
-  return { ok: true, message: `Log recorded: ${entryRef(entry.id)}${warning}${fileWarning}` };
+  return { ok: true, message: `Log recorded: ${entryRef(entry.id)}${overNote}${warning}${fileWarning}` };
 }
 
 // ─── judge_step ───────────────────────────────────────────────────────
@@ -370,7 +409,7 @@ export async function addLog(
 export async function judgeStep(
   db: Db, tester: Tester, checker: ClaudeModel | undefined, input: {
     step: string; verdict: string; reason: string; log_ids?: string[];
-    constraint_break_notes?: string; source_message?: string;
+    rhythm_quote?: string; constraint_break_notes?: string; source_message?: string;
   }, now: Date,
 ): Promise<ToolResult> {
   const stepId = await resolveEntryRef(db, tester.id, input.step);
@@ -400,17 +439,22 @@ export async function judgeStep(
     resolvedSourceMsg = msg?.id;
   }
 
-  const entry = await writeJudgment(db, {
-    stepEntryId: stepId,
-    goalPageId: step.pageId,
-    testerId: tester.id,
-    verdict: input.verdict,
-    verdictReason: input.reason,
-    verdictLogIds: logIds.length > 0 ? logIds : undefined,
-    constraintBreakNotes: input.constraint_break_notes,
-    sourceMessageId: resolvedSourceMsg,
-    judgedBy: "coach",
-  }, now);
+  try {
+    var entry = await writeJudgment(db, {
+      stepEntryId: stepId,
+      goalPageId: step.pageId,
+      testerId: tester.id,
+      verdict: input.verdict,
+      verdictReason: input.reason,
+      verdictLogIds: logIds.length > 0 ? logIds : undefined,
+      rhythmQuote: input.rhythm_quote,
+      constraintBreakNotes: input.constraint_break_notes,
+      sourceMessageId: resolvedSourceMsg,
+      judgedBy: "coach",
+    }, now);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 
   return { ok: true, message: `Judgment: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}` };
 }

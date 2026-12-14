@@ -39,15 +39,26 @@ import { and, eq } from "drizzle-orm";
 async function addStepWithVerdictGlobal(
   db: Db, goalPage: MemoryPage, tester: Tester, inboundMsg: Message,
   when: string, verdict: "kept" | "partly_kept" | "missed" | "excused", now: Date,
+  rhythmId?: string,
 ) {
   const step = await addEntry(db, {
     pageId: goalPage.id, testerId: tester.id, type: "step",
     text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
   }, now);
-  await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+  await addAccountabilityDetail(db, step.id, tester.id, { period: "day", ...(rhythmId ? { rhythmVersionId: rhythmId } : {}) });
+  // #444: kept/partly_kept require a log now — create one for those verdicts
+  const logIds: string[] = [];
+  if (verdict === "kept" || verdict === "partly_kept") {
+    const log = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "proof", sourceMessageId: inboundMsg.id, when }, now);
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+    logIds.push(log.id);
+  }
   await writeJudgment(db, {
     stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
     verdict, verdictReason: `Judged ${verdict}`,
+    ...(logIds.length ? { verdictLogIds: logIds } : {}),
+    // excused needs either rhythm_quote or source message
+    ...(verdict === "excused" ? { sourceMessageId: inboundMsg.id } : {}),
   }, now);
   return step;
 }
@@ -59,6 +70,7 @@ let goalPage: MemoryPage;
 let rootPage: MemoryPage;
 let areaPage: MemoryPage;
 let commitmentEntry: MemoryEntry;
+let rhythmEntry: MemoryEntry;
 let inboundMsg: Message;
 const TZ = "America/New_York";
 const NOW = new Date("2026-12-10T15:00:00Z");
@@ -112,6 +124,16 @@ beforeEach(async () => {
     quotedYes: "I commit to studying 2 hours a day",
     quoteMessageId: inboundMsg.id,
     routeVersion: 0,
+  });
+
+  // #444: rhythm entry — steps need a rhythm_version_id for streak counting
+  rhythmEntry = await addEntry(db, {
+    pageId: goalPage.id, testerId: tester.id, type: "rhythm",
+    text: "Study every weekday at 6pm", sourceMessageId: inboundMsg.id,
+  }, NOW);
+  await addAccountabilityDetail(db, rhythmEntry.id, tester.id, {
+    servesCommitments: [commitmentEntry.id],
+    quotedYes: "Yes", quoteMessageId: inboundMsg.id,
   });
 });
 
@@ -435,15 +457,24 @@ describe("views and summaries", () => {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
     }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
-    // Separate judgment entry
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id });
+    // #444: kept/partly_kept require a log — create one
+    const logIds: string[] = [];
+    if (verdict === "kept" || verdict === "partly_kept") {
+      const log = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "proof", sourceMessageId: inboundMsg.id, when }, NOW);
+      await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+      logIds.push(log.id);
+    }
+    // Separate judgment entry (bypasses writeJudgment for simplicity in view tests)
     const judgment = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "judgment",
       text: `Judged ${verdict}`, sourceMessageId: inboundMsg.id,
     }, NOW);
     await addAccountabilityDetail(db, judgment.id, tester.id, {
       judgmentStepId: step.id, verdict, verdictReason: `Judged ${verdict}`,
+      ...(logIds.length ? { verdictLogIds: logIds } : {}),
     });
+    await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, step.id));
     return step;
   }
 
@@ -498,8 +529,9 @@ describe("views and summaries", () => {
     await addStepWithVerdict("2026-12-06", "kept");
 
     const streak = await computeStreak(db, goalPage.id, "2026-12-10");
-    expect(streak.length).toBe(3); // kept, excused, kept after the miss
-    expect(streak.excused).toBe(1);
+    expect(streak).toBeTruthy();
+    expect(streak!.length).toBe(3); // kept, excused, kept after the miss
+    expect(streak!.excused).toBe(1);
   });
 
   it("builds a goal page view for the coach", async () => {
@@ -848,15 +880,16 @@ describe("paused commitments and rhythms", () => {
 
   it("paused periods don't affect the streak (no steps produced)", async () => {
     // Add steps before pause: kept, kept
-    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-01", "kept", NOW);
-    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-02", "kept", NOW);
+    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-01", "kept", NOW, rhythmEntry.id);
+    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-02", "kept", NOW, rhythmEntry.id);
     // Gap: paused 12-03 to 12-05 — no steps
     // After resume: kept
-    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-06", "kept", NOW);
+    await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-06", "kept", NOW, rhythmEntry.id);
 
     const streak = await computeStreak(db, goalPage.id, "2026-12-10");
     // All 3 are kept, no break — streak is 3
-    expect(streak.length).toBe(3);
+    expect(streak).toBeTruthy();
+    expect(streak!.length).toBe(3);
   });
 });
 
@@ -869,12 +902,16 @@ describe("step status derived from judgment", () => {
       text: "Study session", when: "2026-12-10", sourceMessageId: inboundMsg.id,
     }, NOW);
     await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
+    // #444: kept requires a log
+    const log = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "proof", sourceMessageId: inboundMsg.id, when: "2026-12-10" }, NOW);
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
 
     expect(step.status).toBe("open");
 
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
       verdict: "kept", verdictReason: "Completed the session",
+      verdictLogIds: [log.id],
     }, NOW);
 
     const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
@@ -922,10 +959,15 @@ describe("step status derived from judgment", () => {
       verdict: "missed", verdictReason: "No reply",
     }, NOW);
 
-    // Replace with kept (late proof)
+    // #444: add a log (new evidence) for the re-judgment to kept
+    const log = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "late proof", sourceMessageId: inboundMsg.id, when: "2026-12-10" }, NOW);
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+
+    // Replace with kept (late proof — needs at least one new log)
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
       verdict: "kept", verdictReason: "Late proof arrived",
+      verdictLogIds: [log.id],
     }, NOW);
 
     const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));

@@ -132,7 +132,7 @@ export async function buildPlanningPortrait(
     for (const cv of gv.commitments) {
       if (cv.entry.status !== "open") continue;
       const streak = await computeStreak(db, gv.page.id, date);
-      if (streak.length > 0) {
+      if (streak && streak.length > 0) {
         const parts = [`streak ${streak.length}`];
         if (streak.partlyKept) parts.push(`${streak.partlyKept} partly`);
         if (streak.excused) parts.push(`${streak.excused} excused`);

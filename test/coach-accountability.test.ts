@@ -752,13 +752,24 @@ describe("pause effects (integration)", () => {
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
     const { writeJudgment } = await import("../src/memory/store.js");
 
+    // Create a rhythm (steps need rhythm_version_id for streak counting)
+    const rhythm = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "rhythm",
+      text: "Study every weekday", sourceMessageId: yesMsg.id,
+    }, NOW);
+    await addAccountabilityDetail(db, rhythm.id, tester.id, { servesCommitments: [c!.id] });
+
     // Create 3 steps: Dec 12, 13, then pause Dec 14-16, then Dec 17
     for (const [date, judgeDate] of [["2026-12-12", "2026-12-13"], ["2026-12-13", "2026-12-14"], ["2026-12-17", "2026-12-18"]] as const) {
       const s = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: `Study on ${date}`, when: date }, NOW);
-      await addAccountabilityDetail(db, s.id, tester.id, { commitmentId: c!.id, period: "day" });
+      await addAccountabilityDetail(db, s.id, tester.id, { commitmentId: c!.id, period: "day", rhythmVersionId: rhythm.id });
+      // #444: kept requires a log
+      const log = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "done", sourceMessageId: yesMsg.id, when: date }, NOW);
+      await addAccountabilityDetail(db, log.id, tester.id, { stepId: s.id });
       await writeJudgment(db, {
         stepEntryId: s.id, goalPageId: goalPage.id, testerId: tester.id,
         verdict: "kept", verdictReason: "Done", judgedBy: "planning_pass",
+        verdictLogIds: [log.id],
       }, new Date(`${judgeDate}T03:00:00Z`));
     }
 
@@ -766,7 +777,8 @@ describe("pause effects (integration)", () => {
     const { computeStreak } = await import("../src/memory/views.js");
     const streak = await computeStreak(db, goalPage.id, "2026-12-18");
     // 3 kept steps; the paused days don't break the streak
-    expect(streak.length).toBe(3);
+    expect(streak).toBeTruthy();
+    expect(streak!.length).toBe(3);
   });
 });
 
