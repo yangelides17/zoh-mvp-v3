@@ -33,8 +33,7 @@ import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
 import { activeRules, pendingEntries } from "./store.js";
-import { summarizeDays } from "../tracker/streak.js";
-import { loadCurrentPlan, loadRecentDays } from "../coach/state.js";
+import { missesInARow } from "../memory/views.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UNANSWERED } from "./moments.js";
@@ -51,7 +50,7 @@ export const STALE_CLAIM_MS = 10 * 60_000;
 export const WAKE_TOGETHER_MS = 30 * 60_000;
 /** Max wake-up attempts before marking an entry failed. */
 export const MAX_WAKEUP_ATTEMPTS = 3;
-/** After 2+ consecutive missed step days, at most 1 planned entry per local day. */
+/** After 2+ steps missed in a row, at most 1 planned entry per local day. */
 export const SLIP_LADDER_MISSES = 2;
 /** Consecutive days with no inbound text while texts were sent → went-quiet pause. */
 export const WENT_QUIET_DAYS = 3;
@@ -734,12 +733,8 @@ function groupEntries(entries: ScheduleEntry[]): ScheduleEntry[][] {
 
 async function isSlipCapped(db: Db, tester: Tester, date: string, now: Date): Promise<boolean> {
   if (tester.phase !== "active") return false;
-  const plan = await loadCurrentPlan(db, tester, date);
-  if (!plan?.lockedAt) return false;
-  const sinceLock = serviceDate(plan.lockedAt, tester);
-  const recent = (await loadRecentDays(db, tester, date)).filter((d) => !sinceLock || d.date >= sinceLock);
-  const { missesInARow } = summarizeDays(recent, []);
-  if (missesInARow < SLIP_LADDER_MISSES) return false;
+  // #445: misses are the planning pass's verdicts on their steps, counted back from the newest.
+  if ((await missesInARow(db, tester.id, date)) < SLIP_LADDER_MISSES) return false;
 
   // Already sent a planned entry today?
   const [sentToday] = await db

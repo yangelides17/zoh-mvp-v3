@@ -42,6 +42,47 @@ export async function startedText(db: Db, tester: Pick<schema.Tester, "id" | "ph
   });
 }
 
+/** #445: what a tester has once they've agreed to something: a goal page, a commitment and the rhythm it runs on. */
+export interface Committed {
+  goal: schema.MemoryPage;
+  commitment: schema.MemoryEntry;
+  rhythm: schema.MemoryEntry;
+  /** The text their yes came from. */
+  yes: schema.Message;
+}
+
+/** #445: the fixture that replaces a locked plan row: their yes, a goal page, a commitment and a rhythm serving it. */
+export async function seedCommitment(
+  db: Db, tester: Pick<schema.Tester, "id" | "phone">, at: Date,
+  o: { goal?: string; commitment?: string; rhythm?: string; yes?: string } = {},
+): Promise<Committed> {
+  const { addAccountabilityDetail, addEntry, createPage } = await import("../src/memory/store.js");
+  const [yes] = await db.insert(schema.messages).values({ direction: "inbound", contactNumber: tester.phone, content: o.yes ?? "I'm in", createdAt: at, sentAt: at }).returning();
+  const page = async (kind: "root" | "area" | "goal", title: string, parentId?: string) => {
+    const made = await createPage(db, tester.id, { kind, title, ...(parentId ? { parentId } : {}) }, at);
+    if (!made.ok) throw new Error(made.error);
+    return made.value;
+  };
+  const goal = await page("goal", o.goal ?? "Read more", (await page("area", "Life", (await page("root", "Root")).id)).id);
+  const commitment = await addEntry(db, { pageId: goal.id, testerId: tester.id, type: "commitment", text: o.commitment ?? "Read 10 pages a day", sourceMessageId: yes!.id }, at);
+  await addAccountabilityDetail(db, commitment.id, tester.id, { quotedYes: yes!.content, quoteMessageId: yes!.id, routeVersion: 0 });
+  const rhythm = await addEntry(db, { pageId: goal.id, testerId: tester.id, type: "rhythm", text: o.rhythm ?? "Read 10 pages every day at 7 pm; a photo as proof", sourceMessageId: yes!.id }, at);
+  await addAccountabilityDetail(db, rhythm.id, tester.id, { servesCommitments: [commitment.id], quotedYes: yes!.content, quoteMessageId: yes!.id });
+  return { goal, commitment, rhythm, yes: yes! };
+}
+
+/** #445: a step as the planning pass designs one for a day, with the times the work is expected (what texts around the step anchor to). */
+export async function seedStep(
+  db: Db, tester: Pick<schema.Tester, "id">, c: Committed, date: string, times: string[] = [], text = "Read 10 pages",
+): Promise<schema.MemoryEntry> {
+  const { addAccountabilityDetail, addEntry } = await import("../src/memory/store.js");
+  const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+  const step = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "step", text, when: date, sourceMessageId: c.yes.id }, c.yes.createdAt);
+  await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c.commitment.id, period: "day", rhythmVersionId: c.rhythm.id });
+  await upsertRhythmNeed(db, tester.id, step.id, c.rhythm.id, c.commitment.id, date, "day", times);
+  return step;
+}
+
 /** #261: echo wake-up for tests: returns the entry's purpose as the text. */
 export const echoWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn = async (_db, _t, entries) => ({
   text: `Yo, ${entries[0]!.purpose}`,

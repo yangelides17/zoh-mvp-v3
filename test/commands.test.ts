@@ -276,31 +276,6 @@ describe("pause", () => {
 });
 
 describe("paused days", () => {
-  it("are never misses: the streak neither breaks nor grows, and no second-miss alert", async () => {
-    const tester = await setup();
-    for (const d of [MON, TUE, WED]) await done(tester.id, d);
-    await tool("pause_texts", { reason: "family visit", back_on: SAT }, at(THU, "08:00"));
-    await ticks(THU, "21:50", "22:10");
-    await ticks(FRI, "21:50", "22:10");
-    // The first tick after the pause lifts also closes yesterday: Friday ended inside the pause.
-    await ticks(SAT, "08:55", "09:10");
-    const rows = await t.db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.status, "missed")));
-    expect(rows).toEqual([]);
-    await done(tester.id, SAT);
-    const { current } = await goalMetrics(t.db, tester.id, "reading", SAT);
-    expect(current?.length).toBe(4);
-    expect(await alerts("second_miss")).toHaveLength(0);
-  });
-
-  it("a step day that ends after they're back counts as usual", async () => {
-    const tester = await setup();
-    await tool("pause_texts", { reason: "flu" }, at(MON, "08:00"));
-    await tool("resume_texts", {}, at(TUE, "12:00"));
-    await ticks(TUE, "22:00", "22:10");
-    const missed = await t.db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.status, "missed")));
-    expect(missed.map((r) => r.date)).toEqual([TUE]);
-  });
-
   it("pausedOn: a day is paused when its end falls inside a pause", () => {
     const clock = { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00" };
     const pause = { id: "p", testerId: "x", startedAt: at(MON, "12:00"), until: null, reason: null, endedAt: at(WED, "10:00"), endedBy: "tester" as const };

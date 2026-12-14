@@ -5,9 +5,9 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { FakeClaudeModel, echoWakeUp, makeDb, noopDayKeeper } from "./helpers.js";
+import { FakeClaudeModel, echoWakeUp, makeDb, noopDayKeeper, seedCommitment, seedStep } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { messages, plans, rules, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
+import { plans, rules, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
 import { buildStateBlock, TEXTS_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool, type ToolResult } from "../src/coach/tools.js";
@@ -15,8 +15,6 @@ import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { runPlanner } from "../src/schedule/planner.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { addEntry, declineNeed, pendingEntries, rulesWithKeys, startRule, stopRule } from "../src/schedule/store.js";
-import { addAccountabilityDetail, addEntry as addMemoryEntry, createPage } from "../src/memory/store.js";
-import { upsertRhythmNeed } from "../src/planning/needs.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
@@ -47,30 +45,10 @@ beforeEach(async () => {
     testerId: tester.id, goalSlug: "reading", status: "locked", version: 1,
     step: "Read 10 pages", stepTime: "14:00", minutes: 60, startDate: "2026-11-02", days: ["mon", "tue", "wed", "thu", "fri"], proof: "photo", reason: "agreed",
   });
-  const [hi] = await db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: "hi", createdAt: new Date("2026-11-30T20:00:00Z") }).returning();
   await copyRulesForTester(db, tester.id);
-  await stepToday(hi!.id);
+  // #445: what the texts around the step anchor to: today's step, designed under their rhythm, expected at 2 pm.
+  await seedStep(db, tester, await seedCommitment(db, tester, new Date("2026-11-30T20:00:00Z")), TUE, ["14:00"]);
 });
-
-/** #445: what the texts around the step anchor to: today's step, designed under their rhythm, expected at 2 pm. */
-async function stepToday(messageId: string) {
-  const at = new Date("2026-11-30T20:00:00Z");
-  const page = async (kind: "root" | "area" | "goal", title: string, parentId?: string) => {
-    const made = await createPage(db, tester.id, { kind, title, ...(parentId ? { parentId } : {}) }, at);
-    if (!made.ok) throw new Error(made.error);
-    return made.value;
-  };
-  const goal = await page("goal", "Read more", (await page("area", "Reading", (await page("root", "Root")).id)).id);
-  const entry = (type: "commitment" | "rhythm" | "step", text: string, when?: string) =>
-    addMemoryEntry(db, { pageId: goal.id, testerId: tester.id, type, text, sourceMessageId: messageId, ...(when ? { when } : {}) }, at);
-  const commitment = await entry("commitment", "Read 10 pages a day");
-  await addAccountabilityDetail(db, commitment.id, tester.id, { quotedYes: "hi", quoteMessageId: messageId, routeVersion: 0 });
-  const rhythm = await entry("rhythm", "Read 10 pages every weekday at 2 pm; a photo as proof");
-  await addAccountabilityDetail(db, rhythm.id, tester.id, { servesCommitments: [commitment.id], quotedYes: "hi", quoteMessageId: messageId });
-  const step = await entry("step", "Read 10 pages", TUE);
-  await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitment.id, period: "day", rhythmVersionId: rhythm.id });
-  await upsertRhythmNeed(db, tester.id, step.id, rhythm.id, commitment.id, TUE, "day", ["14:00"]);
-}
 
 const fresh = async () => (await getTester(db, tester.id))!;
 /** The schedule tool as ZOH calls it, on the state a reply would have. */

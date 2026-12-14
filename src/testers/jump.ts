@@ -3,9 +3,10 @@ import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { localDate } from "../coach/state.js";
 import type { ConsoleJobs } from "../console/jobs.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, jumps, memoryDaily, scheduleEntries, stepDays, type Tester } from "../db/schema.js";
+import { consoleMessages, jumps, memoryDaily, scheduleEntries, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import type { MemoryKeeper } from "../memory/keeper.js";
+import { judgedSteps } from "../memory/views.js";
 import { addDays, localClock, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import type { Dispatcher } from "../schedule/dispatcher.js";
@@ -127,11 +128,8 @@ async function logLine(db: Db, tester: Tester, from: Date, to: Date): Promise<st
     .from(scheduleEntries)
     .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "skipped"), within(scheduleEntries.updatedAt)))
     .orderBy(asc(scheduleEntries.updatedAt));
-  const missed = await db
-    .select({ date: stepDays.date })
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), eq(stepDays.status, "missed"), within(stepDays.updatedAt)))
-    .orderBy(asc(stepDays.date));
+  // #445: steps the planning pass judged missed on the way.
+  const missed = (await judgedSteps(db, tester.id, addDays(serviceDate(from, tester), -1), serviceDate(to, tester))).filter((j) => j.verdict === "missed" && j.judgedAt > from && j.judgedAt <= to);
   const filed = await db
     .select({ date: memoryDaily.date })
     .from(memoryDaily)
@@ -147,7 +145,7 @@ async function logLine(db: Db, tester: Tester, from: Date, to: Date): Promise<st
   const parts = [`⏩ ${stamp(to, tester)}`];
   if (sentEntries.length) parts.push(`sent: ${sentEntries.map((e) => `${e.purpose.slice(0, 30)} ${when(e.at)}`).join(", ")}`);
   if (skipped.length) parts.push(`skipped: ${skipped.map((e) => e.purpose.slice(0, 30)).join(", ")}`);
-  if (missed.length) parts.push(`${missed.map((d) => weekday(d.date)).join(", ")} missed`);
+  if (missed.length) parts.push(`${[...new Set(missed.map((d) => weekday(d.date)))].join(", ")} missed`);
   if (filed.length) parts.push("memory filed");
   if (summaries.length) parts.push("weekly summary written");
   if (tester.autoTextsPausedAt && tester.autoTextsPausedAt > from && tester.autoTextsPausedAt <= to) parts.push("ZOH's texts paused (went quiet)");

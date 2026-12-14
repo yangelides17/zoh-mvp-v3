@@ -378,20 +378,6 @@ describe("alerts for the founders", () => {
     expect(await tool(tester, "mark_step_done", done, at(addDays(MON, 6), "19:32"))).toMatchObject({ ok: true });
     expect((await alerts()).filter((a) => a.topic === "milestone").map((a) => a.body)).toEqual(["7 step days in a row on Read & learn more (books, ideas, any topic)"]);
   });
-
-  it("a second miss in a row and two quiet days each raise one alert", async () => {
-    const tester = await setup();
-    await scheduler.tick(at(MON, "22:05"));
-    await scheduler.tick(at(addDays(MON, 1), "22:05"));
-    await scheduler.tick(at(addDays(MON, 1), "22:10"));
-    expect((await alerts()).map((a) => [a.topic, a.body])).toEqual([
-      ["second_miss", "Second missed step day in a row (2026-11-03)"],
-      ["quiet", "No text from them since 2026-11-01"],
-    ]);
-    await say(tester, "inbound", at(addDays(MON, 2), "12:00"), "sorry, rough couple of days");
-    await scheduler.tick(at(addDays(MON, 3), "12:00"));
-    expect(await alerts()).toHaveLength(2);
-  });
 });
 
 describe("#155: a founder's plan change, raised by ZOH and made on the tester's yes", () => {

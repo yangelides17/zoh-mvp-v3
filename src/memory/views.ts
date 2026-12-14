@@ -4,7 +4,8 @@
  * Everything here is computed on read, never stored.
  */
 
-import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -60,6 +61,45 @@ export interface StallSignal {
   commitmentId: string;
   milestoneId: string;
   daysSinceProgress: number;
+}
+
+// ─── Judged steps (#445: what the weekly recap, the slip cap and the console read) ─────
+
+export interface JudgedStep {
+  stepId: string;
+  /** The step's day (or its week's Monday). */
+  date: string;
+  text: string;
+  verdict: Verdict;
+  reason: string | null;
+  goalPageId: string;
+  judgedAt: Date;
+}
+
+/** A person's steps with a current verdict whose period falls in [fromDate, toDate], oldest first. */
+export async function judgedSteps(db: Db, testerId: string, fromDate: string, toDate: string): Promise<JudgedStep[]> {
+  const step = alias(memoryEntries, "judged_step");
+  const rows = await db
+    .select({
+      stepId: step.id, date: step.when, text: step.text, goalPageId: step.pageId,
+      verdict: memoryEntryAccountability.verdict, reason: memoryEntryAccountability.verdictReason, judgedAt: memoryEntries.createdAt,
+    })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .innerJoin(step, eq(step.id, memoryEntryAccountability.judgmentStepId))
+    .where(and(
+      eq(memoryEntries.testerId, testerId), eq(memoryEntries.type, "judgment"), eq(memoryEntries.status, "current"),
+      isNotNull(memoryEntryAccountability.verdict), gte(step.when, fromDate), lte(step.when, toDate),
+    ))
+    .orderBy(asc(step.when), asc(memoryEntries.createdAt));
+  return rows.map((r) => ({ ...r, date: r.date!, verdict: r.verdict as Verdict }));
+}
+
+/** How many of their most recent judged steps, up to `date`, were missed with nothing kept, partly kept or excused since. */
+export async function missesInARow(db: Db, testerId: string, date: string): Promise<number> {
+  const recent = (await judgedSteps(db, testerId, dateMinusDays(date, 14), date)).reverse();
+  const firstOther = recent.findIndex((j) => j.verdict !== "missed");
+  return firstOther === -1 ? recent.length : firstOther;
 }
 
 // ─── Summary lines ──────────────────────────────────────────────────────
