@@ -3009,6 +3009,13 @@
    "change": "new"
   },
   {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > result > why)"
+  },
+  {
    "text": "Entry ${entry_id} cancelled.",
    "file": "src/coach/tools.ts",
    "where": "runTool",

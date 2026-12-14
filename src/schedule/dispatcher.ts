@@ -852,6 +852,26 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     break;
   }
 
+  // #445: required rules (the kickoff, or the one text around the step they've kept). A required need whose window
+  // has opened with no text planned from its rule: one review run for that rule that day, then an alert if it's
+  // still unmet. The mark is a schedule_needs row (no entry, no decline), as for milestone rules below.
+  const { ruleNeeds } = await import("../planning/rule-needs.js");
+  const unmetRule = (await ruleNeeds(deps.db, tester, [date], now)).find((n) => n.required && n.status === "open" && !n.windowEmpty && n.windowFrom <= now.getTime() && n.windowTo > now.getTime());
+  if (unmetRule) {
+    const [marked] = await deps.db.select({ id: scheduleNeeds.id }).from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, unmetRule.ruleId), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
+    if (!marked) {
+      deps.log.info({ contact: maskNumber(tester.phone), ruleId: unmetRule.ruleId, rule: unmetRule.ruleTitle }, "Required rule has no text planned; running planner");
+      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for required rule failed"); outcome = "failed"; }
+      // A held lock tries again next tick; anything else was this rule's one run today.
+      if (outcome !== "skipped_lock") {
+        await deps.db.insert(scheduleNeeds).values({ ruleId: unmetRule.ruleId, testerId: tester.id, date }).onConflictDoNothing();
+        const still = (await ruleNeeds(deps.db, tester, [date], now)).some((n) => n.ruleId === unmetRule.ruleId && n.required && n.status === "open");
+        if (still) await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rule_need_unmet:${unmetRule.ruleId}:${date}`, body: `Their "${unmetRule.ruleTitle}" text for ${date} has nothing planned after a planning run`, at: now });
+      }
+    }
+  }
+
   // #442: relative_milestone rules — fire only on their offset day.
   // Dedupe: a pending wake-up with that rule_id, or a schedule_needs row (entryId set = met).
   // Insert a schedule_needs row with null declined (not shown as a decline in the console).

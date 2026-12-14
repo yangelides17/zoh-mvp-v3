@@ -22,7 +22,8 @@ import {
 } from "../db/schema.js";
 import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findMessage, findPage, getForgetTopics } from "../memory/store.js";
 import { writeBrief } from "../schedule/brief.js";
-import { addEntry as addScheduleEntry, meetNeed, type StoreError } from "../schedule/store.js";
+import { addEntry as addScheduleEntry, declineNeed, type StoreError } from "../schedule/store.js";
+import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
 import { entryRef, pageRef } from "../memory/store.js";
 import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
 import { parseLocalDateTime } from "../time.js";
@@ -79,8 +80,8 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       purpose: str("What this wake-up is for"),
       why: str("Why, citing pointers (e:/p:/m: refs)"),
       wrong_if: str("What would make this text wrong"),
-      rule_id: str("The rule this entry meets, if any"),
-      need_date: str("YYYY-MM-DD: the date this meets (with rule_id)"),
+      rule_id: str("The rule this text is planned from, as the portrait gives it. The text then follows that rule: it's written for that moment, and it's off when they turn the rule off"),
+      need_date: str("YYYY-MM-DD: the day it's for (with rule_id)"),
       step_id: str("The step entry ref this wake-up is for"),
       commitment_id: str("The commitment ref (inferred from step_id when possible)"),
       reason: str("One-line reason"),
@@ -117,6 +118,15 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       period_date: str("YYYY-MM-DD"),
       reason: str("Why no step is needed"),
     }, ["rhythm_id", "period_date", "reason"]),
+  },
+  {
+    name: "decline_rule_need",
+    description: "Pass on an optional text their rules call for, with why (the portrait lists them under \"Texts their rules call for\"). A required one can't be declined: it's the text they count on, so plan it.",
+    input_schema: obj({
+      rule_id: str("The rule's id, as the portrait gives it"),
+      need_date: str("YYYY-MM-DD"),
+      reason: str("Why this text shouldn't go that day"),
+    }, ["rule_id", "need_date", "reason"]),
   },
   {
     name: "decline_silence",
@@ -292,7 +302,9 @@ export async function executeDesignerTool(
         return e;
       });
 
-      return `Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`;
+      // #445: the texts their rules call for around this step, now that it has its time.
+      const calls = input.period === "day" ? ruleNeedsSection(await ruleNeeds(db, tester, [input.period_date], now), tester.timeZone) : [];
+      return [`Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`, ...calls].join("\n");
     }
 
     case "add_wakeup": {
@@ -308,6 +320,16 @@ export async function executeDesignerTool(
         if (rejection) return `Blocked by sensitive check: ${rejection}`;
       }
 
+      // #445: a text planned from one of their rules carries the rule, so it's written for that moment and goes off
+      // with the rule; the store refuses one for a rule they turned off, or outside the rule's window that day.
+      let ruleNeed: RuleNeed | undefined;
+      if (input.rule_id) {
+        if (!input.need_date) return "Failed: rule_id needs need_date (the day this text is for).";
+        const needs = (await ruleNeeds(db, tester, [input.need_date], now)).filter((n) => n.ruleId === input.rule_id || n.ruleTitle === input.rule_id);
+        if (needs.length === 0) return `Failed: their rules call for no "${input.rule_id}" text on ${input.need_date} (the portrait lists what they call for).`;
+        ruleNeed = needs.find((n) => !n.windowEmpty && dueAt.getTime() >= n.windowFrom && dueAt.getTime() <= n.windowTo);
+        if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
+      }
       const result = await addScheduleEntry(db, {
         testerId: tester.id,
         dueAt,
@@ -316,16 +338,12 @@ export async function executeDesignerTool(
         why: input.why,
         wrongIf: input.wrong_if,
         createdBy: "planner",
+        ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : {}),
         reason: input.reason,
         now,
       });
       if ("ok" in result && !result.ok) return `Failed: ${(result as StoreError).error}`;
       const entry = result as { entry: import("../db/schema.js").ScheduleEntry; warnings: string[] };
-
-      // Meet a rule need if specified
-      if (input.rule_id && input.need_date) {
-        await meetNeed(db, input.rule_id, tester.id, input.need_date, entry.entry.id);
-      }
 
       // Link to step and commitment via pointers (code reads the step's detail row)
       const { schedulePointers: spTable } = await import("../db/schema.js");
@@ -396,6 +414,14 @@ export async function executeDesignerTool(
         .set({ declinedReason: input.reason })
         .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)));
       return `Rhythm need declined for ${input.period_date}: ${input.reason}`;
+    }
+
+    case "decline_rule_need": {
+      const needs = (await ruleNeeds(db, tester, [input.need_date], now)).filter((n) => n.ruleId === input.rule_id || n.ruleTitle === input.rule_id);
+      if (needs.length === 0) return `Nothing to decline: their rules call for no "${input.rule_id}" text on ${input.need_date}.`;
+      if (needs[0]!.required) return `"${needs[0]!.ruleTitle}" is required on ${input.need_date}: it's the text they count on. Plan it with add_wakeup inside its window.`;
+      await declineNeed(db, needs[0]!.ruleId, tester.id, input.need_date, input.reason);
+      return `Declined "${needs[0]!.ruleTitle}" for ${input.need_date}: ${input.reason}`;
     }
 
     case "decline_silence": {

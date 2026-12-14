@@ -39,7 +39,7 @@ import { describeDays, localDate, type CoachState } from "./state.js";
 import { needsForDays, ruleMatchesDay, validWindow, loadStepSchedule } from "../schedule/needs.js";
 import { plannedLabel } from "../schedule/planned.js";
 import { SAVES_HELD } from "./gaps.js";
-import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, startRule as startScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, rulesWithKeys } from "../schedule/store.js";
+import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, declineNeed, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, startRule as startScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, rulesWithKeys } from "../schedule/store.js";
 
 export const GOAL_SWITCH_FLAG = "goal_switch";
 export const PROOF_PATTERN_FLAG = "proof_pattern";
@@ -730,6 +730,9 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           if (entry.createdBy === "founder") return { ok: false, error: THE_TEAMS };
           const cancelResult = await cancelScheduleEntry(db, entry_id, reason ?? "tester asked", "coach", at);
           if (!cancelResult.ok) return { ok: false, error: cancelResult.error };
+          // #445: one of their repeating texts, cancelled for the day at their word: the day's need is passed on, so
+          // the planner doesn't put it back.
+          if (entry.ruleId) await declineNeed(db, entry.ruleId, tester.id, serviceDate(entry.dueAt, quietClock(tester)), reason ?? "tester asked");
           return saved(tester, `Entry ${entry_id} cancelled.`);
         }
 
