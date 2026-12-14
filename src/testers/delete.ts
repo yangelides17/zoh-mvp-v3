@@ -6,7 +6,7 @@
 import { and, count, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { checkpoints, consoleMessages, messages, onboardingCalls, scheduleEntries, testers, type Tester } from "../db/schema.js";
-import type { MediaStore } from "../media/storage.js";
+import { BLAST_FOLDER, type MediaStore } from "../media/storage.js";
 import type { ReplyLines } from "../pipeline/conversation.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { deleteCheckpoint, homeNameFor } from "../checkpoint/operations.js";
@@ -33,7 +33,8 @@ async function storedKeys(db: Db, tester: Tester): Promise<string[]> {
   const attachments = await db.select({ key: consoleMessages.mediaKey }).from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), isNotNull(consoleMessages.mediaKey)));
   const calls = await db.select({ a: onboardingCalls.recordingKey, b: onboardingCalls.rec2Key }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
   const keys = [...texts.map((r) => r.key), ...attachments.map((r) => r.key), ...calls.flatMap((r) => [r.a, r.b])];
-  return [...new Set(keys.filter((k): k is string => Boolean(k)))];
+  // #435: a blast's file is one copy on every recipient's thread: it isn't this tester's to remove.
+  return [...new Set(keys.filter((k): k is string => !!k && !k.startsWith(BLAST_FOLDER)))];
 }
 
 /** What the confirm step shows before a delete. */

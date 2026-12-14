@@ -536,9 +536,10 @@ describe("send exactly this, through the dispatcher", () => {
     expect(sentTexts()).toEqual([]);
   });
 
-  it(`never goes past ${MAX_UNANSWERED} unanswered texts from ZOH; goes once they reply`, async () => {
+  // #435 reversed #10's rule 1: the cap holds only texts ZOH starts on its own, never the founders' words.
+  it(`still goes past ${MAX_UNANSWERED} unanswered texts from ZOH`, async () => {
     const tester = await seed();
-    // 3 sent entries (hit the cap). Using schedule_entries, not nudges.
+    // 3 sent entries (ZOH's own cap is hit). Using schedule_entries, not nudges.
     for (let i = 0; i < 3; i++) {
       await t.db.insert(scheduleEntries).values({
         testerId: tester.id,
@@ -551,10 +552,6 @@ describe("send exactly this, through the dispatcher", () => {
     }
     await exact(tester, "Fourth");
     await scheduler.tick(at(TUE, "12:01"));
-    expect(sentTexts()).toEqual([]);
-    await say(tester, "inbound", at(TUE, "12:05"), "sorry, busy day");
-    await say(tester, "outbound", at(TUE, "12:06"), "No worries");
-    await scheduler.tick(at(TUE, "12:10"));
     expect(sentTexts()).toEqual(["Fourth"]);
   });
 

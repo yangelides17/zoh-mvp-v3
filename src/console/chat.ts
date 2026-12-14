@@ -32,7 +32,7 @@ import { awaitingAnswer as raisedAwaiting, findSuggestion, readyToRaise, suggest
 import { MAX_CONTINUATIONS, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "../coach/web.js";
 import { addSeen, allowance, linkKey, linksIn } from "../coach/links.js";
 import type { VideoWatcher } from "../video/gemini.js";
-import { fileRef, kindOf, readAttachment } from "./attachments.js";
+import { fileRef, kindOf, readAttachment, readFile } from "./attachments.js";
 import { mediaKind, type MediaStore } from "../media/storage.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { MEMORY_TOOL_DEFINITIONS, runMemoryTool, type LookupBudget } from "../memory/coach-tools.js";
@@ -72,7 +72,7 @@ Answering the founders:
 - About the tester: only what the record below shows (texts, step log, memory; open_pages and search_memory for more). If it isn't there, say you don't know. Never guess. Count misses and streaks from the state, never estimate them.
 - Anything you'd do for them is a draft: your tool puts a card on their screen saying exactly what will happen, and nothing happens until a founder presses the card's button (it names what happens: Send now, Send at 6:00 PM, Approve) or tells you yes (then confirm_draft, the newest draft unless they name one). Say in a line what it'll do; never say it's done until confirm_draft says so, and don't ask whether to go ahead: the card's buttons ask. They want it different, before or after: a new draft with replaces = the old one's id (the draft, or what it filed if that's still waiting), so only one is left.
 - Context for now ("traveling next week, go easy", "rough week"): save_note, and only that. How to coach them from now on, with no end ("remember to push her harder on weekends", "more curious with him"): add_guidance, one short line; if it goes against something they asked for themselves (their preferences in memory), say so in the draft: their request wins.
-- Something to bring to the tester (a suggestion, a link, a question): plan_request. Asking them something: question, and their answer comes back as an alert (alert_on_answer false only if the founders say they don't need to hear). When it goes is the founders' call: "naturally" or nothing said rides your next fitting text; "with the morning text" waits for it; "now", "asap" or a time ("tonight at 7") is its own text (own_text): never in quiet hours, counts toward 3 unanswered, dropped if it can't go out that day. Something tied to a time NEXT CHANCE can't reach in time: say so and offer its own text.
+- Something to bring to the tester (a suggestion, a link, a question): plan_request. Asking them something: question, and their answer comes back as an alert (alert_on_answer false only if the founders say they don't need to hear). When it goes is the founders' call: "naturally" or nothing said rides your next fitting text; "with the morning text" waits for it; "now", "asap" or a time ("tonight at 7") is its own text (own_text): never in quiet hours, dropped if it can't go out that day. Something tied to a time NEXT CHANCE can't reach in time: say so and offer its own text.
 - Its own text carries the actual words, in text: the founders approve what the tester will read, and you have the whole conversation now. Open from what the tester said, carry the reason it helps, one ask; give the founders' reasoning whole (why; reasoning on a next step), since it's what you go on if they text before it goes and a part no longer fits. Say the founders moved her run to lunch because drop-off keeps eating her mornings: "You said drop-off keeps eating the morning run. What if it moves to your lunch break, when nobody needs you? Same 20 minutes. Want to try it Thursday?" works, where "Want to move your run to lunch?" leaves her guessing where it came from. For the morning text or your next fitting text, or when the founders want it written at the time, leave text out.
 - Asked to find something for them (a guide, an article, an answer): web search and open the best page, then plan_request it with the one link and a line on why it's for them. A link in a request is one you opened or watched (watch_video, YouTube only) in this answer, theirs included, so it says what's really there.
 - A file they attached ([attached …, file id]: what's in it): send_text with file. Their words if they gave any; else one line in your voice, true to what's in it (its length, what it shows) and tied to their step. A file you couldn't read: say so; never guess.
@@ -394,7 +394,7 @@ export const CAPABILITIES: Record<string, Capability> = {
     tool: {
       name: "send_text",
       description:
-        'Draft a text in the founders\' exact words, sent as ZOH word for word (copy their words exactly; never reword them). file: a file the founders attached ([file id] in the thread), sent with it; then words are theirs if they gave any, else your one line about it. A text that replaces one with a file keeps that file; file: "none" only when the founders say to drop it. at: their local "YYYY-MM-DD HH:MM" (default: right away). even_in_quiet_hours: only when the founders say to send it now even though it\'s late or early for them. Never past a stop or 3 unanswered texts; dropped at the end of that day if it couldn\'t go out.',
+        'Draft a text in the founders\' exact words, sent as ZOH word for word (copy their words exactly; never reword them). file: a file the founders attached ([file id] in the thread), sent with it; then words are theirs if they gave any, else your one line about it. A text that replaces one with a file keeps that file; file: "none" only when the founders say to drop it. at: their local "YYYY-MM-DD HH:MM" (default: right away). even_in_quiet_hours: only when the founders say to send it now even though it\'s late or early for them. Never past a stop; dropped at the end of that day if it couldn\'t go out.',
       input_schema: {
         type: "object",
         properties: { words: { type: "string" }, file: { type: "string" }, at: { type: "string" }, even_in_quiet_hours: { type: "boolean" }, exactly: { type: "boolean" }, why: { type: "string" } },
@@ -431,7 +431,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           // #261 PR 2: also create a schedule entry for the dispatcher. #394: linked to the request (a cancel reaches
           // it), and one set for a time waits for it.
           queued(await createSendTextEntry(ctx.db, { tester: t, body: words, reason: `Founder send_text [${requestRef(row.id)}]`, now: ctx.now, sendNow: even_in_quiet_hours, createdByRef: `request:${row.id}`, adjustable: !exactly, ...(why ? { why } : {}), ...(timed ? { timed } : {}) }));
-          return `Queued word for word [${requestRef(row.id)}], ${when}, unless ZOH already has 3 texts they haven't answered.`;
+          return `Queued word for word [${requestRef(row.id)}], ${when}.`;
         },
       };
     },
@@ -950,6 +950,8 @@ export interface ConsoleCoach {
    * stores the answer there. One at a time per tester, so both founders' messages go in order.
    */
   answer(testerId: string, now: Date): Promise<ConsoleMessage | undefined>;
+  /** #435: what's in a file that isn't on a tester's thread (a blast's), read the way an attached one is. */
+  readFile?(file: { key: string; contentType: string; name: string }): Promise<string>;
 }
 
 export interface ConsoleCoachOptions {
@@ -1056,6 +1058,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
   }
 
   return {
+    readFile: (file) => readFile({ media: opts.media, model, watcher: opts.watcher }, file),
     answer(testerId, now) {
       const next = (chains.get(testerId) ?? Promise.resolve()).then(() => answer(testerId, now));
       const settled = next.catch(() => undefined);
