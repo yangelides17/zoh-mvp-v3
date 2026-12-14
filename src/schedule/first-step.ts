@@ -125,7 +125,7 @@ export async function runFirstStep(
         tester,
         turns,
         now,
-        moment: "after_call", // #445: was call_first_step; file is deleted in the same commit
+        moment: "after_call", // #445: was call_first_step; file removed in layer 5b
         onCall: collectCall,
         onToolCall: collectToolCall,
         onStateSheet: (sheet, changed) => {
