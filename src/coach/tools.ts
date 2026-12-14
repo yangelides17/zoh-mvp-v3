@@ -54,7 +54,7 @@ import { LOOKBACK_KIND } from "../schedule/moments.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { dayStep, describeDays, insideQuietHours, loadDaySummary, localDate, PLAN_FIELDS, PLAN_KEYS, TEXT_PROOF, type CoachState } from "./state.js";
 import { DESIGN_STEP_CHARS, DESIGN_WHY_CHARS, hasDesignFor, hasPlanDesignOn, noteSaved } from "./designs.js";
-import { needsForDays, ruleMatchesDay, validWindow } from "../schedule/needs.js";
+import { needsForDays, ruleMatchesDay, validWindow, loadStepSchedule } from "../schedule/needs.js";
 import { plannedLabel } from "../schedule/planned.js";
 import { SAVES_HELD } from "./gaps.js";
 import { addEntry as addScheduleEntry, addRule as addScheduleRule, cancelEntry as cancelScheduleEntry, changeEntry as changeScheduleEntry, changeRule as changeScheduleRule, startRule as startScheduleRule, stopRule as stopScheduleRule, pendingEntries as schedulePendingEntries, rulesWithKeys } from "../schedule/store.js";
@@ -1438,7 +1438,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             // time at all) would mean no text and no word about it.
             if (window && validWindow(window)) {
               const week = Array.from({ length: 7 }, (_, i) => addDays(state.today, i));
-              const opens = needsForDays([changed], state.plan ?? undefined, clock, week);
+              const stepSchedule = await loadStepSchedule(db, tester.id, week);
+              const opens = needsForDays([changed], stepSchedule, clock, week);
               if (!opens.some((n) => !n.windowEmpty)) {
                 return { ok: false, error: `Not changed: that time never comes up outside their quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}) on the days this text goes. Offer another time, or changing their quiet hours (set_quiet_hours only after their yes).` };
               }
@@ -1460,12 +1461,13 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             if (window || days !== undefined) {
               for (const e of (await schedulePendingEntries(db, tester.id)).filter((e) => e.ruleId === rule.id)) {
                 const date = serviceDate(e.dueAt, clock);
-                if (days !== undefined && !ruleMatchesDay({ days }, state.plan ?? undefined, date, clock)) {
+                const entryStepSchedule = await loadStepSchedule(db, tester.id, [date]);
+                if (days !== undefined && !ruleMatchesDay({ days, daySemantics: changed.daySemantics }, entryStepSchedule, date)) {
                   await cancelScheduleEntry(db, e.id, "its rule's days changed", "coach", at);
                 } else if (window) {
                   // The window's start that day, whether a clock time or relative to the step (#366); one already
                   // past today stays where it was.
-                  const [need] = needsForDays([changed], state.plan ?? undefined, clock, [date]);
+                  const [need] = needsForDays([changed], entryStepSchedule, clock, [date]);
                   if (!need || need.windowEmpty || need.windowFrom <= at.getTime()) {
                     if (date === state.today) stays = ` Today's stays at ${localClock(e.dueAt, tester.timeZone)}: the new time has passed for today.`;
                     continue;
@@ -1524,7 +1526,8 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           const startResult = await startScheduleRule(db, rule.id, reason ?? "tester asked", "coach", at);
           if (!startResult.ok) return { ok: false, error: startResult.error };
           // Today's goes back in place now, where its time is still ahead; the overnight planner plans the days after.
-          const [need] = needsForDays([{ ...rule, active: true }], state.plan ?? undefined, { ...quietClock(tester), phase: tester.phase }, [state.today]);
+          const todaySchedule = await loadStepSchedule(db, tester.id, [state.today]);
+          const [need] = needsForDays([{ ...rule, active: true }], todaySchedule, { ...quietClock(tester), phase: tester.phase }, [state.today]);
           // Said plainly when today's isn't back in place (its time has passed, or it isn't one of its days).
           let today = " Nothing goes from it today; it starts on its next day.";
           if (need && !need.windowEmpty && need.windowTo > at.getTime() + 60_000) {

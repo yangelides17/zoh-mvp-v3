@@ -25,8 +25,7 @@ import { runPlanner } from "../src/schedule/planner.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { activeRules } from "../src/schedule/store.js";
 import { currentBrief } from "../src/schedule/brief.js";
-import { needsForDays } from "../src/schedule/needs.js";
-import { loadCurrentPlan } from "../src/coach/state.js";
+import { needsForDays, loadStepSchedule } from "../src/schedule/needs.js";
 import { addDays, localClock, serviceDate, weekdayOf } from "../src/time.js";
 import { scheduleNeeds, scheduleEntries, testers } from "../src/db/schema.js";
 import type { Db } from "../src/db/client.js";
@@ -148,10 +147,10 @@ async function main() {
   const date = serviceDate(plannerNow, tester);
   const tz = tester.timeZone;
   const testerRules = await activeRules(db, tester.id);
-  const plan = tester.phase === "active" ? await loadCurrentPlan(db, tester, date) : undefined;
   const dates: string[] = [];
   for (let i = 0; i < 3; i++) dates.push(addDays(date, i));
-  const needs = needsForDays(testerRules, plan, tester, dates);
+  const stepSchedule = await loadStepSchedule(db, tester.id, dates);
+  const needs = needsForDays(testerRules, stepSchedule, tester, dates);
 
   const needRows = await db.select().from(scheduleNeeds).where(eq(scheduleNeeds.testerId, tester.id));
   const needMap = new Map(needRows.map((n) => [`${n.ruleId}:${n.date}`, n]));

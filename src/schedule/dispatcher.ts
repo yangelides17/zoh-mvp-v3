@@ -32,7 +32,6 @@ import { markRaised, raisedAt, unraise, waitingToRaise } from "../console/sugges
 import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
-import { needsForDays } from "./needs.js";
 import { activeRules, pendingEntries } from "./store.js";
 import { summarizeDays } from "../tracker/streak.js";
 import { loadCurrentPlan, loadRecentDays } from "../coach/state.js";

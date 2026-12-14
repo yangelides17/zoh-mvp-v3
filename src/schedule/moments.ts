@@ -6,8 +6,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { rules, ruleDefaults, scheduleEvents, type Plan, type Rule, type ScheduleEntry, type StepDay } from "../db/schema.js";
-import { addDays, dayBounds, serviceDate, type QuietClock } from "../time.js";
-import { isStepDay } from "../tracker/plan.js";
+import { addDays, dayBounds, serviceDate, weekdayOf, type QuietClock } from "../time.js";
 
 /** Map a rule's key to the StartMoment the coach uses for that moment's rules and state. */
 const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
@@ -89,6 +88,9 @@ export type ReplyCarry = { suggestionId: string } | { requestId: string };
 /**
  * Step days that have ended (quiet hours started) with nothing marked done: they become misses.
  * Looks at yesterday and today, so a restart over midnight still closes yesterday.
+ *
+ * #445: inlined isStepDay (was in tracker/plan.ts, deleted with the old system).
+ * Dead code after the day-keeper removal; kept only until step 4 deletes the day-keeper.
  */
 export function daysToClose(input: {
   now: Date;
@@ -101,7 +103,7 @@ export function daysToClose(input: {
   const today = serviceDate(now, tester);
   const out: string[] = [];
   for (const date of [addDays(today, -1), today]) {
-    if (!isStepDay(plan, date, input.rows[date]) || input.rows[date]?.status) continue;
+    if (!isOldStepDay(plan, date, input.rows[date]) || input.rows[date]?.status) continue;
     const end = dayBounds(date, tester).end;
     if (now.getTime() < end) continue;
     // Locked after that day had already ended: it was never theirs to miss.
@@ -109,4 +111,14 @@ export function daysToClose(input: {
     out.push(date);
   }
   return out;
+}
+
+/** Inlined from tracker/plan.ts; dead code once the day-keeper is removed. */
+function isOldStepDay(
+  plan: Pick<Plan, "days" | "startDate">,
+  date: string,
+  row?: Pick<StepDay, "movedTime"> | undefined,
+): boolean {
+  if (plan.startDate === null || plan.startDate > date) return false;
+  return plan.days.includes(weekdayOf(date)) || (date === plan.startDate && Boolean(row?.movedTime));
 }

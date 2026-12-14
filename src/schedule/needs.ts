@@ -1,15 +1,23 @@
 /**
- * #261: pure function that turns a tester's rules + their plan into needs for the coming days.
- * Windows are relative to the plan (wake time = quiet hours end, step time from the plan).
+ * #261 → #445: pure function that turns a tester's rules + their step schedule into needs.
+ * Windows resolve against rhythm_needs.expected_work_times (not the old plan).
+ *
+ * Rules carry `windowType` (clock / relative_rhythm / relative_milestone) and
+ * `daySemantics` (rhythm_applies / rhythm_doesnt / weekdays).  For backward compat
+ * the old `days` values (step_days / rest_days / every_day / weekday[]) still work
+ * when `daySemantics` is null.
  */
 
-import type { Plan, Rule } from "../db/schema.js";
-import { dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
-import { isStepDay, stepInstant } from "../tracker/plan.js";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import type { Rule } from "../db/schema.js";
+import { rhythmNeeds } from "../db/schema.js";
+import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 
 const MINUTE = 60_000;
 const CLOCK = /^\d{2}:\d{2}$/;
 const WINDOW_KEYWORD = /^(wake|day_end|wake_plus_180|step|step_plus_done|step_minus_\d{1,3}|step_plus_done_plus_\d{1,3})$/;
+const STEP_KEYWORD = /^(step|step_plus_done|step_minus_\d{1,3}|step_plus_done_plus_\d{1,3})$/;
 
 /** #366: a window a rule can be saved with: each end a clock time or a known keyword, and two clock times in order. */
 export function validWindow(w: { from: string; to: string }): boolean {
@@ -17,6 +25,61 @@ export function validWindow(w: { from: string; to: string }): boolean {
   if (!ok(w.from) || !ok(w.to)) return false;
   return !(CLOCK.test(w.from) && CLOCK.test(w.to)) || w.from < w.to;
 }
+
+// ---- Step schedule: what the old plan provided, now from rhythm_needs ----
+
+/** One expected work time on a date, with its duration for step_plus_done calculations. */
+export interface StepTime {
+  time: string;
+  minutes: number;
+}
+
+/**
+ * Which dates have steps, and when. Keys are "YYYY-MM-DD".
+ * A date with entries = rhythm applies (step day).
+ * A date with no key or empty array = rhythm doesn't apply (rest day).
+ */
+export type StepSchedule = Record<string, StepTime[]>;
+
+/** Load step schedule from rhythm_needs for a set of dates. */
+export async function loadStepSchedule(db: Db, testerId: string, dates: string[]): Promise<StepSchedule> {
+  if (dates.length === 0) return {};
+  const rows = await db.select({
+    periodDate: rhythmNeeds.periodDate,
+    expectedWorkTimes: rhythmNeeds.expectedWorkTimes,
+  }).from(rhythmNeeds).where(and(
+    eq(rhythmNeeds.testerId, testerId),
+    inArray(rhythmNeeds.periodDate, dates),
+    isNull(rhythmNeeds.declinedReason),
+  ));
+
+  const schedule: StepSchedule = {};
+  for (const row of rows) {
+    const times = row.expectedWorkTimes ?? [];
+    if (times.length === 0) continue;
+    const existing = schedule[row.periodDate] ?? [];
+    // Merge (a date may have multiple rhythm_needs rows from different rhythms).
+    for (const t of times) {
+      if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
+    }
+    schedule[row.periodDate] = existing;
+  }
+  return schedule;
+}
+
+/** Whether a date has at least one step scheduled. */
+function hasStep(steps: StepSchedule, date: string): boolean {
+  return (steps[date]?.length ?? 0) > 0;
+}
+
+/** Earliest step time on a date, or undefined. */
+function earliestStep(steps: StepSchedule, date: string): StepTime | undefined {
+  const list = steps[date];
+  if (!list || list.length === 0) return undefined;
+  return list.reduce((a, b) => (a.time < b.time ? a : b));
+}
+
+// ---- Needs ----
 
 export interface Need {
   ruleId: string;
@@ -30,15 +93,21 @@ export interface Need {
   windowEmpty?: string;
 }
 
+type RulePick = Pick<Rule, "id" | "title" | "days" | "window" | "required" | "phase" | "active" | "windowType" | "daySemantics">;
+
 /**
- * Produce needs for `dates` from the tester's active rules and plan.
- * Each rule whose `days` matches a date produces one need with a resolved window.
- * #261 follow-up #12: when a rule's window is entirely inside quiet hours, the need
- * is still produced (with `windowEmpty: "quiet hours"`) so the console shows it.
+ * Produce needs for `dates` from the tester's active rules and step schedule.
+ *
+ * Rules with step-relative windows expand per step on multi-step days:
+ * - If `from` is step-relative → one need per step (checkin, followup).
+ * - If only `to` is step-relative → one need using the earliest step (kickoff).
+ * - No step keywords → one need (clock times or wake/day_end).
+ *
+ * A step with no expected_work_times → step keywords fall back to day_end with a log line.
  */
 export function needsForDays(
-  rules: Pick<Rule, "id" | "title" | "days" | "window" | "required" | "phase" | "active">[],
-  plan: Pick<Plan, "stepTime" | "days" | "startDate" | "minutes"> | undefined,
+  rules: RulePick[],
+  steps: StepSchedule,
   tester: QuietClock & { phase: string },
   dates: string[],
 ): Need[] {
@@ -48,64 +117,119 @@ export function needsForDays(
     if (rule.phase === "onboarding" && tester.phase !== "onboarding") continue;
     if (rule.phase === "active" && tester.phase !== "active") continue;
     for (const date of dates) {
-      if (!ruleMatchesDay(rule, plan, date, tester)) continue;
-      const w = resolveWindow(rule.window as { from: string; to: string }, date, plan, tester);
-      if (!w) {
-        // #261 follow-up #12: window fully inside quiet hours → visible empty need
-        const raw = resolveWindowRaw(rule.window as { from: string; to: string }, date, plan, tester);
-        if (raw) {
-          out.push({
-            ruleId: rule.id,
-            ruleTitle: rule.title,
-            date,
-            required: rule.required,
-            windowFrom: raw.from,
-            windowTo: raw.to,
-            windowEmpty: "window empty: quiet hours",
-          });
+      if (!ruleMatchesDay(rule, steps, date)) continue;
+      const win = rule.window as { from: string; to: string };
+      const fromIsStep = STEP_KEYWORD.test(win.from);
+      const toIsStep = STEP_KEYWORD.test(win.to);
+
+      if (fromIsStep) {
+        // Per-step expansion (checkin, followup): one need per step time.
+        const daySteps = steps[date] ?? [];
+        if (daySteps.length === 0) {
+          // No expected time → fall back to day_end for step keywords.
+          pushNeed(out, rule, date, undefined, tester);
+        } else {
+          for (const st of daySteps) pushNeed(out, rule, date, st, tester);
         }
-        continue;
+      } else if (toIsStep) {
+        // Earliest-step anchor (kickoff): one need using the earliest step time.
+        pushNeed(out, rule, date, earliestStep(steps, date), tester);
+      } else {
+        // Clock-only or wake/day_end: one need.
+        pushNeed(out, rule, date, undefined, tester);
       }
-      out.push({
-        ruleId: rule.id,
-        ruleTitle: rule.title,
-        date,
-        required: rule.required,
-        windowFrom: w.from,
-        windowTo: w.to,
-      });
     }
   }
   return out;
 }
 
-/** Does this rule apply on this date? */
-export function ruleMatchesDay(
-  rule: Pick<Rule, "days">,
-  plan: Pick<Plan, "days" | "startDate"> | undefined,
+/** Resolve and push one need (or a windowEmpty need). */
+function pushNeed(
+  out: Need[],
+  rule: RulePick,
   date: string,
+  step: StepTime | undefined,
   tester: QuietClock,
+): void {
+  const w = resolveWindow(rule.window as { from: string; to: string }, date, step, tester);
+  if (!w) {
+    // #261 follow-up #12: window fully inside quiet hours → visible empty need
+    const raw = resolveWindowRaw(rule.window as { from: string; to: string }, date, step, tester);
+    if (raw) {
+      out.push({
+        ruleId: rule.id,
+        ruleTitle: rule.title,
+        date,
+        required: rule.required,
+        windowFrom: raw.from,
+        windowTo: raw.to,
+        windowEmpty: "window empty: quiet hours",
+      });
+    }
+    return;
+  }
+  out.push({
+    ruleId: rule.id,
+    ruleTitle: rule.title,
+    date,
+    required: rule.required,
+    windowFrom: w.from,
+    windowTo: w.to,
+  });
+}
+
+/**
+ * Does this rule apply on this date?
+ *
+ * When `daySemantics` is set, it determines the check:
+ * - rhythm_applies: at least one step on that date.
+ * - rhythm_doesnt: no step on that date.
+ * - weekdays: `days` is a weekday array.
+ *
+ * When null, falls back to the old `days` field (step_days / rest_days / every_day / weekday[]).
+ */
+export function ruleMatchesDay(
+  rule: Pick<Rule, "days" | "daySemantics">,
+  steps: StepSchedule,
+  date: string,
 ): boolean {
+  const semantics = rule.daySemantics;
+  if (semantics === "rhythm_applies") return hasStep(steps, date);
+  if (semantics === "rhythm_doesnt") return !hasStep(steps, date);
+  if (semantics === "weekdays") {
+    const days = rule.days as string[];
+    return Array.isArray(days) && days.includes(weekdayOf(date));
+  }
+  // Null daySemantics: fall back to old-style `days`.
   const days = rule.days as string | string[];
   if (days === "every_day") return true;
-  if (days === "step_days") return plan ? isStepDay(plan, date) : false;
-  if (days === "rest_days") return plan ? !isStepDay(plan, date) : false;
-  if (Array.isArray(days)) {
-    return days.includes(weekdayOf(date));
-  }
+  if (days === "step_days") return hasStep(steps, date);
+  if (days === "rest_days") return !hasStep(steps, date);
+  if (Array.isArray(days)) return days.includes(weekdayOf(date));
   return false;
+}
+
+// ---- Window resolution ----
+
+/** The step time instant on a local day; a time after midnight belongs to that night. */
+function stepInstant(date: string, time: string, t: QuietClock): number {
+  const day = dayBounds(date, t);
+  const same = zonedTime(date, time, t.timeZone).getTime();
+  if (same >= day.start) return same;
+  const next = zonedTime(addDays(date, 1), time, t.timeZone).getTime();
+  return next < day.end ? next : same;
 }
 
 /** Resolve window keywords to epoch milliseconds (unclamped, for empty-window detection). */
 function resolveWindowRaw(
   window: { from: string; to: string },
   date: string,
-  plan: Pick<Plan, "stepTime" | "minutes"> | undefined,
+  step: StepTime | undefined,
   tester: QuietClock,
 ): { from: number; to: number } | null {
   const day = dayBounds(date, tester);
-  const from = resolveTime(window.from, date, day, plan, tester);
-  const to = resolveTime(window.to, date, day, plan, tester);
+  const from = resolveTime(window.from, date, day, step, tester);
+  const to = resolveTime(window.to, date, day, step, tester);
   if (from === null || to === null) return null;
   if (from >= to) return null;
   return { from, to };
@@ -115,12 +239,12 @@ function resolveWindowRaw(
 function resolveWindow(
   window: { from: string; to: string },
   date: string,
-  plan: Pick<Plan, "stepTime" | "minutes"> | undefined,
+  step: StepTime | undefined,
   tester: QuietClock,
 ): { from: number; to: number } | null {
   const day = dayBounds(date, tester);
-  const from = resolveTime(window.from, date, day, plan, tester);
-  const to = resolveTime(window.to, date, day, plan, tester);
+  const from = resolveTime(window.from, date, day, step, tester);
+  const to = resolveTime(window.to, date, day, step, tester);
   if (from === null || to === null) return null;
   // Clamp to the day's waking window.
   const clampedFrom = Math.max(from, day.start);
@@ -129,11 +253,18 @@ function resolveWindow(
   return { from: clampedFrom, to: clampedTo };
 }
 
+/**
+ * Resolve a single keyword or clock time to epoch ms.
+ *
+ * Clock keywords (wake, day_end, wake_plus_180) resolve from the tester's quiet hours.
+ * Step keywords (step, step_minus_N, step_plus_done, step_plus_done_plus_N) resolve from
+ * the step time. When no step time is available, step keywords fall back to day_end.
+ */
 function resolveTime(
   keyword: string,
   date: string,
   day: { start: number; end: number },
-  plan: Pick<Plan, "stepTime" | "minutes"> | undefined,
+  step: StepTime | undefined,
   tester: QuietClock,
 ): number | null {
   switch (keyword) {
@@ -144,16 +275,23 @@ function resolveTime(
     case "wake_plus_180":
       return day.start + 180 * MINUTE;
     case "step":
-      return plan ? stepInstant(date, plan.stepTime, tester) : null;
+      if (!step) { console.warn(`[needs] step keyword on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+      return stepInstant(date, step.time, tester);
     case "step_plus_done":
-      if (!plan) return null;
-      return stepInstant(date, plan.stepTime, tester) + (plan.minutes ?? 60) * MINUTE;
+      if (!step) { console.warn(`[needs] step_plus_done on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+      return stepInstant(date, step.time, tester) + step.minutes * MINUTE;
     default: {
-      // #366: any number of minutes before the step or after it ends, so a text they retime follows a step that moves.
+      // #366: any number of minutes before the step or after it ends.
       const before = /^step_minus_(\d+)$/.exec(keyword);
-      if (before) return plan ? stepInstant(date, plan.stepTime, tester) - Number(before[1]) * MINUTE : null;
+      if (before) {
+        if (!step) { console.warn(`[needs] ${keyword} on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+        return stepInstant(date, step.time, tester) - Number(before[1]) * MINUTE;
+      }
       const after = /^step_plus_done_plus_(\d+)$/.exec(keyword);
-      if (after) return plan ? stepInstant(date, plan.stepTime, tester) + ((plan.minutes ?? 60) + Number(after[1])) * MINUTE : null;
+      if (after) {
+        if (!step) { console.warn(`[needs] ${keyword} on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+        return stepInstant(date, step.time, tester) + (step.minutes + Number(after[1])) * MINUTE;
+      }
       // Try as a local time "HH:MM"
       if (CLOCK.test(keyword)) return zonedTime(date, keyword, tester.timeZone).getTime();
       return null;

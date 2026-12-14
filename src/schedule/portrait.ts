@@ -30,7 +30,7 @@ import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { loadRecentDays, localDate } from "../coach/state.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { messageRef, messageTime } from "../memory/helpers.js";
-import { needsForDays, type Need } from "./needs.js";
+import type { Need } from "./needs.js";
 import { notesSections } from "../memory/person.js";
 
 /** Format a Date as "Mon 2026-12-01 09:15" in the tester's time zone. */

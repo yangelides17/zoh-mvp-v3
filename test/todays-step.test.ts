@@ -12,7 +12,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { FakeClaudeModel, LINE, ME, makeApp, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, makeApp, noopDayKeeper, echoWakeUp, fakePlannerTick, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /** Today's step (#76): each step day gets its own step, picked by the coach, on that day's row. */
@@ -97,7 +97,6 @@ async function allNeedsTick(tester: import("../src/db/schema.js").Tester, now: D
   const { activeRules, addEntry } = await import("../src/schedule/store.js");
   const { needsForDays } = await import("../src/schedule/needs.js");
   const { serviceDate } = await import("../src/time.js");
-  const { loadCurrentPlan } = await import("../src/coach/state.js");
   const { withDaySteps } = await import("../src/tracker/quiet.js");
   const { copyRulesForTester } = await import("../src/schedule/seed.js");
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
@@ -105,14 +104,13 @@ async function allNeedsTick(tester: import("../src/db/schema.js").Tester, now: D
 
   const clock = await withDaySteps(t.db, tester, now);
   const date = serviceDate(now, clock);
-  const plan = await loadCurrentPlan(t.db, tester, date);
-  if (!plan) return;
   let testerRules = await activeRules(t.db, tester.id);
   if (testerRules.length === 0) {
     await copyRulesForTester(t.db, tester.id);
     testerRules = await activeRules(t.db, tester.id);
   }
-  const needs = needsForDays(testerRules, plan, { ...tester, ...clock }, [date]);
+  const stepSchedule = await stepScheduleWithFallback(t.db, tester, [date]);
+  const needs = needsForDays(testerRules, stepSchedule, { ...tester, ...clock }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
   for (const need of needs) {
     if (need.windowEmpty) continue;

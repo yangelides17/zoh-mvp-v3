@@ -20,7 +20,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, fakePlannerTick, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /**
@@ -103,22 +103,20 @@ const row = async (date: string) => (await t.db.select().from(stepDays).where(eq
 async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
   const { activeRules, addEntry } = await import("../src/schedule/store.js");
   const { needsForDays } = await import("../src/schedule/needs.js");
-  const { loadCurrentPlan } = await import("../src/coach/state.js");
   const { copyRulesForTester } = await import("../src/schedule/seed.js");
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
   const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
 
   const clock2 = await withDaySteps(t.db, tester, now);
   const date = serviceDate(now, clock2);
-  const plan = await loadCurrentPlan(t.db, tester, date);
-  if (!plan) return;
   let testerRules = await activeRules(t.db, tester.id);
   if (testerRules.length === 0) {
     await copyRulesForTester(t.db, tester.id);
     testerRules = await activeRules(t.db, tester.id);
   }
   // Pass clock2 (with steps) so quiet hours are stretched for the step time.
-  const needs = needsForDays(testerRules, plan, { ...tester, ...clock2 }, [date]);
+  const stepSchedule = await stepScheduleWithFallback(t.db, tester, [date]);
+  const needs = needsForDays(testerRules, stepSchedule, { ...tester, ...clock2 }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
 
   for (const need of needs) {

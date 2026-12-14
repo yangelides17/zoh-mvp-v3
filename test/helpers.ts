@@ -79,29 +79,53 @@ export function entryMoment(text: string): string {
 }
 
 /**
+ * #445: build a step schedule from rhythm_needs when available, falling back to the old plan
+ * for tests that set up the old system. This bridge disappears when old tests are rewritten.
+ */
+export async function stepScheduleWithFallback(
+  db: Db, tester: schema.Tester, dates: string[],
+): Promise<import("../src/schedule/needs.js").StepSchedule> {
+  const { loadStepSchedule } = await import("../src/schedule/needs.js");
+  const schedule = await loadStepSchedule(db, tester.id, dates);
+  if (Object.keys(schedule).length > 0) return schedule;
+  // Fall back to old plan data for tests that haven't migrated.
+  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { weekdayOf } = await import("../src/time.js");
+  const date = dates[0] ?? "";
+  const plan = tester.phase === "active" || tester.phase === "planning" ? await loadCurrentPlan(db, tester, date) : undefined;
+  if (!plan) return {};
+  const result: import("../src/schedule/needs.js").StepSchedule = {};
+  for (const d of dates) {
+    if (plan.startDate && plan.startDate > d) continue;
+    if (plan.days.includes(weekdayOf(d))) {
+      result[d] = [{ time: plan.stepTime, minutes: plan.minutes ?? 60 }];
+    }
+  }
+  return result;
+}
+
+/**
  * #261: deterministic fake planner for tests. For each required need whose window
  * has opened, creates one entry at the window start. Used by jump tests and the eval's
  * "advance to" lines where the real planner isn't wired.
  */
 export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date): Promise<void> {
   const { activeRules, pendingEntries, addEntry } = await import("../src/schedule/store.js");
-  const { needsForDays } = await import("../src/schedule/needs.js");
-  const { serviceDate } = await import("../src/time.js");
-  const { loadCurrentPlan } = await import("../src/coach/state.js");
+  const { needsForDays, loadStepSchedule } = await import("../src/schedule/needs.js");
+  const { serviceDate, weekdayOf } = await import("../src/time.js");
   const { withDaySteps } = await import("../src/tracker/quiet.js");
   const { copyRulesForTester } = await import("../src/schedule/seed.js");
 
   const clock = await withDaySteps(db, tester, now);
   const date = serviceDate(now, clock);
-  const plan = await loadCurrentPlan(db, tester, date);
-  if (!plan) return;
   let testerRules = await activeRules(db, tester.id);
   if (testerRules.length === 0) {
     // Rules not yet copied for this tester (created after syncRuleDefaults).
     await copyRulesForTester(db, tester.id);
     testerRules = await activeRules(db, tester.id);
   }
-  const needs = needsForDays(testerRules, plan, tester, [date]);
+  const stepSchedule = await stepScheduleWithFallback(db, tester, [date]);
+  const needs = needsForDays(testerRules, stepSchedule, tester, [date]);
   // Check ALL entries (pending, claimed, sent) — not just pending — to avoid duplicates.
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
   const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");

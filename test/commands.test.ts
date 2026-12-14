@@ -116,7 +116,7 @@ async function onboardingPlannerTick(tester: import("../src/db/schema.js").Teste
     await copyRulesForTester(t.db, tester.id);
     testerRules = await activeRules(t.db, tester.id);
   }
-  const needs = needsForDays(testerRules, undefined, { ...tester, ...clock }, [date]);
+  const needs = needsForDays(testerRules, {}, { ...tester, ...clock }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
   for (const need of needs) {
     if (need.windowEmpty) continue;

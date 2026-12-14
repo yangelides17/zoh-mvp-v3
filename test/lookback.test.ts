@@ -12,7 +12,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { startPause } from "../src/testers/pauses.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, entryMoment, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /** The Sunday look-back (#78): the 6 pm recap's timing and guards, "understood", and the state block. */
@@ -98,7 +98,6 @@ async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
   const { activeRules, addEntry } = await import("../src/schedule/store.js");
   const { needsForDays } = await import("../src/schedule/needs.js");
   const { serviceDate } = await import("../src/time.js");
-  const { loadCurrentPlan } = await import("../src/coach/state.js");
   const { withDaySteps } = await import("../src/tracker/quiet.js");
   const { copyRulesForTester } = await import("../src/schedule/seed.js");
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
@@ -108,14 +107,13 @@ async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
 
   const clock = await withDaySteps(t.db, tester, now);
   const date = serviceDate(now, clock);
-  const plan = await loadCurrentPlan(t.db, tester, date);
-  if (!plan) return;
   let testerRules = await activeRules(t.db, tester.id);
   if (testerRules.length === 0) {
     await copyRulesForTester(t.db, tester.id);
     testerRules = await activeRules(t.db, tester.id);
   }
-  const needs = needsForDays(testerRules, plan, { ...tester, ...clock }, [date]);
+  const stepSchedule = await stepScheduleWithFallback(t.db, tester, [date]);
+  const needs = needsForDays(testerRules, stepSchedule, { ...tester, ...clock }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
 
   // The real planner checks closedStepDays before creating a lookback entry.

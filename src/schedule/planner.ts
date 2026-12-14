@@ -29,9 +29,9 @@ import { getEntries, findPage, getForgetTopics } from "../memory/store.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { messageRef } from "../memory/helpers.js";
 import { searchMemory } from "../memory/writer.js";
-import { needsForDays } from "./needs.js";
+import { needsForDays, loadStepSchedule } from "./needs.js";
 import { addDays, localClock, parseLocalDateTime, serviceDate, weekdayOf } from "../time.js";
-import { loadCurrentPlan, localDate } from "../coach/state.js";
+import { localDate } from "../coach/state.js";
 // #314: the planner's rules live on the voice page (one copy); read when it runs, never at load (prompt.ts imports
 // reach this module through memory/person.ts).
 import { PLANNER_RULES } from "../coach/prompt.js";
@@ -99,10 +99,10 @@ export async function runPlanner(
 
   // Compute needs from rules for the next 3 days (the portrait shows the 7-day schedule)
   const testerRules = await activeRules(db, tester.id);
-  const plan = tester.phase === "active" ? await loadCurrentPlan(db, tester, date) : undefined;
   const dates: string[] = [];
   for (let i = 0; i < 3; i++) dates.push(addDays(date, i));
-  const needs = needsForDays(testerRules, plan, tester, dates);
+  const stepSchedule = await loadStepSchedule(db, tester.id, dates);
+  const needs = needsForDays(testerRules, stepSchedule, tester, dates);
   const needsText = formatNeeds(needs, tz);
   // Window lookup for the store's rule-window check
   const needWindowMap = new Map<string, { from: number; to: number }>();
