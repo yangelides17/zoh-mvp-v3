@@ -1,9 +1,56 @@
 {
-  "id": "07c26d70-f058-49e7-a51f-143cbb56eeef",
+  "id": "a750784f-930c-4c63-906f-6dcbd7ce2c20",
   "prevId": "c0fe6348-b286-458b-a283-45f5d4ca5d5f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.blocked_numbers": {
+      "name": "blocked_numbers",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "blocked_by": {
+          "name": "blocked_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "blocked_at": {
+          "name": "blocked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "blocked_numbers_phone_unique": {
+          "name": "blocked_numbers_phone_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "phone"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.checkpoints": {
       "name": "checkpoints",
       "schema": "",
@@ -4815,13 +4862,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "adjustable": {
-          "name": "adjustable",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "tester_asked": {
           "name": "tester_asked",
