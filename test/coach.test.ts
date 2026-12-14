@@ -84,7 +84,10 @@ describe("first text", () => {
     expect(await tester()).toMatchObject({ phase: "onboarding", name: null, goalSlug: null });
     expect(model.requests).toHaveLength(1);
     const req = model.requests[0]!;
-    expect(req.system[0]).toMatchObject({ text: FIXED_INSTRUCTIONS, cache_control: { type: "ephemeral" } });
+    // #443: FIXED_INSTRUCTIONS + ACCOUNTABILITY_INSTRUCTIONS combined into one block to stay within 4 breakpoints.
+    expect(req.system[0]!.text).toContain(FIXED_INSTRUCTIONS);
+    expect(req.system[0]!.text).toContain("Goals and commitments");
+    expect(req.system[0]).toMatchObject({ cache_control: { type: "ephemeral" } });
     // #314 PR 2: text onboarding (dormant) runs on the new core: the brief and the page's core, with CORE_VOICE gone.
     expect(req.system[0]!.text.startsWith(OPENING_BRIEF)).toBe(true);
     for (const heading of ["## What comes first", "## How ZOH talks", "## Lines it holds", "## Using what you know"]) expect(req.system[0]!.text).toContain(heading);
@@ -784,7 +787,8 @@ describe("the voice page", () => {
   it("onboarding uses the condensed prompt; after onboarding the coach reads the page's core and its moment's parts", async () => {
     model.script("Yo! I'm ZOH…");
     await text(ME, "Start");
-    expect(model.requests.at(-1)!.system[0]!.text).toBe(FIXED_INSTRUCTIONS);
+    // #443: FIXED_INSTRUCTIONS + ACCOUNTABILITY_INSTRUCTIONS combined into one block.
+    expect(model.requests.at(-1)!.system[0]!.text).toContain(FIXED_INSTRUCTIONS);
 
     await updateTester(t.db, (await tester()).id, { phase: "planning" });
     model.script("On its way!");

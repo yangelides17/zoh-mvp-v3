@@ -228,14 +228,15 @@ export function createCoach(opts: CoachOptions): Replier {
   const { db, model } = opts;
   // The page is read when prompt.ts loads at startup, so a missing page stops the app, not a reply.
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
-  // #443: accountability instructions loaded in every phase (onboarding included).
+  // #443: accountability instructions appended to the last fixed block (not a separate cached
+  // block) so the API's 4-breakpoint limit isn't exceeded. Before this PR the fixed blocks were
+  // [core, moments] + memory = 3; a separate ACCOUNTABILITY_INSTRUCTIONS would push it to 4+1.
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
-    if (phase === "onboarding") return [FIXED_INSTRUCTIONS, ACCOUNTABILITY_INSTRUCTIONS];
-    if (phase === "call") return [CALL_WAITING_INSTRUCTIONS, ACCOUNTABILITY_INSTRUCTIONS];
+    if (phase === "onboarding") return [`${FIXED_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
+    if (phase === "call") return [`${CALL_WAITING_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
     const { core, moments } = instructionsFor(parts, opts.voice);
-    const blocks = [core, ACCOUNTABILITY_INSTRUCTIONS];
-    if (moments) blocks.push(moments);
-    return blocks;
+    if (moments) return [core, `${moments}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
+    return [`${core}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
   };
   /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
   let notesUnsupported = false;
