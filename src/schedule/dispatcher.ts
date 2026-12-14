@@ -845,6 +845,8 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     // Also check schedule_needs for this rule+date
     const existing = await deps.db.select().from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, rule.id), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
     if (existing.length > 0) continue;
+    // Mark as handled BEFORE triggering so subsequent ticks don't re-trigger
+    await deps.db.insert(scheduleNeeds).values({ ruleId: rule.id, testerId: tester.id, date, declined: "milestone rule triggered" }).onConflictDoNothing();
     deps.log.info({ contact: maskNumber(tester.phone), ruleId: rule.id, offset }, "Milestone rule fires today; running planner");
     try { await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for milestone rule failed"); }
     break;
