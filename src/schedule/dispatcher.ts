@@ -217,6 +217,8 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!tester.reviewQueuedAt || !deps.runPlanner) return;
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
+  // #445: a review queued during a break waits for them to be back.
+  if (await activePause(deps.db, tester.id)) return;
   deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone) }, "review_queue");
   try {
     await deps.runPlanner(tester, now, "review");
@@ -796,6 +798,8 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
 
 async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!deps.runPlanner || tester.phase !== "active" || tester.stoppedAt) return;
+  // #445: on a break they asked for, nothing is owed: no steps, no texts, so no needs to chase.
+  if (await activePause(deps.db, tester.id)) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
   const tz = tester.timeZone;

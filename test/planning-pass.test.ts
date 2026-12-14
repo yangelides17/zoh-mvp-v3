@@ -35,6 +35,8 @@ import { runPlanningPass, type PlanningPassDeps } from "../src/planning/pass.js"
 import { createPreMilestoneRules, stopScopedRules, milestoneRuleFiresOn } from "../src/planning/rules.js";
 import { onAccountabilityChange } from "../src/schedule/hooks.js";
 import { computeRouteFacts } from "../src/planning/risk.js";
+import { judgedSteps } from "../src/memory/views.js";
+import { endPause, startPause } from "../src/testers/pauses.js";
 import { FakeClaudeModel, makeDb } from "./helpers.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -351,6 +353,63 @@ describe("case 11: silence", () => {
       const [entry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, id));
       expect(entry!.status).toBe("done");
     }
+  });
+});
+
+// ─── #445: a break they asked for freezes the plan ───────────────────
+
+describe("a break they asked for", () => {
+  const at = (date: string, hhmm: string) => zonedTime(date, hhmm, TZ);
+  async function step(date: string) {
+    const s = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: `Study on ${date}`, when: date, sourceMessageId: inboundMsg.id }, NOW);
+    await addAccountabilityDetail(db, s.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+    return s;
+  }
+  const statusOf = async (id: string) => (await db.select().from(memoryEntries).where(eq(memoryEntries.id, id)))[0]!.status;
+
+  it("while it's on, the nightly pass judges nothing and designs nothing", async () => {
+    await setupGoalStructure();
+    const yesterday = await step("2026-12-14");
+    await startPause(db, tester, { at: at("2026-12-14", "08:00"), reason: "flu" });
+    const model = new FakeClaudeModel().script({ tools: [{ name: "write_judgment", input: { step_id: eref(yesterday.id), verdict: "missed", reason: "No reply" } }] }, "Judged.");
+
+    const result = await runPlanningPass(makeDeps(model), tester, NOW);
+    expect(model.requests).toHaveLength(0);
+    expect(result.judge.stepsJudged).toBe(0);
+    expect(await statusOf(yesterday.id)).toBe("open");
+    expect(await judgedSteps(db, tester.id, "2026-12-01", "2026-12-31")).toEqual([]);
+  });
+
+  it("once they're back, days that ended inside it close with no verdict, and the day after is judged as usual", async () => {
+    await setupGoalStructure();
+    const [sat, sun, mon] = [await step("2026-12-12"), await step("2026-12-13"), await step("2026-12-14")];
+    // On a break from Saturday noon until Monday morning: Saturday and Sunday ended inside it, Monday didn't.
+    await startPause(db, tester, { at: at("2026-12-12", "12:00"), reason: "family visit" });
+    await endPause(db, tester.id, { at: at("2026-12-14", "10:00"), by: "tester" });
+    const model = new FakeClaudeModel().script(
+      { tools: [{ name: "write_judgment", input: { step_id: eref(mon.id), verdict: "missed", reason: "No reply" } }] },
+      "Judged.",
+      { tools: [{ name: "write_brief", input: { brief: "Back from a break.", refs: {} } }] },
+      "Done.",
+    );
+
+    const result = await runPlanningPass(makeDeps(model), tester, NOW);
+    expect(result.judge.stepsJudged).toBe(1);
+    // The judge was only ever shown Monday's step.
+    const asked = JSON.stringify(model.requests[0]!.messages);
+    expect(asked).toContain("Study on 2026-12-14");
+    expect(asked).not.toContain("Study on 2026-12-12");
+    expect(asked).not.toContain("Study on 2026-12-13");
+    expect([await statusOf(sat.id), await statusOf(sun.id)]).toEqual(["dropped", "dropped"]);
+    // No verdict on the paused days, so the streak neither breaks nor grows on them.
+    expect((await judgedSteps(db, tester.id, "2026-12-01", "2026-12-31")).map((j) => [j.date, j.verdict])).toEqual([["2026-12-14", "missed"]]);
+  });
+
+  it("coming back queues a planning run, so the day they're back gets its steps", async () => {
+    await startPause(db, tester, { at: at("2026-12-12", "12:00") });
+    await endPause(db, tester.id, { at: at("2026-12-14", "10:00"), by: "tester" });
+    const [row] = await db.select().from(testers).where(eq(testers.id, tester.id));
+    expect(row!.reviewQueuedAt).toEqual(at("2026-12-14", "10:00"));
   });
 });
 

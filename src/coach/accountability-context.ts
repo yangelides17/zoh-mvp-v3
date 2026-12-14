@@ -118,6 +118,9 @@ export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Pr
   return sections.join("\n");
 }
 
+/** Still theirs to keep: a version that was replaced or ended needs no fresh yes. */
+const live = (e: { status: string }) => e.status === "open" || e.status === "paused";
+
 function formatGoalFull(gv: GoalPageView, date: string): string {
   const lines: string[] = [];
   const p = gv.page;
@@ -129,6 +132,8 @@ function formatGoalFull(gv: GoalPageView, date: string): string {
 
   for (const cv of gv.commitments) {
     lines.push(`\n**${cv.label}** [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status}`);
+    // #445: a migrated commitment with no yes on record; change_commitment's new version carries the fresh one.
+    if (cv.detail.needsConfirmation && live(cv.entry)) lines.push("  ⚠ No quoted yes: get a fresh agreement and use change_commitment.");
     if (cv.routeAtRisk) {
       lines.push(`  ⚠ ROUTE AT RISK since ${cv.routeAtRisk.since}: ${cv.routeAtRisk.reason}`);
     }
@@ -153,6 +158,7 @@ function formatGoalFull(gv: GoalPageView, date: string): string {
       : "";
     const temp = r.detail.untilDate ? ` [temporary until ${r.detail.untilDate}]` : "";
     lines.push(`\nRhythm [${entryRef(r.entry.id)}]: ${r.entry.text}${serves}${temp} — ${r.entry.status}`);
+    if (r.detail.needsConfirmation && live(r.entry)) lines.push("  ⚠ No quoted yes: get a fresh agreement and use change_rhythm.");
   }
 
   // Today's and overdue steps

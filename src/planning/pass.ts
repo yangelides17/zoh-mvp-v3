@@ -12,6 +12,7 @@ import type { Db } from "../db/client.js";
 import type { Tester, PlannerTrigger } from "../db/schema.js";
 import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, isPastMemoryRunAt, isTesterActiveForPlanner, alertIfExhausted } from "../schedule/planner-guard.js";
 import { runJudge, type JudgeResult } from "./judge.js";
+import { activePause } from "../testers/pauses.js";
 import { runDesigner, type DesignerResult } from "./designer.js";
 import { populateSilenceNeeds } from "./needs.js";
 import { checkPatterns } from "./risk.js";
@@ -65,6 +66,13 @@ export async function runPlanningPass(
   const { db, model, checker, log, trigger } = deps;
   const ctx = { contact: maskNumber(tester.phone) };
   const isReview = trigger === "review";
+
+  // #445: a break they asked for freezes their plan: nothing is judged or designed until they're back
+  // (coming back queues a review run).
+  if (await activePause(db, tester.id)) {
+    log.info({ ...ctx, event: "planning.on_break", trigger }, "Planning pass skipped: they're on a break");
+    return { outcome: "skipped_lock", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+  }
 
   // Per-tester in-memory lock (same as the old planner guard)
   if (!acquireLock(tester.id)) {

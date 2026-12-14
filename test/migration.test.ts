@@ -24,7 +24,10 @@ import {
   type Plan,
   type Tester,
 } from "../src/db/schema.js";
-import { ensureRequiredPages, createPage } from "../src/memory/store.js";
+import { accountabilityBlock } from "../src/coach/accountability-context.js";
+import { loadCoachState } from "../src/coach/state.js";
+import { runTool } from "../src/coach/tools.js";
+import { ensureRequiredPages, createPage, entryRef, messageRef } from "../src/memory/store.js";
 import { isMigrated, migrateTester, formatReport, type MigrateOptions } from "../src/migration/migrate.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { makeDb } from "./helpers.js";
@@ -191,6 +194,29 @@ describe("migration round-trip", () => {
       .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
       .where(and(eq(memoryEntries.testerId, tester2.id), eq(memoryEntries.type, "commitment")));
     expect(c!.memory_entry_accountability.needsConfirmation).toBe(true);
+
+    // The coach is told, for the commitment and for its rhythm, and each is cleared by a fresh yes through its tool.
+    const NO_YES = "⚠ No quoted yes: get a fresh agreement and use";
+    const block = () => accountabilityBlock(db, tester2, NOW);
+    const refs = Object.fromEntries(await Promise.all((["commitment", "rhythm"] as const).map(async (type) => {
+      const [e] = await db.select().from(memoryEntries).where(and(eq(memoryEntries.testerId, tester2.id), eq(memoryEntries.type, type), eq(memoryEntries.status, "open")));
+      return [type, entryRef(e!.id)] as const;
+    }))) as Record<"commitment" | "rhythm", string>;
+    expect(await block()).toContain(`${NO_YES} change_commitment.`);
+    expect(await block()).toContain(`${NO_YES} change_rhythm.`);
+    expect(await accountabilityBlock(db, tester, NOW)).not.toContain(NO_YES);
+
+    const [fresh] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester2.phone, content: "yes, practicing every weekday at 6 still works for me", createdAt: new Date(NOW.getTime() + 60_000),
+    }).returning() as [Message];
+    const LATER = new Date(NOW.getTime() + 120_000);
+    const tool = async (name: string, input: Record<string, unknown>) =>
+      runTool(db, await loadCoachState(db, tester2, { now: LATER, isFirstText: false }), name, { ...input, quoted_yes: "practicing every weekday at 6 still works", source_message: messageRef(fresh.id) }, LATER);
+    expect(await tool("change_commitment", { commitment_id: refs.commitment, text: "Practice the cube every weekday" })).toMatchObject({ ok: true });
+    expect(await block()).not.toContain(`${NO_YES} change_commitment.`);
+    expect(await block()).toContain(`${NO_YES} change_rhythm.`);
+    expect(await tool("change_rhythm", { rhythm_id: refs.rhythm, text: "Practice every weekday at 6 pm; a photo as proof", streak_choice: "carry" })).toMatchObject({ ok: true });
+    expect(await block()).not.toContain(NO_YES);
   });
 });
 
