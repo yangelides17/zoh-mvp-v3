@@ -14,49 +14,6 @@
     }
   },
   {
-    "name": "choose_goal",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "slug": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "accepted": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "slug"
-      ]
-    }
-  },
-  {
-    "name": "save_plan_inputs",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "what": {
-          "type": "string"
-        },
-        "where": {
-          "type": "string"
-        },
-        "when": {
-          "type": "string"
-        },
-        "how_long": {
-          "type": "string"
-        },
-        "tracks_with": {
-          "type": "string"
-        }
-      }
-    }
-  },
-  {
     "name": "set_time_zone",
     "input_schema": {
       "type": "object",
@@ -166,292 +123,6 @@
     }
   },
   {
-    "name": "propose_plan",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "destination": {
-          "type": "string"
-        },
-        "setup_step": {
-          "type": "string"
-        },
-        "step": {
-          "type": "string"
-        },
-        "place": {
-          "type": "string"
-        },
-        "time": {
-          "type": "string"
-        },
-        "days": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "mon",
-              "tue",
-              "wed",
-              "thu",
-              "fri",
-              "sat",
-              "sun"
-            ]
-          }
-        },
-        "proof": {
-          "type": "string",
-          "enum": [
-            "photo",
-            "screenshot",
-            "voice",
-            "document",
-            "video"
-          ]
-        },
-        "proof_note": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "minutes": {
-          "type": "integer"
-        }
-      }
-    }
-  },
-  {
-    "name": "lock_plan",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "commitment": {
-          "type": "string"
-        },
-        "start": {
-          "type": "string",
-          "enum": [
-            "today",
-            "tomorrow"
-          ]
-        }
-      },
-      "required": [
-        "commitment",
-        "start"
-      ]
-    }
-  },
-  {
-    "name": "change_plan",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "destination": {
-          "type": "string"
-        },
-        "setup_step": {
-          "type": "string"
-        },
-        "step": {
-          "type": "string"
-        },
-        "place": {
-          "type": "string"
-        },
-        "time": {
-          "type": "string"
-        },
-        "days": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "mon",
-              "tue",
-              "wed",
-              "thu",
-              "fri",
-              "sat",
-              "sun"
-            ]
-          }
-        },
-        "proof": {
-          "type": "string",
-          "enum": [
-            "photo",
-            "screenshot",
-            "voice",
-            "document",
-            "video"
-          ]
-        },
-        "proof_note": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "minutes": {
-          "type": "integer"
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "deepen",
-            "upgrade",
-            "other"
-          ]
-        },
-        "until": {
-          "type": "string"
-        },
-        "asked": {
-          "type": "string"
-        },
-        "shown": {
-          "type": "string"
-        },
-        "suggestion": {
-          "type": "string"
-        }
-      }
-    }
-  },
-  {
-    "name": "switch_goal",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "slug": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "suggestion": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "slug",
-        "reason"
-      ]
-    }
-  },
-  {
-    "name": "suggest_next_step",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "enum": [
-            "deepen",
-            "upgrade",
-            "new_focus"
-          ]
-        },
-        "asked_by": {
-          "type": "string",
-          "enum": [
-            "coach",
-            "tester"
-          ]
-        },
-        "proposal": {
-          "type": "string"
-        },
-        "reasoning": {
-          "type": "string"
-        },
-        "new_goal": {
-          "type": "string"
-        },
-        "unsure": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "asked_by",
-        "proposal",
-        "reasoning"
-      ]
-    }
-  },
-  {
-    "name": "record_next_step",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "suggestion": {
-          "type": "string"
-        },
-        "outcome": {
-          "type": "string",
-          "enum": [
-            "delivered",
-            "declined"
-          ]
-        }
-      },
-      "required": [
-        "suggestion",
-        "outcome"
-      ]
-    }
-  },
-  {
-    "name": "mark_step_done",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "how": {
-          "type": "string",
-          "enum": [
-            "full",
-            "reduced"
-          ]
-        },
-        "proof": {
-          "type": "string",
-          "enum": [
-            "clear",
-            "plausible"
-          ]
-        },
-        "seen": {
-          "type": "string"
-        },
-        "note": {
-          "type": "string"
-        },
-        "day": {
-          "type": "string",
-          "enum": [
-            "today",
-            "yesterday"
-          ]
-        },
-        "dated": {
-          "type": "string"
-        },
-        "text_proof": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "how",
-        "proof",
-        "seen"
-      ]
-    }
-  },
-  {
     "name": "proof_unclear",
     "input_schema": {
       "type": "object",
@@ -474,17 +145,6 @@
     }
   },
   {
-    "name": "mark_missed",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "note": {
-          "type": "string"
-        }
-      }
-    }
-  },
-  {
     "name": "flag_proof_pattern",
     "input_schema": {
       "type": "object",
@@ -496,13 +156,6 @@
       "required": [
         "reason"
       ]
-    }
-  },
-  {
-    "name": "mark_on_it",
-    "input_schema": {
-      "type": "object",
-      "properties": {}
     }
   },
   {
@@ -518,65 +171,6 @@
           ]
         }
       }
-    }
-  },
-  {
-    "name": "move_today",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "time": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "time"
-      ]
-    }
-  },
-  {
-    "name": "set_today_step",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "step": {
-          "type": "string"
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "same",
-            "easier",
-            "harder"
-          ]
-        },
-        "minutes": {
-          "type": "integer"
-        },
-        "proof": {
-          "type": "string"
-        },
-        "day": {
-          "type": "string",
-          "enum": [
-            "today",
-            "next"
-          ]
-        },
-        "agreed": {
-          "type": "boolean"
-        },
-        "asked": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "step",
-        "kind"
-      ]
     }
   },
   {
@@ -694,6 +288,285 @@
       "required": [
         "question",
         "outcome"
+      ]
+    }
+  },
+  {
+    "name": "make_commitment",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "goal_page_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_page_id",
+        "text",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "change_commitment",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commitment_id",
+        "text",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "make_rhythm",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "goal_page_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "serves_commitments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string"
+        },
+        "streak_choice": {
+          "type": "string",
+          "enum": [
+            "carry",
+            "restart"
+          ]
+        }
+      },
+      "required": [
+        "goal_page_id",
+        "text",
+        "serves_commitments",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "change_rhythm",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "rhythm_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "serves_commitments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string"
+        },
+        "streak_choice": {
+          "type": "string",
+          "enum": [
+            "carry",
+            "restart"
+          ]
+        },
+        "streak_reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rhythm_id",
+        "text",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "pause_accountability",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "resume_accountability",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "add_log",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "source_message": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "milestone": {
+          "type": "string"
+        },
+        "amount_value": {
+          "type": "string"
+        },
+        "amount_label": {
+          "type": "string"
+        },
+        "as_of": {
+          "type": "string"
+        },
+        "proof_file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "judge_step",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "kept",
+            "partly_kept",
+            "missed",
+            "excused"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "log_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "constraint_break_notes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "verdict",
+        "reason"
+      ]
+    }
+  },
+  {
+    "name": "accept_goal_proposal",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id"
+      ]
+    }
+  },
+  {
+    "name": "decline_goal_proposal",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id"
       ]
     }
   },

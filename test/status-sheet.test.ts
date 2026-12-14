@@ -29,18 +29,12 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
   it("onboarding just finished: said, and plan agreement is a moment now", () => {
     const s = sheet({ tester: tester({ phase: "onboarding" }), justFinished: true });
     expect(s).toContain("ONBOARDING JUST FINISHED with this text: every required answer is saved.");
-    expect(moments(state({ tester: tester({ phase: "onboarding" }), justFinished: true }))).toEqual(["Onboarding", "Plan agreement"]);
+    // #443: Plan agreement retired.
+    expect(moments(state({ tester: tester({ phase: "onboarding" }), justFinished: true }))).toEqual(["Onboarding"]);
   });
 
-  it("#37: a plan saved but not shown is carried by this text; once shown, it isn't", () => {
-    const planning = tester({ phase: "planning" });
-    const notShown = sheet({ tester: planning, draft: plan({ status: "draft" }), draftShown: false });
-    expect(carries(notShown)).toContain("- the plan, saved but not shown to them yet");
-    expect(notShown).toContain("Plan saved, not shown to them yet: ");
-    const shown = sheet({ tester: planning, draft: plan({ status: "draft" }), draftShown: true });
-    expect(shown).not.toContain("This text carries");
-    expect(shown).toContain("Plan shown to them, not locked yet: ");
-  });
+  // #443: "planning" phase retired — plans are no longer saved/shown.
+  it.skip("#37: plan draft shown (retired)", () => {});
 
   it("#48: a step inside quiet hours they chose, until asked once; default ones just move", () => {
     const chosen = tester({ phase: "planning", quietHoursChosen: true, quietHoursStart: "21:00", quietHoursEnd: "07:00" });
@@ -121,19 +115,19 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
 });
 
 /** Which phases can show each moment, and the instructions each phase reads. */
-const PHASES: Record<Moment, ("onboarding" | "planning" | "active")[]> = {
+// #443: "planning" phase retired.
+const PHASES: Record<Moment, ("onboarding" | "active")[]> = {
   Onboarding: ["onboarding"],
   // #282: only once ZOH joins the call, after the first plan is in place.
   "Onboarding call": ["active"],
-  "Plan agreement": ["onboarding", "planning", "active"],
-  "Every text you start": ["planning", "active"],
-  "Today's step": ["active"],
+  // #443: Plan agreement, Today's step, Changing the plan retired.
+  "Every text you start": ["active"],
   Proof: ["active"],
   "When they start to slip": ["active"],
   "Sunday look-back": ["active"],
-  "Changing the plan": ["planning", "active"],
 };
-const INSTRUCTIONS = { onboarding: FIXED_INSTRUCTIONS, planning: fullVoiceInstructions(), active: fullVoiceInstructions() };
+// #443: "planning" phase retired.
+const INSTRUCTIONS = { onboarding: FIXED_INSTRUCTIONS, active: fullVoiceInstructions() };
 const sees = (text: string, name: string) => text.toLowerCase().includes(name.toLowerCase());
 
 describe("moments and their guidance (#199)", () => {
@@ -158,8 +152,9 @@ describe("moments and their guidance (#199)", () => {
       teamNotes: [note("n1", "x")],
       plan: plan({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }),
     });
-    expect(moments(busy)).toEqual(["Today's step", "Proof", "Sunday look-back"]);
-    expect(buildStateBlock(busy)).toContain("Moments now: Today's step; Proof; Sunday look-back\n");
+    // #443: Today's step retired. Proof and Sunday look-back stay.
+    expect(moments(busy)).toEqual(["Proof", "Sunday look-back"]);
+    expect(buildStateBlock(busy)).toContain("Moments now: Proof; Sunday look-back\n");
   });
 });
 

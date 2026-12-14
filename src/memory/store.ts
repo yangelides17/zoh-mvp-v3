@@ -15,6 +15,8 @@ import {
   memoryPages,
   personNotes,
   messages,
+  scheduleEntries,
+  schedulePointers,
   type MemoryChangeKind,
   type MemoryDaily,
   type MemoryEntry,
@@ -458,7 +460,9 @@ export interface ScheduleHook {
   onAccountabilityChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
 }
 
-/** Replace an entry (the world changed). New entry with replaces_id; old one expired. */
+/** Replace an entry (the world changed). New entry with replaces_id; old one becomes history.
+ *  Commitments and rhythms use "expired" (a version change, not an ending — scoped rules stay).
+ *  Other open types use "dropped". Knowledge types use "expired". */
 export async function replaceEntry(
   db: Db,
   oldEntry: MemoryEntry,
@@ -467,13 +471,21 @@ export async function replaceEntry(
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
 ): Promise<MemoryEntry> {
-  // Types with open/done/dropped status → close as "dropped".
-  // Types with current/expired status → close as "expired".
-  const openDroppedTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "step", "log"];
-  const closeStatus = openDroppedTypes.includes(oldEntry.type) ? "dropped" : "expired";
+  // #443: commitment and rhythm version changes use "expired" (history, not an ending).
+  // A real end (done/dropped/forgotten) goes through closeEntry, which stops scoped rules.
+  const VERSION_CHANGE_TYPES = new Set(["commitment", "rhythm"]);
+  const openDroppedTypes = ["todo", "event", "followup", "milestone", "step", "log"];
+  const closeStatus = VERSION_CHANGE_TYPES.has(oldEntry.type) ? "expired"
+    : openDroppedTypes.includes(oldEntry.type) ? "dropped"
+    : "expired";
   await db.update(memoryEntries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryEntries.id, oldEntry.id));
-  // Pass changelog so addEntry records a "replaced" row (not a separate "added").
   const newEntry = await addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
+
+  // #443: for commitment/rhythm version changes, move everything that points at the old entry.
+  if (VERSION_CHANGE_TYPES.has(oldEntry.type)) {
+    await migrateReferences(db, oldEntry, newEntry);
+  }
+
   // #334: notify the schedule about the replacement.
   await scheduleHook?.onReplace?.(db, oldEntry.testerId, oldEntry.id, newEntry.id, at);
   // #442: accountability kind changes trigger a review run of the planning pass.
@@ -481,13 +493,57 @@ export async function replaceEntry(
   if (ACCOUNTABILITY_CHANGE_TYPES.has(oldEntry.type)) {
     await scheduleHook?.onAccountabilityChange?.(db, oldEntry.testerId, at);
   }
-  // #442: stop scoped rules when a commitment is replaced (ended)
-  if (oldEntry.type === "commitment") {
-    const { stopScopedRules } = await import("../planning/rules.js");
-    await stopScopedRules(db, oldEntry.testerId, oldEntry.id, at);
-  }
+  // #443: no stopScopedRules on replace — only closeEntry (a real end) stops them.
   return newEntry;
 }
+
+/**
+ * #443: move all references from the old commitment/rhythm to the new version.
+ * Runs inside replaceEntry so the old version's milestones, rhythms, steps, rules
+ * and needs all point at the new version.
+ */
+async function migrateReferences(db: Db, oldEntry: MemoryEntry, newEntry: MemoryEntry): Promise<void> {
+  if (oldEntry.type === "commitment") {
+    // All commitment_id references (milestones, steps, etc.) — move all, including closed
+    // steps, since the commitment_id is useful for history queries.
+    await db.update(memoryEntryAccountability)
+      .set({ commitmentId: newEntry.id })
+      .where(and(eq(memoryEntryAccountability.commitmentId, oldEntry.id)));
+
+    // Rhythms: serves_commitments array
+    const { rhythmNeeds: rnTable, silenceNeeds: snTable } = await import("../db/schema.js");
+    const rhythmRows = await db.select({ entryId: memoryEntryAccountability.entryId, serves: memoryEntryAccountability.servesCommitments })
+      .from(memoryEntryAccountability)
+      .where(sql`${oldEntry.id} = ANY(${memoryEntryAccountability.servesCommitments})`);
+    for (const r of rhythmRows) {
+      const updated = (r.serves ?? []).map((id: string) => id === oldEntry.id ? newEntry.id : id);
+      await db.update(memoryEntryAccountability).set({ servesCommitments: updated }).where(eq(memoryEntryAccountability.entryId, r.entryId));
+    }
+
+    // Scoped rules
+    const { rules } = await import("../db/schema.js");
+    await db.update(rules).set({ scope: newEntry.id }).where(eq(rules.scope, oldEntry.id));
+
+    // Silence needs
+    await db.update(snTable).set({ commitmentId: newEntry.id }).where(eq(snTable.commitmentId, oldEntry.id));
+
+    // Rhythm needs
+    await db.update(rnTable).set({ commitmentId: newEntry.id }).where(eq(rnTable.commitmentId, oldEntry.id));
+
+    // route_version is carried by the caller (changeCommitment) after creating the detail row,
+    // since the detail doesn't exist yet at this point.
+  }
+
+  if (oldEntry.type === "rhythm") {
+    // Rhythm needs: rhythm_id
+    const { rhythmNeeds: rnTable } = await import("../db/schema.js");
+    await db.update(rnTable).set({ rhythmId: newEntry.id }).where(eq(rnTable.rhythmId, oldEntry.id));
+
+    // Serves_commitments stays on the new version's detail (the coach provides it)
+    // Open steps keep their recorded rhythm_version_id (by design — judged against their version)
+  }
+}
+
 
 /** Close a dated entry (todo/event/followup): done or dropped. */
 export async function closeEntry(
@@ -531,8 +587,48 @@ export async function closeEntry(
   if (entry.type === "commitment") {
     const { stopScopedRules } = await import("../planning/rules.js");
     await stopScopedRules(db, entry.testerId, entry.id, at);
+    // #443: cancel pending wake-ups pointing at this commitment, its milestones, or its steps.
+    await cancelCommitmentWakeups(db, entry.testerId, entry.id, at);
   }
   return { ok: true, value: updated };
+}
+
+/**
+ * #443: cancel pending schedule entries whose pointers reference a commitment,
+ * any of its milestones, or any of its steps.
+ */
+async function cancelCommitmentWakeups(db: Db, testerId: string, commitmentId: string, at: Date): Promise<void> {
+  // Collect the commitment ref + all milestone and step refs under it
+  const refs = new Set<string>();
+  refs.add(commitmentId.slice(0, REF_LENGTH));
+  const linked = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntryAccountability.commitmentId, commitmentId),
+      inArray(memoryEntries.type, ["milestone", "step"]),
+    ));
+  for (const r of linked) refs.add(r.id.slice(0, REF_LENGTH));
+
+  if (refs.size === 0) return;
+
+  // Find pending entries with pointers matching any of these refs
+  const pending = await db
+    .select({ id: scheduleEntries.id })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, testerId), eq(scheduleEntries.status, "pending")));
+
+  const { cancelEntry } = await import("../schedule/store.js");
+  for (const entry of pending) {
+    const pointers = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry.id));
+    const matchesCommitment = pointers.some((p) =>
+      p.kind === "memory_entry" && refs.has(p.ref.slice(0, REF_LENGTH)),
+    );
+    if (matchesCommitment) {
+      await cancelEntry(db, entry.id, "commitment ended", "system", at);
+    }
+  }
 }
 
 export async function getEntries(db: Db, pageId: string): Promise<MemoryEntry[]> {
@@ -697,6 +793,21 @@ export async function scrubChangesForPage(db: Db, pageId: string): Promise<void>
     .update(memoryChanges)
     .set({ summary: "(forgotten)" })
     .where(eq(memoryChanges.pageId, pageId));
+}
+
+/**
+ * #443: Collects the source message IDs from an entry's replace chain WITHOUT deleting anything.
+ * Used by the forget tool to know which messages will be forgotten before any destructive work,
+ * so endForgottenCommitmentsAndRhythms can run first (all-or-nothing for quoted yeses).
+ */
+export async function collectEntryMessageIds(db: Db, entryId: string): Promise<string[]> {
+  const allIds = [entryId, ...(await getReplacesChain(db, entryId))];
+  const msgIds: string[] = [];
+  for (const id of allIds) {
+    const [e] = await db.select({ sourceMessageId: memoryEntries.sourceMessageId }).from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
+    if (e?.sourceMessageId) msgIds.push(e.sourceMessageId);
+  }
+  return msgIds;
 }
 
 /**
@@ -965,6 +1076,7 @@ export async function writeJudgment(
     verdictLogIds?: string[];
     constraintBreakNotes?: string;
     sourceMessageId?: string;
+    judgedBy?: "coach" | "planning_pass";
   },
   at: Date,
   changelog?: ChangelogCtx,
@@ -1000,6 +1112,7 @@ export async function writeJudgment(
         verdictReason: opts.verdictReason,
         verdictLogIds: opts.verdictLogIds ?? null,
         constraintBreakNotes: opts.constraintBreakNotes ?? null,
+        judgedBy: opts.judgedBy ?? null,
       });
     } else {
       // Create a new judgment
@@ -1016,6 +1129,7 @@ export async function writeJudgment(
         verdictReason: opts.verdictReason,
         verdictLogIds: opts.verdictLogIds ?? null,
         constraintBreakNotes: opts.constraintBreakNotes ?? null,
+        judgedBy: opts.judgedBy ?? null,
       });
     }
 

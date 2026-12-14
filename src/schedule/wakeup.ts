@@ -79,19 +79,27 @@ export async function runWakeUp(
   let changedBecause: string | undefined;
   // #434: a founder's entry names what it's for in a short label; the whole of it is read fresh through its link.
   const whole = approved ? [] : await Promise.all(entries.map((e) => founderBrief(db, e)));
+  // #443: step neighbourhood — load the step and its context for step-linked wake-ups.
+  let neighbourhood = "";
+  try {
+    const { buildStepNeighbourhood } = await import("./wakeup-context.js");
+    neighbourhood = await buildStepNeighbourhood(db, tester, entry) ?? "";
+  } catch {
+    // Non-fatal: fall back to purpose/why/wrongIf
+  }
+
   // Build the goal: everything the coach needs to decide and write.
   const goalParts = [
     `Purpose: ${whole[0] ?? entry.purpose}`,
     entry.why ? `Why: ${entry.why}` : "",
     entry.wrongIf ? `Wrong if: ${entry.wrongIf}` : "",
     fresh ? `What's new since planned: ${fresh}` : "",
+    neighbourhood ? `Step context:\n${neighbourhood}` : "",
     !canDecline ? "This text must go out (the scheduler already decided to send it)" : "",
-    // #354: each one's own condition and whether they asked for it, so a decision for all of them is made knowing both.
     entries.length > 1
       ? `Your one decision covers these too, due now as well: ${entries.slice(1).map((e, i) => `${whole[i + 1] ?? e.purpose}${e.wrongIf ? ` (wrong if: ${e.wrongIf})` : ""}${e.testerAsked ? " (they asked for this one)" : ""}`).join("; ")}`
       : "",
   ];
-  // #311: the planner's brief isn't added here: it's in the person context every reply and text reads.
   const goal = approved ? reviewGoal(approved, entry.why) : goalParts.filter(Boolean).join(". ");
 
   // Load the conversation for the coach.

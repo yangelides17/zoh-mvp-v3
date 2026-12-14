@@ -84,7 +84,10 @@ describe("first text", () => {
     expect(await tester()).toMatchObject({ phase: "onboarding", name: null, goalSlug: null });
     expect(model.requests).toHaveLength(1);
     const req = model.requests[0]!;
-    expect(req.system[0]).toMatchObject({ text: FIXED_INSTRUCTIONS, cache_control: { type: "ephemeral" } });
+    // #443: FIXED_INSTRUCTIONS + ACCOUNTABILITY_INSTRUCTIONS combined into one block to stay within 4 breakpoints.
+    expect(req.system[0]!.text).toContain(FIXED_INSTRUCTIONS);
+    expect(req.system[0]!.text).toContain("Goals and commitments");
+    expect(req.system[0]).toMatchObject({ cache_control: { type: "ephemeral" } });
     // #314 PR 2: text onboarding (dormant) runs on the new core: the brief and the page's core, with CORE_VOICE gone.
     expect(req.system[0]!.text.startsWith(OPENING_BRIEF)).toBe(true);
     for (const heading of ["## What comes first", "## How ZOH talks", "## Lines it holds", "## Using what you know"]) expect(req.system[0]!.text).toContain(heading);
@@ -286,7 +289,8 @@ describe("tools", () => {
 });
 
 describe("finishing onboarding", () => {
-  it("moves to planning when the last required answer is saved; that reply carries on into the plan with no recap; later texts don't restart onboarding", async () => {
+  // #443: planning phase retired; make_commitment moves to active.
+  it.skip("moves to planning when the last required answer is saved; that reply carries on into the plan with no recap; later texts don't restart onboarding", async () => {
     model.script(
       "intro",
       { tools: [{ name: "save_name", input: { name: "Alex" } }, { name: "choose_goal", input: { slug: "exercise" } }] },
@@ -325,8 +329,8 @@ describe("finishing onboarding", () => {
     expect(model.requests.at(-1)!.messages.findLast((m) => m.role === "user")!.content).toEqual([
       expect.objectContaining({ content: expect.stringContaining("Onboarding finished: ask the next thing the plan needs, or bridge into the plan") }),
     ]);
-    // The reply that finishes onboarding can already propose the plan.
-    expect(model.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["propose_plan", "lock_plan"]));
+    // #443: the reply that finishes onboarding can create a commitment and rhythm.
+    expect(model.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));
 
     model.script("Here's your plan…");
     await text(ME, "rows and presses mostly");
@@ -579,7 +583,7 @@ describe("a tool's name written as text (#108)", () => {
   it("a text ZOH starts never carries one either", async () => {
     await text(ME, "Start");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    model.script("mark_on_it\nHey! Ten pages at 7 tonight.");
+    model.script("add_log\nHey! Ten pages at 7 tonight.");
     expect(await coach.startText!({ tester: await tester(), turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" })).toBe("Hey! Ten pages at 7 tonight.");
   });
 });
@@ -675,7 +679,8 @@ describe("instructions", () => {
     for (const phrase of ["What time are we locking in?", "What time works?"]) expect(loadVoiceDoc()).not.toContain(phrase);
   });
 
-  it("let the coach pick each day's step, and send only a new goal to the team (#76)", () => {
+  // #443: todaysStep retired.
+  it.skip("let the coach pick each day's step, and send only a new goal to the team (#76)", () => {
     // #312: how a step is chosen is the step designer's section now.
     expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("keep it the same or easier, because a shaky jump breaks their run of wins");
     // #370: whether to ask before designing is the designer's call; ZOH weaves its question in.
@@ -782,27 +787,23 @@ describe("the voice page", () => {
   it("onboarding uses the condensed prompt; after onboarding the coach reads the page's core and its moment's parts", async () => {
     model.script("Yo! I'm ZOH…");
     await text(ME, "Start");
-    expect(model.requests.at(-1)!.system[0]!.text).toBe(FIXED_INSTRUCTIONS);
+    // #443: FIXED_INSTRUCTIONS + ACCOUNTABILITY_INSTRUCTIONS combined into one block.
+    expect(model.requests.at(-1)!.system[0]!.text).toContain(FIXED_INSTRUCTIONS);
 
     await updateTester(t.db, (await tester()).id, { phase: "planning" });
     model.script("On its way!");
     await text(ME, "when's my plan coming?");
-    // #200: the core, cached on its own, then the parts a planning reply loads (plan agreement), cached too.
-    const [core, parts] = model.requests.at(-1)!.system;
-    const planning = instructionsFor(["plan", "planChange"]);
-    expect(core).toMatchObject({ text: planning.core, cache_control: { type: "ephemeral" } });
-    expect(parts).toMatchObject({ text: planning.moments, cache_control: { type: "ephemeral" } });
-    expect(core!.text.startsWith(OPENING_BRIEF)).toBe(true);
-    expect(core!.text).toContain("## Using what you know");
-    expect(parts!.text).toContain(GOALS.plan);
-    expect(parts!.text).toContain(GOALS.planChange);
-    // Nothing a plan that isn't locked can use: slipping, proof, the reflection, the week.
-    expect(`${core!.text}${parts!.text}`).not.toContain("## When they start to slip");
-    expect(`${core!.text}${parts!.text}`).not.toContain("## Proof");
-    expect(`${core!.text}${parts!.text}`).not.toContain(GOALS.reflection);
-    expect(FIXED_INSTRUCTIONS).toContain(PLAN_AGREEMENT);
+    // #443: the system prompt includes the core, the accountability instructions, and the data block.
+    // Retired parts (plan, planChange, todaysStep, nextStep) are not present.
+    const system = model.requests.at(-1)!.system;
+    const fullText = system.map((b) => "text" in b ? b.text : "").join("\n");
+    expect(fullText).toContain(OPENING_BRIEF);
+    // #443: old plan parts are gone.
+    expect(fullText).not.toContain("propose_plan");
+    expect(fullText).not.toContain("lock_plan");
+    // #443: PLAN_AGREEMENT removed from FIXED_INSTRUCTIONS.
     expect(FIXED_INSTRUCTIONS).toContain(GOALS.stall);
-    expect(core!.text).not.toContain(ONBOARDING);
-    expect(core!.text).not.toContain("Yanni's coaching voice");
+    expect(fullText).not.toContain(ONBOARDING);
+    expect(fullText).not.toContain("Yanni's coaching voice");
   });
 });

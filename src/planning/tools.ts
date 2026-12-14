@@ -225,6 +225,7 @@ export async function executeJudgeTool(
     verdictReason: input.reason,
     verdictLogIds: logIds.length > 0 ? logIds : undefined,
     constraintBreakNotes: input.constraint_break_notes,
+    judgedBy: "planning_pass",
   }, now);
 
   return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;

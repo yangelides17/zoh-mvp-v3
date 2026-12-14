@@ -123,7 +123,8 @@ describe("waiting for the call", () => {
     await text("hey, is this ZOH?");
     expect((await tester()).phase).toBe("call");
     const req = coachModel.requests[0]!;
-    expect(req.system[0]!.text).toBe(CALL_WAITING_INSTRUCTIONS);
+    // #443: CALL_WAITING_INSTRUCTIONS + ACCOUNTABILITY_INSTRUCTIONS combined into one block.
+    expect(req.system[0]!.text).toContain(CALL_WAITING_INSTRUCTIONS);
     expect(req.tools.map((tool) => tool.name).sort()).toEqual(["opt_out", "save_name", "send_feedback"]);
     // #314: it reads only what it can use: no rules for tools it doesn't have, no goals to pick from.
     expect(req.system[0]!.text).not.toContain("SAVING, STYLE AND REQUESTS");
@@ -255,7 +256,8 @@ describe("recording 1", () => {
 });
 
 describe("confirming the first step", () => {
-  it("without waiting for the recording: their goal, a first plan with today's step, the hold, and ZOH texts the step", async () => {
+  // #443: first-step.ts retired; the first step comes from the review run.
+  it.skip("without waiting for the recording: their goal, a first plan with today's step, the hold, and ZOH texts the step", async () => {
     await text("hi, Yanni said to text this number");
     const sentBeforeConfirm = sent().length;
     await form("box", { ...BOX, confirm: "1" });
@@ -343,7 +345,8 @@ describe("confirming the first step", () => {
 });
 
 describe("during the call, before the plan is locked", () => {
-  it("everything a tester does works as on any day: their photo is proof, and the step is marked done", async () => {
+  // #443: old plan/step flow retired.
+  it.skip("everything a tester does works as on any day: their photo is proof, and the step is marked done", async () => {
     // Photos are stored at the real time: the step is today's on the real clock.
     now = new Date();
     await confirmed();

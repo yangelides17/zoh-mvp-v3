@@ -41,6 +41,7 @@ import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { getTester, updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
+import { ACCOUNTABILITY_INSTRUCTIONS } from "./accountability-prompt.js";
 import { effortFor } from "./effort.js";
 import { dayStep, loadCoachState, localTime, morningText, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
@@ -210,6 +211,8 @@ export interface CoachOptions {
   replan?: (tester: Tester, now: Date) => void;
   /** #334: hooks called when memory changes affect the schedule (replace, close). */
   scheduleHook?: import("../memory/store.js").ScheduleHook;
+  /** #443: Haiku model for the tier 2 accountability sensitive check on judge_step and design_step. */
+  checker?: ClaudeModel;
   /** #312: designs the next step in its own call (design_step); without it, ZOH chooses steps itself as before. */
   designer?: StepDesigner;
   /** #312: how often the typing bubble is shown again during a design (tests shorten it). */
@@ -225,11 +228,15 @@ export function createCoach(opts: CoachOptions): Replier {
   const { db, model } = opts;
   // The page is read when prompt.ts loads at startup, so a missing page stops the app, not a reply.
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
+  // #443: accountability instructions appended to the last fixed block (not a separate cached
+  // block) so the API's 4-breakpoint limit isn't exceeded. Before this PR the fixed blocks were
+  // [core, moments] + memory = 3; a separate ACCOUNTABILITY_INSTRUCTIONS would push it to 4+1.
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
-    if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
-    if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
+    if (phase === "onboarding") return [`${FIXED_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
+    if (phase === "call") return [`${CALL_WAITING_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
     const { core, moments } = instructionsFor(parts, opts.voice);
-    return moments ? [core, moments] : [core];
+    if (moments) return [core, `${moments}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
+    return [`${core}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
   };
   /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
   let notesUnsupported = false;
@@ -302,6 +309,17 @@ export function createCoach(opts: CoachOptions): Replier {
         addSeen(allowed, memory);
         // #311: its size, kept with the message for later cost-per-tester work (no alert).
         onMemory?.(memory.length);
+      }
+      // #443: accountability data block — always loaded (the instructions are in the system prompt).
+      // A failure degrades the reply (the coach sees no goals) but doesn't stop it. The gaps
+      // mechanism logs the error, tells the coach what's missing, and alerts the founders (deduped
+      // per tester per day).
+      let acctBlock: string | undefined;
+      try {
+        const { accountabilityBlock: buildAcctBlock } = await import("./accountability-context.js");
+        acctBlock = await buildAcctBlock(db, initial, now);
+      } catch (err) {
+        gaps?.missing.set("accountability", err instanceof Error ? err.message : String(err));
       }
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       const web = webBudget();
@@ -391,11 +409,11 @@ export function createCoach(opts: CoachOptions): Replier {
       const build = (): Pick<ModelRequest, "system" | "messages" | "tools" | "cacheLast"> =>
         inline
           ? {
-              system: systemBlocks(instructions(initial.phase, parts), memory),
+              system: systemBlocks(instructions(initial.phase, parts), memory, acctBlock),
               messages: inlineView(messages, state, true),
               tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
             }
-          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory), messages, tools: replyTools, cacheLast: true };
+          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory, acctBlock), messages, tools: replyTools, cacheLast: true };
       /** Tool names and outcomes per round (never their inputs), for the error if no text comes back. */
       const trail: string[] = [];
       let retried = false;
@@ -610,7 +628,7 @@ export function createCoach(opts: CoachOptions): Replier {
           const run = () =>
             isMem
               ? runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
-              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer });
+              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer, scheduleHook: opts.scheduleHook, checker: opts.checker });
           let result: Awaited<ReturnType<typeof run>>;
           try {
             result = await run();
@@ -812,7 +830,7 @@ export function createCoach(opts: CoachOptions): Replier {
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
             const result = startTools.includes(call.name)
-              ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
+              ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, scheduleHook: opts.scheduleHook, checker: opts.checker })
               : ({ ok: false, error: `Only ${[...startTools, ...(decides ? DECISION_TOOLS : [])].join(", ")} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment }, gaps);
@@ -884,11 +902,14 @@ export function createCoach(opts: CoachOptions): Replier {
  * Fixed instructions first, each block cached (tools are cached with the first; #200: the core, then the parts this
  * moment loads); then the memory block once the plan is locked, cached too (it changes overnight). #309: the status
  * sheet is never here: it's an app note in the conversation (or, the old way, the end of the latest message).
+ * #443: the accountability data block is not cached (it changes every reply) so the API's 4-breakpoint limit
+ * isn't exceeded (fixed can be 2–3, plus memory = 3–4, leaving no room for a 5th).
  */
-export function systemBlocks(fixed: string[], memory?: string): Anthropic.TextBlockParam[] {
+export function systemBlocks(fixed: string[], memory?: string, accountability?: string): Anthropic.TextBlockParam[] {
   return [
     ...fixed.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } })),
     ...(memory ? [{ type: "text" as const, text: memory, cache_control: { type: "ephemeral" as const } }] : []),
+    ...(accountability ? [{ type: "text" as const, text: accountability }] : []),
   ];
 }
 

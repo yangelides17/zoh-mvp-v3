@@ -290,13 +290,6 @@
    "change": "moved from src/coach/prompt.ts (MOMENTS)"
   },
   {
-   "text": "Today's step",
-   "file": "src/coach/prompt.ts",
-   "where": "partsFor",
-   "kind": "not read by ZOH",
-   "change": "moved from src/coach/prompt.ts (MOMENTS)"
-  },
-  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "partsFor",
@@ -311,21 +304,7 @@
    "change": "moved from src/coach/prompt.ts (MOMENTS)"
   },
   {
-   "text": "Changing the plan",
-   "file": "src/coach/prompt.ts",
-   "where": "partsFor",
-   "kind": "not read by ZOH",
-   "change": "new"
-  },
-  {
    "text": "Onboarding call",
-   "file": "src/coach/prompt.ts",
-   "where": "MOMENTS",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Plan agreement",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
    "kind": "status sheet",
@@ -339,13 +318,6 @@
    "change": "new"
   },
   {
-   "text": "Today's step",
-   "file": "src/coach/prompt.ts",
-   "where": "MOMENTS",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
@@ -354,13 +326,6 @@
   },
   {
    "text": "Sunday look-back",
-   "file": "src/coach/prompt.ts",
-   "where": "MOMENTS",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Changing the plan",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
    "kind": "status sheet",
@@ -374,21 +339,7 @@
    "change": "new"
   },
   {
-   "text": "Plan agreement",
-   "file": "src/coach/prompt.ts",
-   "where": "moments",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
    "text": "Every text you start",
-   "file": "src/coach/prompt.ts",
-   "where": "moments",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Today's step",
    "file": "src/coach/prompt.ts",
    "where": "moments",
    "kind": "status sheet",
@@ -403,13 +354,6 @@
   },
   {
    "text": "Sunday look-back",
-   "file": "src/coach/prompt.ts",
-   "where": "moments",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Changing the plan",
    "file": "src/coach/prompt.ts",
    "where": "moments",
    "kind": "status sheet",
@@ -477,13 +421,6 @@
    "where": "suggestionWhat",
    "kind": "status sheet",
    "change": "moved from src/coach/prompt.ts (nextStepLines > what)"
-  },
-  {
-   "text": "the plan, saved but not shown to them yet",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
   },
   {
    "text": "the week's recap (WEEK LOOK-BACK below; ${RECORDED_BY_APP})",
@@ -2808,6 +2745,238 @@
    "reason": "since the answer is something the team wants, not something they owe"
   },
   {
+   "text": "Create a commitment under a goal. Requires the person's quoted yes from a recent message.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_commitment > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "p: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_commitment > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Their exact words agreeing",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_commitment > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "m: ref of that message",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_commitment > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "New version of a commitment (new wording, same route). Needs a fresh quoted yes.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > change_commitment > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > change_commitment > description",
+   "kind": "tool description",
+   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > history > description)",
+   "rule": false
+  },
+  {
+   "text": "m: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > change_commitment > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_rhythm > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: refs of commitments",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_rhythm > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "YYYY-MM-DD for temporary rhythm",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_rhythm > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "New version of a rhythm. Needs a fresh quoted yes. streak_choice: carry (keep streak) or restart.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > change_rhythm > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Pause a commitment or rhythm (the person asked). No steps designed, needs frozen, streak frozen.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > pause_accountability > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > pause_accountability > description",
+   "kind": "tool description",
+   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > history > description)",
+   "rule": false
+  },
+  {
+   "text": "m: ref of their message asking",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > pause_accountability > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Resume a paused commitment or rhythm. Triggers a review run.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > resume_accountability > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > resume_accountability > description",
+   "kind": "tool description",
+   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > history > description)",
+   "rule": false
+  },
+  {
+   "text": "m: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > resume_accountability > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Record what happened (evidence, progress, proof). Link to a step when one exists; milestone inherited from the step. Extras without a link are accepted with a warning.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "m: ref of their message with the evidence",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: ref of the step",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: ref (inherited from step if linked)",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e.g. 'modules', 'km', 'minutes'",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "YYYY-MM-DD for late proof",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "f: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > add_log > description",
+   "kind": "tool description",
+   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > read_file > description)",
+   "rule": false
+  },
+  {
+   "text": "Judge a step: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > judge_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "e: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > judge_step > description",
+   "kind": "tool description",
+   "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > history > description)",
+   "rule": false
+  },
+  {
+   "text": "m: ref",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > judge_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Accept a goal proposal from the planning pass. Create the goal page and commitment next.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > accept_goal_proposal > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Decline a goal proposal — the signal didn't warrant a goal.",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > decline_goal_proposal > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
    "text": "Where they're headed: a near goal, about 3 to 7 steps out (\"jog 5 minutes straight by Sunday\"); empty removes it",
    "file": "src/coach/tools.ts",
    "where": "planProperties > description",
@@ -4363,6 +4532,13 @@
    "change": "new"
   },
   {
+   "text": "Unknown accountability tool: ${name}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
    "text": ", today included",
    "file": "src/coach/tools.ts",
    "where": "streakNow > today",
@@ -5095,6 +5271,13 @@
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
    "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "ended commitments/rhythms: ${ended.join(\", \")}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
    "change": "new"
   },
   {
@@ -6592,6 +6775,13 @@
    "text": "${entry.text.slice(0, 150)} → ${status}",
    "file": "src/memory/store.ts",
    "where": "closeEntry",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "commitment ended",
+   "file": "src/memory/store.ts",
+   "where": "cancelCommitmentWakeups",
    "kind": "memory block",
    "change": "new"
   },

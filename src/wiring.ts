@@ -133,16 +133,11 @@ export function appDeps(
     ...(config.claude.apiKey
       ? { model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CALL_NOTES_MAX_TOKENS, effort: "medium", timeoutMs: 180_000 }) }
       : {}),
+    // #443: first step comes from the review run after make_commitment/make_rhythm.
+    // The onAccountabilityChange hook fires → reviewQueuedAt → dispatcher runs the planning pass.
     firstStep: async (tester, now) => {
-      const { runFirstStep } = await import("./schedule/first-step.js");
-      await runFirstStep({
-        db: deps.pipeline.db,
-        log: { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger,
-        sendblue: deps.pipeline.sendblue as SendblueClient | undefined,
-        replier: deps.pipeline.replier,
-        routing: routingOf(deps.pipeline),
-        lineNumber: config.sendblue.number,
-      }, tester, now);
+      const { onAccountabilityChange } = await import("./schedule/hooks.js");
+      await onAccountabilityChange(deps.pipeline.db, tester.id, now);
     },
   };
   // Test mode (#14): a jump runs one tester's dispatcher tick, memory pass and summary.
@@ -348,6 +343,8 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         watcher,
         replan,
         scheduleHook,
+        // #443: Haiku checker for the tier 2 accountability sensitive check
+        checker: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 }) : undefined,
         ...(designer ? { designer } : {}),
         appNotes: APP_NOTES,
         model: createClaudeModel({

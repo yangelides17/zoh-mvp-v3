@@ -200,11 +200,47 @@ const schemas = {
     new_due_at: z.string().optional(),
     new_purpose: text(300).optional(),
     reason: text(300).optional(),
+    // #443: link to a step or commitment so the wake-up counts toward needs
+    step_id: text(40).optional(),
+    commitment_id: text(40).optional(),
   }).strict(), // #366: a misnamed field is refused back to ZOH, never dropped without a word
   request_replan: z.object({ reason: text(500) }),
+  // #443: accountability tools
+  make_commitment: z.object({ goal_page_id: text(40), text: text(500), quoted_yes: text(500), source_message: text(40) }).strict(),
+  change_commitment: z.object({ commitment_id: text(40), text: text(500), quoted_yes: text(500), source_message: text(40) }).strict(),
+  make_rhythm: z.object({
+    goal_page_id: text(40), text: text(500), serves_commitments: z.array(text(40)).min(1),
+    quoted_yes: text(500), source_message: text(40), until: text(10).optional(), streak_choice: z.enum(["carry", "restart"]).optional(),
+  }).strict(),
+  change_rhythm: z.object({
+    rhythm_id: text(40), text: text(500), serves_commitments: z.array(text(40)).optional(),
+    quoted_yes: text(500), source_message: text(40), until: text(10).optional(),
+    streak_choice: z.enum(["carry", "restart"]).optional(), streak_reason: text(300).optional(),
+  }).strict(),
+  pause_accountability: z.object({ target: text(40), source_message: text(40), reason: text(300).optional() }).strict(),
+  resume_accountability: z.object({ target: text(40), source_message: text(40) }).strict(),
+  add_log: z.object({
+    source_message: text(40), step: text(40).optional(), milestone: text(40).optional(),
+    amount_value: text(40).optional(), amount_label: text(80).optional(), as_of: text(10).optional(),
+    proof_file: text(40).optional(),
+  }).strict(),
+  judge_step: z.object({
+    step: text(40), verdict: z.enum(["kept", "partly_kept", "missed", "excused"]),
+    reason: text(500), log_ids: z.array(text(40)).optional(),
+    constraint_break_notes: text(300).optional(), source_message: text(40).optional(),
+  }).strict(),
+  accept_goal_proposal: z.object({ proposal_id: text(40) }).strict(),
+  decline_goal_proposal: z.object({ proposal_id: text(40) }).strict(),
 };
 
 export type ToolName = keyof typeof schemas;
+
+/** #443: old plan/step tools removed in this layer. The switch cases stay as dead code until layer 5 deletes them. */
+const RETIRED_TOOLS = new Set([
+  "choose_goal", "save_plan_inputs", "propose_plan", "lock_plan", "change_plan",
+  "switch_goal", "suggest_next_step", "record_next_step", "mark_step_done",
+  "mark_missed", "mark_on_it", "move_today", "set_today_step",
+]);
 
 /** What the model sees. Descriptions are part of the instructions: keep them short. */
 export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
@@ -516,7 +552,18 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
       required: ["question", "outcome"],
     },
   },
-];
+  // #443: accountability tools
+  { name: "make_commitment", description: "Create a commitment under a goal. Requires the person's quoted yes from a recent message.", input_schema: { type: "object", properties: { goal_page_id: { type: "string", description: "p: ref" }, text: { type: "string" }, quoted_yes: { type: "string", description: "Their exact words agreeing" }, source_message: { type: "string", description: "m: ref of that message" } }, required: ["goal_page_id", "text", "quoted_yes", "source_message"] } },
+  { name: "change_commitment", description: "New version of a commitment (new wording, same route). Needs a fresh quoted yes.", input_schema: { type: "object", properties: { commitment_id: { type: "string", description: "e: ref" }, text: { type: "string" }, quoted_yes: { type: "string" }, source_message: { type: "string", description: "m: ref" } }, required: ["commitment_id", "text", "quoted_yes", "source_message"] } },
+  { name: "make_rhythm", description: "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes.", input_schema: { type: "object", properties: { goal_page_id: { type: "string" }, text: { type: "string" }, serves_commitments: { type: "array", items: { type: "string" }, description: "e: refs of commitments" }, quoted_yes: { type: "string" }, source_message: { type: "string" }, until: { type: "string", description: "YYYY-MM-DD for temporary rhythm" }, streak_choice: { type: "string", enum: ["carry", "restart"] } }, required: ["goal_page_id", "text", "serves_commitments", "quoted_yes", "source_message"] } },
+  { name: "change_rhythm", description: "New version of a rhythm. Needs a fresh quoted yes. streak_choice: carry (keep streak) or restart.", input_schema: { type: "object", properties: { rhythm_id: { type: "string" }, text: { type: "string" }, serves_commitments: { type: "array", items: { type: "string" } }, quoted_yes: { type: "string" }, source_message: { type: "string" }, until: { type: "string" }, streak_choice: { type: "string", enum: ["carry", "restart"] }, streak_reason: { type: "string" } }, required: ["rhythm_id", "text", "quoted_yes", "source_message"] } },
+  { name: "pause_accountability", description: "Pause a commitment or rhythm (the person asked). No steps designed, needs frozen, streak frozen.", input_schema: { type: "object", properties: { target: { type: "string", description: "e: ref" }, source_message: { type: "string", description: "m: ref of their message asking" }, reason: { type: "string" } }, required: ["target", "source_message"] } },
+  { name: "resume_accountability", description: "Resume a paused commitment or rhythm. Triggers a review run.", input_schema: { type: "object", properties: { target: { type: "string", description: "e: ref" }, source_message: { type: "string", description: "m: ref" } }, required: ["target", "source_message"] } },
+  { name: "add_log", description: "Record what happened (evidence, progress, proof). Link to a step when one exists; milestone inherited from the step. Extras without a link are accepted with a warning.", input_schema: { type: "object", properties: { source_message: { type: "string", description: "m: ref of their message with the evidence" }, step: { type: "string", description: "e: ref of the step" }, milestone: { type: "string", description: "e: ref (inherited from step if linked)" }, amount_value: { type: "string" }, amount_label: { type: "string", description: "e.g. 'modules', 'km', 'minutes'" }, as_of: { type: "string", description: "YYYY-MM-DD for late proof" }, proof_file: { type: "string", description: "f: ref" } }, required: ["source_message"] } },
+  { name: "judge_step", description: "Judge a step: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person.", input_schema: { type: "object", properties: { step: { type: "string", description: "e: ref" }, verdict: { type: "string", enum: ["kept", "partly_kept", "missed", "excused"] }, reason: { type: "string" }, log_ids: { type: "array", items: { type: "string" } }, constraint_break_notes: { type: "string" }, source_message: { type: "string", description: "m: ref" } }, required: ["step", "verdict", "reason"] } },
+  { name: "accept_goal_proposal", description: "Accept a goal proposal from the planning pass. Create the goal page and commitment next.", input_schema: { type: "object", properties: { proposal_id: { type: "string" } }, required: ["proposal_id"] } },
+  { name: "decline_goal_proposal", description: "Decline a goal proposal — the signal didn't warrant a goal.", input_schema: { type: "object", properties: { proposal_id: { type: "string" } }, required: ["proposal_id"] } },
+].filter((t) => !RETIRED_TOOLS.has(t.name)) as Anthropic.Tool[];
 
 export function planProperties(): Record<string, unknown> {
   return {
@@ -539,7 +586,7 @@ export type ToolResult = { ok: true; message: string; tester: Tester; optedOut?:
  * Validates and runs one tool call against the current state. Never throws for bad input:
  * the model gets the error back and can fix its call.
  */
-export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>; replan?: (tester: Tester, now: Date) => void; designer?: boolean }): Promise<ToolResult> {
+export async function runTool(db: Db, state: CoachState, name: string, rawInput: unknown, at: Date, ctx?: { onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>; replan?: (tester: Tester, now: Date) => void; designer?: boolean; scheduleHook?: import("../memory/store.js").ScheduleHook; checker?: import("../claude/replier.js").ClaudeModel }): Promise<ToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as ToolName].safeParse(rawInput ?? {});
   if (!parsed.success) {
@@ -1258,7 +1305,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     }
 
     case "manage_schedule": {
-      const { action, due_at, purpose, why, title, guidance, days, window, entry_id, rule_id, new_due_at, new_purpose, reason } =
+      const { action, due_at, purpose, why, title, guidance, days, window, entry_id, rule_id, new_due_at, new_purpose, reason, step_id, commitment_id } =
         input as z.infer<typeof schemas.manage_schedule>;
 
       switch (action) {
@@ -1285,6 +1332,22 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           });
           if ("ok" in result && !result.ok) return { ok: false, error: result.error };
           const entry = "entry" in result ? result.entry : undefined;
+          // #443: link to step/commitment so the wake-up counts toward needs
+          if (entry && (step_id || commitment_id)) {
+            const { schedulePointers } = await import("../db/schema.js");
+            const { getAccountabilityDetail } = await import("../memory/store.js");
+            if (step_id) {
+              const resolvedStep = step_id.replace(/^e:/, "").slice(0, 8);
+              await db.insert(schedulePointers).values({ entryId: entry.id, kind: "memory_entry", ref: resolvedStep }).onConflictDoNothing();
+              const detail = await getAccountabilityDetail(db, step_id.replace(/^e:/, "").slice(0, 36));
+              if (detail?.commitmentId) {
+                await db.insert(schedulePointers).values({ entryId: entry.id, kind: "memory_entry", ref: detail.commitmentId.slice(0, 8) }).onConflictDoNothing();
+              }
+            } else if (commitment_id) {
+              const resolvedCommitment = commitment_id.replace(/^e:/, "").slice(0, 8);
+              await db.insert(schedulePointers).values({ entryId: entry.id, kind: "memory_entry", ref: resolvedCommitment }).onConflictDoNothing();
+            }
+          }
           // #386: the whole id, here and in the list: it's what change and cancel look up.
           return saved(tester, `Reminder created${entry ? ` (${entry.id})` : ""} for ${due_at}.`);
         }
@@ -1479,9 +1542,39 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
 
     case "request_replan": {
       const { reason } = input as z.infer<typeof schemas.request_replan>;
-      // Fire the full planner replan in the background (the same one forget uses).
+      // #443: queues via reviewQueuedAt — never runs the planning pass in the coach's turn.
       ctx?.replan?.(tester, at);
       return saved(tester, `Planner will reshape the schedule in the background. Reason: ${reason}`);
+    }
+
+    // #443: accountability tools — each returns { ok, message/error }; wrap with tester on success.
+    case "make_commitment":
+    case "change_commitment":
+    case "make_rhythm":
+    case "change_rhythm":
+    case "pause_accountability":
+    case "resume_accountability":
+    case "add_log":
+    case "judge_step":
+    case "accept_goal_proposal":
+    case "decline_goal_proposal": {
+      const tools = await import("./accountability-tools.js");
+      let result: { ok: true; message: string } | { ok: false; error: string };
+      switch (name as ToolName) {
+        case "make_commitment": result = await tools.makeCommitment(db, tester, input as z.infer<typeof schemas.make_commitment>, at, ctx?.scheduleHook); break;
+        case "change_commitment": result = await tools.changeCommitment(db, tester, input as z.infer<typeof schemas.change_commitment>, at, ctx?.scheduleHook); break;
+        case "make_rhythm": result = await tools.makeRhythm(db, tester, input as z.infer<typeof schemas.make_rhythm>, at, ctx?.scheduleHook); break;
+        case "change_rhythm": result = await tools.changeRhythm(db, tester, input as z.infer<typeof schemas.change_rhythm>, at, ctx?.scheduleHook); break;
+        case "pause_accountability": result = await tools.pauseEntry(db, tester, input as z.infer<typeof schemas.pause_accountability>, at); break;
+        case "resume_accountability": result = await tools.resumeEntry(db, tester, input as z.infer<typeof schemas.resume_accountability>, at, ctx?.scheduleHook); break;
+        case "add_log": result = await tools.addLog(db, tester, input as z.infer<typeof schemas.add_log>, at); break;
+        case "judge_step": result = await tools.judgeStep(db, tester, ctx?.checker, input as z.infer<typeof schemas.judge_step>, at); break;
+        case "accept_goal_proposal": result = await tools.acceptGoalProposal(db, tester, input as z.infer<typeof schemas.accept_goal_proposal>, at); break;
+        case "decline_goal_proposal": result = await tools.declineGoalProposal(db, tester, input as z.infer<typeof schemas.decline_goal_proposal>, at); break;
+        default: return { ok: false, error: `Unknown accountability tool: ${name}` };
+      }
+      if (!result.ok) return result;
+      return saved(tester, result.message);
     }
   }
 }

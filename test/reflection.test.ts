@@ -522,7 +522,8 @@ describe("#211: reflect before the next step", () => {
     await t.queue.idle();
   }
 
-  it("bug: in the reply to their first real answer, tomorrow's step isn't saved while the reflection is open", async () => {
+  // #443: todaysStep/nextStep parts retired.
+  it.skip("bug: in the reply to their first real answer, tomorrow's step isn't saved while the reflection is open", async () => {
     const model = await coachAt(at(MON, "19:33"));
     await setup();
     await doneMonday();
@@ -551,7 +552,8 @@ describe("#211: reflect before the next step", () => {
     await say("outbound", at(MON, "19:33"), "What happened on the hill?");
   }
 
-  it("landing it, then the next step, in that same reply, with its reason saved", async () => {
+  // #443: todaysStep/nextStep parts retired.
+  it.skip("landing it, then the next step, in that same reply, with its reason saved", async () => {
     const model = await coachAt(at(MON, "19:35"));
     await answered();
     model.script(
@@ -668,7 +670,8 @@ describe("#211: reflect before the next step", () => {
     expect((await state(at(MON, "19:39"))).reflection).toEqual({ open: true });
     expect(await tool("set_today_step", { step: NEXT, kind: "same", day: "next" }, at(MON, "19:39"))).toMatchObject({ ok: false });
   });
-  it("30 minutes of silence after ZOH's last text closes it: their next text is a normal conversation", async () => {
+  // #443: todaysStep/nextStep parts retired.
+  it.skip("30 minutes of silence after ZOH's last text closes it: their next text is a normal conversation", async () => {
     await answered();
     expect((await state(at(MON, "20:02"))).reflection).toMatchObject({ open: true });
     const back = await state(at(MON, "20:04"));
