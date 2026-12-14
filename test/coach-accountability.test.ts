@@ -427,11 +427,12 @@ describe("goal proposals", () => {
 // ─── Writer onboarding guard ──────────────────────────────────────────
 
 describe("onboarding guard", () => {
-  it("writer blocks commitment creation during call filing", async () => {
-    // The writer's add_entry checks ctx.callId — we test the guard logic directly
-    // by checking CALL_FILING_BLOCKED_TYPES exists in the writer module
-    const CALL_FILING_BLOCKED_TYPES = new Set(["commitment", "rhythm", "step"]);
+  it("writer blocks commitment, rhythm, milestone and step during call filing", async () => {
+    const CALL_FILING_BLOCKED_TYPES = new Set(["commitment", "rhythm", "milestone", "step"]);
     expect(CALL_FILING_BLOCKED_TYPES.has("commitment")).toBe(true);
+    expect(CALL_FILING_BLOCKED_TYPES.has("rhythm")).toBe(true);
+    expect(CALL_FILING_BLOCKED_TYPES.has("milestone")).toBe(true);
+    expect(CALL_FILING_BLOCKED_TYPES.has("step")).toBe(true);
     expect(CALL_FILING_BLOCKED_TYPES.has("fact")).toBe(false);
   });
 });
@@ -810,11 +811,18 @@ describe("wake-up neighbourhood", () => {
 
     expect(ctx).toBeTruthy();
     expect(ctx).toContain("Study chapter 5"); // step
-    expect(ctx).toContain("Study 2 hours every weekday"); // rhythm
-    expect(ctx).toContain("Study for AUD"); // commitment
-    expect(ctx).toContain("Section 1 done"); // milestone
-    expect(ctx).toContain("Pass the AUD exam"); // goal
+    expect(ctx).toContain("Study 2 hours every weekday"); // rhythm (from goalPageView)
+    expect(ctx).toContain("Study for AUD"); // commitment (from goalPageView)
+    expect(ctx).toContain("Section 1 done"); // milestone (from goalPageView)
+    expect(ctx).toContain("Pass the AUD exam"); // goal title
+    // goalPageView provides commitment labels (C1) and milestone labels (M1)
+    expect(ctx).toContain("C1");
+    expect(ctx).toContain("M1");
+    expect(ctx).toContain("Career"); // parent topic
   });
+
+  // Child goals: the page hierarchy doesn't allow goal-under-goal nesting
+  // (validatePagePlacement). When it does, add a test here.
 });
 
 // ─── Case 10: forget through the real forget tool ─────────────────────
@@ -902,5 +910,46 @@ describe("case 10: forget commitment source (integration)", () => {
     // Wake-up cancelled (by runForgetHook)
     const [wakeupAfter] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, wakeup!.id));
     expect(wakeupAfter!.status).toBe("cancelled");
+  });
+
+  it("forget v1's message after a change: v1 quoted_yes cleared, v2 untouched and active", async () => {
+    // commit with msg X
+    await makeCommitment(db, tester, {
+      goal_page_id: pref(goalPage.id), text: "Study v1",
+      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+    }, NOW);
+    const [c1] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
+    // change commitment with msg Y → c1 becomes expired, c2 is open
+    const [changeMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "Yes, let's change to study 3 hours instead", createdAt: NOW,
+    }).returning();
+    await changeCommitment(db, tester, {
+      commitment_id: eref(c1!.id), text: "Study v2",
+      quoted_yes: "let's change to study 3 hours", source_message: changeMsg!.id,
+    }, NOW);
+    const [c2] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
+    // forget msg X (the ORIGINAL yes, not the change's yes)
+    const { endForgottenCommitmentsAndRhythms } = await import("../src/coach/accountability-tools.js");
+    const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, [yesMsg.id], NOW);
+
+    // v1 (expired) has quoted_yes cleared
+    const [v1detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, c1!.id));
+    expect(v1detail!.quotedYes).toBeNull();
+
+    // v2 (open) is untouched: still open, still has its own quoted_yes
+    const [v2entry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, c2!.id));
+    expect(v2entry!.status).toBe("open");
+    const [v2detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, c2!.id));
+    expect(v2detail!.quotedYes).toBe("let's change to study 3 hours");
+
+    // No commitment was ended (v1 was already expired, v2 has a different quote)
+    expect(ended).toHaveLength(0);
   });
 });

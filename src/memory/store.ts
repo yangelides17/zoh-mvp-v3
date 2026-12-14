@@ -502,24 +502,11 @@ export async function replaceEntry(
  */
 async function migrateReferences(db: Db, oldEntry: MemoryEntry, newEntry: MemoryEntry): Promise<void> {
   if (oldEntry.type === "commitment") {
-    // Milestones: commitment_id
+    // All commitment_id references (milestones, steps, etc.) — move all, including closed
+    // steps, since the commitment_id is useful for history queries.
     await db.update(memoryEntryAccountability)
       .set({ commitmentId: newEntry.id })
       .where(and(eq(memoryEntryAccountability.commitmentId, oldEntry.id)));
-    // Open steps: commitment_id
-    // (Closed steps keep the old commitment for history accuracy)
-    const openSteps = await db.select({ id: memoryEntries.id }).from(memoryEntries)
-      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-      .where(and(
-        eq(memoryEntryAccountability.commitmentId, oldEntry.id),
-        eq(memoryEntries.type, "step"),
-        eq(memoryEntries.status, "open"),
-      ));
-    // Actually, the commitment_id update above already moved ALL rows. For steps we want
-    // only open ones moved. Let me reconsider: milestones are always part of the commitment
-    // regardless of status (they define the route). So move all milestone and rhythm references.
-    // For steps, the commitment_id was already moved above (all of them). That's fine: the
-    // commitment_id on a closed step is still useful for history queries.
 
     // Rhythms: serves_commitments array
     const { rhythmNeeds: rnTable, silenceNeeds: snTable } = await import("../db/schema.js");
@@ -764,6 +751,21 @@ export async function scrubChangesForPage(db: Db, pageId: string): Promise<void>
     .update(memoryChanges)
     .set({ summary: "(forgotten)" })
     .where(eq(memoryChanges.pageId, pageId));
+}
+
+/**
+ * #443: Collects the source message IDs from an entry's replace chain WITHOUT deleting anything.
+ * Used by the forget tool to know which messages will be forgotten before any destructive work,
+ * so endForgottenCommitmentsAndRhythms can run first (all-or-nothing for quoted yeses).
+ */
+export async function collectEntryMessageIds(db: Db, entryId: string): Promise<string[]> {
+  const allIds = [entryId, ...(await getReplacesChain(db, entryId))];
+  const msgIds: string[] = [];
+  for (const id of allIds) {
+    const [e] = await db.select({ sourceMessageId: memoryEntries.sourceMessageId }).from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
+    if (e?.sourceMessageId) msgIds.push(e.sourceMessageId);
+  }
+  return msgIds;
 }
 
 /**

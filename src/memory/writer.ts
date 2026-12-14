@@ -480,7 +480,7 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
         return { ok: false, error: `${input.type} entries require a 'when' date.` };
       }
       // #443: call filing never creates accountability kinds — the coach does that in conversation
-      const CALL_FILING_BLOCKED_TYPES = new Set(["commitment", "rhythm", "step"]);
+      const CALL_FILING_BLOCKED_TYPES = new Set(["commitment", "rhythm", "milestone", "step"]);
       if (ctx.callId && CALL_FILING_BLOCKED_TYPES.has(input.type)) {
         return { ok: false, error: `${input.type} entries are created by the coach in conversation, not from the call filing.` };
       }
@@ -567,9 +567,17 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
-      // Sensitive check on new text
+      // #443: tiered sensitive check on correct — same tiers as add_entry and replace_entry
       const newText = input.text ?? entry.text;
-      const rejection = await sensitiveCheck(ctx.checker, [newText, input.detail].filter(Boolean).join(" "), ctx.forgetTopics);
+      const textToCheck = [newText, input.detail].filter(Boolean).join(" ");
+      let rejection: string | null;
+      if (SENSITIVE_CHECK_SKIP_TYPES.has(entry.type)) {
+        rejection = null;
+      } else if (SENSITIVE_CHECK_NARROW_TYPES.has(entry.type)) {
+        rejection = await accountabilitySensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      } else {
+        rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      }
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       const people = await resolvePersonPages(ctx, input.people);

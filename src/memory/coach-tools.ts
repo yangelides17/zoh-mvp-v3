@@ -340,37 +340,41 @@ export async function runMemoryTool(
         const { renderMemory } = await import("./writer.js");
         const topicText = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
 
-        // 1. Delete entries/pages by ref (when the caller passes e:/p: refs, e.g. from the lab)
+        // ── Phase 1: Collect ────────────────────────────────────────────
+        // Determine what will be forgotten and collect all message IDs BEFORE
+        // any destructive work, so endForgottenCommitmentsAndRhythms runs first.
+        // If ending a commitment fails, nothing is forgotten and the coach is told.
+
+        const { collectEntryMessageIds } = await import("./store.js");
+        /** Entries resolved from direct refs, to delete in the execute phase. */
+        const directEntries: { id: string; text: string }[] = [];
+        /** Pages resolved from direct refs, with their entries, to delete in the execute phase. */
+        const directPages: { page: typeof import("../db/schema.js").memoryPages.$inferSelect; entries: typeof import("../db/schema.js").memoryEntries.$inferSelect[] }[] = [];
+
+        // 1a. Collect from direct entry refs
         for (const ref of facts ?? []) {
           const entry = await findEntry(db, tester.id, ref);
           if (!entry) continue;
           forgottenEntryIds.push(entry.id);
-          forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
-          removed.push(entry.text);
+          forgottenMsgIds.push(...(await collectEntryMessageIds(db, entry.id)));
+          directEntries.push({ id: entry.id, text: entry.text });
         }
+        // 1b. Collect from direct page refs
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
           forgottenPageIds.push(page.id);
           const entries = await getEntries(db, page.id);
           forgottenEntryIds.push(...entries.map((e) => e.id));
-          // #307: scrub change summaries before page delete cascades entry_id/page_id to null
-          const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
-          if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
-          await scrubChangesForPage(db, page.id);
           for (const e of entries) {
-            if (e.sourceMessageId) {
-              await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-              forgottenMsgIds.push(e.sourceMessageId);
-            }
+            if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
           }
-          const result = await deletePage(db, page);
-          if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
+          directPages.push({ page, entries });
         }
 
+        // 2. Model-based identification (non-destructive: only identifies what to delete)
         const rewrittenDailies = new Set<string>();
-        // 2. Model-based identification: ask Haiku which entries, pages and summaries
-        //    are ABOUT the topic, then delete/rewrite only those.
+        let identified: { entries?: string[]; pages?: string[]; summaries?: string[] } | undefined;
         if (topicText && ctx.checker) {
           const memTree = await renderMemory(db, tester);
           const identifyPrompt = `The tester asked to forget: "${topicText}"
@@ -382,8 +386,6 @@ Return JSON only:
 
 MEMORY:
 ${memTree}`;
-          // Try up to 2 attempts to get valid JSON from the identification model.
-          let identified: { entries?: string[]; pages?: string[]; summaries?: string[] } | undefined;
           for (let attempt = 0; attempt < 2; attempt++) {
             const response = await ctx.checker.create({
               system: [{ type: "text", text: "Identify memory items about a topic to forget. Return JSON only." }],
@@ -402,60 +404,88 @@ ${memTree}`;
               }
             }
           }
-
+          // Collect message IDs from identified items (without deleting)
           if (identified) {
-            // Delete identified entries
             for (const ref of identified.entries ?? []) {
               const entry = await findEntry(db, tester.id, ref);
               if (!entry) continue;
               forgottenEntryIds.push(entry.id);
-              forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
+              forgottenMsgIds.push(...(await collectEntryMessageIds(db, entry.id)));
             }
-            // Delete identified pages
             for (const ref of identified.pages ?? []) {
               const page = await findPage(db, tester.id, ref);
               if (!page) continue;
               forgottenPageIds.push(page.id);
               const entries = await getEntries(db, page.id);
               forgottenEntryIds.push(...entries.map((e) => e.id));
-              // #307: scrub change summaries before page delete cascades entry_id/page_id to null
-              const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
-              if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
-              await scrubChangesForPage(db, page.id);
               for (const e of entries) {
-                if (e.sourceMessageId) {
-                  await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-                  forgottenMsgIds.push(e.sourceMessageId);
-                }
+                if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
               }
-              await deletePage(db, page);
-            }
-            // Rewrite identified daily summaries
-            for (const dateStr of identified.summaries ?? []) {
-              const allDailies = await getDailies(db, tester.id, 1000);
-              const daily = allDailies.find((d) => d.date === dateStr);
-              if (!daily) continue;
-              const rwResp = await ctx.checker.create({
-                system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
-                messages: [{ role: "user", content: `Rewrite removing any mention of "${topicText}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
-                tools: [], toolChoice: "none",
-              });
-              const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
-              const fTopics = await getForgetTopics(db, tester.id);
-              const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);
-              await updateDailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
-              rewrittenDailies.add(dateStr);
+              directPages.push({ page, entries });
             }
           }
         }
 
-        // Also rewrite any summaries with matching forgotten message IDs
-        // (only those not already rewritten by the model identification above)
+        // ── Phase 2: Accountability (before any destruction) ──────────
+        // #443: end commitments/rhythms whose quoted-yes message will be forgotten.
+        // If this fails, nothing is forgotten and the coach is told — never a partial forget.
+        if (forgottenMsgIds.length) {
+          const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
+          const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, forgottenMsgIds, at);
+          if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+        }
+
+        // ── Phase 3: Execute (now do the actual forgetting) ───────────
+
+        // 3a. Delete direct-ref entries
+        for (const { id, text } of directEntries) {
+          await deleteEntryWithHistory(db, tester.id, id);
+          removed.push(text);
+        }
+        // 3b. Delete direct-ref and identified pages
+        for (const { page, entries } of directPages) {
+          const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
+          if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
+          await scrubChangesForPage(db, page.id);
+          for (const e of entries) {
+            if (e.sourceMessageId) {
+              await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
+            }
+          }
+          const result = await deletePage(db, page);
+          if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
+        }
+        // 3c. Delete identified entries (from model identification, not already in directEntries)
+        if (identified) {
+          for (const ref of identified.entries ?? []) {
+            const entry = await findEntry(db, tester.id, ref);
+            if (!entry) continue;
+            await deleteEntryWithHistory(db, tester.id, entry.id);
+          }
+          // 3d. Rewrite identified daily summaries
+          for (const dateStr of identified.summaries ?? []) {
+            const allDailies = await getDailies(db, tester.id, 1000);
+            const daily = allDailies.find((d) => d.date === dateStr);
+            if (!daily) continue;
+            const rwResp = await ctx.checker!.create({
+              system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
+              messages: [{ role: "user", content: `Rewrite removing any mention of "${topicText}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
+              tools: [], toolChoice: "none",
+            });
+            const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
+            const fTopics = await getForgetTopics(db, tester.id);
+            const rejection = await doSensitiveCheck(ctx.checker!, rewritten, fTopics);
+            await updateDailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
+            rewrittenDailies.add(dateStr);
+          }
+        }
+
+        // 3e. Rewrite any summaries with matching forgotten message IDs
         if (forgottenMsgIds.length > 0 && ctx.checker) {
           const topic = topicText ?? "the forgotten content";
           const affected = await getDailiesWithMessages(db, tester.id, forgottenMsgIds);
           for (const daily of affected) {
-            if (rewrittenDailies.has(daily.date)) continue; // already handled by model identification
+            if (rewrittenDailies.has(daily.date)) continue;
             const rwResp = await ctx.checker.create({
               system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
               messages: [{ role: "user", content: `Rewrite removing any mention of "${topic}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
@@ -468,10 +498,10 @@ ${memTree}`;
           }
         }
 
-        // 3. Record the forget topic
+        // 3f. Record the forget topic
         if (topicText) await addForgetTopic(db, tester.id, topicText, at);
 
-        // 4. Neutral note on Coaching ("asked to forget something on <date>")
+        // 3g. Neutral note on Coaching ("asked to forget something on <date>")
         const { coaching } = await ensureRequiredPages(db, tester, at);
         const sourceForNote = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
         if (sourceForNote) {
@@ -500,14 +530,6 @@ ${memTree}`;
       if (forgottenMsgIds.length || forgottenPageIds.length || forgottenEntryIds.length) {
         const { runForgetHook } = await import("../schedule/hooks.js");
         await runForgetHook(db, tester.id, { forgottenMessageIds: forgottenMsgIds, forgottenPageIds, forgottenEntryIds, now: at });
-      }
-      // #443: end commitments/rhythms whose quoted-yes message was forgotten.
-      // The coach must confirm first ("that was your yes to X; forgetting it ends that commitment, ok?"),
-      // then the forget runs. This code handles the ending; the confirmation is a prompt rule.
-      if (forgottenMsgIds.length) {
-        const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
-        const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, forgottenMsgIds, at);
-        if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
       }
       // The brief and entries may still carry what they asked to forget: rebuild them.
       ctx.replan?.(tester, at);

@@ -16,7 +16,7 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
-import { localClock, serviceDate, weekdayOf } from "../time.js";
+import { localClock, weekdayOf } from "../time.js";
 import { entryRef, pageRef } from "../memory/store.js";
 
 /** Events on the entry since it was reviewed, one per line; undefined when nothing's new. */
@@ -85,11 +85,26 @@ export async function buildStepNeighbourhood(
     }
   }
 
-  // Goal page view (title, about, summary)
+  // Goal page — full view: commitments, milestones, rhythms, summary lines
   const [goalPage] = await db.select().from(memoryPages).where(eq(memoryPages.id, stepRow.entry.pageId)).limit(1);
   if (goalPage) {
-    lines.push(`Goal [${pageRef(goalPage.id)}]: ${goalPage.title} — ${goalPage.status}`);
-    if (goalPage.about) lines.push(`About: ${goalPage.about}`);
+    const { goalPageView } = await import("../memory/views.js");
+    const date = localDate(new Date(), tester.timeZone);
+    const gv = await goalPageView(db, goalPage.id, "coach", date);
+    lines.push(`\nGoal [${pageRef(goalPage.id)}]: ${gv.page.title} — ${gv.page.status}`);
+    if (gv.page.about) lines.push(`About: ${gv.page.about}`);
+    if (gv.summaryLines.adherence) lines.push(`Adherence: ${gv.summaryLines.adherence}`);
+    if (gv.summaryLines.progress) lines.push(`Progress: ${gv.summaryLines.progress}`);
+    for (const cv of gv.commitments) {
+      lines.push(`  ${cv.label} [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status}`);
+      for (const ms of cv.milestones) {
+        const datePart = ms.detail.byDate ? ` by ${ms.detail.byDate}` : "";
+        lines.push(`    ${ms.label}: ${ms.entry.text}${datePart}`);
+      }
+    }
+    for (const r of gv.rhythms) {
+      lines.push(`  Rhythm [${entryRef(r.entry.id)}]: ${r.entry.text} — ${r.entry.status}`);
+    }
   }
 
   // Parent topic (area page)
@@ -108,6 +123,10 @@ export async function buildStepNeighbourhood(
       lines.push(`Other goals: ${siblings.map((s) => `${s.title} [${pageRef(s.id)}]`).join(", ")}`);
     }
   }
+
+  // Child goals: the page hierarchy currently enforces goal pages under areas only
+  // (validatePagePlacement), so goal-under-goal nesting isn't possible yet. When it
+  // is, query memoryPages where parentId === goalPage.id and kind === "goal" here.
 
   // Targeted search on step text (up to 5 results)
   try {

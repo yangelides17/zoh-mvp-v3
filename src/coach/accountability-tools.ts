@@ -108,15 +108,17 @@ export async function changeCommitment(
   const [oldDetail] = await db.select({ routeVersion: memoryEntryAccountability.routeVersion })
     .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, commitmentId)).limit(1);
 
-  // replaceEntry handles: mark old as "expired", create new version, migrate all references
-  const newEntry = await replaceEntry(db, oldEntry, {
-    pageId: oldEntry.pageId, testerId: tester.id, type: "commitment",
-    text: input.text, sourceMessageId: input.source_message,
-  }, now, undefined, scheduleHook);
-
-  await addAccountabilityDetail(db, newEntry.id, tester.id, {
-    quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
-    routeVersion: oldDetail?.routeVersion ?? 0,
+  // #443 fix: replaceEntry, the detail row and the reference moves in one transaction.
+  const newEntry = await db.transaction(async (tx) => {
+    const entry = await replaceEntry(tx, oldEntry, {
+      pageId: oldEntry.pageId, testerId: tester.id, type: "commitment",
+      text: input.text, sourceMessageId: input.source_message,
+    }, now, undefined, scheduleHook);
+    await addAccountabilityDetail(tx, entry.id, tester.id, {
+      quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
+      routeVersion: oldDetail?.routeVersion ?? 0,
+    });
+    return entry;
   });
 
   return { ok: true, message: `Commitment updated: ${entryRef(oldEntry.id)} → ${entryRef(newEntry.id)} "${input.text}"` };
@@ -190,17 +192,20 @@ export async function changeRhythm(
     if (oldDetail?.serves) commitmentIds.push(...oldDetail.serves);
   }
 
-  const newEntry = await replaceEntry(db, oldEntry, {
-    pageId: oldEntry.pageId, testerId: tester.id, type: "rhythm",
-    text: input.text, sourceMessageId: input.source_message,
-  }, now, undefined, scheduleHook);
-
-  await addAccountabilityDetail(db, newEntry.id, tester.id, {
-    servesCommitments: commitmentIds,
-    quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
-    untilDate: input.until ?? null,
-    streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
-    streakChoiceReason: input.streak_reason ?? null,
+  // #443 fix: replaceEntry, the detail row and the reference moves in one transaction.
+  const newEntry = await db.transaction(async (tx) => {
+    const entry = await replaceEntry(tx, oldEntry, {
+      pageId: oldEntry.pageId, testerId: tester.id, type: "rhythm",
+      text: input.text, sourceMessageId: input.source_message,
+    }, now, undefined, scheduleHook);
+    await addAccountabilityDetail(tx, entry.id, tester.id, {
+      servesCommitments: commitmentIds,
+      quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
+      untilDate: input.until ?? null,
+      streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
+      streakChoiceReason: input.streak_reason ?? null,
+    });
+    return entry;
   });
 
   return { ok: true, message: `Rhythm updated: ${entryRef(oldEntry.id)} → ${entryRef(newEntry.id)} "${input.text}"` };
@@ -329,17 +334,19 @@ export async function addLog(
   });
 
   // Proof file pointer (f: ref → memory_entry_sources)
+  let fileWarning = "";
   if (input.proof_file) {
     const fileId = input.proof_file.replace(/^f:/, "").slice(0, 36);
     try {
       await addEntrySource(db, entry.id, tester.id, "file", fileId);
-    } catch {
-      // Non-fatal: the log is still valid without the file pointer
+    } catch (err) {
+      console.error("add_log: file pointer failed", { entryId: entry.id, fileId, error: err instanceof Error ? err.message : String(err) });
+      fileWarning = " (warning: the file pointer couldn't be saved)";
     }
   }
 
   const warning = !stepId && !milestoneId ? " (warning: this log isn't linked to a step or milestone)" : "";
-  return { ok: true, message: `Log recorded: ${entryRef(entry.id)}${warning}` };
+  return { ok: true, message: `Log recorded: ${entryRef(entry.id)}${warning}${fileWarning}` };
 }
 
 // ─── judge_step ───────────────────────────────────────────────────────
@@ -426,42 +433,55 @@ export async function endForgottenCommitmentsAndRhythms(
   const ended: string[] = [];
   if (forgottenMessageIds.length === 0) return ended;
 
-  // Find commitments/rhythms whose quoteMessageId matches a forgotten message
+  // #443 fix: search EVERY status for quote_message_id — forgetting v1's message after a
+  // change must still clear v1's quoted_yes even though v1 is "expired". Only end the
+  // chain (close dependents, stop rules) when the current version is still active.
   const { and: andOp, eq: eqOp, inArray } = await import("drizzle-orm");
-  const rows = await db.select({ entryId: memoryEntryAccountability.entryId, type: memoryEntries.type })
+  const rows = await db.select({
+    entryId: memoryEntryAccountability.entryId,
+    type: memoryEntries.type,
+    status: memoryEntries.status,
+  })
     .from(memoryEntryAccountability)
     .innerJoin(memoryEntries, eqOp(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(andOp(
       eqOp(memoryEntryAccountability.testerId, testerId),
       inArray(memoryEntryAccountability.quoteMessageId, forgottenMessageIds),
       inArray(memoryEntries.type, ["commitment", "rhythm"]),
-      inArray(memoryEntries.status, ["open", "paused"]),
     ));
 
-  for (const { entryId, type } of rows) {
-    // Close with ended_reason "forgotten"
-    await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, entryId));
-    await db.update(memoryEntryAccountability).set({ endedReason: "forgotten" }).where(eqOp(memoryEntryAccountability.entryId, entryId));
+  for (const { entryId, type, status } of rows) {
+    const isActive = status === "open" || status === "paused";
 
-    if (type === "commitment") {
-      // Close open milestones and steps under this commitment
-      const linked = await db.select({ id: memoryEntries.id, entryType: memoryEntries.type, status: memoryEntries.status })
-        .from(memoryEntries)
-        .innerJoin(memoryEntryAccountability, eqOp(memoryEntries.id, memoryEntryAccountability.entryId))
-        .where(andOp(eqOp(memoryEntryAccountability.commitmentId, entryId), eqOp(memoryEntries.status, "open")));
-      for (const l of linked) {
-        await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, l.id));
+    // Only end the commitment/rhythm if its current version is still active
+    if (isActive) {
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, entryId));
+      await db.update(memoryEntryAccountability).set({ endedReason: "forgotten" }).where(eqOp(memoryEntryAccountability.entryId, entryId));
+
+      if (type === "commitment") {
+        // Close open milestones and steps under this commitment
+        const linked = await db.select({ id: memoryEntries.id })
+          .from(memoryEntries)
+          .innerJoin(memoryEntryAccountability, eqOp(memoryEntries.id, memoryEntryAccountability.entryId))
+          .where(andOp(eqOp(memoryEntryAccountability.commitmentId, entryId), eqOp(memoryEntries.status, "open")));
+        for (const l of linked) {
+          await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, l.id));
+        }
+
+        // Stop scoped rules
+        const { stopScopedRules } = await import("../planning/rules.js");
+        await stopScopedRules(db, testerId, entryId, now);
       }
+      ended.push(entryRef(entryId));
 
-      // Stop scoped rules
-      const { stopScopedRules } = await import("../planning/rules.js");
-      await stopScopedRules(db, testerId, entryId, now);
+      // Active commitment ended as forgotten → clear quoted_yes on ALL versions in the
+      // chain (the commitment is dead; no version's words should remain).
+      await clearQuotedYesChain(db, entryId);
+    } else {
+      // Expired/done/dropped version: clear only THIS entry's quoted_yes (its words are
+      // forgotten, but newer versions with different quotes are untouched).
+      await db.update(memoryEntryAccountability).set({ quotedYes: null }).where(eqOp(memoryEntryAccountability.entryId, entryId));
     }
-
-    // Clear quoted_yes on this version AND all versions in the replace chain (privacy)
-    await clearQuotedYesChain(db, entryId);
-
-    ended.push(entryRef(entryId));
   }
   return ended;
 }

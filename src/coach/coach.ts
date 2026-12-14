@@ -310,12 +310,15 @@ export function createCoach(opts: CoachOptions): Replier {
         onMemory?.(memory.length);
       }
       // #443: accountability data block — always loaded (the instructions are in the system prompt).
+      // A failure degrades the reply (the coach sees no goals) but doesn't stop it. The gaps
+      // mechanism logs the error, tells the coach what's missing, and alerts the founders (deduped
+      // per tester per day).
       let acctBlock: string | undefined;
       try {
         const { accountabilityBlock: buildAcctBlock } = await import("./accountability-context.js");
         acctBlock = await buildAcctBlock(db, initial, now);
-      } catch {
-        // Non-fatal: accountability context not available
+      } catch (err) {
+        gaps?.missing.set("accountability", err instanceof Error ? err.message : String(err));
       }
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       const web = webBudget();
