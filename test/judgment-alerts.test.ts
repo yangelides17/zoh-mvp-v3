@@ -8,7 +8,9 @@ import { and, eq } from "drizzle-orm";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import type { Db } from "../src/db/client.js";
-import { consoleMessages, memoryEntries, memoryPages, messages, testers, type Tester } from "../src/db/schema.js";
+import { consoleMessages, goals, memoryEntries, memoryPages, messages, testers, type Tester } from "../src/db/schema.js";
+import { runMemoryTool } from "../src/memory/coach-tools.js";
+import { memoryBlock } from "../src/memory/context.js";
 import { entryRef, messageRef, pageRef } from "../src/memory/store.js";
 import { addDays, zonedTime } from "../src/time.js";
 import { makeDb, seedCommitment, seedJudgedStep, seedStep, type Committed } from "./helpers.js";
@@ -95,5 +97,23 @@ describe("a first commitment toward a new goal", () => {
     expect(await tool("make_rhythm", { goal_page_id: pageRef(goal.id), text: "Every night before bed", serves_commitments: [entryRef((await db.select().from(memoryEntries).where(eq(memoryEntries.type, "commitment")))[0]!.id)], quoted_yes: "10 pages every night works for me", source_message: messageRef(said.id) }, now)).toMatchObject({ ok: true });
     expect(await tool("make_commitment", { goal_title: "read more than i scroll", goal_area: "Reading", text: "A book a month", quoted_yes: "10 pages every night works for me", source_message: messageRef(said.id) }, now)).toMatchObject({ ok: true });
     expect((await db.select().from(memoryPages).where(eq(memoryPages.kind, "goal")))).toHaveLength(1);
+  });
+
+  it("the page it makes (no goal slug) is the one the memory block shows and results reads", async () => {
+    // As after a founder's call: the goal picked there is on the tester, and no memory page carries its slug.
+    await db.insert(goals).values({ slug: "reading", title: "Reading", description: "Read more", sortOrder: 1, planQuestions: [] }).onConflictDoNothing();
+    await db.update(testers).set({ phase: "onboarding", goalSlug: "reading" }).where(eq(testers.id, tester.id));
+    const now = at(DAY1, "12:00");
+    const said = await yes("yes, 10 pages every night works for me", at(DAY1, "11:59"));
+    expect(await tool("make_commitment", { goal_title: "Read more than I scroll", goal_area: "Reading", text: "Read 10 pages a night", quoted_yes: "10 pages every night works for me", source_message: messageRef(said.id) }, now)).toMatchObject({ ok: true });
+    const [goal] = await db.select().from(memoryPages).where(eq(memoryPages.kind, "goal"));
+    expect(goal!.goalSlug).toBeNull();
+
+    const did = await yes("read 12 pages tonight", at(DAY1, "21:00"));
+    expect(await tool("add_log", { source_message: messageRef(did.id), amount_value: "12", amount_label: "pages" }, at(DAY1, "21:01"))).toMatchObject({ ok: true });
+
+    expect(await memoryBlock(db, await fresh(), at(DAY1, "21:02"))).toContain(`${pageRef(goal!.id)} Read more than I scroll [goal, focus]`);
+    const results = await runMemoryTool(db, await fresh(), "results", { goal: pageRef(goal!.id) }, { at: at(DAY1, "21:02"), budget: { lookups: 0, searches: 0 } });
+    expect(results).toMatchObject({ ok: true, message: expect.stringMatching(/\[log\] .*\(12 pages\)/) });
   });
 });

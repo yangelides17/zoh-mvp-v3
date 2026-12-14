@@ -723,8 +723,9 @@ export async function getResults(
   testerId: string,
   goalSlug: string,
 ): Promise<{ date: string; kind: "result" | "log"; text: string; source: string }[]> {
-  // Get the goal page and its subpages
-  const goalPage = await getGoalPage(db, testerId, goalSlug);
+  // Get the goal page and its subpages. A goal page made with their first commitment has no slug: its p: ref finds it.
+  const byRef = await findPage(db, testerId, goalSlug);
+  const goalPage = (await getGoalPage(db, testerId, goalSlug)) ?? (byRef?.kind === "goal" ? byRef : undefined);
   const goalPageIds = goalPage ? [goalPage.id, ...(await getChildren(db, goalPage.id)).map((c) => c.id)] : [];
   if (goalPageIds.length === 0) return [];
 

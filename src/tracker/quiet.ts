@@ -20,6 +20,6 @@ export async function withDaySteps<T extends Tester>(db: Db, tester: T, now: Dat
   const dates = Array.from({ length: DAYS_BEFORE + DAYS_AFTER + 1 }, (_, i) => addDays(today, i - DAYS_BEFORE));
   const schedule = await loadStepSchedule(db, tester.id, dates);
   const steps: Record<string, DayStep | undefined> = {};
-  for (const [date, times] of Object.entries(schedule)) steps[date] = times.find((s) => insideQuietHours(s.time, tester)) ?? times[0];
+  for (const [date, times] of Object.entries(schedule)) if (times.length) steps[date] = times.find((s) => insideQuietHours(s.time, tester)) ?? times[0];
   return Object.keys(steps).length ? { ...tester, steps } : tester;
 }

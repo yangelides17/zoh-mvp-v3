@@ -171,8 +171,8 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "results",
-    description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first. goal: the goal's slug.",
-    input_schema: { type: "object", properties: { goal: { type: "string", description: "The goal slug" } }, required: ["goal"] },
+    description: "A goal's progress: what they've logged toward it, with amounts, and reported scores (result entries), newest first. goal: the goal page's p: ref, or its slug.",
+    input_schema: { type: "object", properties: { goal: { type: "string", description: "The goal page's p: ref, or the goal slug" } }, required: ["goal"] },
   },
   {
     name: "history",

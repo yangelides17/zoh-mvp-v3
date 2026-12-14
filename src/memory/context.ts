@@ -1,11 +1,11 @@
 import { and, desc, eq, gte, isNotNull, isNull, notExists } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
-import { memoryForgotten, messages, onboardingCalls, type Message, type Tester, type Verdict } from "../db/schema.js";
+import { ACCOUNTABILITY_ENTRY_TYPES, memoryForgotten, messages, onboardingCalls, type Message, type Tester, type Verdict } from "../db/schema.js";
 import { currentBrief } from "../schedule/brief.js";
 import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
 import { notesSections } from "./person.js";
-import { judgedSteps } from "./views.js";
+import { getActiveGoalPages, judgedSteps } from "./views.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { memoryStart, messageRef, sentTime } from "./helpers.js";
@@ -158,12 +158,11 @@ async function pageSections(db: Db, tester: Tester, now: Date): Promise<string[]
 
   // 4. Focus goal page (if the tester has one): its parent area's About, its own About + entries. #445: what they've
   // committed to and where it stands is the accountability state, not here.
-  if (tester.goalSlug) {
-    const goalPage = await getGoalPage(db, tester.id, tester.goalSlug);
-    if (goalPage) {
-      await renderGoalSection(db, tester, goalPage, allPages, sections);
-    }
-  }
+  // A goal page made with their first commitment has no slug, so without one by slug it's their most recently active.
+  const goalPage =
+    (tester.goalSlug ? await getGoalPage(db, tester.id, tester.goalSlug) : undefined) ??
+    (await getActiveGoalPages(db, tester.id, serviceDate(now, tester), 1))[0];
+  if (goalPage) await renderGoalSection(db, tester, goalPage, allPages, sections);
   return sections;
 }
 
@@ -257,7 +256,9 @@ function renderEntry(e: MemoryEntry, sourcesMap?: Map<string, { kind: string; re
 /** Render the focus goal's section: parent area context, the goal page, results, milestones and the live tracker. */
 async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, allPages: MemoryPage[], sections: string[]): Promise<void> {
   const parent = goalPage.parentId ? allPages.find((p) => p.id === goalPage.parentId) : undefined;
-  const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => e.status === "current" || e.status === "open");
+  // What they know and noted about the goal. Commitments, rhythms, steps, logs and verdicts are the accountability
+  // state and the step history (each capped there), so they are left out here.
+  const goalEntries = (await getEntries(db, goalPage.id)).filter((e) => (e.status === "current" || e.status === "open") && !ACCOUNTABILITY_ENTRY_TYPES.has(e.type));
   // #422 fix: batch-load sources for goal entries
   const goalSourcesMap = await getEntrySourcesBatch(db, goalEntries.map((e) => e.id));
   const lines = [

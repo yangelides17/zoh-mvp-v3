@@ -126,6 +126,24 @@ describe("two steps on one day", () => {
   });
 });
 
+describe("a step with no expected time (a rhythm that names no clock time)", () => {
+  it("still brings the kickoff, never a rest-day text, and the required check runs the pass for it", async () => {
+    await seedStep(db, tester, committed, DAY, [], "Read 10 pages");
+    expect((await ruleNeeds(db, tester, [DAY], at("09:05"))).map((n) => [n.ruleTitle, n.required, n.aroundStep, n.status])).toEqual([["kickoff", true, undefined, "open"]]);
+
+    const model = new FakeClaudeModel().script(
+      { tools: [wakeup("rest_day", "09:40"), wakeup("kickoff", "09:30")] },
+      "Planned.",
+    );
+    const { sent } = await day(["09:05", "09:35", "12:00"], model);
+    expect(ruleRuns).toBe(1);
+    expect(model.requests[0]!.system.map((b) => b.text).join("\n")).toMatch(/- kickoff \[[^\]]*\] Tue 2026-12-15, required: due 09:00–[^,.]*\. /);
+    expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain('their rules call for no \\"rest_day\\" text on 2026-12-15');
+    expect(sent).toEqual(["Yo, kickoff"]);
+    expect((await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "need_unmet"))).filter((a) => a.body?.includes("text for"))).toEqual([]);
+  });
+});
+
 describe("a day without a step", () => {
   it("brings the rest-day text, planned from its rule", async () => {
     const [need] = await ruleNeeds(db, tester, [DAY], at("09:05"));

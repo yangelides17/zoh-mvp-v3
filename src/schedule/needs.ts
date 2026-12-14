@@ -36,8 +36,8 @@ export interface StepTime {
 
 /**
  * Which dates have steps, and when. Keys are "YYYY-MM-DD".
- * A date with entries = rhythm applies (step day).
- * A date with no key or empty array = rhythm doesn't apply (rest day).
+ * A date with a key = rhythm applies (step day); its list is empty when the day's step has no expected time
+ * ("read 10 pages a day"). A date with no key = rhythm doesn't apply (rest day).
  */
 export type StepSchedule = Record<string, StepTime[]>;
 
@@ -46,6 +46,7 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
   if (dates.length === 0) return {};
   const rows = await db.select({
     periodDate: rhythmNeeds.periodDate,
+    period: rhythmNeeds.period,
     expectedWorkTimes: rhythmNeeds.expectedWorkTimes,
   }).from(rhythmNeeds).where(and(
     eq(rhythmNeeds.testerId, testerId),
@@ -56,7 +57,9 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
   const schedule: StepSchedule = {};
   for (const row of rows) {
     const times = row.expectedWorkTimes ?? [];
-    if (times.length === 0) continue;
+    // A day step with no expected time still makes its day a step day: the kickoff goes, the rest-day text doesn't.
+    // (A week step with none says nothing about any one day.)
+    if (times.length === 0 && row.period !== "day") continue;
     const existing = schedule[row.periodDate] ?? [];
     // Merge (a date may have multiple rhythm_needs rows from different rhythms).
     for (const t of times) {
@@ -67,9 +70,9 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
   return schedule;
 }
 
-/** Whether a date has at least one step scheduled. */
+/** Whether a date has at least one step, timed or not. */
 function hasStep(steps: StepSchedule, date: string): boolean {
-  return (steps[date]?.length ?? 0) > 0;
+  return steps[date] !== undefined;
 }
 
 /** Earliest step time on a date, or undefined. */
@@ -105,7 +108,8 @@ type RulePick = Pick<Rule, "id" | "title" | "days" | "window" | "required" | "ph
  * - If only `to` is step-relative → one need using the earliest step (kickoff).
  * - No step keywords → one need (clock times or wake/day_end).
  *
- * A step with no expected_work_times → step keywords fall back to day_end with a log line.
+ * A step with no expected_work_times → step keywords fall back to day_end: the kickoff's window runs to the end of
+ * the day; a check-in or follow-up, with no time to sit around, has no window and isn't called for.
  */
 export function needsForDays(
   rules: RulePick[],
@@ -128,7 +132,7 @@ export function needsForDays(
         // Per-step expansion (checkin, followup): one need per step time.
         const daySteps = steps[date] ?? [];
         if (daySteps.length === 0) {
-          // No expected time → fall back to day_end for step keywords.
+          // No expected time: nothing to sit around, so the window comes out empty and no need is made.
           pushNeed(out, rule, date, undefined, tester);
         } else {
           for (const st of daySteps) pushNeed(out, rule, date, st, tester);
@@ -262,7 +266,7 @@ function resolveWindow(
  *
  * Clock keywords (wake, day_end, wake_plus_180) resolve from the tester's quiet hours.
  * Step keywords (step, step_minus_N, step_plus_done, step_plus_done_plus_N) resolve from
- * the step time. When no step time is available, step keywords fall back to day_end.
+ * the step time. When no step time is available (a step with no expected time), step keywords fall back to day_end.
  */
 function resolveTime(
   keyword: string,
@@ -279,21 +283,21 @@ function resolveTime(
     case "wake_plus_180":
       return day.start + 180 * MINUTE;
     case "step":
-      if (!step) { console.warn(`[needs] step keyword on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+      if (!step) return day.end;
       return stepInstant(date, step.time, tester);
     case "step_plus_done":
-      if (!step) { console.warn(`[needs] step_plus_done on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+      if (!step) return day.end;
       return stepInstant(date, step.time, tester) + step.minutes * MINUTE;
     default: {
       // #366: any number of minutes before the step or after it ends.
       const before = /^step_minus_(\d+)$/.exec(keyword);
       if (before) {
-        if (!step) { console.warn(`[needs] ${keyword} on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+        if (!step) return day.end;
         return stepInstant(date, step.time, tester) - Number(before[1]) * MINUTE;
       }
       const after = /^step_plus_done_plus_(\d+)$/.exec(keyword);
       if (after) {
-        if (!step) { console.warn(`[needs] ${keyword} on ${date} with no expected_work_times; falling back to day_end`); return day.end; }
+        if (!step) return day.end;
         return stepInstant(date, step.time, tester) + (step.minutes + Number(after[1])) * MINUTE;
       }
       // Try as a local time "HH:MM"

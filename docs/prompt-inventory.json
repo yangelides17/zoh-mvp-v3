@@ -2903,7 +2903,7 @@
    "rule": false
   },
   {
-   "text": "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first. goal: the goal's slug.",
+   "text": "A goal's progress: what they've logged toward it, with amounts, and reported scores (result entries), newest first. goal: the goal page's p: ref, or its slug.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > results > description",
    "kind": "tool description",
@@ -2911,7 +2911,7 @@
    "rule": false
   },
   {
-   "text": "The goal slug",
+   "text": "The goal page's p: ref, or the goal slug",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > results > description",
    "kind": "tool description",

@@ -278,7 +278,7 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all atoms are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
   { name: "dismiss_items", description: "Dismiss atoms you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
   { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency: overdue, today, this week, undated.", input_schema: obj({}, []) },
-  { name: "results", description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first.", input_schema: obj({ goal: str("goal slug") }, ["goal"]) },
+  { name: "results", description: "A goal's progress: what they've logged toward it, with amounts, and reported scores (result entries), newest first.", input_schema: obj({ goal: str("the goal page's p: ref, or the goal slug") }, ["goal"]) },
   { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 

@@ -140,14 +140,25 @@ describe("needsForDays", () => {
     expect(endDate.getUTCHours()).toBe(15);
   });
 
-  it("step keywords fall back to day_end when no expected_work_times (window collapses to empty)", () => {
-    // A step_minus_10 → step window with no step time: both fall back to day_end.
-    // from = day_end, to = day_end → from >= to → null window. No need generated.
-    // Correct: no step time means nothing to check in on.
-    const noTimes: StepSchedule = {};
-    const checkin = makeRule({ id: "checkin", title: "Check-in", days: "every_day", daySemantics: null, window: { from: "step_minus_10", to: "step" } });
-    const needs = needsForDays([checkin], noTimes, tester, ["2026-12-08"]);
-    expect(needs.length).toBe(0);
+  it("a day whose step has no expected time is still a step day: the kickoff runs to day's end, the rest-day rule doesn't apply", () => {
+    // #445 addendum: rhythm_applies = a step exists that day; with no time, step keywords fall back to day_end.
+    const noTime: StepSchedule = { "2026-12-08": [] };
+    const kickoff = makeRule({ id: "kickoff", daySemantics: "rhythm_applies", windowType: "relative_rhythm", window: { from: "wake", to: "step_minus_60" } });
+    const restDay = makeRule({ id: "rest", days: "rest_days", daySemantics: "rhythm_doesnt", windowType: "clock", required: false, window: { from: "wake", to: "wake_plus_180" } });
+    const needs = needsForDays([kickoff, restDay], noTime, tester, ["2026-12-08"]);
+    expect(needs.map((n) => n.ruleId)).toEqual(["kickoff"]);
+    // wake 09:00 ET = 14:00 UTC, to day's end 22:00 ET = 03:00 UTC.
+    expect(new Date(needs[0]!.windowFrom).getUTCHours()).toBe(14);
+    expect(new Date(needs[0]!.windowTo).getUTCHours()).toBe(3);
+    expect(needs[0]!.aroundStep).toBeUndefined();
+  });
+
+  it("a check-in or follow-up has nothing to sit around when the step has no expected time: no need", () => {
+    // Both ends fall back to day_end, so the window is empty: there's no moment "10 minutes before" an untimed step.
+    const noTime: StepSchedule = { "2026-12-08": [] };
+    const checkin = makeRule({ id: "checkin", daySemantics: "rhythm_applies", required: false, window: { from: "step_minus_10", to: "step" } });
+    const followup = makeRule({ id: "followup", daySemantics: "rhythm_applies", required: false, window: { from: "step_plus_done_plus_5", to: "day_end" } });
+    expect(needsForDays([checkin, followup], noTime, tester, ["2026-12-08"])).toEqual([]);
   });
 
   it("old-style days field still works with null daySemantics", () => {
