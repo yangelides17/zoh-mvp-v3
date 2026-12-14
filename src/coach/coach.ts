@@ -231,7 +231,11 @@ export function createCoach(opts: CoachOptions): Replier {
     if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
     if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
     const { core, moments } = instructionsFor(parts, opts.voice);
-    return moments ? [core, moments] : [core];
+    // #443: accountability instructions always included for active-phase testers
+    const { ACCOUNTABILITY_INSTRUCTIONS } = require("./accountability-prompt.js") as { ACCOUNTABILITY_INSTRUCTIONS: string };
+    const blocks = [core, ACCOUNTABILITY_INSTRUCTIONS];
+    if (moments) blocks.push(moments);
+    return blocks;
   };
   /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
   let notesUnsupported = false;

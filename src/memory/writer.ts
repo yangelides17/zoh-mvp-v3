@@ -479,6 +479,11 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (["todo", "event", "followup", "result", "decision", "milestone"].includes(input.type) && !input.when) {
         return { ok: false, error: `${input.type} entries require a 'when' date.` };
       }
+      // #443: call filing never creates accountability kinds — the coach does that in conversation
+      const CALL_FILING_BLOCKED_TYPES = new Set(["commitment", "rhythm", "step"]);
+      if (ctx.callId && CALL_FILING_BLOCKED_TYPES.has(input.type)) {
+        return { ok: false, error: `${input.type} entries are created by the coach in conversation, not from the call filing.` };
+      }
       // Sensitive check: tiered by entry type (#420)
       const textToCheck = [input.text, input.detail].filter(Boolean).join(" ");
       let rejection: string | null = null;
