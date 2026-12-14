@@ -177,6 +177,7 @@ export async function runAfterCall(
         });
       } catch (err) {
         log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "afterCall: sent, but recording it failed");
+        await alertFailure(db, tester.id, "The after-call text was sent but couldn't be recorded — check the entry manually", now);
       }
       log.info({ contact: maskNumber(tester.phone) }, "afterCall: sent");
       return;
