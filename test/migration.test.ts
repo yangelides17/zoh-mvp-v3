@@ -1,0 +1,365 @@
+/**
+ * #445 (layer 5a): migration from old plan/step_day system to accountability.
+ * All people and goals are invented.
+ */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { and, asc, eq } from "drizzle-orm";
+import type { Db } from "../src/db/client.js";
+import {
+  goals,
+  memoryEntries,
+  memoryEntryAccountability,
+  memoryPages,
+  messages,
+  plans,
+  rules,
+  scheduleEntries,
+  schedulePointers,
+  stepDays,
+  testers,
+  testerGoals,
+  type MemoryPage,
+  type Message,
+  type Plan,
+  type Tester,
+} from "../src/db/schema.js";
+import { ensureRequiredPages, createPage } from "../src/memory/store.js";
+import { isMigrated, migrateTester, formatReport, type MigrateOptions } from "../src/migration/migrate.js";
+import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
+import { makeDb } from "./helpers.js";
+
+const TZ = "America/New_York";
+const NOW = new Date("2026-12-15T15:00:00Z");
+const GOAL_SLUG = "fun_skill";
+// Must match the seeded goal title from drizzle/0011_starters.sql
+const GOAL_TITLE = "Learn a fun skill (Rubik's cube, card trick, play a song, drawing)";
+const GOAL2_SLUG = "daily_reading";
+const GOAL2_TITLE = "Read daily";
+
+let db: Db;
+let tester: Tester;
+let yesMsg: Message;
+let goalPage: MemoryPage;
+let plan1: Plan;
+let plan2: Plan;
+
+const opts: MigrateOptions = { dryRun: false, goalPageOverrides: new Map() };
+const dryOpts: MigrateOptions = { dryRun: true, goalPageOverrides: new Map() };
+
+beforeEach(async () => {
+  const handle = await makeDb();
+  db = handle.db;
+
+  await db.insert(goals).values([
+    { slug: GOAL_SLUG, title: GOAL_TITLE, description: "Fun", sortOrder: 1, planQuestions: [] },
+    { slug: GOAL2_SLUG, title: GOAL2_TITLE, description: "Read", sortOrder: 2, planQuestions: [] },
+  ]).onConflictDoNothing();
+
+  [tester] = await db.insert(testers).values({
+    phone: "+15551234567", name: "Sam", phase: "active",
+    timeZone: TZ, timeZoneStatus: "confirmed", consentAt: NOW, contextStartedAt: new Date("2026-11-01T15:00:00Z"),
+  }).returning() as [Tester];
+
+  [yesMsg] = await db.insert(messages).values({
+    direction: "inbound", contactNumber: tester.phone,
+    content: "Yes, let's do it! I'll practice Rubik's cube 10 minutes every day",
+    createdAt: new Date("2026-11-10T17:55:00Z"),
+  }).returning() as [Message];
+
+  await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: GOAL_SLUG, role: "focus" });
+  await syncRuleDefaults(db); // Seed the rule defaults
+  await copyRulesForTester(db, tester.id);
+
+  const { root } = await ensureRequiredPages(db, tester, NOW);
+  const area = await createPage(db, tester.id, { kind: "area", title: "Hobbies", parentId: root.id }, NOW);
+  if (!area.ok) throw new Error(area.error);
+  const gp = await createPage(db, tester.id, { kind: "goal", title: GOAL_TITLE, parentId: area.value.id }, NOW);
+  if (!gp.ok) throw new Error(gp.error);
+  goalPage = gp.value;
+
+  [plan1] = await db.insert(plans).values({
+    testerId: tester.id, goalSlug: GOAL_SLUG, status: "locked", version: 1,
+    step: "Solve the white cross", stepTime: "18:00", days: ["mon", "tue", "wed", "thu", "fri"],
+    proof: "video", reason: "Agreed on the call", commitment: "Practice Rubik's cube 10 minutes every day",
+    destination: "Solve the cube under 2 minutes", startDate: "2026-11-10",
+    lockedAt: new Date("2026-11-10T18:00:00Z"), createdAt: new Date("2026-11-10T18:00:00Z"), updatedAt: new Date("2026-11-10T18:00:00Z"),
+  }).returning() as [Plan];
+
+  await db.insert(messages).values({
+    direction: "inbound", contactNumber: tester.phone,
+    content: "Yes, let's switch to 20 minutes with the timer app",
+    createdAt: new Date("2026-12-01T17:55:00Z"),
+  });
+
+  [plan2] = await db.insert(plans).values({
+    testerId: tester.id, goalSlug: GOAL_SLUG, status: "locked", version: 2,
+    step: "Timed practice with the app", stepTime: "18:00", days: ["mon", "tue", "wed", "thu", "fri"],
+    proof: "screenshot", reason: "Upgraded to timed practice", minutes: 20,
+    commitment: "Practice Rubik's cube 20 minutes every day",
+    destination: "Solve the cube under 2 minutes", startDate: "2026-12-01",
+    changeKind: "upgrade",
+    lockedAt: new Date("2026-12-01T18:00:00Z"), createdAt: new Date("2026-12-01T18:00:00Z"), updatedAt: new Date("2026-12-01T18:00:00Z"),
+  }).returning() as [Plan];
+
+  for (const [date, status, planId, proof] of [
+    ["2026-11-11", "done", plan1.id, "Solved it!"] as const,
+    ["2026-11-12", "done", plan1.id, "White cross done in 30 seconds"] as const,
+    ["2026-11-13", "missed", plan1.id, null] as const,
+    ["2026-11-14", "done_reduced", plan1.id, null] as const,
+    ["2026-11-15", "done", plan1.id, "Full solve!"] as const,
+    ["2026-12-02", "done", plan2.id, "1:45 on the timer"] as const,
+    ["2026-12-03", "done", plan2.id, "1:30!"] as const,
+  ] as const) {
+    await db.insert(stepDays).values({
+      testerId: tester.id, date, status, planId,
+      step: "Practice", proofSeen: proof, updatedAt: NOW,
+      ...(proof ? { doneAt: new Date(`${date}T19:00:00Z`) } : {}),
+    });
+  }
+});
+
+// ─── Round-trip ──────────────────────────────────────────────────────────
+
+describe("migration round-trip", () => {
+  it("plan versions → commitment + rhythm versions; step_days → steps + migration judgments", async () => {
+    const result = await migrateTester(db, tester, opts);
+
+    expect(result.skipped).toBe(false);
+    expect(result.goalPageAdopted).toBe(true);
+    expect(result.commitments).toBe(1);
+    expect(result.rhythmVersions).toBe(2);
+    expect(result.milestones).toBe(1);
+    expect(result.steps).toBe(7);
+    expect(result.judgments).toEqual({ kept: 5, partly_kept: 1, missed: 1 });
+    expect(result.logs).toBe(5);
+
+    const [commitment] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.origin, "migrated")));
+    expect(commitment!.text).toContain("Rubik's cube");
+
+    const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, commitment!.id));
+    expect(detail!.quotedYes).toContain("let's do it");
+    expect(detail!.needsConfirmation).toBeNull();
+
+    const rhythms = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.origin, "migrated")))
+      .orderBy(asc(memoryEntries.createdAt));
+    expect(rhythms).toHaveLength(2);
+    expect(rhythms[0]!.status).toBe("expired");
+    expect(rhythms[1]!.status).toBe("open");
+
+    // Historical times: rhythm createdAt = plan.lockedAt
+    expect(rhythms[0]!.createdAt.getTime()).toBe(plan1.lockedAt!.getTime());
+    expect(rhythms[1]!.createdAt.getTime()).toBe(plan2.lockedAt!.getTime());
+
+    const judgments = await db.select().from(memoryEntryAccountability)
+      .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "judgment")));
+    for (const j of judgments) {
+      expect(j.memory_entry_accountability.judgedBy).toBe("migration");
+    }
+  });
+
+  it("upgrade streak is preserved: streakRuns equals computeStreak", async () => {
+    const result = await migrateTester(db, tester, opts);
+    expect(result.streakOld).toBe(2);
+    expect(result.streakNew).toBe(2);
+    expect(result.streakMismatch).toBe(false);
+  });
+
+  it("quoted yes from last inbound before lockedAt, or needs_confirmation", async () => {
+    const result = await migrateTester(db, tester, opts);
+    expect(result.needsConfirmation).toBe(false);
+    expect(result.quotedYesSource).toMatch(/^m:/);
+
+    const [tester2] = await db.insert(testers).values({
+      phone: "+15559999999", name: "NoYes", phase: "active",
+      timeZone: TZ, timeZoneStatus: "confirmed", consentAt: NOW, contextStartedAt: NOW,
+    }).returning() as [Tester];
+    await db.insert(testerGoals).values({ testerId: tester2.id, goalSlug: GOAL_SLUG, role: "focus" });
+    await ensureRequiredPages(db, tester2, NOW);
+    await db.insert(plans).values({
+      testerId: tester2.id, goalSlug: GOAL_SLUG, status: "locked", version: 1,
+      step: "Practice", stepTime: "18:00", days: ["mon", "tue", "wed", "thu", "fri"],
+      proof: "photo", reason: "Call", lockedAt: new Date("2026-11-01T18:00:00Z"),
+      createdAt: NOW, updatedAt: NOW,
+    });
+    const result2 = await migrateTester(db, tester2, opts);
+    expect(result2.needsConfirmation).toBe(true);
+    const [c] = await db.select().from(memoryEntryAccountability)
+      .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(and(eq(memoryEntries.testerId, tester2.id), eq(memoryEntries.type, "commitment")));
+    expect(c!.memory_entry_accountability.needsConfirmation).toBe(true);
+  });
+});
+
+// ─── Transaction safety ──────────────────────────────────────────────────
+
+describe("transaction safety", () => {
+  it("an ambiguous goal page means nothing is written — not even the first goal's data", async () => {
+    await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: GOAL2_SLUG, role: "maintenance" });
+    const area = (await db.select().from(memoryPages).where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "area"))))[0]!;
+    await createPage(db, tester.id, { kind: "goal", title: GOAL2_TITLE, parentId: area.id }, NOW);
+    await createPage(db, tester.id, { kind: "goal", title: GOAL2_TITLE, parentId: area.id }, new Date(NOW.getTime() + 1000));
+
+    const before = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
+
+    const result = await migrateTester(db, tester, opts);
+    expect(result.skipped).toBe(true);
+
+    const after = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
+    expect(after.length).toBe(before.length);
+  });
+
+  it("a throw during step migration rolls back — nothing written, not marked migrated", async () => {
+    // Mock addEntry to throw after the commitment is created but during step migration.
+    // The whole transaction should roll back.
+    const storeMod = await import("../src/memory/store.js");
+    let callCount = 0;
+    const original = storeMod.addEntry;
+    const spy = vi.spyOn(storeMod, "addEntry").mockImplementation(async (...args) => {
+      callCount++;
+      // Let the first few calls through (commitment, rhythms, milestone), then throw on a step.
+      if (callCount > 6) throw new Error("simulated step failure");
+      return original(...args);
+    });
+
+    try {
+      await expect(migrateTester(db, tester, opts)).rejects.toThrow("simulated step failure");
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Nothing was written — the transaction rolled back.
+    expect(await isMigrated(db, tester.id)).toBe(false);
+    const migrated = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
+    expect(migrated).toHaveLength(0);
+  });
+});
+
+// ─── Dropped goal ────────────────────────────────────────────────────────
+
+describe("dropped goal", () => {
+  it("a dropped goal creates commitment and rhythm as dropped, with no steps or needs", async () => {
+    await db.update(testerGoals).set({ role: "dropped" }).where(eq(testerGoals.testerId, tester.id));
+    const result = await migrateTester(db, tester, opts);
+
+    expect(result.commitments).toBe(1);
+    expect(result.rhythmVersions).toBe(2);
+    expect(result.steps).toBe(0);
+    expect(result.judgments).toEqual({ kept: 0, partly_kept: 0, missed: 0 });
+
+    const [commitment] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.origin, "migrated")));
+    expect(commitment!.status).toBe("dropped");
+
+    const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, commitment!.id));
+    expect(detail!.endedReason).toBe("dropped");
+
+    const rhythms = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm")));
+    for (const r of rhythms) expect(r.status).toBe("dropped");
+  });
+});
+
+// ─── Rules and pointers ─────────────────────────────────────────────────
+
+describe("rules and pointers", () => {
+  it("step-relative seeded rules become relative_rhythm, unscoped; day semantics set", async () => {
+    // The seeded defaults are copied to the tester. Before migration: unscoped, clock, step_days/rest_days.
+    const before = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+    const kickoffBefore = before.find((r) => r.title === "kickoff");
+    expect(kickoffBefore).toBeDefined();
+    expect(kickoffBefore!.scope).toBeNull();
+    expect(kickoffBefore!.windowType).toBe("clock");
+
+    const result = await migrateTester(db, tester, opts);
+    // kickoff, checkin, followup: step-relative ends → relative_rhythm
+    // rest_day: clock ends, but days "rest_days" → daySemantics set
+    expect(result.rulesReScoped).toBeGreaterThanOrEqual(4);
+
+    const after = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+
+    const kickoff = after.find((r) => r.title === "kickoff")!;
+    expect(kickoff.windowType).toBe("relative_rhythm");
+    expect(kickoff.scope).toBeNull(); // unscoped — applies to all steps
+    expect(kickoff.daySemantics).toBe("rhythm_applies");
+
+    const checkin = after.find((r) => r.title === "checkin")!;
+    expect(checkin.windowType).toBe("relative_rhythm");
+    expect(checkin.scope).toBeNull();
+
+    const restDay = after.find((r) => r.title === "rest_day")!;
+    expect(restDay.windowType).toBe("clock"); // {wake, wake_plus_180} — no step-relative ends
+    expect(restDay.daySemantics).toBe("rhythm_doesnt");
+    expect(restDay.scope).toBeNull();
+
+    // week_lookback: {from:"18:00", to:"day_end"}, days:["sun"] — pure clock, unchanged
+    const lookback = after.find((r) => r.title === "week_lookback")!;
+    expect(lookback.windowType).toBe("clock");
+    expect(lookback.scope).toBeNull();
+    expect(lookback.daySemantics).toBeNull();
+  });
+
+  it("pending schedule pointers from plans are rewritten to memory entries", async () => {
+    const tooLate = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    const [entry] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt: NOW, tooLateAt: tooLate, purpose: "Kickoff",
+      why: "Morning text", createdBy: "planner", status: "pending",
+      createdAt: NOW, updatedAt: NOW,
+    }).returning();
+    await db.insert(schedulePointers).values({
+      entryId: entry!.id, kind: "plan", ref: plan1.id,
+    });
+
+    const result = await migrateTester(db, tester, opts);
+    expect(result.pointersRewritten).toBeGreaterThan(0);
+
+    const [ptr] = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry!.id));
+    expect(ptr!.kind).toBe("memory_entry");
+  });
+});
+
+// ─── Idempotent ──────────────────────────────────────────────────────────
+
+describe("idempotent", () => {
+  it("running migrate twice is a no-op the second time", async () => {
+    const first = await migrateTester(db, tester, opts);
+    expect(first.skipped).toBe(false);
+    const second = await migrateTester(db, tester, opts);
+    expect(second.skipped).toBe(true);
+    expect(second.skipReason).toBe("already migrated");
+  });
+});
+
+// ─── Dry run ─────────────────────────────────────────────────────────────
+
+describe("dry run", () => {
+  it("equals the apply report and writes nothing", async () => {
+    const before = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    const dryResult = await migrateTester(db, tester, dryOpts);
+
+    expect(dryResult.skipped).toBe(false);
+    expect(dryResult.commitments).toBe(1);
+    expect(dryResult.steps).toBe(7);
+    expect(dryResult.streakNew).toBe(2);
+    expect(dryResult.streakMismatch).toBe(false);
+
+    const after = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    expect(after.length).toBe(before.length);
+    expect(await isMigrated(db, tester.id)).toBe(false);
+
+    const report = formatReport(dryResult);
+    expect(report).toContain("adopted");
+
+    const applyResult = await migrateTester(db, tester, opts);
+    expect(applyResult.commitments).toBe(dryResult.commitments);
+    expect(applyResult.steps).toBe(dryResult.steps);
+    expect(applyResult.streakOld).toBe(dryResult.streakOld);
+    expect(applyResult.streakNew).toBe(dryResult.streakNew);
+  });
+});

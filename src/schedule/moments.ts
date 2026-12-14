@@ -68,8 +68,8 @@ export const START_MOMENTS = [
   "reminder",
   /** #314: a text the planner added on its own, or from a custom rule it made. */
   "planned",
-  /** #282: ZOH joins the onboarding call with the first step (the voice page's "The first step" defines it). */
-  "call_first_step",
+  /** #445: after the onboarding call: ZOH texts the summary and asks for their yes to start. */
+  "after_call",
 ] as const;
 export type StartMoment = (typeof START_MOMENTS)[number];
 

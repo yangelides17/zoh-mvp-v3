@@ -25,6 +25,7 @@ import type { SendblueClient } from "../src/sendblue/client.js";
 import type { Replier } from "../src/claude/replier.js";
 import type { Routing } from "../src/testers/env.js";
 
+const noopLog: Logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as unknown as Logger;
 let db: Db;
 const baseNow = new Date("2026-12-01T14:00:00Z"); // 9 am ET
 
@@ -263,20 +264,21 @@ describe("firstStep", () => {
     expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
   });
 
-  it("first-step writes through the replier with the call_first_step moment", async () => {
+  it("after-call writes through the replier with the after_call moment", async () => {
     const sb = new FakeSendblue();
     const requests: import("../src/claude/replier.js").StartTextRequest[] = [];
     const replier: Replier = {
       reply: async () => "reply",
-      startText: async (req) => { requests.push(req); return "Hey Alex! Let's read 10 pages."; },
+      startText: async (req) => { requests.push(req); return "Hey Alex! Here's what we agreed on the call."; },
       check: async () => {},
     };
     const tester = await insertTester({ confirmed: true });
-    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, replier }), tester, baseNow);
+    const { runAfterCall } = await import("../src/schedule/after-call.js");
+    await runAfterCall({ db, log: noopLog, sendblue: sb as unknown as SendblueClient, replier }, tester, baseNow);
 
     expect(sb.sent).toHaveLength(1);
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.moment).toBe("call_first_step");
+    expect(requests[0]!.moment).toBe("after_call");
     expect(requests[0]!.wakeUp).toBeUndefined();
   });
 

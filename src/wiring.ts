@@ -133,11 +133,16 @@ export function appDeps(
     ...(config.claude.apiKey
       ? { model: createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: CALL_NOTES_MAX_TOKENS, effort: "medium", timeoutMs: 180_000 }) }
       : {}),
-    // #443: first step comes from the review run after make_commitment/make_rhythm.
-    // The onAccountabilityChange hook fires → reviewQueuedAt → dispatcher runs the planning pass.
+    // #445: after the call, ZOH texts the summary and asks for the person's yes.
+    // make_commitment from their reply moves them to active and queues the first review run.
     firstStep: async (tester, now) => {
-      const { onAccountabilityChange } = await import("./schedule/hooks.js");
-      await onAccountabilityChange(deps.pipeline.db, tester.id, now);
+      const { runAfterCall } = await import("./schedule/after-call.js");
+      await runAfterCall({
+        db: deps.pipeline.db,
+        log: { info: console.log, warn: console.warn, error: console.error, debug: () => {} } as unknown as import("./pipeline/inbound.js").Logger,
+        sendblue: deps.pipeline.sendblue, replier: deps.pipeline.replier,
+        routing: routingOf(deps.pipeline), lineNumber: config.sendblue.number,
+      }, tester, now);
     },
   };
   // Test mode (#14): a jump runs one tester's dispatcher tick, memory pass and summary.

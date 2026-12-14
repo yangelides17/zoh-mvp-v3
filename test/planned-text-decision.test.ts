@@ -274,6 +274,6 @@ describe("the first-step text (#354)", () => {
   it("still goes out as written: it's never a decision", async () => {
     const coach = createCoach({ db, model });
     model.script("Alex, welcome! Your step: 10 pages at 2.");
-    expect(await coach.startText!({ tester, turns: [], now, moment: "call_first_step" })).toBe("Alex, welcome! Your step: 10 pages at 2.");
+    expect(await coach.startText!({ tester, turns: [], now, moment: "after_call" })).toBe("Alex, welcome! Your step: 10 pages at 2.");
   });
 });

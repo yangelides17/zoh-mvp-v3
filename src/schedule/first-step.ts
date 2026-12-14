@@ -125,7 +125,7 @@ export async function runFirstStep(
         tester,
         turns,
         now,
-        moment: "call_first_step",
+        moment: "after_call", // #445: was call_first_step; file removed in layer 5b
         onCall: collectCall,
         onToolCall: collectToolCall,
         onStateSheet: (sheet, changed) => {
