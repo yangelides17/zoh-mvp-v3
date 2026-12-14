@@ -3,11 +3,15 @@
  *
  * make_commitment, make_rhythm, change_*, pause and resume all require a source message.
  * Commitment and rhythm creation additionally require a quoted-yes substring.
+ *
+ * The model sends refs (m:xxxxxxxx) the same way it does for every other tool. These
+ * functions resolve the ref to a full message ID using the existing findMessage from
+ * store.ts, scoped to this tester, then verify direction, age and content.
  */
 
-import { eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { messages } from "../db/schema.js";
+import { findMessage } from "../memory/store.js";
+import type { Tester } from "../db/schema.js";
 
 /** 48-hour window for valid source messages. */
 const SOURCE_MESSAGE_WINDOW_MS = 48 * 60 * 60_000;
@@ -21,22 +25,18 @@ function normalize(s: string): string {
   return s.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-/** Verify a source message: exists, inbound, for this tester, within 48h. */
+/**
+ * Verify a source message: resolve the m: ref (or full UUID), check it's inbound,
+ * for this tester, and within 48h. Returns the full resolved message ID.
+ */
 export async function verifySourceMessage(
   db: Db,
-  testerId: string,
-  phone: string,
-  sourceMessageId: string,
+  tester: Tester,
+  sourceMessageRef: string,
   now: Date,
 ): Promise<VerifyResult> {
-  const [msg] = await db
-    .select({ id: messages.id, direction: messages.direction, contactNumber: messages.contactNumber, createdAt: messages.createdAt })
-    .from(messages)
-    .where(eq(messages.id, sourceMessageId))
-    .limit(1);
-
-  if (!msg) return { ok: false, error: `Message not found: ${sourceMessageId}` };
-  if (msg.contactNumber !== phone) return { ok: false, error: "That message is not from this person" };
+  const msg = await findMessage(db, tester, sourceMessageRef);
+  if (!msg) return { ok: false, error: `Message not found: ${sourceMessageRef}` };
   if (msg.direction !== "inbound") return { ok: false, error: "That message is from ZOH, not from them" };
   if (now.getTime() - msg.createdAt.getTime() > SOURCE_MESSAGE_WINDOW_MS) {
     return { ok: false, error: "That message is too old (over 48 hours)" };
@@ -44,24 +44,22 @@ export async function verifySourceMessage(
   return { ok: true, messageId: msg.id };
 }
 
-/** Verify a quoted yes: the quote appears in the cited message (case-insensitive, whitespace-normalized). */
+/**
+ * Verify a quoted yes: resolve the m: ref, check the quote appears in the message
+ * (case-insensitive, whitespace-normalized). Returns the full resolved message ID.
+ */
 export async function verifyQuotedYes(
   db: Db,
-  testerId: string,
-  phone: string,
+  tester: Tester,
   quotedYes: string,
-  sourceMessageId: string,
+  sourceMessageRef: string,
   now: Date,
 ): Promise<VerifyResult> {
-  const sourceCheck = await verifySourceMessage(db, testerId, phone, sourceMessageId, now);
+  const sourceCheck = await verifySourceMessage(db, tester, sourceMessageRef, now);
   if (!sourceCheck.ok) return sourceCheck;
 
-  const [msg] = await db
-    .select({ content: messages.content })
-    .from(messages)
-    .where(eq(messages.id, sourceMessageId))
-    .limit(1);
-
+  // Re-fetch for content (findMessage already proved it exists and is this tester's)
+  const msg = await findMessage(db, tester, sourceMessageRef);
   const content = msg?.content;
   if (!content) return { ok: false, error: "That message has no text content" };
 
@@ -72,5 +70,5 @@ export async function verifyQuotedYes(
     return { ok: false, error: "The quote was not found in that message" };
   }
 
-  return { ok: true, messageId: sourceMessageId };
+  return { ok: true, messageId: sourceCheck.messageId };
 }

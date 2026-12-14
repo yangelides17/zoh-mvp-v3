@@ -22,7 +22,7 @@ import {
   type Message,
   type Tester,
 } from "../src/db/schema.js";
-import { addEntry, addAccountabilityDetail, createPage, closeEntry } from "../src/memory/store.js";
+import { addEntry, addAccountabilityDetail, createPage, closeEntry, messageRef, entryRef as mEntryRef, pageRef as mPageRef } from "../src/memory/store.js";
 import { insertMilestone, getMilestonesForCommitment } from "../src/memory/milestone-tools.js";
 import { createPreMilestoneRules } from "../src/planning/rules.js";
 import { onAccountabilityChange } from "../src/schedule/hooks.js";
@@ -72,19 +72,26 @@ beforeEach(async () => {
   goalPage = g.value;
 });
 
-const pref = (id: string) => `p:${id.slice(0, 8)}`;
-const eref = (id: string) => `e:${id.slice(0, 8)}`;
+const pref = (id: string) => mPageRef(id);
+const eref = (id: string) => mEntryRef(id);
+const mref = (id: string) => messageRef(id);
 
 // ─── Quoted-yes verification ──────────────────────────────────────────
 
 describe("quoted-yes verification", () => {
-  it("accepts a valid quote from a recent inbound message", async () => {
-    const result = await verifyQuotedYes(db, tester.id, tester.phone, "I commit to studying", yesMsg.id, NOW);
+  it("accepts a valid quote from a recent inbound message via m: ref", async () => {
+    const result = await verifyQuotedYes(db, tester, "I commit to studying", mref(yesMsg.id), NOW);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.messageId).toBe(yesMsg.id); // resolved to full UUID
+  });
+
+  it("accepts a full UUID too", async () => {
+    const result = await verifyQuotedYes(db, tester, "I commit to studying", yesMsg.id, NOW);
     expect(result.ok).toBe(true);
   });
 
   it("rejects when the quote is not in the message", async () => {
-    const result = await verifyQuotedYes(db, tester.id, tester.phone, "I refuse", yesMsg.id, NOW);
+    const result = await verifyQuotedYes(db, tester, "I refuse", mref(yesMsg.id), NOW);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("not found");
   });
@@ -94,16 +101,30 @@ describe("quoted-yes verification", () => {
       direction: "outbound", contactNumber: tester.phone,
       content: "Great!", createdAt: NOW,
     }).returning();
-    const result = await verifyQuotedYes(db, tester.id, tester.phone, "Great", zohMsg!.id, NOW);
+    const result = await verifyQuotedYes(db, tester, "Great", mref(zohMsg!.id), NOW);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("from ZOH");
   });
 
   it("rejects a message older than 48 hours", async () => {
     const oldNow = new Date(NOW.getTime() + 49 * 60 * 60_000);
-    const result = await verifyQuotedYes(db, tester.id, tester.phone, "I commit", yesMsg.id, oldNow);
+    const result = await verifyQuotedYes(db, tester, "I commit", mref(yesMsg.id), oldNow);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("too old");
+  });
+
+  it("rejects another tester's message", async () => {
+    const [other] = (await db.insert(testers).values({
+      phone: "+15559999999", name: "Other", phase: "active",
+      timeZone: TZ, timeZoneStatus: "confirmed", consentAt: NOW, contextStartedAt: NOW,
+    }).returning()) as [Tester];
+    const [otherMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: other.phone,
+      content: "Yes I agree", createdAt: NOW,
+    }).returning();
+    // tester tries to use other's message
+    const result = await verifyQuotedYes(db, tester, "I agree", mref(otherMsg!.id), NOW);
+    expect(result.ok).toBe(false);
   });
 });
 
@@ -116,7 +137,7 @@ describe("case 13: starting today", () => {
 
     const c = await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study 2 hours a day",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW, hook);
     expect(c.ok).toBe(true);
     expect(hookFired).toBe(1);
@@ -132,7 +153,7 @@ describe("case 13: starting today", () => {
     const r = await makeRhythm(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study every weekday",
       serves_commitments: [eref(commitments[0]!.id)],
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW, hook);
     expect(r.ok).toBe(true);
     expect(hookFired).toBe(2);
@@ -146,7 +167,7 @@ describe("case 5: change_commitment carries the route", () => {
     // Setup: commitment + milestones + rhythm + rules
     const c = await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Original commitment",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     expect(c.ok).toBe(true);
     const [cEntry] = await db.select().from(memoryEntries)
@@ -185,7 +206,7 @@ describe("case 5: change_commitment carries the route", () => {
 
     const result = await changeCommitment(db, tester, {
       commitment_id: eref(cEntry!.id), text: "Study 3 hours a day",
-      quoted_yes: "let's change to study 3 hours a day", source_message: changeMsg!.id,
+      quoted_yes: "let's change to study 3 hours a day", source_message: mref(changeMsg!.id),
     }, NOW);
     expect(result.ok).toBe(true);
 
@@ -227,7 +248,7 @@ describe("case 1: logs and judgments", () => {
   it("add_log with step link inherits milestone, judge_step marks kept", async () => {
     const c = await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [cEntry] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -255,7 +276,7 @@ describe("case 1: logs and judgments", () => {
     }).returning();
 
     const logResult = await addLog(db, tester, {
-      source_message: proofMsg!.id, step: eref(step.id),
+      source_message: mref(proofMsg!.id), step: eref(step.id),
       amount_value: "1", amount_label: "chapters",
     }, NOW);
     expect(logResult.ok).toBe(true);
@@ -290,7 +311,7 @@ describe("case 1: logs and judgments", () => {
   it("duplicate log is refused", async () => {
     const c = await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [cEntry] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -301,13 +322,13 @@ describe("case 1: logs and judgments", () => {
     const ms = await getMilestonesForCommitment(db, cEntry!.id);
 
     const r1 = await addLog(db, tester, {
-      source_message: yesMsg.id, milestone: eref(ms[0]!.entry.id),
+      source_message: mref(yesMsg.id), milestone: eref(ms[0]!.entry.id),
       amount_value: "2", amount_label: "modules",
     }, NOW);
     expect(r1.ok).toBe(true);
 
     const r2 = await addLog(db, tester, {
-      source_message: yesMsg.id, milestone: eref(ms[0]!.entry.id),
+      source_message: mref(yesMsg.id), milestone: eref(ms[0]!.entry.id),
       amount_value: "2", amount_label: "modules",
     }, NOW);
     expect(r2.ok).toBe(false);
@@ -321,7 +342,7 @@ describe("case 10: closing a commitment", () => {
   it("closeEntry(dropped) stops rules and cancels the commitment's pending wake-ups", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [cEntry] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -363,7 +384,7 @@ describe("case 10: closing a commitment", () => {
   it("closeEntry(done) cancels the commitment's pending wake-ups", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [cEntry] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -402,7 +423,7 @@ describe("case 17: sensitive goal", () => {
 
     const result = await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "90 days alcohol-free",
-      quoted_yes: "I commit to staying sober", source_message: sobrietyMsg!.id,
+      quoted_yes: "I commit to staying sober", source_message: mref(sobrietyMsg!.id),
     }, NOW);
     // No privacy check block — commitments skip the check
     expect(result.ok).toBe(true);
@@ -415,7 +436,7 @@ describe("pause and resume", () => {
   it("pause sets status, resume fires the hook", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [cEntry] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -425,7 +446,7 @@ describe("pause and resume", () => {
       content: "I need a break from studying", createdAt: NOW,
     }).returning();
 
-    const p = await pauseEntry(db, tester, { target: eref(cEntry!.id), source_message: pauseMsg!.id, reason: "needs a break" }, NOW);
+    const p = await pauseEntry(db, tester, { target: eref(cEntry!.id), source_message: mref(pauseMsg!.id), reason: "needs a break" }, NOW);
     expect(p.ok).toBe(true);
 
     const [paused] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, cEntry!.id));
@@ -438,7 +459,7 @@ describe("pause and resume", () => {
       content: "I'm ready to start again", createdAt: NOW,
     }).returning();
 
-    const r = await resumeEntry(db, tester, { target: eref(cEntry!.id), source_message: resumeMsg!.id }, NOW, hook);
+    const r = await resumeEntry(db, tester, { target: eref(cEntry!.id), source_message: mref(resumeMsg!.id) }, NOW, hook);
     expect(r.ok).toBe(true);
     expect(hookFired).toBe(true);
 
@@ -504,13 +525,13 @@ describe("new tester first conversation (integration)", () => {
       // Round 1: coach calls make_commitment
       { tools: [{ name: "make_commitment", input: {
         goal_page_id: pref(goalPage.id), text: "Study for the AUD exam",
-        quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+        quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
       }}]},
       // Round 2: coach calls make_rhythm
       { tools: [{ name: "make_rhythm", input: {
         goal_page_id: pref(goalPage.id), text: "Every weekday at 6pm",
         serves_commitments: ["auto"], // will fail ref resolution, but that's OK for testing prompt presence
-        quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+        quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
       }}]},
       // Round 3: reply text
       "Welcome! Your first step will be ready shortly.",
@@ -579,11 +600,11 @@ describe("case 6: two goals in full", () => {
 
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     await makeCommitment(db, tester, {
       goal_page_id: pref(g2.value.id), text: "Work out 3x/week",
-      quoted_yes: "I'll work out 3 times a week", source_message: fitMsg!.id,
+      quoted_yes: "I'll work out 3 times a week", source_message: mref(fitMsg!.id),
     }, NOW);
 
     const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
@@ -600,7 +621,7 @@ describe("case 8: manage_schedule with pointers", () => {
   it("create_reminder with step_id creates schedule_pointers", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment")));
@@ -649,7 +670,7 @@ describe("pause effects (integration)", () => {
   it("paused: no -3 rule run, no silence run, no steps designed, streak frozen; resume brings steps back", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -675,7 +696,7 @@ describe("pause effects (integration)", () => {
       direction: "inbound", contactNumber: tester.phone,
       content: "I need a break from studying", createdAt: NOW,
     }).returning();
-    await pauseEntry(db, tester, { target: eref(c!.id), source_message: pauseMsg!.id }, NOW);
+    await pauseEntry(db, tester, { target: eref(c!.id), source_message: mref(pauseMsg!.id) }, NOW);
 
     // Rule no longer fires
     expect(await milestoneRuleFiresOn(db, c!.id, -3, "2026-12-17")).toBe(false);
@@ -705,7 +726,7 @@ describe("pause effects (integration)", () => {
       direction: "inbound", contactNumber: tester.phone,
       content: "I'm ready to start again", createdAt: NOW,
     }).returning();
-    await resumeEntry(db, tester, { target: eref(c!.id), source_message: resumeMsg!.id }, NOW,
+    await resumeEntry(db, tester, { target: eref(c!.id), source_message: mref(resumeMsg!.id) }, NOW,
       { onAccountabilityChange: realHook });
 
     // Review queued
@@ -725,7 +746,7 @@ describe("pause effects (integration)", () => {
   it("streak: kept, kept, paused 3 days, kept → streak 3 (not broken)", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -755,7 +776,7 @@ describe("temporary rhythm revert", () => {
   it("expired temporary rhythm reverts to previous version on nightly pass", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -812,7 +833,7 @@ describe("wake-up neighbourhood", () => {
   it("step-linked wake-up gets step, rhythm, commitment, milestone context", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study for AUD",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -882,7 +903,7 @@ describe("case 10: forget commitment source (integration)", () => {
     // Create a commitment with a version change (to test quoted_yes clearing on all versions)
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study v1",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c1] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -894,7 +915,7 @@ describe("case 10: forget commitment source (integration)", () => {
     }).returning();
     await changeCommitment(db, tester, {
       commitment_id: eref(c1!.id), text: "Study v2",
-      quoted_yes: "let's make it 3 hours", source_message: changeMsg!.id,
+      quoted_yes: "let's make it 3 hours", source_message: mref(changeMsg!.id),
     }, NOW);
     const [c2] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -962,7 +983,7 @@ describe("case 10: forget commitment source (integration)", () => {
     // commit with msg X
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study v1",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
     }, NOW);
     const [c1] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
@@ -974,7 +995,7 @@ describe("case 10: forget commitment source (integration)", () => {
     }).returning();
     await changeCommitment(db, tester, {
       commitment_id: eref(c1!.id), text: "Study v2",
-      quoted_yes: "let's change to study 3 hours", source_message: changeMsg!.id,
+      quoted_yes: "let's change to study 3 hours", source_message: mref(changeMsg!.id),
     }, NOW);
     const [c2] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));

@@ -55,6 +55,18 @@ async function resolvePageRef(db: Db, testerId: string, ref: string): Promise<st
   return page?.id ?? null;
 }
 
+/** Resolve an f: ref (or full UUID) to a file ID, scoped to this tester. */
+async function resolveFileRef(db: Db, testerId: string, ref: string): Promise<string | null> {
+  const { files } = await import("../db/schema.js");
+  const prefix = ref.replace(/^f:/, "").slice(0, 36).toLowerCase();
+  const rows = await db
+    .select({ id: files.id })
+    .from(files)
+    .where(and(eq(files.testerId, testerId), sql`${files.id}::text LIKE ${prefix + "%"}`))
+    .limit(1);
+  return rows[0]?.id ?? null;
+}
+
 type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
 // ─── make_commitment ──────────────────────────────────────────────────
@@ -64,7 +76,7 @@ export async function makeCommitment(
     goal_page_id: string; text: string; quoted_yes: string; source_message: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester.id, tester.phone, input.quoted_yes, input.source_message, now);
+  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
@@ -72,10 +84,10 @@ export async function makeCommitment(
 
   const entry = await addEntry(db, {
     pageId: goalPageId, testerId: tester.id, type: "commitment",
-    text: input.text, sourceMessageId: input.source_message,
+    text: input.text, sourceMessageId: yesCheck.messageId,
   }, now);
   await addAccountabilityDetail(db, entry.id, tester.id, {
-    quotedYes: input.quoted_yes, quoteMessageId: input.source_message, routeVersion: 0,
+    quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId, routeVersion: 0,
   });
 
   // #443: the first commitment moves the tester to active (replaces choose_goal → lock_plan flow).
@@ -95,7 +107,7 @@ export async function changeCommitment(
     commitment_id: string; text: string; quoted_yes: string; source_message: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester.id, tester.phone, input.quoted_yes, input.source_message, now);
+  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
@@ -112,10 +124,10 @@ export async function changeCommitment(
   const newEntry = await db.transaction(async (tx) => {
     const entry = await replaceEntry(tx, oldEntry, {
       pageId: oldEntry.pageId, testerId: tester.id, type: "commitment",
-      text: input.text, sourceMessageId: input.source_message,
+      text: input.text, sourceMessageId: yesCheck.messageId,
     }, now, undefined, scheduleHook);
     await addAccountabilityDetail(tx, entry.id, tester.id, {
-      quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
+      quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
       routeVersion: oldDetail?.routeVersion ?? 0,
     });
     return entry;
@@ -132,7 +144,7 @@ export async function makeRhythm(
     quoted_yes: string; source_message: string; until?: string; streak_choice?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester.id, tester.phone, input.quoted_yes, input.source_message, now);
+  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
@@ -147,11 +159,11 @@ export async function makeRhythm(
 
   const entry = await addEntry(db, {
     pageId: goalPageId, testerId: tester.id, type: "rhythm",
-    text: input.text, sourceMessageId: input.source_message,
+    text: input.text, sourceMessageId: yesCheck.messageId,
   }, now);
   await addAccountabilityDetail(db, entry.id, tester.id, {
     servesCommitments: commitmentIds,
-    quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
+    quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
     untilDate: input.until ?? null,
     streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
   });
@@ -169,7 +181,7 @@ export async function changeRhythm(
     streak_choice?: string; streak_reason?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester.id, tester.phone, input.quoted_yes, input.source_message, now);
+  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const rhythmId = await resolveEntryRef(db, tester.id, input.rhythm_id);
@@ -196,11 +208,11 @@ export async function changeRhythm(
   const newEntry = await db.transaction(async (tx) => {
     const entry = await replaceEntry(tx, oldEntry, {
       pageId: oldEntry.pageId, testerId: tester.id, type: "rhythm",
-      text: input.text, sourceMessageId: input.source_message,
+      text: input.text, sourceMessageId: yesCheck.messageId,
     }, now, undefined, scheduleHook);
     await addAccountabilityDetail(tx, entry.id, tester.id, {
       servesCommitments: commitmentIds,
-      quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
+      quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
       untilDate: input.until ?? null,
       streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
       streakChoiceReason: input.streak_reason ?? null,
@@ -217,7 +229,7 @@ export async function pauseEntry(
   db: Db, tester: Tester, input: { target: string; source_message: string; reason?: string },
   now: Date,
 ): Promise<ToolResult> {
-  const sourceCheck = await verifySourceMessage(db, tester.id, tester.phone, input.source_message, now);
+  const sourceCheck = await verifySourceMessage(db, tester, input.source_message, now);
   if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
 
   const targetId = await resolveEntryRef(db, tester.id, input.target);
@@ -236,7 +248,7 @@ export async function resumeEntry(
   db: Db, tester: Tester, input: { target: string; source_message: string },
   now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const sourceCheck = await verifySourceMessage(db, tester.id, tester.phone, input.source_message, now);
+  const sourceCheck = await verifySourceMessage(db, tester, input.source_message, now);
   if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
 
   const targetId = await resolveEntryRef(db, tester.id, input.target);
@@ -260,7 +272,7 @@ export async function addLog(
     proof_file?: string;
   }, now: Date,
 ): Promise<ToolResult> {
-  const sourceCheck = await verifySourceMessage(db, tester.id, tester.phone, input.source_message, now);
+  const sourceCheck = await verifySourceMessage(db, tester, input.source_message, now);
   if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
 
   let stepId: string | undefined;
@@ -305,7 +317,7 @@ export async function addLog(
       .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
       .where(and(
         eq(memoryEntries.type, "log"),
-        eq(memoryEntries.sourceMessageId, input.source_message),
+        eq(memoryEntries.sourceMessageId, sourceCheck.messageId),
         eq(memoryEntryAccountability.logMilestoneId, milestoneId),
         eq(memoryEntryAccountability.amountLabel, input.amount_label),
       )).limit(1);
@@ -319,7 +331,7 @@ export async function addLog(
   const entry = await addEntry(db, {
     pageId: goalPageId, testerId: tester.id, type: "log",
     text: input.amount_label ? `${input.amount_value ?? ""} ${input.amount_label}` : "progress",
-    sourceMessageId: input.source_message,
+    sourceMessageId: sourceCheck.messageId,
     when: logDate,
     ...(input.as_of ? { asOf: input.as_of } : {}),
   }, now);
@@ -336,12 +348,16 @@ export async function addLog(
   // Proof file pointer (f: ref → memory_entry_sources)
   let fileWarning = "";
   if (input.proof_file) {
-    const fileId = input.proof_file.replace(/^f:/, "").slice(0, 36);
-    try {
-      await addEntrySource(db, entry.id, tester.id, "file", fileId);
-    } catch (err) {
-      console.error("add_log: file pointer failed", { entryId: entry.id, fileId, error: err instanceof Error ? err.message : String(err) });
-      fileWarning = " (warning: the file pointer couldn't be saved)";
+    const fileId = await resolveFileRef(db, tester.id, input.proof_file);
+    if (fileId) {
+      try {
+        await addEntrySource(db, entry.id, tester.id, "file", fileId);
+      } catch (err) {
+        console.error("add_log: file pointer failed", { entryId: entry.id, fileId, error: err instanceof Error ? err.message : String(err) });
+        fileWarning = " (warning: the file pointer couldn't be saved)";
+      }
+    } else {
+      fileWarning = ` (warning: file not found: ${input.proof_file})`;
     }
   }
 
@@ -376,6 +392,14 @@ export async function judgeStep(
     if (id) logIds.push(id);
   }
 
+  // Resolve source_message ref when present
+  let resolvedSourceMsg: string | undefined;
+  if (input.source_message) {
+    const { findMessage } = await import("../memory/store.js");
+    const msg = await findMessage(db, tester, input.source_message);
+    resolvedSourceMsg = msg?.id;
+  }
+
   const entry = await writeJudgment(db, {
     stepEntryId: stepId,
     goalPageId: step.pageId,
@@ -384,7 +408,7 @@ export async function judgeStep(
     verdictReason: input.reason,
     verdictLogIds: logIds.length > 0 ? logIds : undefined,
     constraintBreakNotes: input.constraint_break_notes,
-    sourceMessageId: input.source_message,
+    sourceMessageId: resolvedSourceMsg,
     judgedBy: "coach",
   }, now);
 
