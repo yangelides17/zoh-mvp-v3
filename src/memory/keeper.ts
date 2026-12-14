@@ -1,9 +1,10 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
+import type { TodayStep } from "../coach/today.js";
 import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryEntries, onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryEntries, onboardingCalls, testers, type Message, type Tester } from "../db/schema.js";
 import { alertFailure } from "../console/alerts.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
@@ -40,15 +41,15 @@ export function transcriptLine(m: Message, tester: Tester): string {
   return `[${localClock(messageTime(m), tester.timeZone)}] ${messageRef(m.id)} ${who}: ${media}${m.content ?? ""}`.trimEnd();
 }
 
-/** #219: what the app recorded for the day's step, so counted proof is never filed as missing. */
-export function stepLine(row: StepDay | undefined): string {
-  if (!row) return "THE STEP THAT DAY: none recorded";
-  const step = row.step ? `"${row.step}"` : "the plan's step";
-  const labels: Record<string, string> = { done: "marked done", done_reduced: "marked done (a smaller version)", missed: "missed" };
-  const status = (row.status && labels[row.status]) ?? "not marked done or missed";
-  const proof = row.status && row.status !== "missed" && row.proofSeen ? `; the proof that counted: ${row.proofSeen}` : "";
-  const note = row.note ? ` (ZOH's note: ${row.note})` : "";
-  return `THE STEP THAT DAY: ${step}, ${status}${proof}${note}`;
+/** #219, #445: what's on record for that day's steps (each with its verdict and logs), so counted proof is never filed as missing. */
+export function stepLine(steps: TodayStep[]): string {
+  if (steps.length === 0) return "THEIR STEPS THAT DAY: none on record";
+  const labels: Record<string, string> = { kept: "kept", partly_kept: "partly kept", missed: "missed", excused: "excused" };
+  const lines = steps.map((st) => {
+    const logs = st.logs.length ? `; logged: ${st.logs.map((l) => `"${l.text}"${l.amount ? ` (${l.amount})` : ""}`).join("; ")}` : "";
+    return `- "${st.text}": ${st.verdict ? labels[st.verdict] : "not judged yet"}${logs}`;
+  });
+  return `THEIR STEPS THAT DAY:\n${lines.join("\n")}`;
 }
 
 /** The days a tester's memory still needs, oldest first, as of `now`. */

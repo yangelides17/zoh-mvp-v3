@@ -383,3 +383,17 @@ describe("the console's person card (#311 PR B)", () => {
     }
   });
 });
+
+describe("what the notes writer reads about their steps (#445)", () => {
+  it("their judged steps with each verdict and why, and what they've committed to; nothing from the old plan", async () => {
+    const { seedCommitment, seedJudgedStep } = await import("./helpers.js");
+    const c = await seedCommitment(db, tester, at("2026-11-29", "12:00"), { commitment: "Read 10 pages a night", rhythm: "Every night at 7" });
+    const [MON, TUE] = ["2026-11-30", "2026-12-01"];
+    await seedJudgedStep(db, tester, c, MON, "kept", { text: "10 pages of Dune" });
+    await seedJudgedStep(db, tester, c, TUE, "missed");
+    const material = await notesMaterial(db, tester, at(THU, "03:05"), { rebuild: false });
+    expect(material).toContain(`STEPS\n${MON} kept "10 pages of Dune": Their photo shows it\n${TUE} missed "Read 10 pages (${TUE})": No reply that day`);
+    expect(material).toMatch(/WHAT THEY'VE COMMITTED TO\n2026-11-29 commitment \(open\): "Read 10 pages a night"\n2026-11-29 rhythm \(open\): "Every night at 7"/);
+    for (const gone of ["STEP DAYS", "PLAN HISTORY", "TAKEAWAYS", "Ten pages a night builds the habit"]) expect(material, gone).not.toContain(gone);
+  });
+});
