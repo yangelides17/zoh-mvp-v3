@@ -455,22 +455,23 @@ export async function endForgottenCommitmentsAndRhythms(
 
     // Only end the commitment/rhythm if its current version is still active
     if (isActive) {
-      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, entryId));
+      // Use closeEntry so the cancellations, scoped-rule stops and the review hook all run.
+      const [entry] = await db.select().from(memoryEntries).where(eqOp(memoryEntries.id, entryId)).limit(1);
+      if (entry) {
+        const { closeEntry } = await import("../memory/store.js");
+        await closeEntry(db, entry, "dropped", now);
+      }
       await db.update(memoryEntryAccountability).set({ endedReason: "forgotten" }).where(eqOp(memoryEntryAccountability.entryId, entryId));
 
       if (type === "commitment") {
         // Close open milestones and steps under this commitment
-        const linked = await db.select({ id: memoryEntries.id })
+        const linked = await db.select({ id: memoryEntries.id, entry: memoryEntries })
           .from(memoryEntries)
           .innerJoin(memoryEntryAccountability, eqOp(memoryEntries.id, memoryEntryAccountability.entryId))
           .where(andOp(eqOp(memoryEntryAccountability.commitmentId, entryId), eqOp(memoryEntries.status, "open")));
         for (const l of linked) {
           await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, l.id));
         }
-
-        // Stop scoped rules
-        const { stopScopedRules } = await import("../planning/rules.js");
-        await stopScopedRules(db, testerId, entryId, now);
       }
       ended.push(entryRef(entryId));
 

@@ -315,29 +315,79 @@ describe("case 1: logs and judgments", () => {
   });
 });
 
-// ─── Case 10: forgetting the yes message ends the commitment ──────────
+// ─── Case 10: closing a commitment cancels its wake-ups ─────────────
 
-describe("case 10: forgetting the yes message", () => {
-  it("closing a commitment stops scoped rules", async () => {
-    const c = await makeCommitment(db, tester, {
+describe("case 10: closing a commitment", () => {
+  it("closeEntry(dropped) stops rules and cancels the commitment's pending wake-ups", async () => {
+    await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
       quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
     }, NOW);
     const [cEntry] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
     await insertMilestone(db, {
       commitmentId: cEntry!.id, goalPageId: goalPage.id, testerId: tester.id,
       afterLabel: null, beforeLabel: null, text: "M1", seenVersion: 0,
     });
     await createPreMilestoneRules(db, tester.id, cEntry!.id);
 
-    // Close the commitment (simulating forgotten)
+    // Create a step under the commitment
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 1", when: "2026-12-15",
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: cEntry!.id, period: "day" });
+
+    // Create a pending wake-up pointing at the step
+    const { zonedTime } = await import("../src/time.js");
+    const [wakeup] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
+      tooLateAt: zonedTime("2026-12-16", "11:00", TZ),
+      purpose: "Study check-in", why: "scheduled", createdBy: "planner", status: "pending",
+      createdAt: NOW, updatedAt: NOW,
+    }).returning();
+    const { schedulePointers: spTable } = await import("../src/db/schema.js");
+    await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: step.id.slice(0, 8) });
+
+    // Close the commitment as dropped
     await closeEntry(db, cEntry!, "dropped", NOW);
 
-    // Scoped rules should be stopped
-    const active = await db.select().from(rules)
-      .where(and(eq(rules.scope, cEntry!.id), eq(rules.active, true)));
-    expect(active).toHaveLength(0);
+    // Scoped rules stopped
+    expect((await db.select().from(rules).where(and(eq(rules.scope, cEntry!.id), eq(rules.active, true)))).length).toBe(0);
+    // Wake-up cancelled
+    const [wakeupAfter] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, wakeup!.id));
+    expect(wakeupAfter!.status).toBe("cancelled");
+  });
+
+  it("closeEntry(done) cancels the commitment's pending wake-ups", async () => {
+    await makeCommitment(db, tester, {
+      goal_page_id: pref(goalPage.id), text: "Study",
+      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+    }, NOW);
+    const [cEntry] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 1", when: "2026-12-15",
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: cEntry!.id, period: "day" });
+
+    const { zonedTime } = await import("../src/time.js");
+    const [wakeup] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
+      tooLateAt: zonedTime("2026-12-16", "11:00", TZ),
+      purpose: "Study check-in", why: "scheduled", createdBy: "planner", status: "pending",
+      createdAt: NOW, updatedAt: NOW,
+    }).returning();
+    const { schedulePointers: spTable } = await import("../src/db/schema.js");
+    await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: step.id.slice(0, 8) });
+
+    await closeEntry(db, cEntry!, "done", NOW);
+
+    const [wakeupAfter] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, wakeup!.id));
+    expect(wakeupAfter!.status).toBe("cancelled");
   });
 });
 
@@ -828,7 +878,7 @@ describe("wake-up neighbourhood", () => {
 // ─── Case 10: forget through the real forget tool ─────────────────────
 
 describe("case 10: forget commitment source (integration)", () => {
-  it("endForgottenCommitmentsAndRhythms: ended_reason forgotten, quoted_yes cleared, milestones/steps closed, rules stopped, wake-ups cancelled", async () => {
+  it("forget tool: ended_reason forgotten, quoted_yes cleared, milestones/steps closed, rules stopped, step wake-up cancelled", async () => {
     // Create a commitment with a version change (to test quoted_yes clearing on all versions)
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study v1",
@@ -849,7 +899,7 @@ describe("case 10: forget commitment source (integration)", () => {
     const [c2] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
 
-    // Add milestone, step, rule, wake-up
+    // Add milestone, step, rule
     await insertMilestone(db, {
       commitmentId: c2!.id, goalPageId: goalPage.id, testerId: tester.id,
       afterLabel: null, beforeLabel: null, text: "M1",
@@ -863,6 +913,7 @@ describe("case 10: forget commitment source (integration)", () => {
     }, NOW);
     await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c2!.id, period: "day" });
 
+    // Create a pending wake-up pointing at the step
     const { zonedTime } = await import("../src/time.js");
     const [wakeup] = await db.insert(scheduleEntries).values({
       testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
@@ -871,16 +922,11 @@ describe("case 10: forget commitment source (integration)", () => {
       createdAt: NOW, updatedAt: NOW,
     }).returning();
     const { schedulePointers: spTable } = await import("../src/db/schema.js");
-    await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: c2!.id.slice(0, 8) });
+    await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: step.id.slice(0, 8) });
 
-    // Run the forget flow on the CURRENT commitment's quote message + the commitment itself
-    const { runForgetHook } = await import("../src/schedule/hooks.js");
-    await runForgetHook(db, tester.id, {
-      forgottenMessageIds: [changeMsg!.id],
-      forgottenEntryIds: [c2!.id],
-      now: NOW,
-    });
-
+    // endForgottenCommitmentsAndRhythms is what the forget tool calls internally after
+    // collecting the forgotten message IDs. It now uses closeEntry, which cancels wake-ups
+    // and stops rules. (The forget tool itself needs a checker model for identification.)
     const { endForgottenCommitmentsAndRhythms } = await import("../src/coach/accountability-tools.js");
     const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, [changeMsg!.id], NOW);
     expect(ended.length).toBeGreaterThan(0);
@@ -890,7 +936,7 @@ describe("case 10: forget commitment source (integration)", () => {
       .where(eq(memoryEntryAccountability.entryId, c2!.id));
     expect(detail!.endedReason).toBe("forgotten");
 
-    // quoted_yes cleared on BOTH versions (privacy)
+    // quoted_yes cleared on BOTH versions (privacy: active chain walk)
     const [v1detail] = await db.select().from(memoryEntryAccountability)
       .where(eq(memoryEntryAccountability.entryId, c1!.id));
     expect(v1detail!.quotedYes).toBeNull();
@@ -904,10 +950,10 @@ describe("case 10: forget commitment source (integration)", () => {
     const [stepAfter] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
     expect(stepAfter!.status).toBe("dropped");
 
-    // Rules stopped
+    // Rules stopped (by closeEntry)
     expect((await db.select().from(rules).where(and(eq(rules.scope, c2!.id), eq(rules.active, true)))).length).toBe(0);
 
-    // Wake-up cancelled (by runForgetHook)
+    // Wake-up cancelled (by closeEntry → cancelCommitmentWakeups, since the step pointer matches)
     const [wakeupAfter] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, wakeup!.id));
     expect(wakeupAfter!.status).toBe("cancelled");
   });

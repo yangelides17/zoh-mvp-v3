@@ -15,6 +15,8 @@ import {
   memoryPages,
   personNotes,
   messages,
+  scheduleEntries,
+  schedulePointers,
   type MemoryChangeKind,
   type MemoryDaily,
   type MemoryEntry,
@@ -585,8 +587,48 @@ export async function closeEntry(
   if (entry.type === "commitment") {
     const { stopScopedRules } = await import("../planning/rules.js");
     await stopScopedRules(db, entry.testerId, entry.id, at);
+    // #443: cancel pending wake-ups pointing at this commitment, its milestones, or its steps.
+    await cancelCommitmentWakeups(db, entry.testerId, entry.id, at);
   }
   return { ok: true, value: updated };
+}
+
+/**
+ * #443: cancel pending schedule entries whose pointers reference a commitment,
+ * any of its milestones, or any of its steps.
+ */
+async function cancelCommitmentWakeups(db: Db, testerId: string, commitmentId: string, at: Date): Promise<void> {
+  // Collect the commitment ref + all milestone and step refs under it
+  const refs = new Set<string>();
+  refs.add(commitmentId.slice(0, REF_LENGTH));
+  const linked = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntryAccountability.commitmentId, commitmentId),
+      inArray(memoryEntries.type, ["milestone", "step"]),
+    ));
+  for (const r of linked) refs.add(r.id.slice(0, REF_LENGTH));
+
+  if (refs.size === 0) return;
+
+  // Find pending entries with pointers matching any of these refs
+  const pending = await db
+    .select({ id: scheduleEntries.id })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, testerId), eq(scheduleEntries.status, "pending")));
+
+  const { cancelEntry } = await import("../schedule/store.js");
+  for (const entry of pending) {
+    const pointers = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry.id));
+    const matchesCommitment = pointers.some((p) =>
+      p.kind === "memory_entry" && refs.has(p.ref.slice(0, REF_LENGTH)),
+    );
+    if (matchesCommitment) {
+      await cancelEntry(db, entry.id, "commitment ended", "system", at);
+    }
+  }
 }
 
 export async function getEntries(db: Db, pageId: string): Promise<MemoryEntry[]> {
