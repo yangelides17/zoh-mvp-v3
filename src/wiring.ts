@@ -44,7 +44,7 @@ export function appDeps(
   config: Config,
   db: Db,
   overrides: Partial<AppDeps["pipeline"]> = {},
-  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean; ruleSeedError?: string } = {},
+  extra: Partial<Omit<AppDeps, "pipeline">> & { ruleSeedFailed?: boolean; ruleSeedError?: string; pool?: import("./memory/tester-lock.js").LockPool } = {},
 ): AppDeps {
   const pick = <K extends keyof AppDeps["pipeline"]>(key: K, make: () => AppDeps["pipeline"][K]): AppDeps["pipeline"][K] =>
     key in overrides ? (overrides[key] as AppDeps["pipeline"][K]) : make();
@@ -101,13 +101,26 @@ export function appDeps(
     ...extra,
   };
   // #442: wire the planning pass for on-demand console/review/replan runs.
+  // Every call outside the keeper takes the per-tester advisory lock.
   if (config.claude.apiKey && !extra.ruleSeedFailed) {
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
+    const lockPool = extra.pool;
     deps.runPlanner = async (tester, now, trigger = "console") => {
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
-      const { runPlanningPass } = await import("./planning/pass.js");
-      await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+      // Per-tester advisory lock: skip when the keeper or another CLI holds it
+      if (lockPool) {
+        const { tryLockTester } = await import("./memory/tester-lock.js");
+        const unlock = await tryLockTester(lockPool, tester.id);
+        if (!unlock) { log.info({ tester: tester.id, trigger }, "Skipping planning pass: advisory lock held"); return; }
+        try {
+          const { runPlanningPass } = await import("./planning/pass.js");
+          await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+        } finally { await unlock(); }
+      } else {
+        const { runPlanningPass } = await import("./planning/pass.js");
+        await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+      }
     };
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and

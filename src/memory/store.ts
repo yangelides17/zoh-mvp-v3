@@ -481,6 +481,11 @@ export async function replaceEntry(
   if (ACCOUNTABILITY_CHANGE_TYPES.has(oldEntry.type)) {
     await scheduleHook?.onAccountabilityChange?.(db, oldEntry.testerId, at);
   }
+  // #442: stop scoped rules when a commitment is replaced (ended)
+  if (oldEntry.type === "commitment") {
+    const { stopScopedRules } = await import("../planning/rules.js");
+    await stopScopedRules(db, oldEntry.testerId, oldEntry.id, at);
+  }
   return newEntry;
 }
 
@@ -521,6 +526,11 @@ export async function closeEntry(
   // #442: accountability kind changes trigger a review run.
   if (["commitment", "milestone", "rhythm"].includes(entry.type)) {
     await scheduleHook?.onAccountabilityChange?.(db, entry.testerId, at);
+  }
+  // #442: stop scoped rules when a commitment ends
+  if (entry.type === "commitment") {
+    const { stopScopedRules } = await import("../planning/rules.js");
+    await stopScopedRules(db, entry.testerId, entry.id, at);
   }
   return { ok: true, value: updated };
 }

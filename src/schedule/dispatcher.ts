@@ -804,49 +804,56 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   if (!deps.runPlanner || tester.phase !== "active" || tester.stoppedAt) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
+
+  // Old-system check: step_days-based needs from rules (stays until layer 5 removes it)
   const plan = await loadCurrentPlan(deps.db, tester, date);
-  if (!plan) return;
+  if (plan) {
+    const testerRules = await activeRules(deps.db, tester.id);
+    const needs = needsForDays(testerRules, plan, tester, [date]);
+    const pending = await pendingEntries(deps.db, tester.id);
 
-  const testerRules = await activeRules(deps.db, tester.id);
-  const needs = needsForDays(testerRules, plan, tester, [date]);
-  const pending = await pendingEntries(deps.db, tester.id);
+    for (const need of needs) {
+      if (!need.required) continue;
+      if (now.getTime() < need.windowFrom) continue;
+      const met = pending.some((e) => e.ruleId === need.ruleId);
+      if (met) continue;
+      const existing = await deps.db
+        .select()
+        .from(scheduleNeeds)
+        .where(and(eq(scheduleNeeds.ruleId, need.ruleId), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
+      if (existing.length > 0) continue;
 
-  for (const need of needs) {
-    if (!need.required) continue;
-    // Window has opened?
-    if (now.getTime() < need.windowFrom) continue;
-    // Any entry (pending or sent) meeting this need?
-    const met = pending.some((e) => e.ruleId === need.ruleId);
-    if (met) continue;
-    // Check in schedule_needs if already met or declined.
-    const existing = await deps.db
-      .select()
-      .from(scheduleNeeds)
-      .where(
-        and(
-          eq(scheduleNeeds.ruleId, need.ruleId),
-          eq(scheduleNeeds.testerId, tester.id),
-          eq(scheduleNeeds.date, date),
-        ),
-      );
-    if (existing.length > 0) continue;
-
-    // Run the planner (through the guard).
-    deps.log.info({ contact: maskNumber(tester.phone), ruleId: need.ruleId }, "Required need unmet; running planner");
-    try {
-      await deps.runPlanner(tester, now);
-    } catch (err) {
-      deps.log.error({ err: safeError(err) }, "Planner run for unmet need failed");
+      deps.log.info({ contact: maskNumber(tester.phone), ruleId: need.ruleId }, "Required need unmet; running planner");
+      try { await deps.runPlanner(tester, now); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for unmet need failed"); }
+      await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `need_unmet:${need.ruleId}:${date}`, body: `Required need "${need.ruleTitle}" has no entry and its window has opened`, at: now });
+      break;
     }
-    // One alert per need.
-    await raiseAlert(deps.db, {
-      testerId: tester.id,
-      topic: "need_unmet",
-      key: `need_unmet:${need.ruleId}:${date}`,
-      body: `Required need "${need.ruleTitle}" has no entry and its window has opened`,
-      at: now,
-    });
-    break; // One planner run per tick.
+  }
+
+  // #442: accountability needs — rhythm needs and silence needs
+  const { unmetRhythmNeeds, unmetSilenceNeeds } = await import("../planning/needs.js");
+  const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date);
+  const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id);
+  if (unmetRhythm.length > 0 || unmetSilence.length > 0) {
+    deps.log.info({ contact: maskNumber(tester.phone), unmetRhythm: unmetRhythm.length, unmetSilence: unmetSilence.length }, "Accountability needs unmet; running planner");
+    try { await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for accountability needs failed"); }
+  }
+
+  // #442: relative_milestone rules — fire only on their offset day
+  const { milestoneRuleFiresOn } = await import("../planning/rules.js");
+  const milestoneRules = (await activeRules(deps.db, tester.id)).filter((r) => (r as { windowType?: string }).windowType === "relative_milestone");
+  for (const rule of milestoneRules) {
+    const scope = (rule as { scope?: string }).scope;
+    const offset = (rule as { offsetDays?: number }).offsetDays;
+    if (!scope || offset == null) continue;
+    const fires = await milestoneRuleFiresOn(deps.db, scope, offset, date);
+    if (!fires) continue;
+    // Check if already met
+    const existing = await deps.db.select().from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, rule.id), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
+    if (existing.length > 0) continue;
+    deps.log.info({ contact: maskNumber(tester.phone), ruleId: rule.id, offset }, "Milestone rule fires today; running planner");
+    try { await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for milestone rule failed"); }
+    break; // One per tick
   }
 }
 

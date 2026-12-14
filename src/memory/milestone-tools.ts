@@ -275,9 +275,16 @@ export async function insertMilestone(
     const newMs = freshMilestones.find((m) => m.entry.id === entry.id);
     return { ok: true as const, milestones: freshMilestones, newMilestone: newMs };
   });
-  // #442: fire the accountability hook after transaction commits
-  if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
-    await opts.scheduleHook.onAccountabilityChange(db, opts.testerId, new Date());
+  if (txResult.ok) {
+    // #442: create pre-milestone rules when a commitment gets its first milestone
+    if (txResult.milestones.length === 1) {
+      const { createPreMilestoneRules } = await import("../planning/rules.js");
+      await createPreMilestoneRules(db, opts.testerId, opts.commitmentId);
+    }
+    // #442: fire the accountability hook after transaction commits
+    if (opts.scheduleHook?.onAccountabilityChange) {
+      await opts.scheduleHook.onAccountabilityChange(db, opts.testerId, new Date());
+    }
   }
   return txResult;
 }

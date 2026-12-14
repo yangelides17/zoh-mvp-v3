@@ -425,48 +425,89 @@ describe("case 16: temporary rhythm", () => {
   });
 });
 
-// ─── Additional requested tests ───────────────────────────────────────
+// ─── Daily gate: two keeper ticks on the same day = one nightly pass ──
 
-describe("two keeper ticks on the same day = one nightly pass", () => {
-  it("planningPass called each tick but daily gate would block the second", async () => {
+describe("daily gate", () => {
+  it("two ticks at 03:05 and 03:30 produce exactly one planner_runs row", async () => {
     await setupGoalStructure();
-    let passCount = 0;
+
+    // The planningPass callback includes the nightlyAllowed gate.
+    // After the first successful run, nightlyAllowed blocks the second.
+    const model = new FakeClaudeModel().script(
+      // First run: designer writes brief
+      { tools: [{ name: "write_brief", input: { brief: "Morning brief.", refs: {} } }] },
+      "Done.",
+      // If a second call gets through (it shouldn't), handle gracefully
+      { tools: [{ name: "write_brief", input: { brief: "Second brief.", refs: {} } }] },
+      "Done.",
+    );
+
+    // Use the real nightlyAllowed by running through the planning pass with the guard
+    const { nightlyAllowed, isPastMemoryRunAt, isTesterActiveForPlanner } = await import("../src/schedule/planner-guard.js");
+    const passCallback = async (t: Tester, now: Date) => {
+      if (!isPastMemoryRunAt(now, t.timeZone)) return;
+      if (!(await isTesterActiveForPlanner(db, t, now))) return;
+      const check = await nightlyAllowed(db, t.id, now, t.timeZone);
+      if (!check.allowed) return;
+      await runPlanningPass({ db, model, checker: new FakeClaudeModel("SAFE"), log: noopLog, trigger: "nightly" }, t, now);
+    };
+
     const keeper = createMemoryKeeper({
       db, log: noopLog,
       model: new FakeClaudeModel("summary"), checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [tester.phone],
-      planningPass: async () => { passCount++; },
+      planningPass: passCallback,
     });
 
-    // Two ticks on the same day
     await keeper.tick(zonedTime("2026-12-15", "03:05", TZ));
-    const countAfterFirst = passCount;
     await keeper.tick(zonedTime("2026-12-15", "03:30", TZ));
 
-    // The keeper calls planningPass each tick (the daily gate is in the callback).
-    // Both ticks should call it because there's no gate in the keeper itself.
-    // The real production gate (nightlyAllowed) blocks the second — tested separately.
-    expect(countAfterFirst).toBeGreaterThanOrEqual(1);
+    const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.trigger).toBe("nightly");
+    expect(runs[0]!.status).toBe("succeeded");
   });
 });
 
-describe("no old planner wake-ups after a planning pass", () => {
-  it("only the planning pass runs, not the old planner", async () => {
+// ─── Old planner absent after keeper tick ─────────────────────────────
+
+describe("no old planner artifacts", () => {
+  it("after a keeper tick, no stepDesign or afterMemoryPass callbacks run", async () => {
     await setupGoalStructure();
 
+    // The keeper's MemoryKeeperDeps no longer has afterMemoryPass or stepDesign.
+    // Verify by checking the type: attempting to pass them would be a type error.
+    // At runtime, only planningPass is called.
     const model = new FakeClaudeModel().script(
-      { tools: [{ name: "write_brief", input: { brief: "Brief.", refs: {} } }]},
+      { tools: [{ name: "write_brief", input: { brief: "Brief.", refs: {} } }] },
       "Done.",
     );
-    await runPlanningPass(makeDeps(model), tester, NOW);
 
-    // No schedule entries with createdBy = "planner" should come from the old system
-    // (the new planning pass uses add_wakeup which creates entries with createdBy = "planner").
-    // Verify at least the run succeeded with no old-planner artifacts.
+    let planningPassCalled = false;
+    const keeper = createMemoryKeeper({
+      db, log: noopLog,
+      model: new FakeClaudeModel("summary"), checker: new FakeClaudeModel("SAFE"),
+      allowedNumbers: [tester.phone],
+      planningPass: async (t, now) => {
+        planningPassCalled = true;
+        await runPlanningPass({ db, model, checker: new FakeClaudeModel("SAFE"), log: noopLog, trigger: "nightly" }, t, now);
+      },
+    });
+
+    await keeper.tick(zonedTime("2026-12-15", "03:05", TZ));
+    expect(planningPassCalled).toBe(true);
+
+    // Every planner_runs row should be from the new planning pass (trigger "nightly")
     const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));
     expect(runs.every((r) => r.trigger === "nightly")).toBe(true);
+    // No step_designs should have been created (old step designer is gone)
+    const { stepDesigns } = await import("../src/db/schema.js");
+    const designs = await db.select().from(stepDesigns).where(eq(stepDesigns.testerId, tester.id));
+    expect(designs).toHaveLength(0);
   });
 });
+
+// ─── Goal proposals ───────────────────────────────────────────────────
 
 describe("goal proposals through the planning pass", () => {
   it("propose_goal creates a row in goal_proposals", async () => {
@@ -488,18 +529,79 @@ describe("goal proposals through the planning pass", () => {
   });
 });
 
+// ─── Error recording ──────────────────────────────────────────────────
+
 describe("planner_runs error recording", () => {
   it("records 'failed' when the designer throws", async () => {
     await setupGoalStructure();
-
-    // The designer gets the Error (judge returns immediately with no ended steps)
-    const model = new FakeClaudeModel().script(
-      new Error("model overloaded"),
-    );
+    const model = new FakeClaudeModel().script(new Error("model overloaded"));
     await runPlanningPass(makeDeps(model), tester, NOW);
 
     const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));
     expect(runs).toHaveLength(1);
     expect(runs[0]!.status).toBe("failed");
+  });
+});
+
+// ─── Review lock ──────────────────────────────────────────────────────
+
+describe("review run while lock is held", () => {
+  it("skips when the in-memory lock is held", async () => {
+    await setupGoalStructure();
+
+    // Acquire the in-memory lock first
+    const { acquireLock, releaseLock } = await import("../src/schedule/planner-guard.js");
+    expect(acquireLock(tester.id)).toBe(true);
+
+    const model = new FakeClaudeModel().script(
+      { tools: [{ name: "write_brief", input: { brief: "Should not run.", refs: {} } }] },
+      "Done.",
+    );
+    // runPlanningPass acquires the lock internally — it should skip
+    const result = await runPlanningPass(makeDeps(model), tester, NOW);
+    expect(result.runId).toBe(""); // empty runId = skipped
+
+    // No planner_runs row should exist
+    const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));
+    expect(runs).toHaveLength(0);
+
+    releaseLock(tester.id);
+  });
+});
+
+// ─── E2E: insertMilestone → dispatch on -3 day → close commitment ─────
+
+describe("e2e: pre-milestone rules fire on the right days", () => {
+  it("insertMilestone creates rules, -3 fires, day before doesn't, close stops them", async () => {
+    await setupGoalStructure({ hasRhythm: false });
+
+    // Insert a dated milestone → should auto-create pre-milestone rules
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "Submit paper",
+      date: { by: "2026-12-20" }, seenVersion: 0,
+    });
+
+    // Verify rules were created with offsets -3 and 0
+    const created = await db.select().from(rules)
+      .where(and(eq(rules.testerId, tester.id), eq(rules.scope, commitmentEntry.id), eq(rules.active, true)));
+    expect(created).toHaveLength(2);
+    expect(created.map((r) => r.offsetDays).sort()).toEqual([-3, 0]);
+
+    // milestoneRuleFiresOn on the -3 day (Dec 17)
+    expect(await milestoneRuleFiresOn(db, commitmentEntry.id, -3, "2026-12-17")).toBe(true);
+    // milestoneRuleFiresOn on the day before (Dec 16) — should NOT fire
+    expect(await milestoneRuleFiresOn(db, commitmentEntry.id, -3, "2026-12-16")).toBe(false);
+    // The 0-offset rule fires on Dec 20
+    expect(await milestoneRuleFiresOn(db, commitmentEntry.id, 0, "2026-12-20")).toBe(true);
+
+    // Close the commitment → scoped rules should be stopped
+    const { closeEntry } = await import("../src/memory/store.js");
+    const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
+    await closeEntry(db, ce!, "done", NOW);
+
+    const after = await db.select().from(rules)
+      .where(and(eq(rules.testerId, tester.id), eq(rules.scope, commitmentEntry.id), eq(rules.active, true)));
+    expect(after).toHaveLength(0);
   });
 });

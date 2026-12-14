@@ -48,7 +48,7 @@ try {
 }
 
 
-const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
+const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError, pool });
 const { app, queue, resume } = await buildApp(deps);
 let resumeTimer: NodeJS.Timeout | undefined;
 let dispatcher: Dispatcher | undefined;
