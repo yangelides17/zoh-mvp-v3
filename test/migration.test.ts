@@ -3,7 +3,7 @@
  * All people and goals are invented.
  */
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
 import {
@@ -25,9 +25,8 @@ import {
   type Tester,
 } from "../src/db/schema.js";
 import { ensureRequiredPages, createPage } from "../src/memory/store.js";
-import { computeStreak } from "../src/memory/views.js";
 import { isMigrated, migrateTester, formatReport, type MigrateOptions } from "../src/migration/migrate.js";
-import { streakRuns } from "../src/tracker/streak.js";
+import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { makeDb } from "./helpers.js";
 
 const TZ = "America/New_York";
@@ -69,6 +68,8 @@ beforeEach(async () => {
   }).returning() as [Message];
 
   await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: GOAL_SLUG, role: "focus" });
+  await syncRuleDefaults(db); // Seed the rule defaults
+  await copyRulesForTester(db, tester.id);
 
   const { root } = await ensureRequiredPages(db, tester, NOW);
   const area = await createPage(db, tester.id, { kind: "area", title: "Hobbies", parentId: root.id }, NOW);
@@ -162,7 +163,6 @@ describe("migration round-trip", () => {
 
   it("upgrade streak is preserved: streakRuns equals computeStreak", async () => {
     const result = await migrateTester(db, tester, opts);
-    // Plan 2 is an upgrade → streak restart. 2 done days on plan 2.
     expect(result.streakOld).toBe(2);
     expect(result.streakNew).toBe(2);
     expect(result.streakMismatch).toBe(false);
@@ -194,11 +194,10 @@ describe("migration round-trip", () => {
   });
 });
 
-// ─── Transaction: failure midway leaves nothing ──────────────────────────
+// ─── Transaction safety ──────────────────────────────────────────────────
 
 describe("transaction safety", () => {
   it("an ambiguous goal page means nothing is written — not even the first goal's data", async () => {
-    // Add a second goal with an ambiguous page (two pages with the same title)
     await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: GOAL2_SLUG, role: "maintenance" });
     const area = (await db.select().from(memoryPages).where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "area"))))[0]!;
     await createPage(db, tester.id, { kind: "goal", title: GOAL2_TITLE, parentId: area.id }, NOW);
@@ -210,10 +209,35 @@ describe("transaction safety", () => {
     const result = await migrateTester(db, tester, opts);
     expect(result.skipped).toBe(true);
 
-    // Nothing was written — not even the first (non-ambiguous) goal
     const after = await db.select({ id: memoryEntries.id }).from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
     expect(after.length).toBe(before.length);
+  });
+
+  it("a throw during step migration rolls back — nothing written, not marked migrated", async () => {
+    // Mock addEntry to throw after the commitment is created but during step migration.
+    // The whole transaction should roll back.
+    const storeMod = await import("../src/memory/store.js");
+    let callCount = 0;
+    const original = storeMod.addEntry;
+    const spy = vi.spyOn(storeMod, "addEntry").mockImplementation(async (...args) => {
+      callCount++;
+      // Let the first few calls through (commitment, rhythms, milestone), then throw on a step.
+      if (callCount > 6) throw new Error("simulated step failure");
+      return original(...args);
+    });
+
+    try {
+      await expect(migrateTester(db, tester, opts)).rejects.toThrow("simulated step failure");
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Nothing was written — the transaction rolled back.
+    expect(await isMigrated(db, tester.id)).toBe(false);
+    const migrated = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
+    expect(migrated).toHaveLength(0);
   });
 });
 
@@ -226,7 +250,7 @@ describe("dropped goal", () => {
 
     expect(result.commitments).toBe(1);
     expect(result.rhythmVersions).toBe(2);
-    expect(result.steps).toBe(0); // No steps for dropped goals
+    expect(result.steps).toBe(0);
     expect(result.judgments).toEqual({ kept: 0, partly_kept: 0, missed: 0 });
 
     const [commitment] = await db.select().from(memoryEntries)
@@ -236,45 +260,54 @@ describe("dropped goal", () => {
     const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, commitment!.id));
     expect(detail!.endedReason).toBe("dropped");
 
-    // All rhythms are dropped too
     const rhythms = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm")));
     for (const r of rhythms) expect(r.status).toBe("dropped");
   });
 });
 
-// (Two-goals-one-ambiguous covered by the transaction safety test above.)
-
 // ─── Rules and pointers ─────────────────────────────────────────────────
 
 describe("rules and pointers", () => {
-  it("rules scoped to old plans are re-scoped to the new commitment or rhythm", async () => {
-    // Create a dummy memory entry that the rule's scope FK can point to, then delete it after
-    // the rule is created (the FK has onDelete: set null). This simulates a rule whose scope
-    // was once valid but no longer points to a live entry — the migration re-scopes it.
-    const dummy = await db.insert(memoryEntries).values({
-      pageId: goalPage.id, testerId: tester.id, type: "fact", status: "current",
-      text: "dummy", origin: "stated", createdAt: NOW, updatedAt: NOW,
-    }).returning();
-    await db.insert(rules).values({
-      testerId: tester.id, title: "Kickoff", guidance: "Morning text",
-      days: ["mon", "tue", "wed", "thu", "fri"],
-      window: { from: "08:00", to: "09:00" },
-      required: true, scope: dummy[0]!.id, active: true,
-      createdAt: NOW, updatedAt: NOW,
-    });
-    // Now delete the dummy entry — the FK sets scope to null
-    await db.delete(memoryEntries).where(eq(memoryEntries.id, dummy[0]!.id));
+  it("step-relative seeded rules become relative_rhythm scoped to the rhythm", async () => {
+    // The seeded defaults (kickoff, checkin, followup, rest_day, week_lookback) are copied
+    // to the tester by syncRuleDefaults (which runs in makeDb). Before migration they are
+    // unscoped, windowType "clock", days "step_days"/"rest_days".
+    const before = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+    const kickoffBefore = before.find((r) => r.title === "kickoff");
+    expect(kickoffBefore).toBeDefined();
+    expect(kickoffBefore!.scope).toBeNull();
+    expect(kickoffBefore!.windowType).toBe("clock");
 
     const result = await migrateTester(db, tester, opts);
-    // The rule had scope=null after the dummy was deleted. The migration doesn't re-scope
-    // null-scoped rules (they're general rules, not plan-scoped). This test verifies the
-    // migration completes without error on rules with null scope.
-    expect(result.rulesReScoped).toBe(0);
+    // kickoff: {from:"wake", to:"step_minus_60"} — step_minus_60 is step-relative → relative_rhythm
+    // checkin: {from:"step_minus_10", to:"step"} — both step-relative → relative_rhythm
+    // followup: {from:"step_plus_done_plus_5", to:"day_end"} — step_plus_done_plus_5 → relative_rhythm
+    // rest_day: {from:"wake", to:"wake_plus_180"} — both clock, but days "rest_days" → scoped with daySemantics
+    expect(result.rulesReScoped).toBeGreaterThanOrEqual(4);
+
+    const after = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
+    const kickoff = after.find((r) => r.title === "kickoff")!;
+    expect(kickoff.windowType).toBe("relative_rhythm");
+    expect(kickoff.scope).not.toBeNull();
+    const [rhythmEntry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, kickoff.scope!));
+    expect(rhythmEntry!.type).toBe("rhythm");
+
+    const checkin = after.find((r) => r.title === "checkin")!;
+    expect(checkin.windowType).toBe("relative_rhythm");
+    expect(checkin.scope).toBe(kickoff.scope);
+
+    const restDay = after.find((r) => r.title === "rest_day")!;
+    expect(restDay.daySemantics).toBe("rhythm_doesnt");
+    expect(restDay.scope).toBe(kickoff.scope);
+
+    // week_lookback: {from:"18:00", to:"day_end"}, days:["sun"] — pure clock, unchanged
+    const lookback = after.find((r) => r.title === "week_lookback")!;
+    expect(lookback.windowType).toBe("clock");
+    expect(lookback.scope).toBeNull();
   });
 
   it("pending schedule pointers from plans are rewritten to memory entries", async () => {
-    // Create a pending schedule entry with a pointer to plan1
     const tooLate = new Date(NOW.getTime() + 2 * 60 * 60_000);
     const [entry] = await db.insert(scheduleEntries).values({
       testerId: tester.id, dueAt: NOW, tooLateAt: tooLate, purpose: "Kickoff",
@@ -288,7 +321,6 @@ describe("rules and pointers", () => {
     const result = await migrateTester(db, tester, opts);
     expect(result.pointersRewritten).toBeGreaterThan(0);
 
-    // The pointer now says "memory_entry"
     const [ptr] = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry!.id));
     expect(ptr!.kind).toBe("memory_entry");
   });
@@ -316,20 +348,16 @@ describe("dry run", () => {
     expect(dryResult.skipped).toBe(false);
     expect(dryResult.commitments).toBe(1);
     expect(dryResult.steps).toBe(7);
-    // Dry run shows the real new streak (from the rolled-back transaction)
     expect(dryResult.streakNew).toBe(2);
     expect(dryResult.streakMismatch).toBe(false);
 
-    // Nothing was actually written
     const after = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
     expect(after.length).toBe(before.length);
     expect(await isMigrated(db, tester.id)).toBe(false);
 
-    // The report formats cleanly
     const report = formatReport(dryResult);
     expect(report).toContain("adopted");
 
-    // Now apply and compare
     const applyResult = await migrateTester(db, tester, opts);
     expect(applyResult.commitments).toBe(dryResult.commitments);
     expect(applyResult.steps).toBe(dryResult.steps);

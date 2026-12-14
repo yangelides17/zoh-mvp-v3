@@ -214,10 +214,10 @@ async function runMigration(
   const cl: ChangelogCtx = { timeZone: tester.timeZone };
   const { root } = await ensureRequiredPages(db, tester, new Date());
 
-  // Map from old plan IDs to new entry IDs (for pointer rewriting)
   const planToCommitment = new Map<string, string>();
   const planToRhythm = new Map<string, string>();
   const goalSlugToPage = new Map<string, string>();
+  let activeRhythmId: string | null = null; // the latest non-dropped rhythm
 
   for (const tg of testerGoalRows) {
     const [goal] = await db.select().from(goals).where(eq(goals.slug, tg.goalSlug));
@@ -238,12 +238,12 @@ async function runMigration(
     );
     if (!commitmentId) continue;
 
-    // Map plan IDs for pointer rewriting
     for (const plan of goalPlans) {
       planToCommitment.set(plan.id, commitmentId);
       const rv = rhythmVersionIds.get(plan.id);
       if (rv) planToRhythm.set(plan.id, rv.id);
     }
+    if (!isDropped && latestRhythmId) activeRhythmId = latestRhythmId;
 
     // Dropped goals: no steps, no needs, no wake-ups
     if (!isDropped) {
@@ -265,8 +265,8 @@ async function runMigration(
     }
   }
 
-  // 2f. Rules: re-scope from plans/goals to new entries
-  await migrateRules(db, tester, planToCommitment, planToRhythm, result);
+  // 2f. Rules: re-scope step-relative rules to the active rhythm
+  await migrateRules(db, tester, activeRhythmId, result);
 
   // 2f. Schedule pointers: rewrite from plan/goal kinds to memory_entry/memory_page
   await migratePointers(db, tester, planToCommitment, planToRhythm, goalSlugToPage, result);
@@ -584,35 +584,66 @@ async function compareStreaks(
 
 // ─── Rules migration (plan 2f) ──────────────────────────────────────────
 
+/**
+ * Step-relative window keywords from the old seeded defaults.
+ * These resolve against the plan's stepTime in the old system.
+ * They should become `window_type: "relative_rhythm"`, scoped to the rhythm.
+ */
+const STEP_RELATIVE = /^(step|step_minus_\d+|step_plus_done|step_plus_done_plus_\d+)$/;
+
+/** True if either end of the window uses a step-relative keyword. */
+function hasStepRelativeEnd(w: { from: string; to: string }): boolean {
+  return STEP_RELATIVE.test(w.from) || STEP_RELATIVE.test(w.to);
+}
+
+/**
+ * Old-system rules are the seeded defaults: unscoped, with days "step_days"/"rest_days"
+ * and plan-relative windows like {from:"wake", to:"step_minus_60"}.
+ *
+ * What we do:
+ * - Rules with any step-relative window end → windowType "relative_rhythm", scoped to the
+ *   active rhythm. The window keywords stay as they are (the dispatcher in 5b resolves them
+ *   against the rhythm's expected_work_times instead of the plan's stepTime). Mixed ends
+ *   (e.g. {from:"wake", to:"step_minus_60"}) are set to relative_rhythm: the dispatcher
+ *   resolves "wake" and "day_end" as clock regardless of windowType.
+ * - days "step_days" → daySemantics "rhythm_applies", scoped to rhythm.
+ * - days "rest_days" → daySemantics "rhythm_doesnt", scoped to rhythm.
+ * - Pure clock windows (all ends are HH:MM, wake, day_end, wake_plus_N) stay clock, unscoped.
+ */
 async function migrateRules(
   db: Db, tester: Tester,
-  planToCommitment: Map<string, string>,
-  planToRhythm: Map<string, string>,
+  activeRhythmId: string | null,
   result: MigrateResult,
 ): Promise<void> {
-  // Find rules scoped to old plan entries (scope is a UUID that pointed to a plan)
-  const testerRules = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
-  for (const rule of testerRules) {
-    if (!rule.scope) continue;
-    // Check if the scope points to an old plan (not an existing memory entry)
-    const [entry] = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.id, rule.scope)).limit(1);
-    if (entry) continue; // Already points to a valid memory entry
+  const testerRules = await db.select().from(rules)
+    .where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));
 
-    // The scope is an old plan ID or similar — try to re-scope
-    const newCommitmentId = planToCommitment.get(rule.scope);
-    const newRhythmId = planToRhythm.get(rule.scope);
-    const newScope = newRhythmId ?? newCommitmentId;
-    if (newScope) {
-      const updates: Record<string, unknown> = { scope: newScope, updatedAt: new Date() };
-      // Step/plan-relative windows → relative_rhythm with the same offset
-      if (rule.windowType === "clock" && newRhythmId) {
-        updates.windowType = "relative_rhythm";
-      }
+  for (const rule of testerRules) {
+    // Skip rules already scoped to a memory entry (from layer 2+)
+    if (rule.scope) continue;
+
+    const window = rule.window as { from: string; to: string };
+    const days = rule.days as string | string[];
+    const stepRelative = hasStepRelativeEnd(window);
+    const hasOldDays = days === "step_days" || days === "rest_days";
+
+    if (!stepRelative && !hasOldDays) continue; // pure clock rule, nothing to change
+
+    const updates: Record<string, unknown> = { updatedAt: new Date() };
+
+    if (stepRelative && activeRhythmId) {
+      updates.windowType = "relative_rhythm";
+      updates.scope = activeRhythmId;
+    }
+
+    if (hasOldDays && activeRhythmId) {
+      updates.daySemantics = days === "step_days" ? "rhythm_applies" : "rhythm_doesnt";
+      if (!updates.scope) updates.scope = activeRhythmId;
+    }
+
+    if (Object.keys(updates).length > 1) { // more than just updatedAt
       await db.update(rules).set(updates).where(eq(rules.id, rule.id));
       result.rulesReScoped++;
-    } else {
-      // Can't re-scope — deactivate
-      await db.update(rules).set({ active: false, updatedAt: new Date() }).where(eq(rules.id, rule.id));
     }
   }
 }
