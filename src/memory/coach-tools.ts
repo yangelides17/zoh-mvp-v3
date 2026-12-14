@@ -513,6 +513,17 @@ ${memTree}`;
         }
       }
 
+      // #444: forget cascade for logs — reopen steps/milestones that lost their sole evidence
+      if (forgottenEntryIds.length) {
+        const { reopenAfterForgottenLogs, forgetMilestoneCascade } = await import("./forget-cascade.js");
+        // Milestone cascade: treat like drop_milestone (bump route_version, null links)
+        for (const id of forgottenEntryIds) {
+          const [entry] = await db.select({ type: memoryEntries.type }).from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
+          if (entry?.type === "milestone") await forgetMilestoneCascade(db, tester.id, id, at);
+        }
+        const reopened = await reopenAfterForgottenLogs(db, tester.id, forgottenEntryIds, at);
+        if (reopened.length) removed.push(`reopened: ${reopened.join(", ")}`);
+      }
       // #411: delete files and chunks for forgotten messages
       if (forgottenMsgIds.length) {
         const { deleteFilesByMessage } = await import("./files.js");
