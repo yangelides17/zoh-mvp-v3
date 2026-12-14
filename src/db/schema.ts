@@ -759,7 +759,7 @@ export const memoryForgotten = pgTable(
 
 export const MEMORY_PAGE_KINDS = ["root", "coaching", "people", "places", "area", "project", "goal", "person", "place"] as const;
 export type MemoryPageKind = (typeof MEMORY_PAGE_KINDS)[number];
-export const MEMORY_PAGE_STATUSES = ["active", "paused", "done", "past"] as const;
+export const MEMORY_PAGE_STATUSES = ["active", "paused", "done", "dropped", "past"] as const;
 export type MemoryPageStatus = (typeof MEMORY_PAGE_STATUSES)[number];
 
 /**
@@ -785,6 +785,8 @@ export const memoryPages = pgTable(
     status: text("status", { enum: MEMORY_PAGE_STATUSES }).notNull().default("active"),
     /** Goal pages only; references the tracker goal. */
     goalSlug: text("goal_slug").references(() => goals.slug),
+    /** #420: optional link to the goal page that produced this one (e.g. "decided on UX" → new goal "Land a UX job"). */
+    linkedGoalPageId: uuid("linked_goal_page_id").references((): AnyPgColumn => memoryPages.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -801,7 +803,7 @@ export const memoryPages = pgTable(
     // One goal page per tester and goal
     uniqueIndex("memory_pages_one_goal_idx").on(t.testerId, t.goalSlug).where(sql`${t.kind} = 'goal'`),
     check("memory_pages_kind_check", sql`${t.kind} in ('root', 'coaching', 'people', 'places', 'area', 'project', 'goal', 'person', 'place')`),
-    check("memory_pages_status_check", sql`${t.status} in ('active', 'paused', 'done', 'past')`),
+    check("memory_pages_status_check", sql`${t.status} in ('active', 'paused', 'done', 'dropped', 'past')`),
     check("memory_pages_tier_check", sql`${t.tier} >= 0 and ${t.tier} <= 4`),
     // Root has no parent; everyone else does
     check("memory_pages_parent_check", sql`(${t.kind} = 'root' and ${t.parentId} is null) or (${t.kind} != 'root' and ${t.parentId} is not null)`),
@@ -810,9 +812,17 @@ export const memoryPages = pgTable(
   ],
 );
 
-export const MEMORY_ENTRY_TYPES = ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"] as const;
+export const MEMORY_ENTRY_TYPES = [
+  "fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone",
+  // #420 accountability kinds:
+  "commitment", "rhythm", "step", "log", "judgment",
+] as const;
 export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
-export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped"] as const;
+/** #420: the accountability kinds that live on goal pages. */
+export const ACCOUNTABILITY_ENTRY_TYPES = new Set<MemoryEntryType>(["commitment", "rhythm", "step", "log", "judgment"]);
+/** #420: knowledge kinds that the rebuild deletes and re-files. */
+export const KNOWLEDGE_ENTRY_TYPES = new Set<MemoryEntryType>(["fact", "note", "unsure", "decision", "event", "followup", "result"]);
+export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped", "paused"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
 export const MEMORY_ORIGINS = ["stated", "inferred"] as const;
 export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
@@ -858,18 +868,22 @@ export const memoryEntries = pgTable(
   (t) => [
     index("memory_entries_page_idx").on(t.pageId),
     index("memory_entries_tester_idx").on(t.testerId),
-    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone')`),
-    check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped')`),
-    // Valid type/status pairs: fact/note/unsure/result/decision → current|expired; todo/event/followup/milestone → open|done|dropped
+    check("memory_entries_type_check", sql`${t.type} in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone', 'commitment', 'rhythm', 'step', 'log', 'judgment')`),
+    check("memory_entries_status_check", sql`${t.status} in ('current', 'expired', 'open', 'done', 'dropped', 'paused')`),
+    // Valid type/status pairs:
+    //   fact/note/unsure/result/decision/judgment → current|expired
+    //   commitment/rhythm → open|done|dropped|paused (#420 spec 12.7: pausing stops steps/needs)
+    //   todo/event/followup/milestone/step/log → open|done|dropped
     check(
       "memory_entries_type_status_check",
-      sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision') and ${t.status} in ('current', 'expired'))
-          or (${t.type} in ('todo', 'event', 'followup', 'milestone') and ${t.status} in ('open', 'done', 'dropped'))`,
+      sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and ${t.status} in ('current', 'expired'))
+          or (${t.type} in ('commitment', 'rhythm') and ${t.status} in ('open', 'done', 'dropped', 'paused'))
+          or (${t.type} in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
-    // Dated types require a when: todo/event/followup/result/decision/milestone all need it
+    // Dated types require a when. Undated: fact/note/unsure + commitment/rhythm/judgment/milestone (milestones hold dates in the detail table)
     check(
       "memory_entries_when_check",
-      sql`${t.type} in ('fact', 'note', 'unsure') or ${t.when} is not null`,
+      sql`${t.type} in ('fact', 'note', 'unsure', 'commitment', 'rhythm', 'judgment', 'milestone') or ${t.when} is not null`,
     ),
     check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
     // #410: source check dropped. sourceMessageId/sourceCallId stay for message/call sources (forget reads them).
@@ -877,6 +891,8 @@ export const memoryEntries = pgTable(
     // across the columns and the sources table.
     // #412: GIN index for full-text search on entries
     index("memory_entries_text_gin").using("gin", sql`to_tsvector('english', ${t.text} || ' ' || coalesce(${t.detail}, ''))`),
+    // #420: index for walking the replace chain forward (old → successor)
+    index("memory_entries_replaces_idx").on(t.replacesId),
   ],
 );
 
@@ -929,6 +945,126 @@ export const memoryEntrySources = pgTable(
     check("memory_entry_sources_kind_check", sql`${t.kind} in ('file', 'step_day', 'design_run')`),
   ],
 );
+
+// ─── #420: Accountability detail table ──────────────────────────────────
+
+export const ENDED_REASONS = ["done", "dropped", "forgotten"] as const;
+export type EndedReason = (typeof ENDED_REASONS)[number];
+export const MEASURE_TYPES = ["total", "threshold"] as const;
+export type MeasureType = (typeof MEASURE_TYPES)[number];
+export const MEASURE_DIRECTIONS = ["lower", "higher"] as const;
+export type MeasureDirection = (typeof MEASURE_DIRECTIONS)[number];
+export const STEP_PERIODS = ["day", "week"] as const;
+export type StepPeriod = (typeof STEP_PERIODS)[number];
+export const VERDICTS = ["kept", "partly_kept", "missed", "excused"] as const;
+export type Verdict = (typeof VERDICTS)[number];
+export const STREAK_CHOICES = ["carry", "restart"] as const;
+export type StreakChoice = (typeof STREAK_CHOICES)[number];
+
+/**
+ * #420: Structured fields for accountability entry types (commitment, milestone, rhythm, step, log, judgment).
+ * 1:1 with memoryEntries; keyed by entry_id. Knowledge kinds have no row here.
+ * One flat table: the kinds share FK patterns, and Postgres stores nulls cheaply.
+ */
+export const memoryEntryAccountability = pgTable(
+  "memory_entry_accountability",
+  {
+    entryId: uuid("entry_id")
+      .primaryKey()
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+
+    // ── Commitment fields ──
+    /** The quoted words of the yes. */
+    quotedYes: text("quoted_yes"),
+    /** The message the quote came from. */
+    quoteMessageId: uuid("quote_message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** ended_reason: done | dropped | forgotten. Null while active/paused. */
+    endedReason: text("ended_reason", { enum: ENDED_REASONS }),
+    /** Route version: incremented on any milestone write for this commitment. For concurrency. */
+    routeVersion: integer("route_version").default(0),
+
+    // ── Milestone fields ──
+    /** The commitment entry this milestone belongs to. */
+    commitmentId: uuid("commitment_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** Hidden fractional order key for milestone ordering. String for arbitrary precision. */
+    orderKey: text("order_key"),
+    /** Measure type for progress tracking. */
+    measureType: text("measure_type", { enum: MEASURE_TYPES }),
+    measureLabel: text("measure_label"),
+    measureAmount: numeric("measure_amount"),
+    measureDirection: text("measure_direction", { enum: MEASURE_DIRECTIONS }),
+    /** Is this the final milestone? */
+    isFinal: boolean("is_final"),
+    /** by-date or window (from/to). */
+    byDate: date("by_date", { mode: "string" }),
+    fromDate: date("from_date", { mode: "string" }),
+    toDate: date("to_date", { mode: "string" }),
+    /** The log entry that closed this milestone. */
+    closedByLogId: uuid("closed_by_log_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    closedOn: date("closed_on", { mode: "string" }),
+    /** Drop reason (kept as history). */
+    dropReason: text("drop_reason"),
+
+    // ── Rhythm fields ──
+    /** Commitment IDs this rhythm serves (on the same goal page). */
+    servesCommitments: text("serves_commitments").array(),
+    /** Temporary version end date. */
+    untilDate: date("until_date", { mode: "string" }),
+    /** Streak handling on version change. */
+    streakChoice: text("streak_choice", { enum: STREAK_CHOICES }),
+    streakChoiceReason: text("streak_choice_reason"),
+
+    // ── Step fields ──
+    /** The period this step covers (day or week). */
+    period: text("period", { enum: STEP_PERIODS }),
+    /** The rhythm version this step was designed under. */
+    rhythmVersionId: uuid("rhythm_version_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** The milestone this step advances. */
+    milestoneId: uuid("milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** Or the to-do it fulfils. */
+    todoId: uuid("todo_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+
+    // ── Log fields ──
+    /** Labelled amount: "2 modules", "5k time 26:10". */
+    amountLabel: text("amount_label"),
+    amountValue: numeric("amount_value"),
+    /** Proof file pointer. */
+    proofFileId: uuid("proof_file_id").references((): AnyPgColumn => files.id, { onDelete: "set null" }),
+    /** When it actually happened (earlier than the message). */
+    logAsOf: date("log_as_of", { mode: "string" }),
+    /** The step this log fulfils (none = extra). */
+    stepId: uuid("step_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** The milestone it counts toward. */
+    logMilestoneId: uuid("log_milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+
+    // ── Judgment fields (separate judgment entry, one current per step) ──
+    /** The step this judgment is about. */
+    judgmentStepId: uuid("judgment_step_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** Verdict: kept, partly_kept, missed, excused. */
+    verdict: text("verdict", { enum: VERDICTS }),
+    verdictReason: text("verdict_reason"),
+    /** Log entry refs used for this judgment. */
+    verdictLogIds: text("verdict_log_ids").array(),
+    /** Constraint break notes. */
+    constraintBreakNotes: text("constraint_break_notes"),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("mea_tester_idx").on(t.testerId),
+    index("mea_commitment_idx").on(t.commitmentId),
+    index("mea_milestone_idx").on(t.milestoneId),
+    index("mea_step_idx").on(t.stepId),
+    index("mea_log_milestone_idx").on(t.logMilestoneId),
+    index("mea_rhythm_version_idx").on(t.rhythmVersionId),
+    index("mea_order_key_idx").on(t.commitmentId, t.orderKey),
+    index("mea_judgment_step_idx").on(t.judgmentStepId),
+  ],
+);
+export type MemoryEntryAccountability = typeof memoryEntryAccountability.$inferSelect;
 
 /** #411: media files the tester has sent, stored with searchable chunks. */
 export const FILE_STATUSES = ["ready", "reading", "flagged", "failed", "error"] as const;
