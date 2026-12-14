@@ -81,7 +81,7 @@ describe("two steps on one day", () => {
     const evening = await seedStep(db, tester, committed, DAY, ["18:00"], "Read chapter 2");
 
     // What their rules call for, resolved against the two steps' times.
-    const needs = (await ruleNeeds(db, tester, [DAY], at("09:05"))).map((n) => [n.ruleTitle, n.stepTime, n.status]);
+    const needs = (await ruleNeeds(db, tester, [DAY], at("09:05"))).map((n) => [n.ruleTitle, n.aroundStep, n.status]);
     expect(needs).toEqual([
       ["kickoff", "12:00", "open"],
       ["checkin", "12:00", "open"], ["checkin", "18:00", "open"],
@@ -203,7 +203,7 @@ describe("a migrated tester and a new one", () => {
     await seedStep(db, old, { goal: page.value, commitment: c!, rhythm: r!, yes: yes! }, DAY, ["18:00"]);
     await seedStep(db, tester, committed, DAY, ["18:00"]);
 
-    const shape = async (t: Tester) => (await ruleNeeds(db, await fresh(t), [DAY], at("09:05"))).map((n) => [n.ruleTitle, n.required, n.windowFrom, n.windowTo, n.stepTime, n.status]);
+    const shape = async (t: Tester) => (await ruleNeeds(db, await fresh(t), [DAY], at("09:05"))).map((n) => [n.ruleTitle, n.required, n.windowFrom, n.windowTo, n.aroundStep, n.status]);
     expect(await shape(old)).toEqual(await shape(tester));
     expect((await shape(tester)).map((n) => n[0])).toEqual(["kickoff", "checkin", "followup"]);
 

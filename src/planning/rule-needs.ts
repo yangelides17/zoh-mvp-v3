@@ -64,7 +64,7 @@ export async function ruleNeeds(db: Db, tester: Tester, dates: string[], now: Da
 function windowWords(n: RuleNeed, tz: string): string {
   if (n.windowEmpty) return `no time for it (${n.windowEmpty})`;
   const span = `${localClock(new Date(n.windowFrom), tz)}–${localClock(new Date(n.windowTo), tz)}`;
-  return n.stepTime ? `${span}, around the ${n.stepTime} step` : span;
+  return n.aroundStep ? `${span}, around the ${n.aroundStep} step` : span;
 }
 
 /** One line per need, as the planning pass reads it. */

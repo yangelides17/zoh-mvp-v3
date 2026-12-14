@@ -92,7 +92,7 @@ export interface Need {
   /** #261 follow-up #12: the window was fully inside quiet hours. */
   windowEmpty?: string;
   /** #445: the step's expected time this need is anchored to, when its window is relative to a step. */
-  stepTime?: string;
+  aroundStep?: string;
 }
 
 type RulePick = Pick<Rule, "id" | "title" | "days" | "window" | "required" | "phase" | "active" | "windowType" | "daySemantics">;
@@ -166,7 +166,7 @@ function pushNeed(
         windowFrom: raw.from,
         windowTo: raw.to,
         windowEmpty: "window empty: quiet hours",
-        ...(step ? { stepTime: step.time } : {}),
+        ...(step ? { aroundStep: step.time } : {}),
       });
     }
     return;
@@ -178,7 +178,7 @@ function pushNeed(
     required: rule.required,
     windowFrom: w.from,
     windowTo: w.to,
-    ...(step ? { stepTime: step.time } : {}),
+    ...(step ? { aroundStep: step.time } : {}),
   });
 }
 
