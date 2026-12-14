@@ -20,8 +20,8 @@ export interface AppDeps {
   missingSettings: () => string[];
   /** Test mode (#14): runs a dev account's "jump"; without it, "jump" is an ordinary text. */
   jumper?: (log: Logger) => Jumper;
-  /** #261: run the planner for a tester on demand from the console. */
-  runPlanner?: (tester: import("./db/schema.js").Tester, now: Date, trigger?: import("./db/schema.js").PlannerTrigger) => Promise<void>;
+  /** #442: run the planning pass for a tester on demand. Returns outcome if available. */
+  runPlanner?: (tester: import("./db/schema.js").Tester, now: Date, trigger?: import("./db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "failed" | void>;
   /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */
   ruleSeedError?: string;
   /** #282: the onboarding call's recording reader and first-step text. */

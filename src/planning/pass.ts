@@ -38,9 +38,10 @@ export async function nightlyGate(
   return true;
 }
 
+export type PlanningPassOutcome = "ran" | "skipped_lock" | "failed";
+
 export interface PlanningPassResult {
-  /** Whether the planner actually ran (false when lock was held). */
-  ran: boolean;
+  outcome: PlanningPassOutcome;
   judge: JudgeResult;
   designer: DesignerResult;
   totalCostUsd: number;
@@ -68,7 +69,7 @@ export async function runPlanningPass(
   // Per-tester in-memory lock (same as the old planner guard)
   if (!acquireLock(tester.id)) {
     log.info({ ...ctx, event: "planning.lock_held" }, "Planning pass already running, skipping");
-    return { ran: false, judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { outcome: "skipped_lock", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   const runId = await recordRunStart(db, tester.id, trigger, now);
@@ -128,5 +129,5 @@ export async function runPlanningPass(
     }, "Planning pass complete");
   }
 
-  return { ran: true, judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
+  return { outcome: failed ? "failed" : "ran", judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
 }

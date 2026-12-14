@@ -112,14 +112,16 @@ export function appDeps(
       if (lockPool) {
         const { tryLockTester } = await import("./memory/tester-lock.js");
         const unlock = await tryLockTester(lockPool, tester.id);
-        if (!unlock) { log.info({ tester: tester.id, trigger }, "Skipping planning pass: advisory lock held"); return; }
+        if (!unlock) { log.info({ tester: tester.id, trigger }, "Skipping planning pass: advisory lock held"); return "skipped_lock"; }
         try {
           const { runPlanningPass } = await import("./planning/pass.js");
-          await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+          const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+          return result.outcome;
         } finally { await unlock(); }
       } else {
         const { runPlanningPass } = await import("./planning/pass.js");
-        await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+        const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
+        return result.outcome;
       }
     };
   }

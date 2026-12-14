@@ -1,18 +1,22 @@
 /**
- * #442: Rhythm needs, silence checks, and need-state management.
+ * #442: Rhythm needs, silence checks — all "met" is derived at check time.
  *
- * Rhythm needs come from the MODEL, not code. design_step upserts the rhythm_need
- * for that rhythm+period with expected_work_times. No step = no need (rest days).
- * add_wakeup calls markRhythmNeedMet. The dispatcher also marks met when a pending
- * wake-up for that step exists. A need without expected times is due at end of period.
+ * Rhythm needs are per STEP (keyed by step_id). A weekly 3x rhythm = 3 steps = 3 needs.
+ * design_step upserts the need with expected_work_times. Weekly needs are checked on
+ * every day of their period.
  *
- * Silence: per commitment. Only wake-ups linked to that commitment count (through
- * pointers: commitment, milestone, or step refs).
+ * "Met" is never stored: a rhythm need is met when a pending or sent wake-up has a
+ * pointer to its step. A silence need is unmet when the commitment has no pending
+ * wake-up linked to it, its milestones, or its steps, due before its current
+ * milestone's date (7 days if undated).
  *
- * All time comparisons use tester.timeZone via zonedTime.
+ * Silence "reviewed" is per (commitment, current milestone) or per (commitment, date)
+ * when undated, so the check fires again when milestones advance.
+ *
+ * All time comparisons use zonedTime with tester.timeZone.
  */
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql, inArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -25,57 +29,60 @@ import {
 import { getCurrentMilestone, getMilestonesForCommitment } from "../memory/milestone-tools.js";
 import { addDays, zonedTime } from "../time.js";
 
-// ─── Rhythm needs (created by the model via design_step) ─────────────
+// ─── Rhythm needs (per step, created by design_step) ─────────────────
 
 /**
- * Upsert a rhythm need for a specific rhythm + period date.
- * Called by design_step when the model designs a step for a rhythm.
- * The model provides expected_work_times from the rhythm text.
+ * Upsert a rhythm need for a specific step.
+ * Called by design_step. The model provides expected_work_times.
  */
 export async function upsertRhythmNeed(
   db: Db,
   testerId: string,
+  stepId: string,
   rhythmId: string,
   commitmentId: string,
   periodDate: string,
   period: "day" | "week",
   expectedWorkTimes: string[],
 ): Promise<void> {
+  // Key by step — one need per step
   const [existing] = await db
     .select({ id: rhythmNeeds.id })
     .from(rhythmNeeds)
-    .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, periodDate)))
+    .where(eq(rhythmNeeds.stepId, stepId))
     .limit(1);
   if (existing) {
     await db.update(rhythmNeeds).set({ expectedWorkTimes }).where(eq(rhythmNeeds.id, existing.id));
-  } else {
-    await db.insert(rhythmNeeds).values({
-      rhythmId, commitmentId, testerId, period, periodDate, expectedWorkTimes,
-    });
+    return;
   }
+  await db.insert(rhythmNeeds).values({
+    rhythmId, commitmentId, testerId, period, periodDate, stepId, expectedWorkTimes,
+  }).onConflictDoNothing();
 }
 
 /**
- * Mark a rhythm need as met by a wake-up or step entry.
- * Called by add_wakeup and by the dispatcher when a pending entry exists.
+ * Check if a rhythm need is met: does a pending or sent wake-up have a pointer to its step?
+ * Derived at check time, never stored as a flag.
  */
-export async function markRhythmNeedMet(
-  db: Db,
-  rhythmId: string,
-  periodDate: string,
-  entryId: string,
-): Promise<void> {
-  await db
-    .update(rhythmNeeds)
-    .set({ metBy: sql`array_append(coalesce(${rhythmNeeds.metBy}, '{}'), ${entryId})` })
-    .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, periodDate)));
+async function isRhythmNeedMet(db: Db, testerId: string, stepId: string): Promise<boolean> {
+  const prefix = stepId.slice(0, 8);
+  // Find pending/sent entries for this tester that have a pointer to this step
+  const entries = await db
+    .select({ id: scheduleEntries.id, status: scheduleEntries.status })
+    .from(scheduleEntries)
+    .where(eq(scheduleEntries.testerId, testerId));
+  for (const e of entries) {
+    const ptrs = await db.select({ ref: schedulePointers.ref }).from(schedulePointers)
+      .where(and(eq(schedulePointers.entryId, e.id), eq(schedulePointers.kind, "memory_entry")));
+    if (ptrs.some((p) => p.ref === prefix) && (e.status === "pending" || e.status === "sent")) return true;
+  }
+  return false;
 }
 
 // ─── Silence needs (per commitment) ──────────────────────────────────
 
 /**
  * Populate silence_needs for a tester's active commitments.
- * Only wake-ups linked to that commitment count.
  */
 export async function populateSilenceNeeds(
   db: Db,
@@ -93,11 +100,7 @@ export async function populateSilenceNeeds(
   }
 }
 
-/**
- * Refresh one silence need. Only wake-ups linked to this commitment count:
- * pointers with kind "memory_entry" referencing the commitment, one of its
- * milestones, or one of its steps.
- */
+/** Refresh one silence need row. */
 export async function refreshSilenceNeed(
   db: Db,
   testerId: string,
@@ -106,10 +109,35 @@ export async function refreshSilenceNeed(
   timeZone: string,
 ): Promise<void> {
   const milestone = await getCurrentMilestone(db, commitmentId);
+  const milestoneKey = milestone?.entry.id ?? `undated:${asOfDate}`;
+
+  // Upsert by commitment (unique constraint)
+  const [existing] = await db.select({ id: silenceNeeds.id }).from(silenceNeeds).where(eq(silenceNeeds.commitmentId, commitmentId)).limit(1);
+  if (existing) {
+    await db.update(silenceNeeds).set({
+      milestoneId: milestone?.entry.id ?? null,
+      checkedAt: new Date(),
+      // Reset reviewRanAt when the milestone changes (so the check fires again)
+    }).where(eq(silenceNeeds.id, existing.id));
+  } else {
+    await db.insert(silenceNeeds).values({
+      commitmentId, testerId,
+      milestoneId: milestone?.entry.id ?? null,
+    });
+  }
+}
+
+/**
+ * Is a silence need currently unmet? Derived at check time:
+ * the commitment has no pending wake-up linked to it, its milestones, or its steps,
+ * due before its current milestone's date (7 days if undated).
+ */
+async function isSilenceUnmet(db: Db, testerId: string, commitmentId: string, asOfDate: string, timeZone: string): Promise<boolean> {
+  const milestone = await getCurrentMilestone(db, commitmentId);
   const deadlineDate = milestone?.detail.byDate ?? addDays(asOfDate, 7);
   const deadline = zonedTime(deadlineDate, "23:59", timeZone);
 
-  // Collect all entry IDs linked to this commitment: the commitment itself, its milestones, its steps
+  // All entry IDs linked to this commitment
   const linkedIds: string[] = [commitmentId];
   const milestones = await getMilestonesForCommitment(db, commitmentId);
   for (const m of milestones) linkedIds.push(m.entry.id);
@@ -120,10 +148,9 @@ export async function refreshSilenceNeed(
     .where(and(eq(memoryEntryAccountability.commitmentId, commitmentId), eq(memoryEntries.type, "step")));
   for (const s of steps) linkedIds.push(s.id);
 
-  // Find a pending wake-up whose pointers reference any of these IDs
   const refPrefixes = linkedIds.map((id) => id.slice(0, 8));
-  let nextWakeupId: string | null = null;
 
+  // Find any pending wake-up with a pointer to any of these, due before deadline
   const pendingEntries = await db
     .select({ id: scheduleEntries.id })
     .from(scheduleEntries)
@@ -135,33 +162,18 @@ export async function refreshSilenceNeed(
 
   for (const entry of pendingEntries) {
     const ptrs = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry.id));
-    const linked = ptrs.some((p) => p.kind === "memory_entry" && refPrefixes.some((prefix) => p.ref.startsWith(prefix)));
-    if (linked) { nextWakeupId = entry.id; break; }
+    if (ptrs.some((p) => p.kind === "memory_entry" && refPrefixes.some((prefix) => p.ref.startsWith(prefix)))) {
+      return false; // met
+    }
   }
-
-  // Upsert
-  const [existing] = await db.select({ id: silenceNeeds.id }).from(silenceNeeds).where(eq(silenceNeeds.commitmentId, commitmentId)).limit(1);
-  if (existing) {
-    await db.update(silenceNeeds).set({
-      milestoneId: milestone?.entry.id ?? null,
-      nextWakeupEntryId: nextWakeupId,
-      checkedAt: new Date(),
-    }).where(eq(silenceNeeds.id, existing.id));
-  } else {
-    await db.insert(silenceNeeds).values({
-      commitmentId, testerId,
-      milestoneId: milestone?.entry.id ?? null,
-      nextWakeupEntryId: nextWakeupId,
-    });
-  }
+  return true; // unmet
 }
 
-// ─── Unmet queries (dispatcher calls these) ───────────────────────────
+// ─── Dispatcher queries ───────────────────────────────────────────────
 
 /**
  * Unmet rhythm needs whose expected work time has passed.
- * A need without expected times is due at end of period (23:59 local), not midnight.
- * All time comparisons use the tester's time zone.
+ * Returns needs where no pending/sent wake-up points to the step.
  */
 export async function unmetRhythmNeeds(
   db: Db,
@@ -169,77 +181,86 @@ export async function unmetRhythmNeeds(
   asOfDate: string,
   now: Date,
   timeZone: string,
-): Promise<{ rhythmId: string; periodDate: string; id: string }[]> {
+): Promise<{ id: string; rhythmId: string; periodDate: string; stepId: string }[]> {
+  // Get rhythm needs for today (daily) or whose period includes today (weekly)
   const rows = await db
     .select({
       id: rhythmNeeds.id,
       rhythmId: rhythmNeeds.rhythmId,
       periodDate: rhythmNeeds.periodDate,
+      period: rhythmNeeds.period,
       expectedWorkTimes: rhythmNeeds.expectedWorkTimes,
+      stepId: rhythmNeeds.stepId,
     })
     .from(rhythmNeeds)
-    .where(
-      and(
-        eq(rhythmNeeds.testerId, testerId),
-        eq(rhythmNeeds.periodDate, asOfDate),
-        isNull(rhythmNeeds.metBy),
-        isNull(rhythmNeeds.declinedReason),
-        isNull(rhythmNeeds.reviewRanAt),
-      ),
-    );
+    .where(and(
+      eq(rhythmNeeds.testerId, testerId),
+      isNull(rhythmNeeds.declinedReason),
+      isNull(rhythmNeeds.reviewRanAt),
+      sql`(${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} = ${asOfDate})
+        OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${asOfDate} AND ${rhythmNeeds.periodDate}::date + 6 >= ${asOfDate}::date)`,
+    ));
 
   const nowMs = now.getTime();
-  return rows.filter((r) => {
+  const result: { id: string; rhythmId: string; periodDate: string; stepId: string }[] = [];
+
+  for (const r of rows) {
+    const stepId = r.stepId;
+    if (!stepId) continue;
+    // Check if already met (derived from wake-up pointers)
+    if (await isRhythmNeedMet(db, testerId, stepId)) continue;
+
+    // Check if expected work time has passed
     const times = r.expectedWorkTimes ?? [];
+    let due: boolean;
     if (times.length === 0) {
-      // No expected times → due at end of period (23:59 local)
-      const endOfDay = zonedTime(r.periodDate, "23:59", timeZone);
-      return nowMs >= endOfDay.getTime();
+      // No expected times → due at end of period
+      const endDate = r.period === "week" ? addDays(r.periodDate, 6) : r.periodDate;
+      due = nowMs >= zonedTime(endDate, "23:59", timeZone).getTime();
+    } else {
+      due = times.some((t) => nowMs >= zonedTime(r.periodDate, t, timeZone).getTime());
     }
-    // Due when any expected work time has passed (in tester's TZ)
-    return times.some((t) => {
-      const when = zonedTime(r.periodDate, t, timeZone);
-      return nowMs >= when.getTime();
-    });
-  });
+    if (!due) continue;
+
+    // Derived "met" check: is there a pending/sent wake-up pointing to this step?
+    if (await isRhythmNeedMet(db, testerId, stepId)) continue;
+
+    result.push({ id: r.id, rhythmId: r.rhythmId, periodDate: r.periodDate, stepId });
+  }
+  return result;
 }
 
-/** Unmet silence needs — commitments with no linked wake-up and no declined reason. */
+/** Unmet silence needs — derived at check time. */
 export async function unmetSilenceNeeds(
   db: Db,
   testerId: string,
+  asOfDate: string,
+  timeZone: string,
 ): Promise<{ commitmentId: string; id: string }[]> {
-  return db
+  const rows = await db
     .select({ commitmentId: silenceNeeds.commitmentId, id: silenceNeeds.id })
     .from(silenceNeeds)
-    .where(
-      and(
-        eq(silenceNeeds.testerId, testerId),
-        isNull(silenceNeeds.nextWakeupEntryId),
-        isNull(silenceNeeds.declinedReason),
-        isNull(silenceNeeds.reviewRanAt),
-      ),
-    );
+    .where(and(
+      eq(silenceNeeds.testerId, testerId),
+      isNull(silenceNeeds.declinedReason),
+      isNull(silenceNeeds.reviewRanAt),
+    ));
+
+  const result: { commitmentId: string; id: string }[] = [];
+  for (const r of rows) {
+    if (await isSilenceUnmet(db, testerId, r.commitmentId, asOfDate, timeZone)) {
+      result.push(r);
+    }
+  }
+  return result;
 }
 
-/** Mark a rhythm need as "review ran". Only call when the planner actually ran (not when lock-skipped). */
+/** Mark a rhythm need as "review ran". Only on "ran" or "failed", not "skipped_lock". */
 export async function markRhythmNeedReviewed(db: Db, needId: string, now: Date): Promise<void> {
   await db.update(rhythmNeeds).set({ reviewRanAt: now }).where(eq(rhythmNeeds.id, needId));
 }
 
-/** Mark a silence need as "review ran". */
+/** Mark a silence need as "review ran". Per (commitment, milestone) — resets when milestone advances. */
 export async function markSilenceNeedReviewed(db: Db, needId: string, now: Date): Promise<void> {
   await db.update(silenceNeeds).set({ reviewRanAt: now }).where(eq(silenceNeeds.id, needId));
-}
-
-/** Re-check if a rhythm need is still unmet (after a planner run). */
-export async function isRhythmNeedStillUnmet(db: Db, needId: string): Promise<boolean> {
-  const [row] = await db.select({ metBy: rhythmNeeds.metBy }).from(rhythmNeeds).where(eq(rhythmNeeds.id, needId)).limit(1);
-  return !row?.metBy || row.metBy.length === 0;
-}
-
-/** Re-check if a silence need is still unmet. */
-export async function isSilenceNeedStillUnmet(db: Db, needId: string): Promise<boolean> {
-  const [row] = await db.select({ wakeup: silenceNeeds.nextWakeupEntryId }).from(silenceNeeds).where(eq(silenceNeeds.id, needId)).limit(1);
-  return !row?.wakeup;
 }

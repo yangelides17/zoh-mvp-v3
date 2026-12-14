@@ -247,6 +247,7 @@ export const DEFERRED_FK_COLUMNS: { table: string; column: string; strategy: "de
   // #442: rhythm_needs and silence_needs reference memory_entries
   { table: "rhythm_needs", column: "rhythm_id", strategy: "defer" },
   { table: "rhythm_needs", column: "commitment_id", strategy: "defer" },
+  { table: "rhythm_needs", column: "step_id", strategy: "defer" },
   { table: "silence_needs", column: "commitment_id", strategy: "defer" },
   { table: "silence_needs", column: "milestone_id", strategy: "defer" },
   { table: "silence_needs", column: "next_wakeup_entry_id", strategy: "defer" },

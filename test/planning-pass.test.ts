@@ -569,7 +569,7 @@ describe("review run while lock is held", () => {
     );
     // runPlanningPass acquires the lock internally — it should skip
     const result = await runPlanningPass(makeDeps(model), tester, NOW);
-    expect(result.ran).toBe(false); // lock held = skipped
+    expect(result.outcome).toBe("skipped_lock");
 
     // No planner_runs row should exist
     const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));

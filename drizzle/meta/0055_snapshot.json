@@ -1,5 +1,5 @@
 {
-  "id": "595f8a43-9026-44e5-b047-38ebbb2e77e7",
+  "id": "10398c35-8afc-4fae-92b8-5c306697fa0f",
   "prevId": "3497d04e-976b-483f-88e1-86776903e571",
   "version": "7",
   "dialect": "postgresql",
@@ -4708,6 +4708,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "step_id": {
+          "name": "step_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expected_work_times": {
           "name": "expected_work_times",
           "type": "text[]",
@@ -4817,16 +4823,28 @@
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
+        },
+        "rhythm_needs_step_id_memory_entries_id_fk": {
+          "name": "rhythm_needs_step_id_memory_entries_id_fk",
+          "tableFrom": "rhythm_needs",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "step_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "rhythm_needs_rhythm_period_date_unique": {
-          "name": "rhythm_needs_rhythm_period_date_unique",
+        "rhythm_needs_step_unique": {
+          "name": "rhythm_needs_step_unique",
           "nullsNotDistinct": false,
           "columns": [
-            "rhythm_id",
-            "period_date"
+            "step_id"
           ]
         }
       },

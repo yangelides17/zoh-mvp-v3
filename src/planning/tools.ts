@@ -70,7 +70,7 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "add_wakeup",
-    description: "Add a wake-up schedule entry. For ZOH-delivered items, one entry per item. Include commitment_id to link this wake-up to its commitment for silence checks.",
+    description: "Add a wake-up schedule entry. Include step_id to link this wake-up to its step (and automatically to the step's commitment for silence checks).",
     input_schema: obj({
       due_at: str("Tester's local time: YYYY-MM-DDTHH:MM"),
       too_late_at: str("Missed after this (default: due_at + 2h)"),
@@ -79,9 +79,8 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       wrong_if: str("What would make this text wrong"),
       rule_id: str("The rule this entry meets, if any"),
       need_date: str("YYYY-MM-DD: the date this meets (with rule_id)"),
-      commitment_id: str("The commitment this wake-up is for (for silence checks)"),
-      step_id: str("The step entry ref this wake-up is for (optional)"),
-      rhythm_id: str("The rhythm entry ref (for marking rhythm need met)"),
+      step_id: str("The step entry ref this wake-up is for"),
+      commitment_id: str("The commitment ref (inferred from step_id when possible)"),
       reason: str("One-line reason"),
     }, ["due_at", "purpose", "why", "reason"]),
   },
@@ -258,10 +257,10 @@ export async function executeDesignerTool(
         todoId: todoId ?? undefined,
       });
 
-      // Upsert the rhythm_need for this rhythm + period (the model provides expected_work_times)
+      // Upsert the rhythm_need for this step (the model provides expected_work_times)
       if (rhythmVersionId) {
         const { upsertRhythmNeed } = await import("./needs.js");
-        await upsertRhythmNeed(db, tester.id, rhythmVersionId, commitmentId, input.period_date, input.period, input.expected_work_times ?? []);
+        await upsertRhythmNeed(db, tester.id, entry.id, rhythmVersionId, commitmentId, input.period_date, input.period, input.expected_work_times ?? []);
       }
 
       return `Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`;
@@ -299,28 +298,24 @@ export async function executeDesignerTool(
         await meetNeed(db, input.rule_id, tester.id, input.need_date, entry.entry.id);
       }
 
-      // Link to commitment via pointer (for silence checks)
-      if (input.commitment_id) {
-        const cid = await resolveEntryRef(db, tester.id, input.commitment_id);
-        if (cid) {
-          const { schedulePointers } = await import("../db/schema.js");
-          await db.insert(schedulePointers).values({ entryId: entry.entry.id, kind: "memory_entry", ref: cid.slice(0, 8) });
-        }
-      }
+      // Link to step and commitment via pointers (code reads the step's detail row)
+      const { schedulePointers: spTable } = await import("../db/schema.js");
       if (input.step_id) {
         const sid = await resolveEntryRef(db, tester.id, input.step_id);
         if (sid) {
-          const { schedulePointers } = await import("../db/schema.js");
-          await db.insert(schedulePointers).values({ entryId: entry.entry.id, kind: "memory_entry", ref: sid.slice(0, 8) });
+          await db.insert(spTable).values({ entryId: entry.entry.id, kind: "memory_entry", ref: sid.slice(0, 8) });
+          // Read the step's detail to find its commitment and add that pointer too
+          const { getAccountabilityDetail } = await import("../memory/store.js");
+          const detail = await getAccountabilityDetail(db, sid);
+          if (detail?.commitmentId) {
+            await db.insert(spTable).values({ entryId: entry.entry.id, kind: "memory_entry", ref: detail.commitmentId.slice(0, 8) });
+          }
         }
-      }
-
-      // Mark rhythm need as met
-      if (input.rhythm_id && input.need_date) {
-        const rid = await resolveEntryRef(db, tester.id, input.rhythm_id);
-        if (rid) {
-          const { markRhythmNeedMet } = await import("./needs.js");
-          await markRhythmNeedMet(db, rid, input.need_date, entry.entry.id);
+      } else if (input.commitment_id) {
+        // Fallback: commitment_id directly (no step)
+        const cid = await resolveEntryRef(db, tester.id, input.commitment_id);
+        if (cid) {
+          await db.insert(spTable).values({ entryId: entry.entry.id, kind: "memory_entry", ref: cid.slice(0, 8) });
         }
       }
 

@@ -14,12 +14,13 @@ CREATE TABLE "rhythm_needs" (
 	"tester_id" uuid NOT NULL,
 	"period" text NOT NULL,
 	"period_date" date NOT NULL,
+	"step_id" uuid,
 	"expected_work_times" text[],
 	"met_by" text[],
 	"declined_reason" text,
 	"review_ran_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "rhythm_needs_rhythm_period_date_unique" UNIQUE("rhythm_id","period_date")
+	CONSTRAINT "rhythm_needs_step_unique" UNIQUE("step_id")
 );
 --> statement-breakpoint
 CREATE TABLE "silence_needs" (
@@ -47,6 +48,7 @@ ALTER TABLE "goal_proposals" ADD CONSTRAINT "goal_proposals_tester_id_testers_id
 ALTER TABLE "rhythm_needs" ADD CONSTRAINT "rhythm_needs_rhythm_id_memory_entries_id_fk" FOREIGN KEY ("rhythm_id") REFERENCES "public"."memory_entries"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rhythm_needs" ADD CONSTRAINT "rhythm_needs_commitment_id_memory_entries_id_fk" FOREIGN KEY ("commitment_id") REFERENCES "public"."memory_entries"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rhythm_needs" ADD CONSTRAINT "rhythm_needs_tester_id_testers_id_fk" FOREIGN KEY ("tester_id") REFERENCES "public"."testers"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "rhythm_needs" ADD CONSTRAINT "rhythm_needs_step_id_memory_entries_id_fk" FOREIGN KEY ("step_id") REFERENCES "public"."memory_entries"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "silence_needs" ADD CONSTRAINT "silence_needs_commitment_id_memory_entries_id_fk" FOREIGN KEY ("commitment_id") REFERENCES "public"."memory_entries"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "silence_needs" ADD CONSTRAINT "silence_needs_tester_id_testers_id_fk" FOREIGN KEY ("tester_id") REFERENCES "public"."testers"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "silence_needs" ADD CONSTRAINT "silence_needs_milestone_id_memory_entries_id_fk" FOREIGN KEY ("milestone_id") REFERENCES "public"."memory_entries"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint

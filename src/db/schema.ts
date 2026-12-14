@@ -1457,9 +1457,11 @@ export const rhythmNeeds = pgTable(
     period: text("period", { enum: STEP_PERIODS }).notNull(),
     /** The local date (day) or the week's Monday (week). */
     periodDate: date("period_date", { mode: "string" }).notNull(),
+    /** The step this need is for. One need per step. */
+    stepId: uuid("step_id").references(() => memoryEntries.id, { onDelete: "cascade" }),
     /** Expected work times for this rhythm on this day, e.g. ["09:00", "13:00", "18:00"]. Rhythm-relative rules anchor to these. */
     expectedWorkTimes: text("expected_work_times").array(),
-    /** Step entry IDs that met this need. */
+    /** Display cache only — not used for the unmet check. */
     metBy: text("met_by").array(),
     /** Why it was declined (the planning pass chose not to design a step). */
     declinedReason: text("declined_reason"),
@@ -1468,7 +1470,7 @@ export const rhythmNeeds = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    unique("rhythm_needs_rhythm_period_date_unique").on(t.rhythmId, t.periodDate),
+    unique("rhythm_needs_step_unique").on(t.stepId),
     index("rhythm_needs_tester_date_idx").on(t.testerId, t.periodDate),
     index("rhythm_needs_commitment_idx").on(t.commitmentId),
   ],

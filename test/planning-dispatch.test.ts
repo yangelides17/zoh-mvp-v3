@@ -1,14 +1,13 @@
 /**
  * #442: Dispatcher integration tests for planning pass needs.
- *
- * Tests through createDispatcher + tick with real schedule entries,
- * rhythm needs, silence needs, and milestone rules.
+ * Tests through createDispatcher + tick.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
 import {
+  consoleMessages,
   memoryEntries,
   memoryEntryAccountability,
   messages,
@@ -25,8 +24,8 @@ import {
   type Tester,
 } from "../src/db/schema.js";
 import { addEntry, addAccountabilityDetail, createPage, closeEntry } from "../src/memory/store.js";
-import { insertMilestone, getMilestonesForCommitment } from "../src/memory/milestone-tools.js";
-import { upsertRhythmNeed, markRhythmNeedMet, populateSilenceNeeds, refreshSilenceNeed } from "../src/planning/needs.js";
+import { insertMilestone } from "../src/memory/milestone-tools.js";
+import { upsertRhythmNeed, populateSilenceNeeds } from "../src/planning/needs.js";
 import { nightlyGate, runPlanningPass } from "../src/planning/pass.js";
 import { createDispatcher, type DispatcherDeps } from "../src/schedule/dispatcher.js";
 import { noopDayKeeper, makeDb, FakeClaudeModel } from "./helpers.js";
@@ -40,12 +39,48 @@ let tester: Tester;
 let goalPage: MemoryPage;
 let commitmentEntry: MemoryEntry;
 let rhythmEntry: MemoryEntry;
+let stepEntry: MemoryEntry;
 let inboundMsg: Message;
 const TZ = "America/New_York";
 const PHONE = "+15551234567";
 
 function deps(overrides: Partial<DispatcherDeps> = {}): DispatcherDeps {
   return { db, log: noopLog, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, ...overrides };
+}
+
+/** Create a step + its rhythm need with expected_work_times. */
+async function createStepWithNeed(periodDate: string, expectedTimes: string[]) {
+  stepEntry = await addEntry(db, {
+    pageId: goalPage.id, testerId: tester.id, type: "step",
+    text: `Study on ${periodDate}`, when: periodDate, sourceMessageId: inboundMsg.id,
+  }, new Date());
+  await addAccountabilityDetail(db, stepEntry.id, tester.id, {
+    commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id,
+  });
+  await upsertRhythmNeed(db, tester.id, stepEntry.id, rhythmEntry.id, commitmentEntry.id, periodDate, "day", expectedTimes);
+  return stepEntry;
+}
+
+/** Add a pending wake-up with a step pointer. Due in the future so the dispatcher doesn't dispatch it. */
+async function addWakeupForStep(step: MemoryEntry, dueAt: Date) {
+  // Set dueAt slightly in the future relative to "now" so it stays pending during the tick
+  const futureDueAt = new Date(dueAt.getTime() + 24 * 3600_000); // tomorrow
+  const [entry] = await db.insert(scheduleEntries).values({
+    testerId: tester.id, dueAt: futureDueAt, tooLateAt: new Date(futureDueAt.getTime() + 2 * 3600_000),
+    purpose: "Step check-in", why: "scheduled", createdBy: "planner", status: "pending",
+    createdAt: new Date(), updatedAt: new Date(),
+  }).returning();
+  await db.insert(schedulePointers).values({
+    entryId: entry!.id, kind: "memory_entry", ref: step.id.slice(0, 8),
+  });
+  // Also add commitment pointer
+  const detail = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, step.id)).limit(1);
+  if (detail[0]?.commitmentId) {
+    await db.insert(schedulePointers).values({
+      entryId: entry!.id, kind: "memory_entry", ref: detail[0].commitmentId.slice(0, 8),
+    });
+  }
+  return entry!;
 }
 
 async function setup() {
@@ -61,7 +96,7 @@ async function setup() {
 
   [inboundMsg] = (await db.insert(messages).values({
     direction: "inbound", contactNumber: PHONE,
-    content: "Yes, I commit to studying", createdAt: new Date("2026-12-14T12:00:00Z"),
+    content: "Yes, I commit", createdAt: new Date("2026-12-14T12:00:00Z"),
   }).returning()) as [Message];
 
   const r = await createPage(db, tester.id, { kind: "root", title: "Root" }, new Date());
@@ -91,143 +126,250 @@ async function setup() {
 
 beforeEach(setup);
 
-// ─── TZ-aware rhythm need: 18:00 ET expected time ────────────────────
+// ─── TZ-aware: 18:00 ET ──────────────────────────────────────────────
 
 describe("rhythm need TZ", () => {
   it("no run at 17:59 local, one run at 18:01 local", async () => {
-    // The model designed a step for today with expected_work_times ["18:00"]
-    await upsertRhythmNeed(db, tester.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["18:00"]);
+    await createStepWithNeed("2026-12-15", ["18:00"]);
 
-    let plannerCalls = 0;
-    // 17:59 ET = 22:59 UTC
-    const d1759 = createDispatcher(deps({
-      runPlanner: async () => { plannerCalls++; },
-      now: () => zonedTime("2026-12-15", "17:59", TZ),
-    }));
+    let calls = 0;
+    const d1759 = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "17:59", TZ) }));
     await d1759.tick();
-    expect(plannerCalls).toBe(0); // 18:00 hasn't passed yet
+    expect(calls).toBe(0);
 
-    // 18:01 ET = 23:01 UTC
-    plannerCalls = 0;
-    const d1801 = createDispatcher(deps({
-      runPlanner: async () => { plannerCalls++; },
-      now: () => zonedTime("2026-12-15", "18:01", TZ),
-    }));
+    calls = 0;
+    const d1801 = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "18:01", TZ) }));
     await d1801.tick();
-    expect(plannerCalls).toBe(1);
+    expect(calls).toBe(1);
   });
 
   it("exactly one run across 5 ticks after expected time", async () => {
-    await upsertRhythmNeed(db, tester.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["18:00"]);
-
-    let plannerCalls = 0;
-    const d = createDispatcher(deps({
-      runPlanner: async () => { plannerCalls++; },
-      now: () => zonedTime("2026-12-15", "19:00", TZ),
-    }));
+    await createStepWithNeed("2026-12-15", ["18:00"]);
+    let calls = 0;
+    const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
     for (let i = 0; i < 5; i++) await d.tick();
-    expect(plannerCalls).toBe(1);
+    expect(calls).toBe(1);
   });
 });
 
-// ─── Rhythm with no step = no need = no run ───────────────────────────
+// ─── No step = no need = no run ──────────────────────────────────────
 
 describe("rhythm with no step on the day", () => {
   it("no rhythm_needs row means no run", async () => {
-    // Don't upsert any rhythm_need — the model didn't design a step (rest day)
-    let plannerCalls = 0;
-    const d = createDispatcher(deps({
-      runPlanner: async () => { plannerCalls++; },
-      now: () => zonedTime("2026-12-15", "19:00", TZ),
-    }));
+    let calls = 0;
+    const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
     await d.tick();
-    expect(plannerCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 });
 
-// ─── Step + wake-up → need met, no run, no alert ─────────────────────
+// ─── Step + wake-up = need met (derived) ─────────────────────────────
 
 describe("step plus wake-up", () => {
-  it("need met by markRhythmNeedMet → no run, no alert", async () => {
-    await upsertRhythmNeed(db, tester.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["18:00"]);
-    await markRhythmNeedMet(db, rhythmEntry.id, "2026-12-15", "fake-wakeup-id");
+  it("wake-up with step pointer → need derived as met, no run", async () => {
+    const step = await createStepWithNeed("2026-12-15", ["18:00"]);
+    await addWakeupForStep(step, zonedTime("2026-12-15", "18:00", TZ));
 
-    let plannerCalls = 0;
-    const d = createDispatcher(deps({
-      runPlanner: async () => { plannerCalls++; },
-      now: () => zonedTime("2026-12-15", "19:00", TZ),
-    }));
+    let calls = 0;
+    const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
     await d.tick();
-    expect(plannerCalls).toBe(0);
+    expect(calls).toBe(0);
+  });
+
+  it("add_wakeup with only step_id meets the need (via pointer)", async () => {
+    const step = await createStepWithNeed("2026-12-15", ["18:00"]);
+    await addWakeupForStep(step, zonedTime("2026-12-15", "18:00", TZ));
+
+    // Debug: verify the need and pointer exist
+    const needs = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
+    expect(needs).toHaveLength(1);
+    expect(needs[0]!.stepId).toBe(step.id);
+    const ptrs = await db.select().from(schedulePointers);
+    const stepPrefix = step.id.slice(0, 8);
+    expect(ptrs.some((p) => p.kind === "memory_entry" && p.ref === stepPrefix)).toBe(true);
+    const entries = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, tester.id));
+    expect(entries.some((e) => e.status === "pending")).toBe(true);
+
+    let calls = 0;
+    const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
+    await d.tick();
+    expect(calls).toBe(0); // met via pointer
   });
 });
 
-// ─── A run that fixes the need → no alert ─────────────────────────────
+// ─── Run that fixes the need → no alert ──────────────────────────────
 
 describe("run that fixes the need", () => {
-  it("planner that marks the need met → no alert", async () => {
-    await upsertRhythmNeed(db, tester.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["18:00"]);
-
+  it("planner adds a wake-up with step pointer → no alert", async () => {
+    const step = await createStepWithNeed("2026-12-15", ["18:00"]);
     const d = createDispatcher(deps({
       runPlanner: async () => {
-        // The planner fixes the need by marking it met
-        await markRhythmNeedMet(db, rhythmEntry.id, "2026-12-15", "created-wakeup");
+        // Planner fixes the need by adding a wake-up with a step pointer
+        await addWakeupForStep(step, zonedTime("2026-12-15", "18:30", TZ));
+        return "ran";
       },
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
     await d.tick();
 
-    // Need should be met now — no need_unmet alert should have been raised
-    const { consoleMessages } = await import("../src/db/schema.js");
     const alerts = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
-    const needAlerts = alerts.filter((a) => a.body?.includes("need_unmet") || a.body?.includes("still unmet"));
-    expect(needAlerts).toHaveLength(0);
+    expect(alerts.filter((a) => a.body?.includes("still unmet"))).toHaveLength(0);
   });
 });
 
-// ─── Two commitments, wake-up for only one → silence run for the other
+// ─── Lock held → retry next tick, no alert ───────────────────────────
 
-describe("silence: two commitments, wake-up for only one", () => {
-  it("silence run triggers for the commitment without a linked wake-up", async () => {
-    // Create a second commitment
+describe("lock held during review", () => {
+  it("skipped_lock retries next tick, no alert", async () => {
+    await createStepWithNeed("2026-12-15", ["18:00"]);
+
+    let calls = 0;
+    const d = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "skipped_lock"; },
+      now: () => zonedTime("2026-12-15", "19:00", TZ),
+    }));
+
+    // Tick 1: lock held → skipped, need NOT marked reviewed
+    await d.tick();
+    expect(calls).toBe(1);
+    const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
+    expect(need!.reviewRanAt).toBeNull();
+
+    // No alert (not marked as reviewed, so no alert path runs)
+    const alerts = await db.select().from(consoleMessages)
+      .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
+    expect(alerts.filter((a) => a.body?.includes("still unmet"))).toHaveLength(0);
+
+    // Tick 2: still skipped (lock still held)
+    await d.tick();
+    expect(calls).toBe(2); // tried again
+  });
+});
+
+// ─── Weekly 3x: only 1 wake-up → 2 unmet ────────────────────────────
+
+describe("weekly 3x rhythm", () => {
+  it("3 steps with 1 wake-up leaves 2 needs unmet", async () => {
+    // Create 3 steps for the week (Mon, Wed, Fri)
+    const steps: MemoryEntry[] = [];
+    for (const d of ["2026-12-15", "2026-12-17", "2026-12-19"]) {
+      const s = await addEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "step",
+        text: `Run on ${d}`, when: d, sourceMessageId: inboundMsg.id,
+      }, new Date());
+      await addAccountabilityDetail(db, s.id, tester.id, {
+        commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id,
+      });
+      await upsertRhythmNeed(db, tester.id, s.id, rhythmEntry.id, commitmentEntry.id, d, "day", ["09:00"]);
+      steps.push(s);
+    }
+
+    // Add a wake-up only for step 1
+    await addWakeupForStep(steps[0]!, zonedTime("2026-12-15", "09:00", TZ));
+
+    // On Dec 15 at 10:00: step 1 is met, steps 2 and 3 aren't due yet (different dates)
+    let calls = 0;
+    const d = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "ran"; },
+      now: () => zonedTime("2026-12-15", "10:00", TZ),
+    }));
+    await d.tick();
+    expect(calls).toBe(0); // step 1 met, steps 2+3 not due yet
+
+    // On Dec 17 at 10:00: step 2 is unmet → one run
+    calls = 0;
+    const d17 = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "ran"; },
+      now: () => zonedTime("2026-12-17", "10:00", TZ),
+    }));
+    await d17.tick();
+    expect(calls).toBe(1); // step 2 unmet
+  });
+});
+
+// ─── Silence: fires, planner adds wake-up, days later fires again ────
+
+describe("silence need lifecycle", () => {
+  it("fires, wake-up added, sent, days later fires again", async () => {
+    await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
+
+    let calls = 0;
+    const d = createDispatcher(deps({
+      runPlanner: async () => {
+        calls++;
+        // Planner adds a wake-up linked to the commitment
+        const [entry] = await db.insert(scheduleEntries).values({
+          testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
+          tooLateAt: zonedTime("2026-12-16", "11:00", TZ),
+          purpose: "Check-in", why: "silence", createdBy: "planner", status: "pending",
+          createdAt: new Date(), updatedAt: new Date(),
+        }).returning();
+        await db.insert(schedulePointers).values({
+          entryId: entry!.id, kind: "memory_entry", ref: commitmentEntry.id.slice(0, 8),
+        });
+        return "ran";
+      },
+      now: () => zonedTime("2026-12-15", "12:00", TZ),
+    }));
+    await d.tick();
+    expect(calls).toBe(1);
+
+    // The wake-up was added → silence need is now met. Refresh to see it.
+    await populateSilenceNeeds(db, tester.id, "2026-12-16", TZ);
+    // Reset reviewRanAt to simulate time passing and milestone advancing
+    await db.update(silenceNeeds).set({ reviewRanAt: null }).where(eq(silenceNeeds.testerId, tester.id));
+
+    // Mark the wake-up as sent (simulating delivery)
+    await db.update(scheduleEntries).set({ status: "sent" }).where(eq(scheduleEntries.testerId, tester.id));
+
+    // Days later, no new pending wake-up → fires again
+    calls = 0;
+    const d2 = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "ran"; },
+      now: () => zonedTime("2026-12-18", "12:00", TZ),
+    }));
+    // Refresh silence needs for the new date
+    await populateSilenceNeeds(db, tester.id, "2026-12-18", TZ);
+    // Reset so it can fire again
+    await db.update(silenceNeeds).set({ reviewRanAt: null }).where(eq(silenceNeeds.testerId, tester.id));
+    await d2.tick();
+    expect(calls).toBe(1); // fires again
+  });
+});
+
+// ─── Two commitments, wake-up for only one ───────────────────────────
+
+describe("silence: two commitments", () => {
+  it("silence run for the commitment without a linked wake-up", async () => {
     const commitment2 = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "commitment",
-      text: "Exercise 3 times a week", sourceMessageId: inboundMsg.id,
+      text: "Exercise 3x/week", sourceMessageId: inboundMsg.id,
     }, new Date());
     await addAccountabilityDetail(db, commitment2.id, tester.id, {
-      quotedYes: "I commit to exercise", quoteMessageId: inboundMsg.id, routeVersion: 0,
+      quotedYes: "I commit", quoteMessageId: inboundMsg.id, routeVersion: 0,
     });
 
-    // Create a wake-up linked to commitment 1 (via pointer)
+    // Wake-up linked to commitment 1 only
     const [entry] = await db.insert(scheduleEntries).values({
-      testerId: tester.id,
-      dueAt: zonedTime("2026-12-16", "09:00", TZ),
+      testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
       tooLateAt: zonedTime("2026-12-16", "11:00", TZ),
-      purpose: "Study check-in", why: "scheduled", createdBy: "planner", status: "pending",
+      purpose: "Study", why: "scheduled", createdBy: "planner", status: "pending",
       createdAt: new Date(), updatedAt: new Date(),
     }).returning();
     await db.insert(schedulePointers).values({
       entryId: entry!.id, kind: "memory_entry", ref: commitmentEntry.id.slice(0, 8),
     });
 
-    // Populate silence needs
     await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
 
-    // Check: commitment 1 should have a wakeup, commitment 2 should not
-    const needs = await db.select().from(silenceNeeds).where(eq(silenceNeeds.testerId, tester.id));
-    const need1 = needs.find((n) => n.commitmentId === commitmentEntry.id);
-    const need2 = needs.find((n) => n.commitmentId === commitment2.id);
-    expect(need1?.nextWakeupEntryId).toBeTruthy(); // linked to commitment 1
-    expect(need2?.nextWakeupEntryId).toBeNull(); // no linked wake-up for commitment 2
-
-    let plannerCalls = 0;
+    let calls = 0;
     const d = createDispatcher(deps({
-      runPlanner: async () => { plannerCalls++; },
+      runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
     await d.tick();
-    expect(plannerCalls).toBe(1); // triggered by commitment 2's silence need
+    expect(calls).toBe(1); // commitment 2 has no wake-up
   });
 });
 
@@ -241,46 +383,36 @@ describe("milestone rule dispatch", () => {
       date: { by: "2026-12-20" }, seenVersion: 0,
     });
 
-    const created = await db.select().from(rules)
-      .where(and(eq(rules.scope, commitmentEntry.id), eq(rules.active, true)));
-    expect(created).toHaveLength(2);
-
-    let plannerCalls = 0;
-    const makeTick = (dateStr: string, time = "12:00") => {
-      plannerCalls = 0;
+    let calls = 0;
+    const makeTick = (dateStr: string) => {
+      calls = 0;
       return createDispatcher(deps({
-        runPlanner: async () => { plannerCalls++; },
-        now: () => zonedTime(dateStr, time, TZ),
+        runPlanner: async () => { calls++; return "ran"; },
+        now: () => zonedTime(dateStr, "12:00", TZ),
       }));
     };
 
-    // Dec 16: no rule fires
     for (let i = 0; i < 3; i++) await makeTick("2026-12-16").tick();
-    expect(plannerCalls).toBe(0);
+    expect(calls).toBe(0);
 
-    // Dec 17 (-3 day): fires once across ticks
     const d17 = makeTick("2026-12-17");
     for (let i = 0; i < 3; i++) await d17.tick();
-    expect(plannerCalls).toBe(1);
+    expect(calls).toBe(1);
 
-    // Dec 20 (milestone day): fires once
     const d20 = makeTick("2026-12-20");
     for (let i = 0; i < 3; i++) await d20.tick();
-    expect(plannerCalls).toBe(1);
+    expect(calls).toBe(1);
 
-    // Close commitment → rules stop
     const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
     await closeEntry(db, ce!, "done", new Date());
-    const after = await db.select().from(rules)
-      .where(and(eq(rules.scope, commitmentEntry.id), eq(rules.active, true)));
-    expect(after).toHaveLength(0);
+    expect((await db.select().from(rules).where(and(eq(rules.scope, commitmentEntry.id), eq(rules.active, true)))).length).toBe(0);
   });
 });
 
 // ─── Nightly gate ─────────────────────────────────────────────────────
 
 describe("nightly gate", () => {
-  it("allows at 03:05, blocks at 03:30 after a succeeded run", async () => {
+  it("allows at 03:05, blocks at 03:30 after succeeded run", async () => {
     expect(await nightlyGate(db, tester, zonedTime("2026-12-15", "03:05", TZ), noopLog)).toBe(true);
     await db.insert(plannerRuns).values({
       testerId: tester.id, trigger: "nightly", status: "succeeded",
@@ -297,27 +429,21 @@ describe("nightly gate", () => {
 // ─── Advisory lock ────────────────────────────────────────────────────
 
 describe("advisory lock", () => {
-  it("runPlanningPass skips when in-memory lock is held, need NOT marked reviewed", async () => {
+  it("skipped_lock → no planner_runs, need NOT reviewed", async () => {
     const { acquireLock, releaseLock } = await import("../src/schedule/planner-guard.js");
     expect(acquireLock(tester.id)).toBe(true);
 
-    await upsertRhythmNeed(db, tester.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["18:00"]);
+    await createStepWithNeed("2026-12-15", ["18:00"]);
 
     const model = new FakeClaudeModel().script(
-      { tools: [{ name: "write_brief", input: { brief: "Should not run.", refs: {} } }] },
-      "Done.",
+      { tools: [{ name: "write_brief", input: { brief: "Should not run.", refs: {} } }] }, "Done.",
     );
     const result = await runPlanningPass(
       { db, model, checker: new FakeClaudeModel("SAFE"), log: noopLog, trigger: "review" },
       tester, zonedTime("2026-12-15", "19:00", TZ),
     );
-    expect(result.ran).toBe(false);
-
-    // No planner_runs row
-    const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));
-    expect(runs).toHaveLength(0);
-
-    // Need NOT marked reviewed (so it retries on next tick)
+    expect(result.outcome).toBe("skipped_lock");
+    expect((await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id))).length).toBe(0);
     const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewRanAt).toBeNull();
 

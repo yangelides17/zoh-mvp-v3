@@ -92,8 +92,8 @@ export interface DispatcherDeps {
   dayKeeper: DayKeeper;
   /** The wake-up writes the text; undefined means the dispatcher only handles exact_text. */
   wakeUp?: WakeUpFn;
-  /** Run the planner for a tester (on-demand, through the guard). */
-  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<void>;
+  /** Run the planner for a tester (on-demand, through the guard). Returns outcome if available. */
+  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "failed" | void>;
   /**
    * #312: whether a reply to this number is being written right now. A step design can take minutes, past the
    * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
@@ -809,30 +809,35 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   // #442: accountability needs — rhythm needs and silence needs.
   // Mark reviewed only when the planner actually ran (a lock skip retries next tick).
   // After the run, re-check the need and alert only if still unmet.
-  const { unmetRhythmNeeds, unmetSilenceNeeds, markRhythmNeedReviewed, markSilenceNeedReviewed, isRhythmNeedStillUnmet, isSilenceNeedStillUnmet } = await import("../planning/needs.js");
+  const { unmetRhythmNeeds, unmetSilenceNeeds, markRhythmNeedReviewed, markSilenceNeedReviewed } = await import("../planning/needs.js");
 
   const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
   for (const need of unmetRhythm) {
-    deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, periodDate: need.periodDate }, "Rhythm need unmet; running planner");
-    let ran = false;
-    try { const result = await deps.runPlanner(tester, now, "review"); ran = true; } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); ran = true; }
-    if (ran) {
+    deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
+    let outcome: "ran" | "skipped_lock" | "failed" | void;
+    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
+    if (outcome === "ran" || outcome === "failed") {
       await markRhythmNeedReviewed(deps.db, need.id, now);
-      if (await isRhythmNeedStillUnmet(deps.db, need.id)) {
-        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.rhythmId}:${need.periodDate}`, body: `Rhythm need for ${need.periodDate} still unmet after planning pass`, at: now });
+      // Re-derive "met" at check time (a wake-up pointing to the step)
+      const stillUnmet = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
+      if (stillUnmet.some((n) => n.id === need.id)) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after planning pass`, at: now });
       }
     }
+    // "skipped_lock" → retries on next tick (need stays un-reviewed)
     break;
   }
 
-  const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id);
+  const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, tz);
   for (const need of unmetSilence) {
     deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
-    let ran = false;
-    try { await deps.runPlanner(tester, now, "review"); ran = true; } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); ran = true; }
-    if (ran) {
+    let outcome: "ran" | "skipped_lock" | "failed" | void;
+    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
+    if (outcome === "ran" || outcome === "failed") {
       await markSilenceNeedReviewed(deps.db, need.id, now);
-      if (await isSilenceNeedStillUnmet(deps.db, need.id)) {
+      // Re-derive: is the commitment still silent?
+      const stillUnmet = await unmetSilenceNeeds(deps.db, tester.id, date, tz);
+      if (stillUnmet.some((n) => n.id === need.id)) {
         await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}`, body: `Active commitment still has no upcoming wake-up after planning pass`, at: now });
       }
     }
