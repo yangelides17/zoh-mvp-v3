@@ -8,74 +8,29 @@
  * Used as a cached system-prompt block alongside the planning-pass instructions.
  */
 
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte, lte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
   memoryEntryAccountability,
-  messages,
   scheduleEntries,
   type Tester,
 } from "../db/schema.js";
 import { goalPageView, computeStreak, getActiveGoalPages, type GoalPageView, type CommitmentView } from "../memory/views.js";
 import { pageRef, entryRef } from "../memory/store.js";
-import { messageRef } from "../memory/helpers.js";
 import { notesSections } from "../memory/person.js";
 import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
 import { localDate } from "../coach/state.js";
+import { computeRouteFacts, type RouteFacts } from "./risk.js";
 
-// ─── Mechanical route facts ───────────────────────────────────────────
-
-/** Amount left, days left, recent pace — for the model to judge route-at-risk. */
-async function routeFacts(db: Db, cv: CommitmentView, asOfDate: string): Promise<string | null> {
-  if (!cv.currentMilestone) return null;
-  const ms = cv.currentMilestone;
+/** Format mechanical route facts for display in the portrait. */
+function formatRouteFacts(f: RouteFacts): string | null {
   const parts: string[] = [];
-
-  // Days left (if the milestone has a date)
-  if (ms.detail.byDate) {
-    const today = new Date(asOfDate);
-    const target = new Date(ms.detail.byDate);
-    const days = Math.ceil((target.getTime() - today.getTime()) / 86_400_000);
-    parts.push(`${days} days left`);
+  if (f.daysLeft != null) parts.push(`${f.daysLeft} days left`);
+  if (f.amountDone != null && f.amountTarget != null) {
+    parts.push(`${f.amountDone} of ${f.amountTarget} ${f.amountLabel ?? ""} done (${f.amountTarget - f.amountDone} left)`);
   }
-
-  // Amount done vs target (if measured)
-  if (ms.detail.measureType && ms.detail.measureAmount) {
-    const logs = await db
-      .select({ val: memoryEntryAccountability.amountValue })
-      .from(memoryEntries)
-      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-      .where(
-        and(
-          eq(memoryEntries.type, "log"),
-          eq(memoryEntryAccountability.logMilestoneId, ms.entry.id),
-          eq(memoryEntryAccountability.amountLabel, ms.detail.measureLabel!),
-        ),
-      );
-    const done = logs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
-    const target = parseFloat(ms.detail.measureAmount);
-    const left = target - done;
-    parts.push(`${done} of ${target} ${ms.detail.measureLabel ?? ""} done (${left} left)`);
-
-    // Recent pace: logs in the last 7 days
-    const weekAgo = addDays(asOfDate, -7);
-    const recentLogs = await db
-      .select({ val: memoryEntryAccountability.amountValue })
-      .from(memoryEntries)
-      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-      .where(
-        and(
-          eq(memoryEntries.type, "log"),
-          eq(memoryEntryAccountability.logMilestoneId, ms.entry.id),
-          eq(memoryEntryAccountability.amountLabel, ms.detail.measureLabel!),
-          gte(memoryEntries.when, weekAgo),
-        ),
-      );
-    const recentTotal = recentLogs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
-    parts.push(`pace last 7 days: ${recentTotal} ${ms.detail.measureLabel ?? ""}`);
-  }
-
+  if (f.recentPace7d != null) parts.push(`pace last 7 days: ${f.recentPace7d} ${f.amountLabel ?? ""}`);
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -185,13 +140,14 @@ export async function buildPlanningPortrait(
       }
     }
 
-    // Mechanical route facts per commitment
-    const goalLines: string[] = [formatGoal(gv, streakTexts)];
-    for (const cv of gv.commitments) {
-      const facts = await routeFacts(db, cv, date);
-      if (facts) goalLines.push(`  Route facts for ${cv.label}: ${facts}`);
-    }
-    sections.push(goalLines.join("\n"));
+    sections.push(formatGoal(gv, streakTexts));
+  }
+
+  // Mechanical route facts (one computeRouteFacts call for all commitments)
+  const allFacts = await computeRouteFacts(db, tester.id, date);
+  for (const f of allFacts) {
+    const formatted = formatRouteFacts(f);
+    if (formatted) sections.push(`Route facts for ${entryRef(f.commitmentId)}: ${formatted}`);
   }
 
   if (goalViews.length === 0) {

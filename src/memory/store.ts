@@ -476,6 +476,11 @@ export async function replaceEntry(
   const newEntry = await addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
   // #334: notify the schedule about the replacement.
   await scheduleHook?.onReplace?.(db, oldEntry.testerId, oldEntry.id, newEntry.id, at);
+  // #442: accountability kind changes trigger a review run of the planning pass.
+  const ACCOUNTABILITY_CHANGE_TYPES = new Set(["commitment", "milestone", "rhythm"]);
+  if (ACCOUNTABILITY_CHANGE_TYPES.has(oldEntry.type)) {
+    await scheduleHook?.onAccountabilityChange?.(db, oldEntry.testerId, at);
+  }
   return newEntry;
 }
 
@@ -513,6 +518,10 @@ export async function closeEntry(
   }
   // #334: notify the schedule about the close.
   await scheduleHook?.onClose?.(db, entry.testerId, entry.id, at);
+  // #442: accountability kind changes trigger a review run.
+  if (["commitment", "milestone", "rhythm"].includes(entry.type)) {
+    await scheduleHook?.onAccountabilityChange?.(db, entry.testerId, at);
+  }
   return { ok: true, value: updated };
 }
 

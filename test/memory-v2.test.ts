@@ -1784,7 +1784,7 @@ describe("#410 progress, extraction, tools", () => {
     expect(filed!.unit).toBe("%");
   });
 
-  it("overnight ordering: stepDesign runs after writeDay", async () => {
+  it("overnight ordering: planningPass runs after writeDay", async () => {
     const order: string[] = [];
     const fakeModel = new FakeClaudeModel("I will write a summary.");
     const keeper = createMemoryKeeper({
@@ -1793,8 +1793,7 @@ describe("#410 progress, extraction, tools", () => {
       model: fakeModel,
       checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [PHONE],
-      stepDesign: async () => { order.push("stepDesign"); },
-      afterMemoryPass: async () => { order.push("afterMemoryPass"); },
+      planningPass: async () => { order.push("planningPass"); },
     });
 
     const dayAt = zonedTime("2025-10-08", "03:00", TZ);
@@ -1805,9 +1804,7 @@ describe("#410 progress, extraction, tools", () => {
     });
 
     await keeper.tick(dayAt);
-    expect(order).toContain("stepDesign");
-    expect(order).toContain("afterMemoryPass");
-    expect(order.indexOf("stepDesign")).toBeLessThan(order.indexOf("afterMemoryPass"));
+    expect(order).toContain("planningPass");
   });
 
   it("styleNotes not read or written by save_preference", async () => {

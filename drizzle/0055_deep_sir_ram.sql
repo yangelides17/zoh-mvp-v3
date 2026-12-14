@@ -36,9 +36,11 @@ ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_since" date;--> state
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_reason" text;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "window_type" text DEFAULT 'clock' NOT NULL;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "day_semantics" text;--> statement-breakpoint
+ALTER TABLE "rule_defaults" ADD COLUMN "offset_days" integer;--> statement-breakpoint
 ALTER TABLE "rules" ADD COLUMN "window_type" text DEFAULT 'clock' NOT NULL;--> statement-breakpoint
 ALTER TABLE "rules" ADD COLUMN "day_semantics" text;--> statement-breakpoint
 ALTER TABLE "rules" ADD COLUMN "scope" uuid;--> statement-breakpoint
+ALTER TABLE "rules" ADD COLUMN "offset_days" integer;--> statement-breakpoint
 ALTER TABLE "goal_proposals" ADD CONSTRAINT "goal_proposals_tester_id_testers_id_fk" FOREIGN KEY ("tester_id") REFERENCES "public"."testers"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rhythm_needs" ADD CONSTRAINT "rhythm_needs_rhythm_id_memory_entries_id_fk" FOREIGN KEY ("rhythm_id") REFERENCES "public"."memory_entries"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rhythm_needs" ADD CONSTRAINT "rhythm_needs_commitment_id_memory_entries_id_fk" FOREIGN KEY ("commitment_id") REFERENCES "public"."memory_entries"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

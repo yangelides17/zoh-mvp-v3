@@ -1371,6 +1371,8 @@ export const ruleDefaults = pgTable("rule_defaults", {
   windowType: text("window_type", { enum: WINDOW_TYPES }).notNull().default("clock"),
   /** #442: when the rule applies. Replaces the step_days/rest_days interpretation. */
   daySemantics: text("day_semantics", { enum: DAY_SEMANTICS }),
+  /** #442: for relative_milestone rules — offset in days from the milestone date. */
+  offsetDays: integer("offset_days"),
   version: integer("version").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1401,6 +1403,8 @@ export const rules = pgTable(
     daySemantics: text("day_semantics", { enum: DAY_SEMANTICS }),
     /** #442: optional scope — a rhythm or commitment entry ID this rule is scoped to. */
     scope: uuid("scope").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** #442: for relative_milestone rules — offset in days from the milestone date (-3 = 3 days before, 0 = on the day). */
+    offsetDays: integer("offset_days"),
     active: boolean("active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

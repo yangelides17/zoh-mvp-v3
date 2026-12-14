@@ -123,7 +123,7 @@ describe("the nightly person notes (#311 PR B)", () => {
     const keeper = createMemoryKeeper({
       db, log: noopLog, model: new FakeClaudeModel(), checker: new WordChecker(), allowedNumbers: ["*"],
       personNotes: (t, now) => nightlyNotes({ db, model: writer, checker: new WordChecker(), log: noopLog }, t, now),
-      afterMemoryPass: async (t) => void planned.push(t.id),
+      planningPass: async (t) => void planned.push(t.id),
     });
     await keeper.tick(at(THU, "03:05"));
 
@@ -182,7 +182,7 @@ describe("the nightly person notes (#311 PR B)", () => {
     const keeper = createMemoryKeeper({
       db, log: noopLog, model: new FakeClaudeModel(), checker: new WordChecker(), allowedNumbers: ["*"],
       personNotes: (t, now) => nightlyNotes({ db, model: failing, checker: new WordChecker(), log: noopLog }, t, now),
-      afterMemoryPass: async (t) => void planned.push(t.id),
+      planningPass: async (t) => void planned.push(t.id),
     });
     await keeper.tick(at(THU, "03:05"));
     expect(planned).toHaveLength(1);
@@ -201,7 +201,7 @@ describe("the nightly person notes (#311 PR B)", () => {
       personNotes: async () => {
         throw new Error("should not run");
       },
-      afterMemoryPass: async (t) => void planned.push(t.id),
+      planningPass: async (t) => void planned.push(t.id),
     });
     await db.insert(messageRows).values({ direction: "inbound", contactNumber: ME, content: "busy day", createdAt: at(THU, "12:00") });
     const plannedBefore = planned.length;
