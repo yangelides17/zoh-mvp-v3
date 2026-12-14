@@ -17,6 +17,7 @@ import {
   messages,
   scheduleEntries,
   schedulePointers,
+  testers,
   type MemoryChangeKind,
   type MemoryDaily,
   type MemoryEntry,
@@ -240,6 +241,24 @@ export async function updatePage(
     .returning();
   if (!updated) throw new Error("updatePage found no row");
   return updated;
+}
+
+/** #444: move a page under another parent, under the same placement rules as creating it there. Its entries and subpages come with it. */
+export async function movePage(db: Db, page: MemoryPage, parent: MemoryPage, at: Date): Promise<StoreResult<MemoryPage>> {
+  const err = page.testerId !== parent.testerId ? "That parent belongs to someone else." : validatePagePlacement(parent, page.kind, page.tier);
+  if (err) return { ok: false, error: err };
+  const [moved] = await db.update(memoryPages).set({ parentId: parent.id, updatedAt: at }).where(eq(memoryPages.id, page.id)).returning();
+  if (!moved) throw new Error("movePage found no row");
+  return { ok: true, value: moved };
+}
+
+/** #444: move an entry, with its history, to another of the tester's pages. Its source and dates are unchanged. */
+export async function moveEntry(db: Db, entry: MemoryEntry, target: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<void> {
+  const ids = [entry.id, ...(await getReplacesChain(db, entry.id))];
+  await db.update(memoryEntries).set({ pageId: target.id, updatedAt: at }).where(inArray(memoryEntries.id, ids));
+  if (changelog) {
+    await recordChange(db, entry.testerId, changelog.timeZone, "corrected", `moved to ${target.title}: ${entry.text.slice(0, 150)}`, at, { entryId: entry.id, pageId: target.id });
+  }
 }
 
 export async function deletePage(db: Db, page: MemoryPage): Promise<StoreResult<void>> {
@@ -589,6 +608,14 @@ export async function closeEntry(
     await stopScopedRules(db, entry.testerId, entry.id, at);
     // #443: cancel pending wake-ups pointing at this commitment, its milestones, or its steps.
     await cancelCommitmentWakeups(db, entry.testerId, entry.id, at);
+    // #444: a goal whose last live commitment ends is itself done or dropped. It leaves the coach's
+    // daily view, and the nightly memory pass reviews it once (the goal-closing review).
+    const [live] = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .where(and(eq(memoryEntries.pageId, entry.pageId), eq(memoryEntries.type, "commitment"), inArray(memoryEntries.status, ["open", "paused"])))
+      .limit(1);
+    if (!live) {
+      await db.update(memoryPages).set({ status }).where(and(eq(memoryPages.id, entry.pageId), eq(memoryPages.kind, "goal")));
+    }
   }
   return { ok: true, value: updated };
 }
@@ -1091,14 +1118,18 @@ export async function writeJudgment(
     throw new Error(`${verdict} requires at least one log (verdictLogIds)`);
   }
 
-  // 2. Validate each log belongs to this tester and links to this step or falls within its period
+  const [stepRow] = await db
+    .select({ period: memoryEntryAccountability.period, when: memoryEntries.when, rhythmVersionId: memoryEntryAccountability.rhythmVersionId })
+    .from(memoryEntryAccountability)
+    .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(eq(memoryEntryAccountability.entryId, opts.stepEntryId))
+    .limit(1);
+
+  // 2. Each log belongs to this tester and is linked to this step, or falls within its period
+  //    (the step's day, or any day of its week).
   if (opts.verdictLogIds?.length) {
-    const stepDetail = await db.select({ period: memoryEntryAccountability.period, when: memoryEntries.when })
-      .from(memoryEntryAccountability)
-      .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-      .where(eq(memoryEntryAccountability.entryId, opts.stepEntryId))
-      .limit(1);
-    const stepWhen = stepDetail[0]?.when;
+    const periodStart = stepRow?.when;
+    const periodEnd = periodStart && stepRow?.period === "week" ? addDays(periodStart, 6) : periodStart;
     for (const logId of opts.verdictLogIds) {
       const [log] = await db.select({
         testerId: memoryEntries.testerId, stepId: memoryEntryAccountability.stepId, when: memoryEntries.when,
@@ -1109,34 +1140,37 @@ export async function writeJudgment(
         .limit(1);
       if (!log) throw new Error(`Log ${logId} not found`);
       if (log.testerId !== opts.testerId) throw new Error(`Log ${logId} belongs to another tester`);
-      // Log must be linked to this step, or fall within the step's period
       const linkedToStep = log.stepId === opts.stepEntryId;
-      const withinPeriod = stepWhen && log.when && log.when === stepWhen;
+      const withinPeriod = !!periodStart && !!periodEnd && !!log.when && log.when >= periodStart && log.when <= periodEnd;
       if (!linkedToStep && !withinPeriod) {
         throw new Error(`Log ${logId} is not linked to this step and not within its period`);
       }
     }
   }
 
-  // 3. Validate rhythm_quote: when set, check it's a substring of the step's rhythm version text
+  // 3. A rhythm_quote must appear in the step's rhythm version text. A step with no rhythm has nothing to quote.
   if (opts.rhythmQuote) {
-    const [stepDetail] = await db.select({ rhythmVersionId: memoryEntryAccountability.rhythmVersionId })
-      .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.stepEntryId)).limit(1);
-    if (stepDetail?.rhythmVersionId) {
-      const [rhythm] = await db.select({ text: memoryEntries.text })
-        .from(memoryEntries).where(eq(memoryEntries.id, stepDetail.rhythmVersionId)).limit(1);
-      if (rhythm) {
-        const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-        if (!normalize(rhythm.text).includes(normalize(opts.rhythmQuote))) {
-          throw new Error("rhythm_quote is not a substring of the step's rhythm version text");
-        }
-      }
+    if (!stepRow?.rhythmVersionId) throw new Error("rhythm_quote given, but this step has no rhythm to quote");
+    const [rhythm] = await db.select({ text: memoryEntries.text })
+      .from(memoryEntries).where(eq(memoryEntries.id, stepRow.rhythmVersionId)).limit(1);
+    const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!rhythm || !normalize(rhythm.text).includes(normalize(opts.rhythmQuote))) {
+      throw new Error("rhythm_quote is not a substring of the step's rhythm version text");
     }
   }
 
-  // 4. Excused needs a verified rhythm_quote OR a source message from the person
-  if (verdict === "excused" && !opts.rhythmQuote && !opts.sourceMessageId) {
-    throw new Error("Excused requires either a rhythm_quote (citing the rhythm's exception text) or a source_message from the person");
+  // 4. Excused needs a verified rhythm_quote, or a message from the person themselves.
+  if (verdict === "excused" && !opts.rhythmQuote) {
+    const [msg] = opts.sourceMessageId
+      ? await db.select({ direction: messages.direction })
+          .from(messages)
+          .innerJoin(testers, eq(testers.phone, messages.contactNumber))
+          .where(and(eq(messages.id, opts.sourceMessageId), eq(testers.id, opts.testerId)))
+          .limit(1)
+      : [];
+    if (msg?.direction !== "inbound") {
+      throw new Error("Excused requires either a rhythm_quote (citing the rhythm's exception text) or a source_message from the person");
+    }
   }
 
   return db.transaction(async (tx) => {

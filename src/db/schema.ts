@@ -787,6 +787,10 @@ export const memoryPages = pgTable(
     goalSlug: text("goal_slug").references(() => goals.slug),
     /** #420: optional link to the goal page that produced this one (e.g. "decided on UX" → new goal "Land a UX job"). */
     linkedGoalPageId: uuid("linked_goal_page_id").references((): AnyPgColumn => memoryPages.id, { onDelete: "set null" }),
+    /** #444: goal pages only. When the nightly pass checked where the page sits (once, the night after it's created). */
+    placementCheckedAt: timestamp("placement_checked_at", { withTimezone: true }),
+    /** #444: goal pages only. When the nightly pass reviewed the page after the goal ended (once per ending). */
+    closingReviewedAt: timestamp("closing_reviewed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

@@ -241,13 +241,16 @@ describe("case 4: weekly + constraint breaks", () => {
       text: "Run 5k", when: "2026-12-14", sourceMessageId: inboundMsg.id,
     }, NOW);
     await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+    // #444: a kept verdict rests on a log.
+    const runLog = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "5 km", when: "2026-12-14", sourceMessageId: inboundMsg.id }, NOW);
+    await addAccountabilityDetail(db, runLog.id, tester.id, { stepId: step.id });
 
     // Judge: round 1 = write_judgment tool, round 2 = end_turn text.
     // Designer: round 1 = write_brief tool, round 2 = end_turn text.
     const model = new FakeClaudeModel().script(
       { tools: [{ name: "write_judgment", input: {
         step_id: eref(step.id), verdict: "kept",
-        reason: "Ran 5k but ran yesterday too",
+        reason: "Ran 5k but ran yesterday too", log_ids: [eref(runLog.id)],
         constraint_break_notes: "Ran two days in a row",
       }}]},
       "Judgment done.",
@@ -640,8 +643,8 @@ describe("tiered privacy checks", () => {
     );
 
     const result = await runPlanningPass({ db, model, checker, log: noopLog, trigger: "nightly" }, tester, NOW);
-    // Judgment should still count as "judged" (tool was called) but writeJudgment not invoked
-    expect(result.judge.stepsJudged).toBe(1);
+    // #444: only verdicts that were written count as judged
+    expect(result.judge.stepsJudged).toBe(0);
     // No judgment entry written (the step stays open)
     const judgments = await db.select().from(memoryEntryAccountability)
       .where(eq(memoryEntryAccountability.judgmentStepId, step.id));
@@ -662,6 +665,7 @@ describe("tiered privacy checks", () => {
       { tools: [{ name: "write_judgment", input: {
         step_id: eref(step.id), verdict: "excused",
         reason: "Skipped, my anxiety was bad today",
+        source_message: `m:${inboundMsg.id.slice(0, 8)}`, // #444: excused rests on a message from them
       }}]},
       "Done.",
       { tools: [{ name: "write_brief", input: { brief: "Tough day.", refs: {} } }]},

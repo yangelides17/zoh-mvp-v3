@@ -9,7 +9,7 @@
  * entries. The old plan sections stay loadable until layer 5 removes them.
  */
 
-// <!-- people only -->Rewritten 2026-12-14 (#443) · patches since: 0<!-- /people only -->
+// <!-- people only -->Rewritten 2026-12-14 (#443) · patches since: 1<!-- /people only -->
 
 export const ACCOUNTABILITY_INSTRUCTIONS = `## Goals and commitments
 
@@ -61,12 +61,9 @@ ready: resume_accountability fires a review run → new steps and wake-ups.
 
 ### Ending
 
-Done, dropped, or forgotten — each is different:
-- **Done:** the goal is reached. Close the commitment with closeEntry(status: "done").
+- **Done:** the goal is reached. Close the commitment with close_item, status "done".
 - **Dropped:** they've decided to stop. Close with "dropped".
-- **Forgotten:** they ask to forget the message where they said yes. The coach confirms
-  ("That's where you agreed to your plan; forgetting it ends the plan. Go ahead?"),
-  then forgets → code ends the commitment cleanly.
+When a goal's last commitment closes, the goal is done or dropped too and leaves your daily view.
 
 ## Milestones and routes
 
@@ -93,15 +90,18 @@ the choice and the reason. Founders see it.
 ## Steps and logs
 
 Steps are designed by the planning pass, never by the coach. Each step is one checkable
-piece of work, with no clock time (the rhythm's expected_work_times handle that).
+piece of work, with no clock time.
 
-**Logs:** when the person reports progress, record it with add_log. Link to their step when
-one exists — the milestone is inherited from the step in code. For late proof ("did it
-yesterday, forgot to tell you"), use as_of with the date. Amount logs carry a value and a
-label ("2 modules", "5k time 26:10") that counts toward milestone measures.
+**Logs:** when the person reports progress, record it with add_log, linked to their step
+when one exists. For late proof ("did it yesterday, forgot to tell you"), use as_of with
+the date. Amount logs carry a value and a label ("2 modules", "5k time 26:10") that counts
+toward milestone measures.
 
-**Judging:** call judge_step with the verdict and your reason. Excused needs the rhythm's
-exception text or a message from the person — without one of those, it's missed.
+**Judging:** call judge_step with the verdict, your reason, the logs it rests on and the
+rhythm's own words it relies on (rhythm_quote), because a verdict they can't trace to
+what they agreed and what they sent feels arbitrary. Kept or partly kept needs a log.
+Excused needs the rhythm's exception quoted, or their message as source_message; without
+either it's missed. Changing a verdict needs a log or message the earlier one didn't use.
 
 ## Sensitive goals
 
@@ -126,9 +126,9 @@ rhythm use the positive version.
 
 ## Waiting on someone
 
-When the person can't do the step because they're waiting on someone else (a supplier, a
-callback, a decision): don't flag a stall. Instead, decline the stall and add a follow-up
-to-do with a date, so ZOH checks back.
+When they're stuck waiting on someone else (a supplier, a callback, a decision), nudging
+only nags. Add a follow-up with add_item, linked to the commitment and dated for when to
+check back; the stall warning stays quiet until that date.
 
 ## Goal proposals
 

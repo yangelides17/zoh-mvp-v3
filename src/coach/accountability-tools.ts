@@ -8,12 +8,13 @@
  * The caller (runTool in tools.ts) handles validation and the schedule hook.
  */
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   goalProposals,
   memoryEntries,
   memoryEntryAccountability,
+  memoryPages,
   messages,
   type MemoryEntry,
   type Tester,
@@ -95,6 +96,9 @@ export async function makeCommitment(
   await addAccountabilityDetail(db, entry.id, tester.id, {
     quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId, routeVersion: 0,
   });
+  // #444: a new commitment on a goal that had ended makes it a live goal again.
+  await db.update(memoryPages).set({ status: "active", closingReviewedAt: null })
+    .where(and(eq(memoryPages.id, goalPageId), inArray(memoryPages.status, ["done", "dropped"])));
 
   // #443: the first commitment moves the tester to active (replaces choose_goal → lock_plan flow).
   if (tester.phase !== "active") {
@@ -439,8 +443,10 @@ export async function judgeStep(
     resolvedSourceMsg = msg?.id;
   }
 
+  // #444: writeJudgment refuses a verdict its evidence doesn't support; the coach gets the reason back.
+  let entry: MemoryEntry;
   try {
-    var entry = await writeJudgment(db, {
+    entry = await writeJudgment(db, {
       stepEntryId: stepId,
       goalPageId: step.pageId,
       testerId: tester.id,

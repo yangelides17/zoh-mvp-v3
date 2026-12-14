@@ -12,6 +12,7 @@ import { updateTester } from "../testers/testers.js";
 import type { VideoWatcher } from "../video/gemini.js";
 import { findMessage, mediaLabel, messageTime } from "./helpers.js";
 import {
+  addAccountabilityDetail,
   addEntry,
   addForgetTopic,
   clearForgetTopics,
@@ -60,7 +61,7 @@ const schemas = {
       everything: z.boolean().optional(),
     })
     .strict(),
-  add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional() }).strict(),
+  add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional(), commitment: text(40).optional() }).strict(),
   close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
   // #410: read-only query tools
   open_items: z.object({}).strict(),
@@ -138,13 +139,14 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
         text: { type: "string" },
         date: { type: "string", description: "YYYY-MM-DD" },
         page: { type: "string", description: "p: ref (optional, default root)" },
+        commitment: { type: "string", description: "e: ref of the commitment it belongs to (optional). While it is open and not yet due, that commitment isn't flagged as stalled: use it when they're waiting on someone." },
       },
       required: ["type", "text", "date"],
     },
   },
   {
     name: "close_item",
-    description: "Close an open item (todo or followup) when it's done or no longer relevant. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+    description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
     input_schema: {
       type: "object",
       properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] } },
@@ -330,6 +332,7 @@ export async function runMemoryTool(
       const forgottenMsgIds: string[] = [];
       const forgottenPageIds: string[] = [];
       const forgottenEntryIds: string[] = [];
+      let cascade: import("./forget-cascade.js").ForgetCascade = { commitmentIds: [], milestoneIds: [] };
 
       {
         const {
@@ -435,6 +438,9 @@ ${memTree}`;
           if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
         }
 
+        // #444: what leans on the entries about to go, read while they still exist.
+        cascade = await (await import("./forget-cascade.js")).collectForgetCascade(db, tester.id, forgottenEntryIds);
+
         // ── Phase 3: Execute (now do the actual forgetting) ───────────
 
         // 3a. Delete direct-ref entries
@@ -513,15 +519,10 @@ ${memTree}`;
         }
       }
 
-      // #444: forget cascade for logs — reopen steps/milestones that lost their sole evidence
+      // #444: steps and milestones that leaned on a forgotten log reopen; a forgotten milestone bumps its route.
       if (forgottenEntryIds.length) {
-        const { reopenAfterForgottenLogs, forgetMilestoneCascade } = await import("./forget-cascade.js");
-        // Milestone cascade: treat like drop_milestone (bump route_version, null links)
-        for (const id of forgottenEntryIds) {
-          const [entry] = await db.select({ type: memoryEntries.type }).from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
-          if (entry?.type === "milestone") await forgetMilestoneCascade(db, tester.id, id, at);
-        }
-        const reopened = await reopenAfterForgottenLogs(db, tester.id, forgottenEntryIds, at);
+        const { applyForgetCascade } = await import("./forget-cascade.js");
+        const reopened = await applyForgetCascade(db, tester.id, forgottenEntryIds, cascade, at);
         if (reopened.length) removed.push(`reopened: ${reopened.join(", ")}`);
       }
       // #411: delete files and chunks for forgotten messages
@@ -550,16 +551,21 @@ ${memTree}`;
     }
 
     case "add_item": {
-      const { type: itemType, text: itemText, date, page } = parsed.data as z.infer<typeof schemas.add_item>;
+      const { type: itemType, text: itemText, date, page, commitment } = parsed.data as z.infer<typeof schemas.add_item>;
       // Validate date format
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: "date must be YYYY-MM-DD." };
       const doSensitiveCheck = await loadSensitiveCheck();
       const fTopics = await getForgetTopics(db, tester.id);
       const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, itemText, fTopics) : null;
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
+      // #444: an item linked to a commitment sits on that commitment's goal page unless a page is given.
+      const linked = commitment ? await findEntry(db, tester.id, commitment) : undefined;
+      if (commitment && linked?.type !== "commitment") return { ok: false, error: `No commitment ${commitment} for this tester.` };
       // Find the target page (default to root)
       let targetPageId: string;
-      if (page) {
+      if (linked && !page) {
+        targetPageId = linked.pageId;
+      } else if (page) {
         const p = await findPage(db, tester.id, page);
         if (!p) return { ok: false, error: `No page ${page} for this tester.` };
         targetPageId = p.id;
@@ -575,6 +581,7 @@ ${memTree}`;
         text: itemText, when: date,
         sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
       }, at, cl);
+      if (linked) await addAccountabilityDetail(db, entry.id, tester.id, { commitmentId: linked.id });
       return { ok: true, message: `Added ${entryRef(entry.id)} [${itemType}] "${itemText}" due ${date}.`, tester, memoryChanged: true };
     }
 

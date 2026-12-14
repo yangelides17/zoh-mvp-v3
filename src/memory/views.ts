@@ -258,7 +258,11 @@ export async function computePatterns(
 
 // ─── Stall signal ───────────────────────────────────────────────────────
 
-/** Check for stall: 14 days without progress (a log counting toward the current milestone). */
+/**
+ * Check for stall: 14 days without progress (a log counting toward the current milestone).
+ * #444: not while a dated to-do or follow-up linked to the commitment is still open and not yet due.
+ * That is how "waiting on someone" is held: ZOH checks back on the date, and the stall returns after it.
+ */
 export async function checkStallSignal(
   db: Db,
   commitmentId: string,
@@ -266,6 +270,21 @@ export async function checkStallSignal(
 ): Promise<StallSignal | null> {
   const current = await getCurrentMilestone(db, commitmentId);
   if (!current) return null;
+
+  const [waiting] = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        inArray(memoryEntries.type, ["todo", "followup"]),
+        eq(memoryEntries.status, "open"),
+        eq(memoryEntryAccountability.commitmentId, commitmentId),
+        sql`${memoryEntries.when} >= ${asOfDate}`,
+      ),
+    )
+    .limit(1);
+  if (waiting) return null;
 
   const [lastLog] = await db
     .select({ when: memoryEntries.when })

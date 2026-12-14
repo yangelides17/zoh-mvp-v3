@@ -2937,12 +2937,12 @@
    "rule": false
   },
   {
-   "text": "Judge a step: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person.",
+   "text": "Judge a step: kept, partly_kept, missed, or excused. Kept and partly_kept need a log, and excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message), because a verdict has to rest on what they agreed or sent.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > judge_step > description",
    "kind": "tool description",
    "change": "new",
-   "rule": false
+   "reason": "because a verdict has to rest on what they agreed or sent"
   },
   {
    "text": "e: ref",
@@ -2951,6 +2951,14 @@
    "kind": "tool description",
    "change": "moved from src/memory/coach-tools.ts (MEMORY_TOOL_DEFINITIONS > history > description)",
    "rule": false
+  },
+  {
+   "text": "The rhythm's own words the verdict relies on, copied exactly so code can check them",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > judge_step > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "so code can check them"
   },
   {
    "text": "m: ref",
@@ -5054,11 +5062,19 @@
    "rule": false
   },
   {
-   "text": "Close an open item (todo or followup) when it's done or no longer relevant. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+   "text": "e: ref of the commitment it belongs to (optional). While it is open and not yet due, that commitment isn't flagged as stalled: use it when they're waiting on someone.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > add_item > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "use it when they're waiting on someone"
+  },
+  {
+   "text": "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
-   "change": "moved from src/memory/coach-tools.ts (V2_MEMORY_TOOL_DEFINITIONS > close_item > description)",
+   "change": "new",
    "rule": false
   },
   {
@@ -5365,6 +5381,13 @@
    "change": "new"
   },
   {
+   "text": "reopened: ${reopened.join(\", \")}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "Forgotten${removed.length ? `: ${removed.join(\"; \")}` : \"\"}${forgetNote ? ` (won't keep: ${forgetNote})` : \"\"}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
@@ -5394,6 +5417,13 @@
   },
   {
    "text": "Not saved: ${rejection}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "No commitment ${commitment} for this tester.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
    "kind": "tool error",
@@ -6705,6 +6735,20 @@
    "text": "${input.kind}: ${input.title}",
    "file": "src/memory/store.ts",
    "where": "createPage",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "That parent belongs to someone else.",
+   "file": "src/memory/store.ts",
+   "where": "movePage > err",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "moved to ${target.title}: ${entry.text.slice(0, 150)}",
+   "file": "src/memory/store.ts",
+   "where": "moveEntry",
    "kind": "memory block",
    "change": "new"
   },

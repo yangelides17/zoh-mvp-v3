@@ -1,5 +1,5 @@
 {
-  "id": "464c1516-6a00-4a0e-8437-ef5525d5a042",
+  "id": "17883764-1558-47f6-b33f-f4d945699362",
   "prevId": "19d2d648-3a7d-45d5-96eb-70cebae9d9b2",
   "version": "7",
   "dialect": "postgresql",
@@ -3057,6 +3057,18 @@
         "linked_goal_page_id": {
           "name": "linked_goal_page_id",
           "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "placement_checked_at": {
+          "name": "placement_checked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closing_reviewed_at": {
+          "name": "closing_reviewed_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

@@ -528,6 +528,9 @@
             "type": "string"
           }
         },
+        "rhythm_quote": {
+          "type": "string"
+        },
         "constraint_break_notes": {
           "type": "string"
         },
@@ -692,6 +695,9 @@
           "type": "string"
         },
         "page": {
+          "type": "string"
+        },
+        "commitment": {
           "type": "string"
         }
       },

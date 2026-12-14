@@ -20,7 +20,7 @@ import {
   silenceNeeds,
   type Tester,
 } from "../db/schema.js";
-import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findPage, getForgetTopics } from "../memory/store.js";
+import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findMessage, findPage, getForgetTopics } from "../memory/store.js";
 import { writeBrief } from "../schedule/brief.js";
 import { addEntry as addScheduleEntry, meetNeed, type StoreError } from "../schedule/store.js";
 import { entryRef, pageRef } from "../memory/store.js";
@@ -41,12 +41,14 @@ function obj(properties: Record<string, unknown>, required: string[]): Anthropic
 export const JUDGE_TOOLS: Anthropic.Tool[] = [
   {
     name: "write_judgment",
-    description: "Judge a step whose period has ended. Verdict: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person; without one, it's missed.",
+    description: "Judge a step whose period has ended. Verdict: kept, partly_kept, missed, or excused. Kept and partly_kept need at least one log. Excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message); without one, it's missed.",
     input_schema: obj({
       step_id: str("The step entry ref (e:xxxxxxxx)"),
       verdict: str("kept | partly_kept | missed | excused"),
       reason: str("Why, citing the rhythm text and the logs used"),
       log_ids: { type: "array", items: str(), description: "Log entry refs used for this judgment" },
+      rhythm_quote: str("The exact words of the rhythm the verdict relies on, copied from its text"),
+      source_message: str("The m: ref of the person's message the verdict relies on (for excused)"),
       constraint_break_notes: str("If kept but a constraint was broken, note it here"),
     }, ["step_id", "verdict", "reason"]),
   },
@@ -217,18 +219,26 @@ export async function executeJudgeTool(
     if (id) logIds.push(id);
   }
 
-  const entry = await writeJudgment(db, {
-    stepEntryId: stepId,
-    goalPageId: step.pageId,
-    testerId: tester.id,
-    verdict: input.verdict,
-    verdictReason: input.reason,
-    verdictLogIds: logIds.length > 0 ? logIds : undefined,
-    constraintBreakNotes: input.constraint_break_notes,
-    judgedBy: "planning_pass",
-  }, now);
+  const sourceMessage = input.source_message ? await findMessage(db, tester, input.source_message) : undefined;
 
-  return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
+  // #444: writeJudgment refuses a verdict its evidence doesn't support; the judge gets the reason back.
+  try {
+    const entry = await writeJudgment(db, {
+      stepEntryId: stepId,
+      goalPageId: step.pageId,
+      testerId: tester.id,
+      verdict: input.verdict,
+      verdictReason: input.reason,
+      verdictLogIds: logIds.length > 0 ? logIds : undefined,
+      rhythmQuote: input.rhythm_quote,
+      constraintBreakNotes: input.constraint_break_notes,
+      sourceMessageId: sourceMessage?.id,
+      judgedBy: "planning_pass",
+    }, now);
+    return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
+  } catch (err) {
+    return `Judgment refused: ${err instanceof Error ? err.message : String(err)}`;
+  }
 }
 
 /** Execute a designer tool call. Returns the text result. */
