@@ -1262,6 +1262,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         input as z.infer<typeof schemas.manage_schedule>;
       // #433: a founder changing the schedule from the console runs this same code, under their own name: every
       // text is theirs to change, and one they add is the tester's to move or cancel like their own.
+      // The console tries each change here first and rolls it back (`undone` in src/console/chat.ts), which only
+      // undoes database writes. Everything this case does must stay a database write: if it ever sends a text,
+      // starts a planner run or calls an outside service directly, the dry run would do that too, for a change
+      // nobody approved. Change the console's dry run first (skip the effect when trying, or check on Approve only).
       const founder = ctx?.founder;
       const by = founder ?? "coach";
       const asked = founder ? `${founder} asked` : "tester asked";

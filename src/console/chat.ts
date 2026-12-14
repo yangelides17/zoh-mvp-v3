@@ -783,7 +783,10 @@ export const CAPABILITIES: Record<string, Capability> = {
 const NO_TEXT = "No pending text with that id: it already went out or was cancelled. SCHEDULE shows what's planned.";
 const NO_REPEATING = "No repeating text with that name or id. SCHEDULE shows what's set.";
 
-/** Runs a change and rolls it back: what it would answer, with nothing written. */
+/**
+ * Runs a change and rolls it back: what it would answer, with nothing written. Only database writes are undone, so
+ * what runs here must do nothing else (no text sent, no planner run, no outside call): see manage_schedule.
+ */
 async function undone(db: Db, run: (db: Db) => Promise<ToolResult>): Promise<ToolResult> {
   const rollback = new Error("undone");
   let result: ToolResult | undefined;
