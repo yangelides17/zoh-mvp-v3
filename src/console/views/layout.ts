@@ -440,7 +440,7 @@ const SCRIPT = `(function () {
 
 export function layout(title: string, body: string, opts: { name?: string; wide?: boolean } = {}): string {
   const top = opts.name
-    ? `<nav class="top"><a class="brand" href="/console">ZOH</a><div class="row"><details class="menu"><summary aria-label="Menu">⋮</summary><div class="menu-items"><a href="/console/metrics">Metrics</a><a href="/console/settings">Settings</a></div></details><span class="muted">${esc(opts.name)}</span><form class="inline" method="post" action="/console/logout"><button class="small">Log out</button></form></div></nav>`
+    ? `<nav class="top"><a class="brand" href="/console">ZOH</a><div class="row"><details class="menu"><summary aria-label="Menu">⋮</summary><div class="menu-items"><a href="/console/blast">Text everyone</a><a href="/console/metrics">Metrics</a><a href="/console/settings">Settings</a></div></details><span class="muted">${esc(opts.name)}</span><form class="inline" method="post" action="/console/logout"><button class="small">Log out</button></form></div></nav>`
     : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

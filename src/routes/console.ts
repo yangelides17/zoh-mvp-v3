@@ -20,8 +20,11 @@ import {
   waitingAlerts,
   liveItems,
   waitingSuggestionIds,
+  textsSinceReply,
   type SideSection,
 } from "../console/data.js";
+import { audience, blastLines, cancelBlast, draftBlast, MAX_BLAST_FILES, refusal as blastRefusal, sendBlast } from "../console/blast.js";
+import { blastPreview, blastView } from "../console/views/blast.js";
 import { cancelSuggestion, decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
@@ -49,7 +52,7 @@ import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { checkpoints, consoleMessages, goals, memoryEntries, messages, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Message, type Tester } from "../db/schema.js";
+import { blasts, checkpoints, consoleMessages, goals, memoryEntries, messages, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Message, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
@@ -99,6 +102,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
+  /** #435: the numbers this app texts (`*`: everyone), so a blast's list leaves out the rest. */
+  allowedNumbers?: readonly string[];
   /** #345: the pipeline's reply lines, so a console load can drain in-flight replies. */
   lines?: import("../pipeline/conversation.js").ReplyLines;
   now?: () => Date;
@@ -230,6 +235,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     to: header.tester.name ?? "them",
     zone: header.tester.timeZone,
     quiet: quietNow(now, await withDaySteps(opts.db, header.tester, now)),
+    unanswered: await textsSinceReply(opts.db, header.tester),
   });
 
   /**
@@ -250,6 +256,53 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
   app.post("/console/settings/blocked/:id/unblock", action(async (request, reply) => {
     if (isUuid(request.params.id)) await unblockNumber(opts.db, request.params.id);
     return reply.redirect("/console/settings", 303);
+  }));
+
+  // #435: one text to every active tester, or to the people named. Drafted, checked (who gets it), then sent.
+  const blastDeps = { routing, allowedNumbers: opts.allowedNumbers ?? [], media: opts.media, sendblue: opts.sendblue };
+  const draftOf = async (id: string) => (isUuid(id) ? (await opts.db.select().from(blasts).where(and(eq(blasts.id, id), eq(blasts.status, "draft"))))[0] : undefined);
+  app.get("/console/blast", page(async (_request, reply, name) => html(reply, blastView(await blastLines(opts.db), name))));
+  app.post("/console/blast", action(async (request, reply, name) => {
+    let text = request.body?.text;
+    let named = request.body?.named;
+    const files: UploadedFile[] = [];
+    let why: string | undefined;
+    if (request.isMultipart()) {
+      try {
+        for await (const part of request.parts({ limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_BLAST_FILES, fields: 4 } })) {
+          if (part.type === "file") {
+            const bytes = await part.toBuffer();
+            if (part.filename && bytes.length) files.push({ bytes: new Uint8Array(bytes), contentType: part.mimetype || "application/octet-stream", name: part.filename });
+          } else if (part.fieldname === "text") text = String(part.value);
+          else if (part.fieldname === "named") named = String(part.value);
+        }
+      } catch (err) {
+        if (err instanceof app.multipartErrors.RequestFileTooLargeError) why = "A file is over 100 MB, Sendblue's limit.";
+        else if (err instanceof app.multipartErrors.FilesLimitError) why = `At most ${MAX_BLAST_FILES} files a blast.`;
+        else throw err;
+      }
+    }
+    const body = text?.trim() ?? "";
+    why ??= blastRefusal(body, files, MAX_CHAT_CHARS) ?? (files.length && !opts.media ? "Files can't be attached here (no bucket set up)." : undefined);
+    if (why) return html(reply, blastView(await blastLines(opts.db), name, { error: why, text: body, named }), 400);
+    const blast = await draftBlast(opts.db, { media: opts.media, read: opts.chat?.readFile }, { author: name, body, named: named?.trim() || null, files, now: clock() });
+    return reply.redirect(`/console/blast/${blast.id}`, 303);
+  }));
+  app.get("/console/blast/:id", page(async (request, reply, name) => {
+    const blast = await draftOf(request.params.id);
+    if (!blast) return reply.redirect("/console/blast", 303);
+    return html(reply, blastPreview(blast, await audience(opts.db, { ...blastDeps, named: blast.named, now: clock() }), name));
+  }));
+  app.post("/console/blast/:id/send", action(async (request, reply, name) => {
+    const blast = await draftOf(request.params.id);
+    if (!blast) return reply.redirect("/console/blast", 303);
+    const sent = await sendBlast(opts.db, blastDeps, blast.id, clock());
+    if (sent.ok) return reply.redirect("/console/blast", 303);
+    return html(reply, blastPreview(blast, await audience(opts.db, { ...blastDeps, named: blast.named, now: clock() }), name, sent.error), 400);
+  }));
+  app.post("/console/blast/:id/cancel", action(async (request, reply) => {
+    if (isUuid(request.params.id)) await cancelBlast(opts.db, opts.media, request.params.id);
+    return reply.redirect("/console/blast", 303);
   }));
 
   // #432: delete a tester and everything stored for the number, confirmed by its last 4 digits.

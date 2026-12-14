@@ -131,7 +131,7 @@ export interface FounderNowInput {
 /**
  * A "now" founder entry: due immediately, too_late_at at the end of the tester's next day.
  * Missed → founders alerted. Used for "now" requests and proposals that can't be sent yet
- * (3 unanswered, mid-conversation): they wait and retry each tick.
+ * (mid-conversation, their quiet hours): they wait and retry each tick.
  */
 export async function createNowEntry(
   db: Db,

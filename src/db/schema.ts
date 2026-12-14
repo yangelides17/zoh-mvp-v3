@@ -1777,3 +1777,35 @@ export const blockedNumbers = pgTable("blocked_numbers", {
 });
 
 export type BlockedNumber = typeof blockedNumbers.$inferSelect;
+
+export const BLAST_STATUSES = ["draft", "sending", "sent"] as const;
+
+/** #435: a file on a blast: our copy, what ZOH read in it, and Sendblue's link once it's uploaded (at send). */
+export interface BlastFile {
+  key: string;
+  name: string;
+  contentType: string;
+  account: string | null;
+  url?: string;
+}
+
+/**
+ * #435: one text from the founders to many testers. Who got it is each person's schedule entry
+ * (`created_by_ref` "blast:<id>"), so nothing here names a tester. Each app keeps its own.
+ */
+export const blasts = pgTable("blasts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  /** The founder's name. */
+  author: text("author").notNull(),
+  body: text("body").notNull(),
+  status: text("status", { enum: BLAST_STATUSES }).notNull().default("draft"),
+  files: jsonb("files").$type<BlastFile[]>().notNull().default([]),
+  /** The names and numbers typed in; null: every active tester. */
+  named: text("named"),
+  /** People whose text couldn't be queued at send, with why (a line each). */
+  notQueued: jsonb("not_queued").$type<string[]>().notNull().default([]),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+});
+
+export type Blast = typeof blasts.$inferSelect;
