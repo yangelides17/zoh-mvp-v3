@@ -8,7 +8,7 @@ import { notesSections } from "./person.js";
 import { judgedSteps } from "./views.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
-import { memoryStart, messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
+import { memoryStart, messageRef, sentTime } from "./helpers.js";
 import {
   ensureRequiredPages,
   getDailies,
@@ -156,7 +156,8 @@ async function pageSections(db: Db, tester: Tester, now: Date): Promise<string[]
   }
   sections.push(rootLines.join("\n"));
 
-  // 4. Focus goal page (if the tester has one): its parent area's About, its own About + entries, and its step path
+  // 4. Focus goal page (if the tester has one): its parent area's About, its own About + entries. #445: what they've
+  // committed to and where it stands is the accountability state, not here.
   if (tester.goalSlug) {
     const goalPage = await getGoalPage(db, tester.id, tester.goalSlug);
     if (goalPage) {
@@ -292,23 +293,5 @@ async function renderGoalSection(db: Db, tester: Tester, goalPage: MemoryPage, a
     lines.push(`Milestones: ${mLines.join("; ")}`);
   }
 
-  if (goalPage.goalSlug) {
-    const versions = await stepPath(db, tester.id, goalPage.goalSlug);
-    if (versions.length) {
-      const latest = versions.at(-1)!;
-      const steps = versions.map(
-        (v) => `v${v.version}: ${v.step}${v.destination ? ` → ${v.destination}` : ""}${v.endsOn ? ` (lighter, through ${v.endsOn})` : ""}${v.id === latest.id ? " (current)" : ""}`,
-      );
-      lines.push(`Step path: ${steps.join(" → ")}`);
-      // #311: the plan itself is on the sheet (it changes mid-reply); where it's headed and why it is what it is are here.
-      if (latest.destination) lines.push(`Destination: ${latest.destination}`);
-      lines.push(`Why this plan (v${latest.version}): ${latest.reason}`);
-    }
-    const reasons = await switchReasons(db, tester);
-    if (reasons.size > 0) {
-      const entries = [...reasons.entries()].map(([pair, r]) => `${pair}: ${r.reason}`);
-      lines.push(`Goal switches: ${entries.join("; ")}`);
-    }
-  }
   sections.push(lines.join("\n"));
 }

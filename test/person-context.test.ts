@@ -163,7 +163,7 @@ describe("planned texts on the sheet (#311)", () => {
 });
 
 describe("the person context (#311)", () => {
-  it("goes in Yanni's order (brief, coaching, root, goal, step history, days, files, call notes), with the goal page's destination and why, and no plan, commitment words or root About", async () => {
+  it("goes in Yanni's order (brief, coaching, root, goal, step history, days, files, call notes), with nothing from the old plan, no commitment words or root About", async () => {
     const { root } = await ensureRequiredPages(db, tester, NOW);
     await db.update(memoryPages).set({ about: "ROOT ABOUT" }).where(eq(memoryPages.id, root.id));
     const area = await createPage(db, tester.id, { kind: "area", title: "Reading", parentId: root.id }, NOW);
@@ -177,9 +177,8 @@ describe("the person context (#311)", () => {
     await db.insert(onboardingCalls).values({ testerId: tester.id, notes: "Loves sci-fi." });
 
     const block = await memoryBlock(db, tester, NOW);
-    expect(block).toContain("Destination: Finish Dune by New Year's");
-    expect(block).toContain("Why this plan (v1): Ten pages a night builds the habit.");
-    for (const gone of ["Current plan", "I'm all in on this", "ROOT ABOUT"]) expect(block, gone).not.toContain(gone);
+    // #445: nothing from the old plan (its destination, its reason, its step path): what they've committed to is the accountability state.
+    for (const gone of ["Destination:", "Why this plan", "Step path:", "Current plan", "I'm all in on this", "ROOT ABOUT"]) expect(block, gone).not.toContain(gone);
     const order = [BRIEF_LABEL, "Coaching [coaching]", "[root]", "Read more [goal, focus]", "STEP HISTORY", "RECENT DAYS", "FILES THEY SENT", "FROM THEIR ONBOARDING CALL"].map((h) => block.indexOf(h));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);

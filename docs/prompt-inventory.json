@@ -4602,62 +4602,6 @@
    "change": "new"
   },
   {
-   "text": "v${v.version}: ${v.step}${v.destination ? ` → ${v.destination}` : \"\"}${v.endsOn ? ` (lighter, through ${v.endsOn})` : \"\"}${v.id === latest.id ? \" (current)\" : \"\"}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection > steps",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "→ ${v.destination}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection > steps",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "(lighter, through ${v.endsOn})",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection > steps",
-   "kind": "memory block",
-   "change": "moved from src/memory/render.ts (goalLines > steps)"
-  },
-  {
-   "text": "Step path: ${steps.join(\" → \")}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "Destination: ${latest.destination}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "Why this plan (v${latest.version}): ${latest.reason}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${pair}: ${r.reason}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection > entries",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "Goal switches: ${entries.join(\"; \")}",
-   "file": "src/memory/context.ts",
-   "where": "renderGoalSection",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
    "text": "Got it",
    "file": "src/pipeline/inbound.ts",
    "where": "FALLBACK_REPLY",
