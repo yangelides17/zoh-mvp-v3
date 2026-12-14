@@ -87,7 +87,7 @@ export const PROMPT_BUDGET_CHARS = {
   planDesigner: 2900,
   // #360: every tool description ZOH's replies read, field descriptions included (its own tools, the memory tools and
   // watch_video): 13,395 when the rewrite began, its ceiling.
-  tools: 14_500,
+  tools: 16_000, // #443: raised for accountability tools
 } as const satisfies Record<RuleKey | "brief" | "core" | "onboarding" | "examples" | "voice" | "tools", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */

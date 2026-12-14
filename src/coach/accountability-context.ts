@@ -27,16 +27,20 @@ import { localDate } from "./state.js";
 /** Max goals shown in full. */
 const MAX_FULL_GOALS = 3;
 
-/** Build the accountability block for the coach's system prompt. */
-export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Promise<string> {
+/** Build the accountability block for the coach's system prompt.
+ *  Returns null when the tester has no active goal pages (no accountability data). */
+export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Promise<string | null> {
   const date = serviceDate(now, tester);
   const tz = tester.timeZone;
-  const sections: string[] = [];
 
   const goalPages = await getActiveGoalPages(db, tester.id, date);
-  if (goalPages.length === 0) {
-    sections.push("No active goals.");
-  } else {
+  if (goalPages.length === 0) return null;
+
+  // #443: include the accountability instructions alongside the data
+  const { ACCOUNTABILITY_INSTRUCTIONS } = await import("./accountability-prompt.js");
+  const sections: string[] = [ACCOUNTABILITY_INSTRUCTIONS, "\n# ACCOUNTABILITY STATE\n"];
+
+  {
     // Load all views for priority sorting
     const views: { gv: GoalPageView; priority: { hasDueSteps: boolean; nearestMilestoneDate: string | null; latestActivity: Date } }[] = [];
 

@@ -98,6 +98,10 @@ export async function changeCommitment(
   const [oldEntry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentId)).limit(1);
   if (!oldEntry) return { ok: false, error: "Commitment entry not found" };
 
+  // Get the old detail's route_version before replace
+  const [oldDetail] = await db.select({ routeVersion: memoryEntryAccountability.routeVersion })
+    .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, commitmentId)).limit(1);
+
   // replaceEntry handles: mark old as "expired", create new version, migrate all references
   const newEntry = await replaceEntry(db, oldEntry, {
     pageId: oldEntry.pageId, testerId: tester.id, type: "commitment",
@@ -106,7 +110,7 @@ export async function changeCommitment(
 
   await addAccountabilityDetail(db, newEntry.id, tester.id, {
     quotedYes: input.quoted_yes, quoteMessageId: input.source_message,
-    // route_version carried by migrateReferences in replaceEntry
+    routeVersion: oldDetail?.routeVersion ?? 0,
   });
 
   return { ok: true, message: `Commitment updated: ${entryRef(oldEntry.id)} → ${entryRef(newEntry.id)} "${input.text}"` };
@@ -297,10 +301,15 @@ export async function addLog(
     if (dupe) return { ok: false, error: "Duplicate log: same message, milestone and amount label already recorded" };
   }
 
+  // Log entries need a when date — use as_of if provided, otherwise today
+  const { serviceDate } = await import("../time.js");
+  const logDate = input.as_of ?? serviceDate(now, tester);
+
   const entry = await addEntry(db, {
     pageId: goalPageId, testerId: tester.id, type: "log",
     text: input.amount_label ? `${input.amount_value ?? ""} ${input.amount_label}` : "progress",
     sourceMessageId: input.source_message,
+    when: logDate,
     ...(input.as_of ? { asOf: input.as_of } : {}),
   }, now);
 

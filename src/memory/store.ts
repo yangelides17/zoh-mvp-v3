@@ -541,14 +541,8 @@ async function migrateReferences(db: Db, oldEntry: MemoryEntry, newEntry: Memory
     // Rhythm needs
     await db.update(rnTable).set({ commitmentId: newEntry.id }).where(eq(rnTable.commitmentId, oldEntry.id));
 
-    // Carry route_version from old detail to new
-    const [oldDetail] = await db.select({ routeVersion: memoryEntryAccountability.routeVersion })
-      .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, oldEntry.id)).limit(1);
-    if (oldDetail) {
-      await db.update(memoryEntryAccountability)
-        .set({ routeVersion: oldDetail.routeVersion })
-        .where(eq(memoryEntryAccountability.entryId, newEntry.id));
-    }
+    // route_version is carried by the caller (changeCommitment) after creating the detail row,
+    // since the detail doesn't exist yet at this point.
   }
 
   if (oldEntry.type === "rhythm") {

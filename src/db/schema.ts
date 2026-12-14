@@ -877,7 +877,7 @@ export const memoryEntries = pgTable(
     check(
       "memory_entries_type_status_check",
       sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and ${t.status} in ('current', 'expired'))
-          or (${t.type} in ('commitment', 'rhythm') and ${t.status} in ('open', 'done', 'dropped', 'paused'))
+          or (${t.type} in ('commitment', 'rhythm') and ${t.status} in ('open', 'done', 'dropped', 'paused', 'expired'))
           or (${t.type} in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
     // Dated types require a when. Undated: fact/note/unsure + commitment/rhythm/judgment/milestone (milestones hold dates in the detail table)

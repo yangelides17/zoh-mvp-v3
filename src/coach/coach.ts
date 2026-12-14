@@ -231,11 +231,7 @@ export function createCoach(opts: CoachOptions): Replier {
     if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
     if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
     const { core, moments } = instructionsFor(parts, opts.voice);
-    // #443: accountability instructions always included for active-phase testers
-    const { ACCOUNTABILITY_INSTRUCTIONS } = require("./accountability-prompt.js") as { ACCOUNTABILITY_INSTRUCTIONS: string };
-    const blocks = [core, ACCOUNTABILITY_INSTRUCTIONS];
-    if (moments) blocks.push(moments);
-    return blocks;
+    return moments ? [core, moments] : [core];
   };
   /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
   let notesUnsupported = false;
@@ -309,11 +305,12 @@ export function createCoach(opts: CoachOptions): Replier {
         // #311: its size, kept with the message for later cost-per-tester work (no alert).
         onMemory?.(memory.length);
       }
-      // #443: accountability block — goals, commitments, steps, agenda, proposals
+      // #443: accountability block — goals, commitments, steps, agenda, proposals.
+      // Only present when the tester has active goal pages (accountability entries).
       let acctBlock: string | undefined;
       try {
         const { accountabilityBlock: buildAcctBlock } = await import("./accountability-context.js");
-        acctBlock = await buildAcctBlock(db, initial, now);
+        acctBlock = (await buildAcctBlock(db, initial, now)) ?? undefined;
       } catch {
         // Non-fatal: accountability context not available
       }

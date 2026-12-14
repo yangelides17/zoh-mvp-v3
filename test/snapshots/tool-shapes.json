@@ -698,6 +698,285 @@
     }
   },
   {
+    "name": "make_commitment",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "goal_page_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal_page_id",
+        "text",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "change_commitment",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commitment_id",
+        "text",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "make_rhythm",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "goal_page_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "serves_commitments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string"
+        },
+        "streak_choice": {
+          "type": "string",
+          "enum": [
+            "carry",
+            "restart"
+          ]
+        }
+      },
+      "required": [
+        "goal_page_id",
+        "text",
+        "serves_commitments",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "change_rhythm",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "rhythm_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "serves_commitments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string"
+        },
+        "streak_choice": {
+          "type": "string",
+          "enum": [
+            "carry",
+            "restart"
+          ]
+        },
+        "streak_reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rhythm_id",
+        "text",
+        "quoted_yes",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "pause_accountability",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "resume_accountability",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "add_log",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "source_message": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "milestone": {
+          "type": "string"
+        },
+        "amount_value": {
+          "type": "string"
+        },
+        "amount_label": {
+          "type": "string"
+        },
+        "as_of": {
+          "type": "string"
+        },
+        "proof_file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_message"
+      ]
+    }
+  },
+  {
+    "name": "judge_step",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "kept",
+            "partly_kept",
+            "missed",
+            "excused"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "log_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "constraint_break_notes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "verdict",
+        "reason"
+      ]
+    }
+  },
+  {
+    "name": "accept_goal_proposal",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id"
+      ]
+    }
+  },
+  {
+    "name": "decline_goal_proposal",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id"
+      ]
+    }
+  },
+  {
     "name": "save_preference",
     "input_schema": {
       "type": "object",

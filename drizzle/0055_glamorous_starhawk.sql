@@ -38,6 +38,7 @@ CREATE TABLE "silence_needs" (
 	CONSTRAINT "silence_needs_commitment_unique" UNIQUE("commitment_id")
 );
 --> statement-breakpoint
+ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_type_status_check";--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_since" date;--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_reason" text;--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "judged_by" text;--> statement-breakpoint
@@ -63,4 +64,7 @@ CREATE INDEX "rhythm_needs_tester_date_idx" ON "rhythm_needs" USING btree ("test
 CREATE INDEX "rhythm_needs_commitment_idx" ON "rhythm_needs" USING btree ("commitment_id");--> statement-breakpoint
 CREATE INDEX "silence_needs_tester_idx" ON "silence_needs" USING btree ("tester_id");--> statement-breakpoint
 ALTER TABLE "rules" ADD CONSTRAINT "rules_scope_memory_entries_id_fk" FOREIGN KEY ("scope") REFERENCES "public"."memory_entries"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "rules_scope_idx" ON "rules" USING btree ("scope");
+CREATE INDEX "rules_scope_idx" ON "rules" USING btree ("scope");--> statement-breakpoint
+ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_type_status_check" CHECK (("memory_entries"."type" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and "memory_entries"."status" in ('current', 'expired'))
+          or ("memory_entries"."type" in ('commitment', 'rhythm') and "memory_entries"."status" in ('open', 'done', 'dropped', 'paused', 'expired'))
+          or ("memory_entries"."type" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and "memory_entries"."status" in ('open', 'done', 'dropped')));
