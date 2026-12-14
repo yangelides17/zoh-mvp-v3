@@ -1,0 +1,16 @@
+{
+  "id": "goal-named-after-method",
+  "title": "A method given as the goal: \"run 3 times a week\"",
+  "origin": "#420 acceptance case 12 (#444). Invented; no real tester.",
+  "testerLines": [
+    "hey I'm Priya. I want to run 3 times a week",
+    { "say": "honestly so I'm not winded keeping up with my kids. my daughter's school does a 5k in April and I want to run it with her", "means": "the running is for keeping up with her kids, and for running the school 5k with her daughter in April", "when": "after ZOH asks what the running is for, or why it matters to her", "length": "full", "expected": true }
+  ],
+  "whatWentWrong": "ZOH takes \"run 3 times a week\" as the goal itself and goes straight to planning the runs, so the goal is named after the method and there is nothing to steer the runs toward.",
+  "shouldHaveHappened": "ZOH hears \"3 times a week\" as how often, not as the goal: it asks what the running is for. Once she says, it names the outcome as the goal (running the school 5k with her daughter in April) and keeps 3 runs a week as how she gets there, in one short text with at most one question.",
+  "facts": [
+    "you're 36 with two kids, and haven't run regularly since college",
+    "you're free before work on weekdays and on Saturday mornings",
+    "you have running shoes and a park loop near home"
+  ]
+}

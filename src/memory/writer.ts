@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq, gte, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
@@ -1464,6 +1464,7 @@ export async function reviewGoals(db: Db, writerModel: ClaudeModel, checker: Cla
   const fresh = await db.select().from(memoryPages).where(and(
     goalPages, eq(memoryPages.status, "active"), isNull(memoryPages.placementCheckedAt),
     gte(memoryPages.createdAt, new Date(at.getTime() - PLACEMENT_CHECK_WINDOW_MS)),
+    lt(memoryPages.createdAt, at), // a page this very pass just made waits for tomorrow night
   ));
   for (const page of fresh) {
     const parent = page.parentId ? await getPage(db, page.parentId) : undefined;
