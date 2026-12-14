@@ -272,10 +272,12 @@ export async function sendChecksForEntry(db: Db, tester: Tester, entry: Schedule
   if (!base.blocked) {
     // Mid-conversation (10 min): a founder's "ZOH texts about…" or ask-now waits for the chat to settle.
     // Word-for-word texts go as soon as the reply-in-progress check clears, as before.
-    // #434: approved wording ZOH may adjust waits too: its review belongs after the chat settles, not in the middle.
+    // #434: approved wording ZOH is about to review waits too: the review belongs after the chat settles, not in the
+    // middle. With nothing new from them since it was approved there's no review, so it goes like any exact text.
     if (entry.createdBy === "founder" && (!entry.exactText || entry.adjustable)) {
       const lastIn = await lastInboundAt(db, tester);
-      if (lastIn && now.getTime() - lastIn.getTime() < MID_CONVERSATION_MS) return { blocked: true, reason: "mid-conversation" };
+      const due = !entry.exactText || textedSince(entry, lastIn);
+      if (due && lastIn && now.getTime() - lastIn.getTime() < MID_CONVERSATION_MS) return { blocked: true, reason: "mid-conversation" };
     }
     return base;
   }
@@ -460,7 +462,9 @@ function errorText(err: unknown): string {
 async function sendApproved(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<void> {
   const { db, log } = deps;
   const lastIn = entry.adjustable && deps.wakeUp && deps.sendblue ? await lastInboundAt(db, tester) : undefined;
-  if (!lastIn || lastIn <= (entry.reviewedAt ?? entry.createdAt)) return sendExact(deps, tester, entry, now);
+  if (!textedSince(entry, lastIn)) return sendExact(deps, tester, entry, now);
+  // The review didn't happen: the approved words still go, and the entry says so (the founders can see it went unread).
+  const unreviewed = (why: string) => sendExact(deps, tester, entry, now, { text: entry.exactText!, outcome: `sent as approved: ${why}` });
 
   await logEvent(db, entry.id, now, "woke", "dispatcher", "review of approved wording");
   let result: WakeUpOutcome;
@@ -468,7 +472,7 @@ async function sendApproved(deps: DispatcherDeps, tester: Tester, entry: Schedul
     result = await deps.wakeUp!(db, tester, [entry], now);
   } catch (err) {
     log.warn({ contact: maskNumber(tester.phone), entryId: entry.id, err: safeError(err) }, "Review of approved wording failed; sending it as approved");
-    return sendExact(deps, tester, entry, now);
+    return unreviewed(`ZOH's review failed (${errorText(err)})`);
   }
   if (result && "text" in result) {
     const changed = result.text !== entry.exactText;
@@ -476,11 +480,16 @@ async function sendApproved(deps: DispatcherDeps, tester: Tester, entry: Schedul
     return sendExact(deps, tester, entry, now, { text: result.text, outcome, timings: result.timings });
   }
   // Only its own clear skip holds an approved text back; anything else (no decision, a move it wasn't offered) sends it.
-  if (!result || "moved" in result || result.alert) return sendExact(deps, tester, entry, now);
+  if (!result || "moved" in result || result.alert) return unreviewed("ZOH's review ended with no decision");
   await db.update(scheduleEntries).set({ status: "skipped", outcome: result.skipped, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
   await logEvent(db, entry.id, now, "skipped", "wakeup", result.skipped);
   await notifyFounderSkip(db, tester.id, entry, result.skipped, now);
   log.info({ event: "schedule.skipped", contact: maskNumber(tester.phone), entry_id: entry.id, reason: result.skipped }, "schedule.skipped");
+}
+
+/** #434: they've texted since these words were approved (or last changed), so there's something to review them against. */
+function textedSince(entry: ScheduleEntry, lastIn: Date | undefined): boolean {
+  return !!lastIn && lastIn > (entry.reviewedAt ?? entry.createdAt);
 }
 
 /** Sends a founder's text: its approved words, or (#434) what ZOH's review made of them. */

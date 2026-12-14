@@ -184,6 +184,8 @@ describe("a future text they've texted since (#434)", () => {
     await tick(at(TUE, "18:01"));
     expect(sends().at(-1)).toBe(APPROVED);
     expect(await theSuggestion()).toMatchObject({ outcome: "delivered" });
+    // The founders can see it went without the review it was due.
+    expect((await founderEntries())[0]!.outcome).toMatch(/sent as approved: ZOH's review failed/);
   });
 
   it("ZOH skips it: nothing goes, the founders see why, and the next step stays open for ZOH to raise later", async () => {

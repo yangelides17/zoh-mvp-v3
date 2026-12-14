@@ -8,7 +8,7 @@
  * each tick → past too_late_at → missed → founders alerted (founder entries always alert).
  */
 
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { consoleMessages, scheduleEntries, type Tester } from "../db/schema.js";
 import { addEntry, type AddEntryResult, type StoreError } from "./store.js";
@@ -241,7 +241,9 @@ export async function editQueuedText(db: Db, o: { testerId: string; ref: string;
       .update(scheduleEntries)
       .set({
         // A plain text is named by its opening words (the Schedule tab shows them).
-        ...(o.text ? { exactText: o.text, reviewedAt: o.at, ...(o.ref.startsWith("request:") ? { purpose: `Founder text: ${o.text.slice(0, 80)}` } : {}) } : {}),
+        // Only changed words are a new approval: the card posts its words with every switch, and unlocking a text
+        // because of something they said mustn't mark that as already read.
+        ...(o.text ? { exactText: o.text, reviewedAt: sql`case when ${scheduleEntries.exactText} is distinct from ${o.text} then ${o.at.toISOString()}::timestamptz else ${scheduleEntries.reviewedAt} end`, ...(o.ref.startsWith("request:") ? { purpose: `Founder text: ${o.text.slice(0, 80)}` } : {}) } : {}),
         ...(o.exactly !== undefined ? { adjustable: !o.exactly } : {}),
         updatedAt: o.at,
       })

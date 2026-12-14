@@ -220,6 +220,34 @@ describe("a card waiting for its time (#434)", () => {
     expect(zoh.requests).toHaveLength(calls);
   });
 
+  it("unlocking a queued card after they've texted still gets ZOH's review: the card's words posted with the switch aren't a new approval", async () => {
+    const d = await draft("suggest_next_step", { ...NEXT_STEP, at: `${TUE} 18:00`, exactly: true });
+    await press(d);
+    zoh.script("Enjoy.");
+    await texts("Dinner out tonight with my sister", at(TUE, "15:00"));
+    const calls = zoh.requests.length;
+    now = at(TUE, "16:00");
+    // The lock is a button inside the card's form, so the browser sends the words along with it.
+    expect((await post(`/suggestions/${(await theSuggestion()).id}/edit`, { text: APPROVED, exactly: "false" })).statusCode).toBe(303);
+    zoh.script({ tools: [{ name: "send_this_text", input: { text: APPROVED } }] });
+    await tick(at(TUE, "18:01"));
+    expect(sends().at(-1)).toBe(APPROVED);
+    expect(zoh.requests).toHaveLength(calls + 1);
+  });
+
+  it("Send now a few minutes after they texted: nothing new since approval, so it goes at once, unlocked or not", async () => {
+    zoh.script("Nice.");
+    await texts("Just got home", at(TUE, "11:57"));
+    const before = sends().length;
+    const calls = zoh.requests.length;
+    const d = await draft("suggest_next_step", { ...NEXT_STEP, when: "now" });
+    await press(d);
+    expect(await founderEntry()).toMatchObject({ adjustable: true });
+    await tick(at(TUE, "12:01"));
+    expect(sends().slice(before)).toEqual([APPROVED]);
+    expect(zoh.requests).toHaveLength(calls);
+  });
+
   it("the lock flips on a queued card too", async () => {
     const d = await draft("suggest_next_step", { ...NEXT_STEP, at: `${TUE} 18:00` });
     await press(d);
