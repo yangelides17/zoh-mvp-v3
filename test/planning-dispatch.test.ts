@@ -450,3 +450,135 @@ describe("advisory lock", () => {
     releaseLock(tester.id);
   });
 });
+
+// ─── Silence alert key includes milestone ─────────────────────────────
+
+describe("silence alert key per milestone", () => {
+  it("M1 alert, M1 closes, M2 goes silent → second alert fires", async () => {
+    // Add two milestones
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "Section 1",
+      date: { by: "2026-12-20" }, seenVersion: 0,
+    });
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "Section 2",
+      date: { by: "2026-12-28" }, seenVersion: 1,
+    });
+
+    await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
+
+    // Run 1: planner "ran" but didn't fix it → alert fires for M1
+    const d1 = createDispatcher(deps({
+      runPlanner: async () => "ran",
+      now: () => zonedTime("2026-12-15", "12:00", TZ),
+    }));
+    await d1.tick();
+
+    const alerts1 = await db.select().from(consoleMessages)
+      .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
+    const silenceAlerts1 = alerts1.filter((a) => a.eventKey?.startsWith("silence_need_unmet:"));
+    expect(silenceAlerts1).toHaveLength(1);
+    expect(silenceAlerts1[0]!.eventKey).toContain(commitmentEntry.id);
+
+    // Close M1 (advance to M2)
+    const { getMilestonesForCommitment } = await import("../src/memory/milestone-tools.js");
+    const milestones = await getMilestonesForCommitment(db, commitmentEntry.id);
+    const m1 = milestones.find((m) => m.label === "M1")!;
+    await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, m1.entry.id));
+
+    // Reset silence need so it can fire again for M2
+    await populateSilenceNeeds(db, tester.id, "2026-12-22", TZ);
+    // Reset attempts so it's eligible
+    await db.update(silenceNeeds).set({ reviewAttempts: 0, lastReviewAt: null }).where(eq(silenceNeeds.commitmentId, commitmentEntry.id));
+
+    // Run 2: same commitment, different milestone key → new alert
+    const d2 = createDispatcher(deps({
+      runPlanner: async () => "ran",
+      now: () => zonedTime("2026-12-22", "12:00", TZ),
+    }));
+    await d2.tick();
+
+    const alerts2 = await db.select().from(consoleMessages)
+      .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
+    const silenceAlerts2 = alerts2.filter((a) => a.eventKey?.startsWith("silence_need_unmet:"));
+    // Two alerts: one for M1's key, one for M2's key
+    expect(silenceAlerts2).toHaveLength(2);
+  });
+});
+
+// ─── Failed run retries ───────────────────────────────────────────────
+
+describe("failed run retries", () => {
+  it("failed rhythm need retries after 15 min, exhausts after 3 attempts", async () => {
+    await createStepWithNeed("2026-12-15", ["18:00"]);
+
+    let calls = 0;
+    // Attempt 1: fails
+    const d1 = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "failed"; },
+      now: () => zonedTime("2026-12-15", "19:00", TZ),
+    }));
+    await d1.tick();
+    expect(calls).toBe(1);
+
+    // Need should have 1 attempt, not exhausted
+    let [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
+    expect(need!.reviewAttempts).toBe(1);
+
+    // Tick again immediately — should NOT retry (cooldown)
+    calls = 0;
+    await d1.tick();
+    expect(calls).toBe(0);
+
+    // Attempt 2: 20 min later, fails
+    calls = 0;
+    const d2 = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "failed"; },
+      now: () => zonedTime("2026-12-15", "19:20", TZ),
+    }));
+    await d2.tick();
+    expect(calls).toBe(1);
+    [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
+    expect(need!.reviewAttempts).toBe(2);
+
+    // Attempt 3: 40 min later, fails → exhausted, alert fires
+    calls = 0;
+    const d3 = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "failed"; },
+      now: () => zonedTime("2026-12-15", "19:40", TZ),
+    }));
+    await d3.tick();
+    expect(calls).toBe(1);
+    [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
+    expect(need!.reviewAttempts).toBe(3);
+
+    // Alert should have been raised
+    const alerts = await db.select().from(consoleMessages)
+      .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
+    expect(alerts.some((a) => a.eventKey?.startsWith("rhythm_need_unmet:"))).toBe(true);
+
+    // Attempt 4: exhausted, should NOT retry
+    calls = 0;
+    const d4 = createDispatcher(deps({
+      runPlanner: async () => { calls++; return "failed"; },
+      now: () => zonedTime("2026-12-15", "20:00", TZ),
+    }));
+    await d4.tick();
+    expect(calls).toBe(0);
+  });
+
+  it('"ran" burns the single attempt immediately', async () => {
+    await createStepWithNeed("2026-12-15", ["18:00"]);
+
+    const d = createDispatcher(deps({
+      runPlanner: async () => "ran",
+      now: () => zonedTime("2026-12-15", "19:00", TZ),
+    }));
+    await d.tick();
+
+    const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
+    expect(need!.reviewAttempts).toBe(3); // MAX, burned immediately
+  });
+});

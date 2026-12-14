@@ -24,7 +24,7 @@ import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findPage,
 import { writeBrief } from "../schedule/brief.js";
 import { addEntry as addScheduleEntry, meetNeed, type StoreError } from "../schedule/store.js";
 import { entryRef, pageRef } from "../memory/store.js";
-import { searchMemory, sensitiveCheck } from "../memory/writer.js";
+import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
 import { parseLocalDateTime } from "../time.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
@@ -204,6 +204,13 @@ export async function executeJudgeTool(
   const [step] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, stepId)).limit(1);
   if (!step) return `Step entry not found`;
 
+  // Tier 2 narrower check: the person's own health OK, other people's sensitive details blocked
+  if (ctx.checker) {
+    const forgetTopics = await getForgetTopics(db, tester.id);
+    const rejection = await accountabilitySensitiveCheck(ctx.checker, input.reason, forgetTopics);
+    if (rejection) return `Blocked by accountability check: ${rejection}`;
+  }
+
   const logIds: string[] = [];
   for (const ref of input.log_ids ?? []) {
     const id = await resolveEntryRef(db, tester.id, ref);
@@ -234,6 +241,13 @@ export async function executeDesignerTool(
 
   switch (name) {
     case "design_step": {
+      // Tier 2 narrower check: the person's own health OK, other people's sensitive details blocked
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, input.text, forgetTopics);
+        if (rejection) return `Blocked by accountability check: ${rejection}`;
+      }
+
       const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
       if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
       const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
@@ -242,26 +256,30 @@ export async function executeDesignerTool(
       const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
       const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
 
-      const entry = await addEntry(db, {
-        pageId: goalPageId,
-        testerId: tester.id,
-        type: "step",
-        text: input.text,
-        when: input.period_date,
-      }, now);
-      await addAccountabilityDetail(db, entry.id, tester.id, {
-        commitmentId,
-        period: input.period,
-        rhythmVersionId: rhythmVersionId ?? undefined,
-        milestoneId: milestoneId ?? undefined,
-        todoId: todoId ?? undefined,
-      });
+      // Fix 4: step + detail + rhythm_need in one transaction
+      const entry = await db.transaction(async (tx) => {
+        const e = await addEntry(tx, {
+          pageId: goalPageId,
+          testerId: tester.id,
+          type: "step",
+          text: input.text,
+          when: input.period_date,
+        }, now);
+        await addAccountabilityDetail(tx, e.id, tester.id, {
+          commitmentId,
+          period: input.period,
+          rhythmVersionId: rhythmVersionId ?? undefined,
+          milestoneId: milestoneId ?? undefined,
+          todoId: todoId ?? undefined,
+        });
 
-      // Upsert the rhythm_need for this step (the model provides expected_work_times)
-      if (rhythmVersionId) {
-        const { upsertRhythmNeed } = await import("./needs.js");
-        await upsertRhythmNeed(db, tester.id, entry.id, rhythmVersionId, commitmentId, input.period_date, input.period, input.expected_work_times ?? []);
-      }
+        // Upsert the rhythm_need for this step (the model provides expected_work_times)
+        if (rhythmVersionId) {
+          const { upsertRhythmNeed } = await import("./needs.js");
+          await upsertRhythmNeed(tx, tester.id, e.id, rhythmVersionId, commitmentId, input.period_date, input.period, input.expected_work_times ?? []);
+        }
+        return e;
+      });
 
       return `Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`;
     }

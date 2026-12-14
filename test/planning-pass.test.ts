@@ -615,3 +615,88 @@ describe("e2e: pre-milestone rules fire on the right days", () => {
     expect(after).toHaveLength(0);
   });
 });
+
+// ─── Privacy: tier 2 on steps and judgments ───────────────────────────
+
+describe("tiered privacy checks", () => {
+  it("judgment reason mentioning another person's overdose is blocked", async () => {
+    await setupGoalStructure();
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 3", when: "2026-12-14",
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+
+    // The checker rejects: another person's sensitive detail
+    const checker = new FakeClaudeModel("REJECT: mentions another person's overdose");
+    const model = new FakeClaudeModel().script(
+      { tools: [{ name: "write_judgment", input: {
+        step_id: eref(step.id), verdict: "excused",
+        reason: "My sister relapsed and overdosed, I had to go to the hospital",
+      }}]},
+      "Done.",
+      { tools: [{ name: "write_brief", input: { brief: "Hard week.", refs: {} } }]},
+      "Done.",
+    );
+
+    const result = await runPlanningPass({ db, model, checker, log: noopLog, trigger: "nightly" }, tester, NOW);
+    // Judgment should still count as "judged" (tool was called) but writeJudgment not invoked
+    expect(result.judge.stepsJudged).toBe(1);
+    // No judgment entry written (the step stays open)
+    const judgments = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.judgmentStepId, step.id));
+    expect(judgments).toHaveLength(0);
+  });
+
+  it("judgment about the person's own anxiety is allowed", async () => {
+    await setupGoalStructure();
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 3", when: "2026-12-14",
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+
+    // The checker allows: the person's own mental health
+    const checker = new FakeClaudeModel("SAFE");
+    const model = new FakeClaudeModel().script(
+      { tools: [{ name: "write_judgment", input: {
+        step_id: eref(step.id), verdict: "excused",
+        reason: "Skipped, my anxiety was bad today",
+      }}]},
+      "Done.",
+      { tools: [{ name: "write_brief", input: { brief: "Tough day.", refs: {} } }]},
+      "Done.",
+    );
+
+    const result = await runPlanningPass({ db, model, checker, log: noopLog, trigger: "nightly" }, tester, NOW);
+    expect(result.judge.stepsJudged).toBe(1);
+    const judgments = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.judgmentStepId, step.id));
+    expect(judgments).toHaveLength(1);
+    expect(judgments[0]!.verdict).toBe("excused");
+  });
+
+  it("design_step text about another person's therapy is blocked", async () => {
+    await setupGoalStructure();
+
+    const checker = new FakeClaudeModel("REJECT: another person's therapy");
+    const model = new FakeClaudeModel().script(
+      { tools: [
+        { name: "design_step", input: {
+          commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id),
+          text: "Help my friend through their therapy session",
+          period: "day", period_date: "2026-12-15",
+          rhythm_version_id: eref(rhythmEntry.id),
+        }},
+        { name: "write_brief", input: { brief: "Support.", refs: {} } },
+      ]},
+      "Done.",
+    );
+
+    const result = await runPlanningPass({ db, model, checker, log: noopLog, trigger: "nightly" }, tester, NOW);
+    // The step was blocked — no step entry created
+    const steps = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step")));
+    expect(steps).toHaveLength(0);
+  });
+});

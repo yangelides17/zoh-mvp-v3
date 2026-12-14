@@ -234,7 +234,6 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
         timeoutMs: 180_000,
       })
     : undefined;
-  const designer = makeDesigner(config, p.db, p.media, p.watcher);
   return createMemoryKeeper({
     db: p.db,
     pool: opts?.pool,

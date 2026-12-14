@@ -83,7 +83,7 @@ export async function runPlanningPass(
     // Phase 1: Judge (nightly only — review runs skip this)
     if (!isReview) {
       try {
-        judge = await runJudge(db, tester, model, now, runId, log);
+        judge = await runJudge(db, tester, model, checker, now, runId, log);
         log.info({ ...ctx, event: "planning.judge", stepsJudged: judge.stepsJudged, rounds: judge.rounds }, "Judge phase complete");
       } catch (err) {
         log.error({ ...ctx, err, event: "planning.judge.error" }, "Judge phase failed");

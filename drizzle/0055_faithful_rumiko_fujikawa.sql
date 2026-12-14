@@ -19,6 +19,7 @@ CREATE TABLE "rhythm_needs" (
 	"met_by" text[],
 	"declined_reason" text,
 	"review_ran_at" timestamp with time zone,
+	"review_attempts" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "rhythm_needs_step_unique" UNIQUE("step_id")
 );
@@ -31,6 +32,8 @@ CREATE TABLE "silence_needs" (
 	"next_wakeup_entry_id" uuid,
 	"declined_reason" text,
 	"reviewed_for" text,
+	"last_review_at" timestamp with time zone,
+	"review_attempts" integer DEFAULT 0 NOT NULL,
 	"checked_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "silence_needs_commitment_unique" UNIQUE("commitment_id")
 );

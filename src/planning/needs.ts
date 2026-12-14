@@ -11,7 +11,7 @@
  * All time comparisons use zonedTime with tester.timeZone.
  */
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -47,7 +47,7 @@ export async function upsertRhythmNeed(
  * Is a rhythm need met? One query: join schedule_entries to schedule_pointers,
  * filter by tester, status in (pending, sent), pointer ref = step prefix. LIMIT 1.
  */
-async function isRhythmNeedMet(db: Db, testerId: string, stepId: string): Promise<boolean> {
+export async function isRhythmNeedMet(db: Db, testerId: string, stepId: string): Promise<boolean> {
   const prefix = stepId.slice(0, 8);
   const [row] = await db
     .select({ id: scheduleEntries.id })
@@ -65,8 +65,8 @@ async function isRhythmNeedMet(db: Db, testerId: string, stepId: string): Promis
 
 // ─── Silence needs (per commitment) ──────────────────────────────────
 
-/** Compute the silence-review key for a commitment's current state. */
-async function silenceKey(db: Db, commitmentId: string, asOfDate: string): Promise<string> {
+/** Compute the silence-review key for a commitment's current state. Exported for the dispatcher's alert key. */
+export async function silenceKey(db: Db, commitmentId: string, asOfDate: string): Promise<string> {
   const ms = await getCurrentMilestone(db, commitmentId);
   if (ms) return ms.entry.id;
   // Undated: key by the week start so it refreshes weekly
@@ -99,8 +99,8 @@ export async function refreshSilenceNeed(
   const patch = {
     milestoneId: milestone?.entry.id ?? null,
     checkedAt: new Date(),
-    // Clear reviewedFor when met, so going silent again gets a fresh attempt
-    ...(met ? { reviewedFor: null } : {}),
+    // Clear reviewedFor and reset attempts when met, so going silent again gets a fresh attempt
+    ...(met ? { reviewedFor: null, reviewAttempts: 0, lastReviewAt: null } : {}),
   };
   if (existing) {
     await db.update(silenceNeeds).set(patch).where(eq(silenceNeeds.id, existing.id));
@@ -114,7 +114,7 @@ export async function refreshSilenceNeed(
  * filter by tester, status pending, due before deadline, pointer ref in (commitment
  * + milestone + step prefixes). LIMIT 1.
  */
-async function isSilenceUnmet(
+export async function isSilenceUnmet(
   db: Db, testerId: string, commitmentId: string, asOfDate: string, timeZone: string,
 ): Promise<boolean> {
   const milestone = await getCurrentMilestone(db, commitmentId);
@@ -149,10 +149,16 @@ async function isSilenceUnmet(
 
 // ─── Dispatcher queries ───────────────────────────────────────────────
 
+/** Max review attempts before the need is considered exhausted. */
+export const MAX_REVIEW_ATTEMPTS = 3;
+/** Minimum time between retry attempts (15 minutes). */
+export const REVIEW_RETRY_MS = 15 * 60_000;
+
 /** Unmet rhythm needs whose expected work time has passed. */
 export async function unmetRhythmNeeds(
   db: Db, testerId: string, asOfDate: string, now: Date, timeZone: string,
 ): Promise<{ id: string; rhythmId: string; periodDate: string; stepId: string }[]> {
+  const cooldownCutoff = new Date(now.getTime() - REVIEW_RETRY_MS);
   const rows = await db.select({
     id: rhythmNeeds.id, rhythmId: rhythmNeeds.rhythmId,
     periodDate: rhythmNeeds.periodDate, period: rhythmNeeds.period,
@@ -160,7 +166,9 @@ export async function unmetRhythmNeeds(
   }).from(rhythmNeeds).where(and(
     eq(rhythmNeeds.testerId, testerId),
     isNull(rhythmNeeds.declinedReason),
-    isNull(rhythmNeeds.reviewRanAt),
+    // Not exhausted (< MAX_REVIEW_ATTEMPTS) and cooled down (no recent attempt)
+    lt(rhythmNeeds.reviewAttempts, MAX_REVIEW_ATTEMPTS),
+    sql`(${rhythmNeeds.reviewRanAt} IS NULL OR ${rhythmNeeds.reviewRanAt} <= ${cooldownCutoff})`,
     sql`(${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} = ${asOfDate})
       OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${asOfDate} AND ${rhythmNeeds.periodDate}::date + 6 >= ${asOfDate}::date)`,
   ));
@@ -189,14 +197,18 @@ export async function unmetRhythmNeeds(
  * Derives "unmet" via isSilenceUnmet (one join query).
  */
 export async function unmetSilenceNeeds(
-  db: Db, testerId: string, asOfDate: string, timeZone: string,
+  db: Db, testerId: string, asOfDate: string, now: Date, timeZone: string,
 ): Promise<{ commitmentId: string; id: string }[]> {
+  const cooldownCutoff = new Date(now.getTime() - REVIEW_RETRY_MS);
   const rows = await db.select({
     commitmentId: silenceNeeds.commitmentId, id: silenceNeeds.id,
     reviewedFor: silenceNeeds.reviewedFor,
+    reviewAttempts: silenceNeeds.reviewAttempts,
+    lastReviewAt: silenceNeeds.lastReviewAt,
   }).from(silenceNeeds).where(and(
     eq(silenceNeeds.testerId, testerId),
     isNull(silenceNeeds.declinedReason),
+    lt(silenceNeeds.reviewAttempts, MAX_REVIEW_ATTEMPTS),
   ));
 
   const result: { commitmentId: string; id: string }[] = [];
@@ -204,6 +216,8 @@ export async function unmetSilenceNeeds(
     // Eligible when reviewedFor differs from the current key
     const key = await silenceKey(db, r.commitmentId, asOfDate);
     if (r.reviewedFor === key) continue;
+    // Cooldown: skip if attempted recently
+    if (r.lastReviewAt && r.lastReviewAt > cooldownCutoff) continue;
     if (await isSilenceUnmet(db, testerId, r.commitmentId, asOfDate, timeZone)) {
       result.push({ commitmentId: r.commitmentId, id: r.id });
     }
@@ -211,13 +225,31 @@ export async function unmetSilenceNeeds(
   return result;
 }
 
-/** Mark a rhythm need as "review ran". */
+/** Mark a rhythm need as successfully reviewed (planner "ran"). Burns the attempt. */
 export async function markRhythmNeedReviewed(db: Db, needId: string, now: Date): Promise<void> {
-  await db.update(rhythmNeeds).set({ reviewRanAt: now }).where(eq(rhythmNeeds.id, needId));
+  await db.update(rhythmNeeds).set({ reviewRanAt: now, reviewAttempts: MAX_REVIEW_ATTEMPTS }).where(eq(rhythmNeeds.id, needId));
 }
 
-/** Mark a silence need as reviewed for the current milestone key. */
+/** Record a failed planner attempt on a rhythm need. Returns true when exhausted (>= MAX_REVIEW_ATTEMPTS). */
+export async function markRhythmNeedFailed(db: Db, needId: string, now: Date): Promise<boolean> {
+  const [row] = await db.update(rhythmNeeds)
+    .set({ reviewRanAt: now, reviewAttempts: sql`${rhythmNeeds.reviewAttempts} + 1` })
+    .where(eq(rhythmNeeds.id, needId))
+    .returning({ reviewAttempts: rhythmNeeds.reviewAttempts });
+  return (row?.reviewAttempts ?? 0) >= MAX_REVIEW_ATTEMPTS;
+}
+
+/** Mark a silence need as successfully reviewed for the current milestone key. */
 export async function markSilenceNeedReviewed(db: Db, needId: string, commitmentId: string, asOfDate: string): Promise<void> {
   const key = await silenceKey(db, commitmentId, asOfDate);
-  await db.update(silenceNeeds).set({ reviewedFor: key }).where(eq(silenceNeeds.id, needId));
+  await db.update(silenceNeeds).set({ reviewedFor: key, lastReviewAt: new Date(), reviewAttempts: MAX_REVIEW_ATTEMPTS }).where(eq(silenceNeeds.id, needId));
+}
+
+/** Record a failed planner attempt on a silence need. Returns true when exhausted. */
+export async function markSilenceNeedFailed(db: Db, needId: string, now: Date): Promise<boolean> {
+  const [row] = await db.update(silenceNeeds)
+    .set({ lastReviewAt: now, reviewAttempts: sql`${silenceNeeds.reviewAttempts} + 1` })
+    .where(eq(silenceNeeds.id, needId))
+    .returning({ reviewAttempts: silenceNeeds.reviewAttempts });
+  return (row?.reviewAttempts ?? 0) >= MAX_REVIEW_ATTEMPTS;
 }

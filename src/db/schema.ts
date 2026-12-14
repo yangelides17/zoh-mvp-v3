@@ -1465,8 +1465,10 @@ export const rhythmNeeds = pgTable(
     metBy: text("met_by").array(),
     /** Why it was declined (the planning pass chose not to design a step). */
     declinedReason: text("declined_reason"),
-    /** Set by the dispatcher when it triggers a review for this unmet need. One attempt only. */
+    /** Timestamp of the last dispatcher review attempt for this need. */
     reviewRanAt: timestamp("review_ran_at", { withTimezone: true }),
+    /** How many dispatcher review attempts have been made (0 = none, 3 = exhausted). */
+    reviewAttempts: integer("review_attempts").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1495,6 +1497,10 @@ export const silenceNeeds = pgTable(
     declinedReason: text("declined_reason"),
     /** The key the last review ran for: milestone ID, or "undated:<week-start>". Eligible when different from current. */
     reviewedFor: text("reviewed_for"),
+    /** Timestamp of the last dispatcher review attempt. */
+    lastReviewAt: timestamp("last_review_at", { withTimezone: true }),
+    /** How many dispatcher review attempts (0 = none, 3 = exhausted). */
+    reviewAttempts: integer("review_attempts").notNull().default(0),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

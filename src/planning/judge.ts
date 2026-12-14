@@ -150,6 +150,7 @@ export async function runJudge(
   db: Db,
   tester: Tester,
   model: ClaudeModel,
+  checker: ClaudeModel | undefined,
   now: Date,
   runId: string,
   log: Logger,
@@ -186,7 +187,7 @@ export async function runJudge(
   );
 
   const userMessage = buildJudgePrompt(stepContexts);
-  const toolCtx: ToolContext = { db, tester, now, runId };
+  const toolCtx: ToolContext = { db, tester, now, runId, checker };
 
   const claudeMessages: Anthropic.MessageParam[] = [
     { role: "user", content: userMessage },
