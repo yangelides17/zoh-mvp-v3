@@ -586,7 +586,7 @@ describe("#211: reflect before the next step", () => {
     expect(result).not.toContain('"is_error":true');
 
     model.script("Welcome, Sam! Here's your first step.");
-    await coach.startText!({ tester, turns: [], now: at(TUE, "09:00"), moment: "call_first_step" });
+    await coach.startText!({ tester, turns: [], now: at(TUE, "09:00"), moment: "after_call" });
     expect(model.requests.at(-1)!.tools.map((x) => x.name)).not.toContain("search_memory");
   });
 

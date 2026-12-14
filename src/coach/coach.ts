@@ -708,9 +708,9 @@ export function createCoach(opts: CoachOptions): Replier {
     async startText({ tester, turns, now, moment, goal, previous, wakeUp, approved, onSections, onCall, onToolCall, onStateSheet, onUsage, onLookup, onGaps }: StartTextRequest) {
       const fresh = previous ? ` Your last ${moment} text was: "${previous}". Make this one different: another opener, detail and shape.` : "";
       const goalNote = goal ? ` Goal: ${goal}.` : "";
-      // #354: a planned text ends in a decision (send, skip or move); the first-step text is always written and sent.
-      const decides = !!wakeUp && moment !== "call_first_step";
-      const decline = moment === "call_first_step" ? MUST_SEND_NOTE : approved ? REVIEW_NOTE : decides ? DECIDE_NOTE : DECLINE_NOTE;
+      // #354: a planned text ends in a decision (send, skip or move); the after_call text is always written and sent.
+      const decides = !!wakeUp && moment !== "after_call";
+      const decline = moment === "after_call" ? MUST_SEND_NOTE : approved ? REVIEW_NOTE : decides ? DECIDE_NOTE : DECLINE_NOTE;
       const ask = decides ? `The ${moment} text is due now.` : `Write the ${moment} text now.`;
       const note = `[No new text from them. It's ${localTime(now, tester.timeZone)}. ${ask}${goalNote}${fresh}${decline}]`;
       const messages = toClaudeMessages([...turns, { role: "user", text: note }]);
@@ -720,7 +720,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const memory = usesMemory(tester) ? await memoryBlock(db, tester, now, { gaps }) : await planningNotesBlock(db, tester, gaps);
       const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
-      const lookups = moment !== "call_first_step" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
+      const lookups = moment !== "after_call" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
       // #434: and raises the team's next steps as a reply does, recording each one it raises.

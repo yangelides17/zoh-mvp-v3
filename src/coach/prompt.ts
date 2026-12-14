@@ -88,6 +88,7 @@ export const PROMPT_BUDGET_CHARS = {
   // #360: every tool description ZOH's replies read, field descriptions included (its own tools, the memory tools and
   // watch_video): 13,395 when the rewrite began, its ceiling.
   tools: 16_000, // #443: raised for accountability tools
+  afterCall: 500, // #445: after-call summary
 } as const satisfies Record<RuleKey | "brief" | "core" | "onboarding" | "examples" | "voice" | "tools", number>;
 
 /** The page's voice and rule sections, read once when this module loads at startup (a broken page stops the app). */
@@ -195,7 +196,7 @@ function coreFor(voice: string): string {
  */
 export const PARTS = [
   // #443: firstStep, plan, planChange, todaysStep, nextStep retired — the new system uses accountability tools.
-  "onboardingCall", "slip", "proof", "reflection", "weekLookback",
+  "onboardingCall", "afterCall", "slip", "proof", "reflection", "weekLookback",
   // #314 PR 3: a text ZOH starts reads "Every text you start" (startText adds it) and its own goal, one part each.
   "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
 ] as const;
@@ -204,6 +205,7 @@ export type Part = (typeof PARTS)[number];
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   onboardingCall: { heading: "Onboarding call", rule: "onboardingCall" },
+  afterCall: { rule: "afterCall" },
   slip: { heading: "When they start to slip" },
   proof: { heading: "Proof" },
   reflection: { rule: "reflection" },
@@ -221,7 +223,7 @@ const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   stall: { rule: "stall" },
 };
 
-/** #314 PR 3: the goal each text ZOH starts reads (call_first_step reads only its own; see partsFor). */
+/** #314 PR 3: the goal each text ZOH starts reads (#445: after_call reads only its own; see partsFor). */
 const START_PART: Record<StartMoment, Part> = {
   kickoff: "kickoff",
   rest_day: "restDay",
@@ -232,8 +234,8 @@ const START_PART: Record<StartMoment, Part> = {
   team: "teamText",
   reminder: "reminder",
   planned: "planned",
-  // #443: call_first_step retired — first step comes from the review run.
-  call_first_step: "wakeup",
+  // #445: after the onboarding call, ZOH texts the summary and asks for their yes.
+  after_call: "afterCall",
 };
 const PART_HEADINGS = new Set(PARTS.flatMap((p) => PART_SOURCES[p].heading ?? []));
 
