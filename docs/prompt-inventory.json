@@ -5274,6 +5274,13 @@
    "change": "new"
   },
   {
+   "text": "ended commitments/rhythms: ${ended.join(\", \")}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > rwResp > system > text",
@@ -5354,13 +5361,6 @@
    "text": "Asked to forget something on ${localDate(at, tester.timeZone)}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > text",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "ended commitments/rhythms: ${ended.join(\", \")}",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool",
    "kind": "tool result",
    "change": "new"
   },
@@ -6775,6 +6775,13 @@
    "text": "${entry.text.slice(0, 150)} → ${status}",
    "file": "src/memory/store.ts",
    "where": "closeEntry",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "commitment ended",
+   "file": "src/memory/store.ts",
+   "where": "cancelCommitmentWakeups",
    "kind": "memory block",
    "change": "new"
   },
