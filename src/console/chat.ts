@@ -760,7 +760,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       },
     },
     async prepare(ctx, input) {
-      const { summary, toolInput, done } = await scheduleChange(ctx, parse(SCHEDULE_CHANGE, input));
+      const { summary, toolInput, done, behind } = await scheduleChange(ctx, parse(SCHEDULE_CHANGE, input));
       // The coach's own schedule tool, with the founder as who's acting: every check it makes for a tester's ask
       // (quiet hours, the two-week limit, the one text that stays around the step) is made here too.
       const run = async (db: Db) =>
@@ -773,6 +773,11 @@ export const CAPABILITIES: Record<string, Capability> = {
         apply: async () => {
           const result = await run(ctx.db);
           if (!result.ok) throw new CapabilityError(result.error);
+          // A cancelled text takes what's behind it along (the console's own cancel does the same): a request left
+          // open would be raised in ZOH's next reply, the very thing the founders just cancelled.
+          const [kind, id] = (behind ?? "").split(":");
+          if (kind === "request" && id) await cancelRequest(ctx.db, { testerId: ctx.tester.id, requestId: id, at: ctx.now, by: ctx.founder });
+          if (kind === "suggestion" && id) await cancelSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: id, by: ctx.founder, at: ctx.now });
           return done ?? result.message;
         },
       };
@@ -810,7 +815,7 @@ async function undone(db: Db, run: (db: Db) => Promise<ToolResult>): Promise<Too
 async function scheduleChange(
   ctx: CapabilityContext,
   c: z.infer<typeof SCHEDULE_CHANGE>,
-): Promise<{ summary: string; toolInput: Record<string, unknown>; done?: string }> {
+): Promise<{ summary: string; toolInput: Record<string, unknown>; done?: string; /** A cancelled text's request or next step ("request:<id>", "suggestion:<id>"), cancelled with it. */ behind?: string }> {
   const tz = ctx.tester.timeZone;
   const because = c.reason ? `: ${c.reason}` : "";
   const why = c.reason ? ` Why: ${c.reason}` : "";
@@ -860,10 +865,12 @@ async function scheduleChange(
     }
     case "cancel": {
       const e = await entry();
+      const behind = e.createdByRef && /^(request|suggestion):/.test(e.createdByRef) ? e.createdByRef : undefined;
       return {
-        summary: `Cancel: ${e.label}, ${theirs(e.dueAt, ctx.tester)}. It won't go out.${why}`,
+        summary: `Cancel: ${e.label}, ${theirs(e.dueAt, ctx.tester)}. It won't go out.${behind ? ` Its ${behind.startsWith("request") ? "request" : "next step"} is cancelled with it.` : ""}${why}`,
         toolInput: { action: c.action, entry_id: e.id, reason: `${ctx.founder} cancelled it${because}` },
         done: "Cancelled.",
+        ...(behind ? { behind } : {}),
       };
     }
     case "stop_rule":

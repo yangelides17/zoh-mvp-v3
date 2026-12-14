@@ -9,7 +9,7 @@ import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.j
 import { createConsoleCoach } from "../src/console/chat.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool, type ToolResult } from "../src/coach/tools.js";
-import { consoleMessages, messages, plans, rules, scheduleEntries, scheduleEvents, testers, type ConsoleMessage, type ScheduleEntry, type Tester } from "../src/db/schema.js";
+import { consoleMessages, messages, plans, rules, scheduleEntries, scheduleEvents, suggestions, testers, type ConsoleMessage, type ScheduleEntry, type Tester } from "../src/db/schema.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createOwnTextEntry, createSendTextEntry } from "../src/schedule/founder-entries.js";
 import { buildPortrait } from "../src/schedule/portrait.js";
@@ -256,6 +256,44 @@ describe("texts from the team", () => {
     await ask({ action: "cancel", entry_id: own.entry.id });
     await approve();
     expect((await entryNow(own.entry.id)).status).toBe("cancelled");
+  });
+});
+
+describe("a text with something behind it, cancelled from the schedule", () => {
+  /** A founder files it through the chat and approves the card, the way the app does. */
+  async function filed(tool: string, input: Record<string, unknown>): Promise<ScheduleEntry> {
+    model.script({ tools: [{ name: tool, input }] }, "Drafted.");
+    now = new Date(now.getTime() + 60_000);
+    await post(`/console/testers/${tester.id}/chat`, { text: "file it" });
+    await t.queue.idle();
+    await approve();
+    const [entry] = await pendingEntries(t.db, tester.id);
+    return entry!;
+  }
+
+  it("a request's own text: the request is cancelled with it, so ZOH never raises it in a reply and nothing sends", async () => {
+    const entry = await filed("plan_request", { what: "Ask about the survey", when: "own_text", at: `${TUE} 12:00` });
+    expect(entry.createdByRef).toMatch(/^request:/);
+    await ask({ action: "cancel", entry_id: entry.id, reason: "not needed" });
+    expect((await openDraft())!.body).toContain("It won't go out. Its request is cancelled with it.");
+    expect((await thread()).find((r) => r.kind === "request")!.requestStatus).toBe("pending");
+    await approve();
+    expect(await entryNow(entry.id)).toMatchObject({ status: "cancelled", outcome: "Yanni cancelled it: not needed" });
+    expect((await thread()).find((r) => r.kind === "request")!.requestStatus).toBe("cancelled");
+    // Past the text's own time, the coach's sheet no longer lists it as the team's to raise.
+    expect((await loadCoachState(t.db, await fresh(), { now: et("12:30"), isFirstText: false })).teamRequests).toEqual([]);
+    expect(await day(["12:05", "14:30"])).toEqual([]);
+  });
+
+  it("an approved next step's own text: the next step is withdrawn with it", async () => {
+    const entry = await filed("suggest_next_step", { goal: "reading", kind: "deepen", proposal: "15 pages a night", reasoning: "Two clean weeks", at: `${TUE} 12:00` });
+    expect(entry.createdByRef).toMatch(/^suggestion:/);
+    await ask({ action: "cancel", entry_id: entry.id });
+    expect((await openDraft())!.body).toContain("Its next step is cancelled with it.");
+    await approve();
+    expect((await entryNow(entry.id)).status).toBe("cancelled");
+    expect(await t.db.select().from(suggestions).where(eq(suggestions.testerId, tester.id))).toEqual([expect.objectContaining({ decision: "withdrawn" })]);
+    expect(await day(["12:05", "14:30"])).toEqual([]);
   });
 });
 
