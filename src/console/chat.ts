@@ -45,7 +45,7 @@ import { isStepDay } from "../tracker/plan.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
 import { goalTitles } from "./data.js";
-import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, COACH_AUTHOR, findRequest, founderTime, openRequests, requestRef } from "./requests.js";
+import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, COACH_AUTHOR, findRequest, founderTime, moveRequest, openRequests, requestRef } from "./requests.js";
 import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, cancelSuggestion, decided, decideSuggestion, identicalOpen, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
@@ -760,7 +760,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       },
     },
     async prepare(ctx, input) {
-      const { summary, toolInput, done, behind } = await scheduleChange(ctx, parse(SCHEDULE_CHANGE, input));
+      const { summary, toolInput, done, behind, movedTo } = await scheduleChange(ctx, parse(SCHEDULE_CHANGE, input));
       // The coach's own schedule tool, with the founder as who's acting: every check it makes for a tester's ask
       // (quiet hours, the two-week limit, the one text that stays around the step) is made here too.
       const run = async (db: Db) =>
@@ -774,8 +774,14 @@ export const CAPABILITIES: Record<string, Capability> = {
           const result = await run(ctx.db);
           if (!result.ok) throw new CapabilityError(result.error);
           // A cancelled text takes what's behind it along (the console's own cancel does the same): a request left
-          // open would be raised in ZOH's next reply, the very thing the founders just cancelled.
+          // open would be raised in ZOH's next reply, the very thing the founders just cancelled. A moved text's
+          // request moves with it, for the same reason.
           const [kind, id] = (behind ?? "").split(":");
+          if (kind === "request" && id && movedTo) {
+            const clock = await withDaySteps(ctx.db, ctx.tester, ctx.now);
+            await moveRequest(ctx.db, { testerId: ctx.tester.id, requestId: id, dueAt: movedTo, dayEnd: new Date(dayBounds(serviceDate(movedTo, clock), clock).end) });
+            return done ?? result.message;
+          }
           if (kind === "request" && id) await cancelRequest(ctx.db, { testerId: ctx.tester.id, requestId: id, at: ctx.now, by: ctx.founder });
           if (kind === "suggestion" && id) await cancelSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: id, by: ctx.founder, at: ctx.now });
           return done ?? result.message;
@@ -815,7 +821,7 @@ async function undone(db: Db, run: (db: Db) => Promise<ToolResult>): Promise<Too
 async function scheduleChange(
   ctx: CapabilityContext,
   c: z.infer<typeof SCHEDULE_CHANGE>,
-): Promise<{ summary: string; toolInput: Record<string, unknown>; done?: string; /** A cancelled text's request or next step ("request:<id>", "suggestion:<id>"), cancelled with it. */ behind?: string }> {
+): Promise<{ summary: string; toolInput: Record<string, unknown>; done?: string; /** A cancelled or moved text's request or next step ("request:<id>", "suggestion:<id>"): cancelled with it, a request's time moved with it. */ behind?: string; movedTo?: Date }> {
   const tz = ctx.tester.timeZone;
   const because = c.reason ? `: ${c.reason}` : "";
   const why = c.reason ? ` Why: ${c.reason}` : "";
@@ -847,12 +853,14 @@ async function scheduleChange(
         const e = await entry();
         const from = localTime(e.dueAt, tz);
         const to = c.new_due_at ? localTime(when(c.new_due_at), tz) : undefined;
-        const note = `${ctx.founder} ${[to ? `moved it from ${from} to ${to}` : "", c.new_purpose ? "reworded it" : ""].filter(Boolean).join(" and ")}${because}`;
+        // "This one text": the planner reads the note, and a one-off change isn't a new standing time or wording.
+        const note = `${ctx.founder} ${[to ? `moved this one text from ${from} to ${to}${e.ruleId ? " (its usual time stands)" : ""}` : "", c.new_purpose ? (to ? "reworded it" : "reworded this one text") : ""].filter(Boolean).join(" and ")}${because}`;
         const reworded = c.new_purpose ? ` Now for: ${short(c.new_purpose)}.` : "";
         return {
           summary: to ? `Move: ${e.label}, ${from} → ${to} their time.${reworded}${why}` : `Reword: ${e.label}, ${from} their time.${reworded}${why}`,
           toolInput: { action: c.action, entry_id: e.id, new_due_at: c.new_due_at, new_purpose: c.new_purpose, why: note.length > 270 ? note : `${short(e.why, 297 - note.length)} | ${note}`, reason: note },
           done: to ? "Moved." : "Reworded.",
+          ...(c.new_due_at && e.createdByRef?.startsWith("request:") ? { behind: e.createdByRef, movedTo: when(c.new_due_at) } : {}),
         };
       }
       const name = await repeating();
@@ -868,7 +876,7 @@ async function scheduleChange(
       const behind = e.createdByRef && /^(request|suggestion):/.test(e.createdByRef) ? e.createdByRef : undefined;
       return {
         summary: `Cancel: ${e.label}, ${theirs(e.dueAt, ctx.tester)}. It won't go out.${behind ? ` Its ${behind.startsWith("request") ? "request" : "next step"} is cancelled with it.` : ""}${why}`,
-        toolInput: { action: c.action, entry_id: e.id, reason: `${ctx.founder} cancelled it${because}` },
+        toolInput: { action: c.action, entry_id: e.id, reason: `${ctx.founder} cancelled this one text${because}` },
         done: "Cancelled.",
         ...(behind ? { behind } : {}),
       };

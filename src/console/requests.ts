@@ -122,6 +122,19 @@ export async function cancelRequest(db: Db, opts: { testerId: string; requestId:
   return row;
 }
 
+/**
+ * #433: a pending request's own text was moved, so its time moves with it: left at the old time, a reply could carry
+ * it before the founders' new time, and its drop-after could pass with the text still planned. A drop-after the new
+ * time has passed becomes the end of that day (`dayEnd`).
+ */
+export async function moveRequest(db: Db, opts: { testerId: string; requestId: string; dueAt: Date; dayEnd: Date }): Promise<void> {
+  const pending = and(eq(consoleMessages.id, opts.requestId), eq(consoleMessages.testerId, opts.testerId), eq(consoleMessages.kind, "request"), eq(consoleMessages.requestStatus, "pending"));
+  const [request] = await db.select({ expiresAt: consoleMessages.expiresAt }).from(consoleMessages).where(pending);
+  if (!request) return;
+  const expiresAt = request.expiresAt && request.expiresAt <= opts.dueAt ? opts.dayEnd : request.expiresAt;
+  await db.update(consoleMessages).set({ dueAt: opts.dueAt, expiresAt }).where(pending);
+}
+
 async function markCancelled(db: Db, opts: { testerId: string; requestId: string; at: Date }): Promise<ConsoleMessage | undefined> {
   const [row] = await db
     .update(consoleMessages)

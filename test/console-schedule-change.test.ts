@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { asc, eq } from "drizzle-orm";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { createConsoleCoach } from "../src/console/chat.js";
+import { expireRequests } from "../src/console/requests.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool, type ToolResult } from "../src/coach/tools.js";
 import { consoleMessages, messages, plans, rules, scheduleEntries, scheduleEvents, suggestions, testers, type ConsoleMessage, type ScheduleEntry, type Tester } from "../src/db/schema.js";
@@ -103,12 +104,12 @@ const testerAsks = async (input: Record<string, unknown>): Promise<ToolResult> =
   runTool(t.db, await loadCoachState(t.db, await fresh(), { now, isFirstText: false }), "manage_schedule", input, now);
 
 /** The texts that go out, ticking at these times; `runPlanner` counts the runs the scheduler asked for. */
-async function day(times: string[], runPlanner?: () => Promise<void>): Promise<string[]> {
+async function day(times: string[], runPlanner?: () => Promise<void>, date = TUE): Promise<string[]> {
   const sent: string[] = [];
   const sendblue = { sendMessage: async (m: { content: string }) => (sent.push(m.content), { messageHandle: `h-${sent.length}-${times[0]}`, status: "QUEUED", raw: {} }) } as unknown as SendblueClient;
   for (const time of times) {
-    const d = createDispatcher({ db: t.db, log, sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => et(time), wakeUp: echoWakeUp, ...(runPlanner ? { runPlanner } : {}) });
-    await d.tickTester(await fresh(), et(time));
+    const d = createDispatcher({ db: t.db, log, sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => et(time, date), wakeUp: echoWakeUp, ...(runPlanner ? { runPlanner } : {}) });
+    await d.tickTester(await fresh(), et(time, date));
   }
   return sent;
 }
@@ -133,17 +134,17 @@ describe("a planned text, changed from the console", () => {
     await ask({ action: "change", entry_id: checkin.id, new_due_at: `${TUE} 13:00`, reason: "her meeting runs to 1:45" }, "Stamati");
     await approve("Stamati");
     const moved = await entryNow(checkin.id);
-    expect(moved.why).toBe("its rule | Stamati moved it from Tue 1:50 PM to Tue 1:00 PM: her meeting runs to 1:45");
+    expect(moved.why).toBe("its rule | Stamati moved this one text from Tue 1:50 PM to Tue 1:00 PM (its usual time stands): her meeting runs to 1:45");
     const events = await t.db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, checkin.id));
-    expect(events).toContainEqual(expect.objectContaining({ kind: "changed", by: "Stamati", note: "Stamati moved it from Tue 1:50 PM to Tue 1:00 PM: her meeting runs to 1:45" }));
-    expect(await buildPortrait(t.db, await fresh(), now)).toContain("Stamati moved it from Tue 1:50 PM to Tue 1:00 PM: her meeting runs to 1:45");
+    expect(events).toContainEqual(expect.objectContaining({ kind: "changed", by: "Stamati", note: "Stamati moved this one text from Tue 1:50 PM to Tue 1:00 PM (its usual time stands): her meeting runs to 1:45" }));
+    expect(await buildPortrait(t.db, await fresh(), now)).toContain("Stamati moved this one text from Tue 1:50 PM to Tue 1:00 PM (its usual time stands): her meeting runs to 1:45");
   });
 
   it("with no reason given, the bare fact is what's carried", async () => {
     const checkin = await planned("checkin", "13:50");
     await ask({ action: "change", entry_id: checkin.id, new_purpose: "ask how the chapter went" });
     expect((await approve()).draftResult).toContain("Reworded.");
-    expect(await entryNow(checkin.id)).toMatchObject({ purpose: "ask how the chapter went", why: "its rule | Yanni reworded it", dueAt: et("13:50") });
+    expect(await entryNow(checkin.id)).toMatchObject({ purpose: "ask how the chapter went", why: "its rule | Yanni reworded this one text", dueAt: et("13:50") });
   });
 
   it("cancel: it never sends, the reason is its outcome, and the planner reads it", async () => {
@@ -152,8 +153,8 @@ describe("a planned text, changed from the console", () => {
     expect((await openDraft())!.body).toContain("Cancel: checkin, Tue 1:50 PM their time. It won't go out.");
     expect((await entryNow(checkin.id)).status).toBe("pending");
     await approve();
-    expect(await entryNow(checkin.id)).toMatchObject({ status: "cancelled", outcome: "Yanni cancelled it: she's at the dentist" });
-    expect(await buildPortrait(t.db, await fresh(), now)).toContain("[cancelled] checkin (why: its rule) → Yanni cancelled it: she's at the dentist");
+    expect(await entryNow(checkin.id)).toMatchObject({ status: "cancelled", outcome: "Yanni cancelled this one text: she's at the dentist" });
+    expect(await buildPortrait(t.db, await fresh(), now)).toContain("[cancelled] checkin (why: its rule) → Yanni cancelled this one text: she's at the dentist");
     expect(await day(["13:55", "15:10"])).toEqual([]);
   });
 
@@ -278,11 +279,42 @@ describe("a text with something behind it, cancelled from the schedule", () => {
     expect((await openDraft())!.body).toContain("It won't go out. Its request is cancelled with it.");
     expect((await thread()).find((r) => r.kind === "request")!.requestStatus).toBe("pending");
     await approve();
-    expect(await entryNow(entry.id)).toMatchObject({ status: "cancelled", outcome: "Yanni cancelled it: not needed" });
+    expect(await entryNow(entry.id)).toMatchObject({ status: "cancelled", outcome: "Yanni cancelled this one text: not needed" });
     expect((await thread()).find((r) => r.kind === "request")!.requestStatus).toBe("cancelled");
     // Past the text's own time, the coach's sheet no longer lists it as the team's to raise.
     expect((await loadCoachState(t.db, await fresh(), { now: et("12:30"), isFirstText: false })).teamRequests).toEqual([]);
     expect(await day(["12:05", "14:30"])).toEqual([]);
+  });
+
+  it("a request's own text moved later: the request's time moves with it, so no reply carries it early; one text at the new time", async () => {
+    const entry = await filed("plan_request", { what: "Ask about the survey", when: "own_text", at: `${TUE} 12:00` });
+    await ask({ action: "change", entry_id: entry.id, new_due_at: `${TUE} 16:00` });
+    await approve();
+    expect((await thread()).find((r) => r.kind === "request")).toMatchObject({ requestStatus: "pending", dueAt: et("16:00") });
+    expect((await loadCoachState(t.db, await fresh(), { now: et("12:30"), isFirstText: false })).teamRequests).toEqual([]);
+    expect(await day(["12:05", "15:55"])).toEqual([]);
+    expect(await day(["16:05", "16:40"])).toHaveLength(1);
+    expect((await thread()).find((r) => r.kind === "request")!.requestStatus).toBe("done");
+  });
+
+  it("a request's own text moved to another day: the request isn't dropped at the end of its first day, and one text goes then", async () => {
+    const entry = await filed("plan_request", { what: "Ask about the survey", when: "own_text", at: `${TUE} 12:00` });
+    await ask({ action: "change", entry_id: entry.id, new_due_at: `${WED} 12:00` });
+    await approve();
+    // The end of Tuesday comes and goes: nothing is dropped, and no "didn't go out" alert is raised.
+    expect(await expireRequests(t.db, await fresh(), et("09:30", WED), "test")).toBe(0);
+    expect((await thread()).filter((r) => r.kind === "alert")).toEqual([]);
+    expect(await day(["12:05", "21:00"])).toEqual([]);
+    expect(await day(["12:05", "12:40"], undefined, WED)).toHaveLength(1);
+  });
+
+  it("a text with no repeating text behind it: the note says this one text, with no usual time to speak of", async () => {
+    await ask({ action: "create_reminder", due_at: `${TUE} 16:00`, purpose: "dentist at 5" });
+    await approve();
+    const [added] = await pendingEntries(t.db, tester.id);
+    await ask({ action: "change", entry_id: added!.id, new_due_at: `${TUE} 17:00` });
+    await approve();
+    expect((await entryNow(added!.id)).why).toBe("Yanni added this | Yanni moved this one text from Tue 4:00 PM to Tue 5:00 PM");
   });
 
   it("an approved next step's own text: the next step is withdrawn with it", async () => {
