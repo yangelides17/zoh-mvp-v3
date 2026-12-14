@@ -1,11 +1,13 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
+  ACCOUNTABILITY_ENTRY_TYPES,
   goals,
   memoryForgotten,
   memoryChanges,
   memoryDaily,
   memoryEntries,
+  memoryEntryAccountability,
   memoryEntryPeople,
   memoryEntrySources,
   memoryForgetTopics,
@@ -16,6 +18,7 @@ import {
   type MemoryChangeKind,
   type MemoryDaily,
   type MemoryEntry,
+  type MemoryEntryAccountability,
   type MemoryEntryStatus,
   type MemoryEntryType,
   type MemoryLink,
@@ -339,7 +342,9 @@ export interface ChangelogCtx {
 }
 
 export async function addEntry(db: Db, input: CreateEntryInput, at: Date, changelog?: ChangelogCtx): Promise<MemoryEntry> {
-  const status: MemoryEntryStatus = ["todo", "event", "followup", "milestone"].includes(input.type) ? "open" : "current";
+  // #420: accountability kinds (commitment, rhythm, step, log) use open/done/dropped; judgment uses current/expired
+  const openTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "step", "log"];
+  const status: MemoryEntryStatus = openTypes.includes(input.type) ? "open" : "current";
   const [entry] = await db
     .insert(memoryEntries)
     .values({
@@ -460,9 +465,10 @@ export async function replaceEntry(
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
 ): Promise<MemoryEntry> {
-  // Dated types (todo/event/followup) can only be open|done|dropped — close as "dropped".
-  // Non-dated types (fact/note/unsure) → "expired".
-  const closeStatus = ["todo", "event", "followup"].includes(oldEntry.type) ? "dropped" : "expired";
+  // Types with open/done/dropped status → close as "dropped".
+  // Types with current/expired status → close as "expired".
+  const openDroppedTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "step", "log"];
+  const closeStatus = openDroppedTypes.includes(oldEntry.type) ? "dropped" : "expired";
   await db.update(memoryEntries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryEntries.id, oldEntry.id));
   // Pass changelog so addEntry records a "replaced" row (not a separate "added").
   const newEntry = await addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
@@ -480,11 +486,17 @@ export async function closeEntry(
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
 ): Promise<StoreResult<MemoryEntry>> {
-  if (!["todo", "event", "followup"].includes(entry.type)) {
-    return { ok: false, error: `Only dated types (todo, event, followup) can be closed, not ${entry.type}.` };
+  // #420: step status is derived from its judgment — refuse direct close
+  if (entry.type === "step") {
+    return { ok: false, error: "Step status is derived from its judgment. Use a judgment entry to change it." };
   }
-  if (entry.status !== "open") {
-    return { ok: false, error: `Entry is already ${entry.status}, not open.` };
+  // #420: accountability kinds with open/done/dropped status can also be closed
+  const closableTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "log"];
+  if (!closableTypes.includes(entry.type)) {
+    return { ok: false, error: `Only closable types can be closed, not ${entry.type}.` };
+  }
+  if (entry.status !== "open" && entry.status !== "paused") {
+    return { ok: false, error: `Entry is already ${entry.status}, not open or paused.` };
   }
   const [updated] = await db
     .update(memoryEntries)
@@ -853,4 +865,281 @@ export async function deleteMemoryKeepForget(db: Db, testerId: string): Promise<
 export async function getGoalTitle(db: Db, goalSlug: string): Promise<string | undefined> {
   const [row] = await db.select({ title: goals.title }).from(goals).where(eq(goals.slug, goalSlug)).limit(1);
   return row?.title;
+}
+
+// ─── #420: Accountability detail CRUD ───────────────────────────────────
+
+export type AccountabilityDetailInput = Omit<MemoryEntryAccountability, "entryId" | "testerId" | "createdAt">;
+
+/** Insert the detail row alongside an accountability entry. */
+export async function addAccountabilityDetail(
+  db: Db,
+  entryId: string,
+  testerId: string,
+  fields: Partial<AccountabilityDetailInput>,
+): Promise<MemoryEntryAccountability> {
+  const [row] = await db
+    .insert(memoryEntryAccountability)
+    .values({ entryId, testerId, ...fields })
+    .returning();
+  if (!row) throw new Error("addAccountabilityDetail returned no row");
+  return row;
+}
+
+/** Fetch the detail row for an entry (null if not an accountability kind). */
+export async function getAccountabilityDetail(
+  db: Db,
+  entryId: string,
+): Promise<MemoryEntryAccountability | null> {
+  const [row] = await db
+    .select()
+    .from(memoryEntryAccountability)
+    .where(eq(memoryEntryAccountability.entryId, entryId))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Batch fetch detail rows for many entries (one query instead of N). */
+export async function getAccountabilityDetailBatch(
+  db: Db,
+  entryIds: string[],
+): Promise<Map<string, MemoryEntryAccountability>> {
+  if (entryIds.length === 0) return new Map();
+  const rows = await db
+    .select()
+    .from(memoryEntryAccountability)
+    .where(inArray(memoryEntryAccountability.entryId, entryIds));
+  return new Map(rows.map((r) => [r.entryId, r]));
+}
+
+/** Update specific fields on a detail row. */
+export async function updateAccountabilityDetail(
+  db: Db,
+  entryId: string,
+  patch: Partial<AccountabilityDetailInput>,
+): Promise<MemoryEntryAccountability> {
+  const [row] = await db
+    .update(memoryEntryAccountability)
+    .set(patch)
+    .where(eq(memoryEntryAccountability.entryId, entryId))
+    .returning();
+  if (!row) throw new Error(`updateAccountabilityDetail: no row for entry ${entryId}`);
+  return row;
+}
+
+/**
+ * #420: Write a judgment for a step, deriving the step's status in the same operation.
+ * Any verdict → step status "done". Replaces any existing current judgment (via replace chain).
+ * Returns the new judgment entry.
+ */
+export async function writeJudgment(
+  db: Db,
+  opts: {
+    stepEntryId: string;
+    goalPageId: string;
+    testerId: string;
+    verdict: string;
+    verdictReason: string;
+    verdictLogIds?: string[];
+    constraintBreakNotes?: string;
+    sourceMessageId?: string;
+  },
+  at: Date,
+  changelog?: ChangelogCtx,
+): Promise<MemoryEntry> {
+  // Check if there's an existing current judgment to replace
+  const [existingJudgment] = await db
+    .select()
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        eq(memoryEntries.type, "judgment"),
+        eq(memoryEntries.status, "current"),
+        eq(memoryEntryAccountability.judgmentStepId, opts.stepEntryId),
+      ),
+    )
+    .limit(1);
+
+  let judgmentEntry: MemoryEntry;
+  if (existingJudgment) {
+    // Replace the existing judgment (old one becomes expired via replaceEntry)
+    judgmentEntry = await replaceEntry(db, existingJudgment.memory_entries, {
+      pageId: opts.goalPageId,
+      testerId: opts.testerId,
+      type: "judgment",
+      text: `${opts.verdict}: ${opts.verdictReason}`,
+      sourceMessageId: opts.sourceMessageId,
+    }, at, changelog);
+    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
+      judgmentStepId: opts.stepEntryId,
+      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+    });
+  } else {
+    // Create a new judgment
+    judgmentEntry = await addEntry(db, {
+      pageId: opts.goalPageId,
+      testerId: opts.testerId,
+      type: "judgment",
+      text: `${opts.verdict}: ${opts.verdictReason}`,
+      sourceMessageId: opts.sourceMessageId,
+    }, at, changelog);
+    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
+      judgmentStepId: opts.stepEntryId,
+      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+    });
+  }
+
+  // Derive step status: any verdict → done
+  await db
+    .update(memoryEntries)
+    .set({ status: "done", updatedAt: at })
+    .where(eq(memoryEntries.id, opts.stepEntryId));
+
+  return judgmentEntry;
+}
+
+// ─── #420: Replace chain ────────────────────────────────────────────────
+
+/**
+ * Walk the replace chain forward from an old entry ID to find the current (latest) version.
+ * Entries point backward via replacesId; we walk forward by finding successors.
+ */
+export async function resolveToCurrentVersion(db: Db, entryId: string): Promise<string> {
+  let currentId = entryId;
+  for (let i = 0; i < 100; i++) { // safety cap
+    const [successor] = await db
+      .select({ id: memoryEntries.id })
+      .from(memoryEntries)
+      .where(eq(memoryEntries.replacesId, currentId))
+      .limit(1);
+    if (!successor) return currentId;
+    currentId = successor.id;
+  }
+  return currentId;
+}
+
+// ─── #420: Rebuild partition by kind ────────────────────────────────────
+
+/**
+ * Delete memory for rebuild, keeping accountability kinds and goal pages intact.
+ * Knowledge entries are deleted and re-filed from texts. Accountability entries
+ * (commitments, milestones, rhythms, steps, logs, judgments) and their goal pages
+ * are preserved with their IDs. Linked to-dos are also preserved.
+ */
+export async function deleteMemoryKeepAccountability(db: Db, testerId: string): Promise<void> {
+  // #311: person notes are rebuilt from memory
+  await db.delete(personNotes).where(eq(personNotes.testerId, testerId));
+
+  // Delete memory_links (non-accountability; will be re-filed)
+  await db.delete(memoryLinks).where(
+    sql`${memoryLinks.fromPageId} in (select id from memory_pages where tester_id = ${testerId})`,
+  );
+
+  // Delete memory_changes (timeline restarts at rebuild)
+  await db.delete(memoryChanges).where(eq(memoryChanges.testerId, testerId));
+
+  // Delete memory_daily (summaries will be re-filed)
+  await db.delete(memoryDaily).where(eq(memoryDaily.testerId, testerId));
+
+  // Find goal pages to keep
+  const goalPages = await db
+    .select({ id: memoryPages.id, parentId: memoryPages.parentId })
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, "goal")));
+  const keepPageIds = new Set<string>();
+  for (const gp of goalPages) keepPageIds.add(gp.id);
+
+  // Keep ancestor pages of goal pages (so the tree stays connected)
+  const allPages = await db
+    .select({ id: memoryPages.id, parentId: memoryPages.parentId })
+    .from(memoryPages)
+    .where(eq(memoryPages.testerId, testerId));
+  const pageMap = new Map(allPages.map((p) => [p.id, p.parentId]));
+  for (const gp of goalPages) {
+    let pid = gp.parentId;
+    while (pid && !keepPageIds.has(pid)) {
+      keepPageIds.add(pid);
+      pid = pageMap.get(pid) ?? null;
+    }
+  }
+
+  // Find entries with detail rows (accountability kinds with structured data)
+  const detailEntryIds = new Set(
+    (await db
+      .select({ entryId: memoryEntryAccountability.entryId })
+      .from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.testerId, testerId))
+    ).map((r) => r.entryId),
+  );
+
+  // Find linked to-dos (to-dos with a commitment link in the detail table)
+  const linkedTodoIds = await db
+    .select({ entryId: memoryEntryAccountability.entryId })
+    .from(memoryEntryAccountability)
+    .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(
+      and(
+        eq(memoryEntries.testerId, testerId),
+        eq(memoryEntries.type, "todo"),
+        sql`${memoryEntryAccountability.commitmentId} is not null`,
+      ),
+    );
+  const linkedTodoIdSet = new Set(linkedTodoIds.map((r) => r.entryId));
+
+  // Get all entries, decide which to delete
+  const allEntries = await db
+    .select({ id: memoryEntries.id, type: memoryEntries.type, pageId: memoryEntries.pageId })
+    .from(memoryEntries)
+    .where(eq(memoryEntries.testerId, testerId));
+
+  const deleteEntryIds: string[] = [];
+  for (const e of allEntries) {
+    // Keep accountability kinds that have a detail row
+    if (ACCOUNTABILITY_ENTRY_TYPES.has(e.type as MemoryEntryType) && detailEntryIds.has(e.id)) continue;
+    // Keep linked to-dos
+    if (e.type === "todo" && linkedTodoIdSet.has(e.id)) continue;
+    // Keep route milestones (milestones with a detail row); legacy milestones without detail rows are knowledge
+    if (e.type === "milestone" && detailEntryIds.has(e.id)) continue;
+    deleteEntryIds.push(e.id);
+  }
+
+  // Delete knowledge entries in batches (entry_people and sources cascade)
+  for (let i = 0; i < deleteEntryIds.length; i += 500) {
+    const batch = deleteEntryIds.slice(i, i + 500);
+    await db.delete(memoryEntries).where(inArray(memoryEntries.id, batch));
+  }
+
+  // Delete pages that aren't kept and have no remaining entries
+  const pagesWithEntries = new Set(
+    (await db
+      .select({ pageId: memoryEntries.pageId })
+      .from(memoryEntries)
+      .where(eq(memoryEntries.testerId, testerId))
+    ).map((r) => r.pageId),
+  );
+
+  // Delete leaf-first to respect parent FK. Sort by tier descending.
+  const pagesToCheck = allPages
+    .filter((p) => !keepPageIds.has(p.id))
+    .sort((a, b) => {
+      // We don't have tier here, so just delete non-kept pages with no entries
+      return 0;
+    });
+
+  for (const p of pagesToCheck) {
+    if (!pagesWithEntries.has(p.id)) {
+      // Check no child pages remain
+      const hasChild = allPages.some((cp) => cp.parentId === p.id && (keepPageIds.has(cp.id) || pagesWithEntries.has(cp.id)));
+      if (!hasChild) {
+        await db.delete(memoryPages).where(eq(memoryPages.id, p.id));
+      }
+    }
+  }
 }

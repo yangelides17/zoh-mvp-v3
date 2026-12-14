@@ -51,6 +51,7 @@ export const TESTER_ID_TABLES = new Map<
   [schema.onboardingCalls, { tableName: "onboarding_calls", testerIdColumn: "tester_id" }],
   [schema.stepDesigns, { tableName: "step_designs", testerIdColumn: "tester_id" }],
   [schema.memoryEntrySources, { tableName: "memory_entry_sources", testerIdColumn: "tester_id" }],
+  [schema.memoryEntryAccountability, { tableName: "memory_entry_accountability", testerIdColumn: "tester_id" }],
   [schema.files, { tableName: "files", testerIdColumn: "tester_id" }],
   [schema.fileChunks, { tableName: "file_chunks", testerIdColumn: "tester_id" }],
 ]);
@@ -226,6 +227,16 @@ export const DEFERRED_FK_COLUMNS: { table: string; column: string; strategy: "de
   // memory_pages.parent_id has a check constraint: non-root pages must have a parent.
   { table: "memory_pages", column: "parent_id", strategy: "sort" },
   { table: "memory_entries", column: "replaces_id", strategy: "defer" },
+  // #420: linked_goal_page_id is a self-ref on memory_pages (nullable)
+  { table: "memory_pages", column: "linked_goal_page_id", strategy: "defer" },
+  // #420: accountability detail table FKs that reference memory_entries (which may be inserted later)
+  { table: "memory_entry_accountability", column: "commitment_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "closed_by_log_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "rhythm_version_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "milestone_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "todo_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "step_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "log_milestone_id", strategy: "defer" },
 ];
 
 // ---- Columns explicitly known not to be FK or pointer ----
@@ -273,6 +284,7 @@ export const INSERT_ORDER: string[] = [
   "memory_entry_sources",
   "files",
   "file_chunks",
+  "memory_entry_accountability",
   "memory_daily",
   "memory_forget_topics",
   "memory_changes",

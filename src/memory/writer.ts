@@ -96,6 +96,53 @@ REJECT: <brief reason> — if the text should not be stored` }],
 }
 
 /**
+ * #420: Narrower sensitive check for accountability kinds (milestones, steps, logs, judgments).
+ * Allows the person's own health, recovery and mental-health content they're tracking,
+ * but still blocks other people's sensitive details.
+ */
+export async function accountabilitySensitiveCheck(
+  checker: ClaudeModel,
+  text: string,
+  forgetTopics: string[],
+): Promise<string | null> {
+  const topicList = forgetTopics.length > 0
+    ? `\n\nForgotten topics (reject if the text touches any of these):\n${forgetTopics.map((t) => `- ${t}`).join("\n")}`
+    : "";
+  const response = await checker.create({
+    system: [{ type: "text", text: `You are a privacy filter for a coaching app. The person has explicitly agreed to track the goal or commitment this text belongs to. Decide whether the text should be stored.
+
+ALLOW the person's own:
+- Health conditions, recovery goals, therapy attendance, medication adherence they chose to track
+- Mental health details about themselves (their depression, their anxiety, their sobriety)
+- Exercise, diet, sleep, and wellness details
+- Any detail about their own body, health, or recovery
+
+REJECT:
+- Other people's sensitive details (e.g. "my sister relapsed", "my dad's diagnosis", "my friend's therapy")
+- Financial details about other people
+- Phone numbers, emails, or addresses
+- Legal details about other people
+${topicList}
+
+Respond with exactly one line:
+SAFE — if the text can be stored
+REJECT: <brief reason> — if the text should not be stored` }],
+    messages: [{ role: "user", content: text }],
+    tools: [],
+    toolChoice: "none",
+  });
+  const reply = response.content.find((b) => b.type === "text")?.text?.trim() ?? "";
+  if (reply.startsWith("SAFE")) return null;
+  const reason = reply.replace(/^REJECT:\s*/i, "").trim();
+  return reason || "Contains sensitive content about another person";
+}
+
+/** Entry types that skip the sensitive check entirely (they carry a quoted yes). */
+export const SENSITIVE_CHECK_SKIP_TYPES = new Set(["commitment", "rhythm"]);
+/** Entry types that use the narrower accountability check (person's own health OK). */
+export const SENSITIVE_CHECK_NARROW_TYPES = new Set(["milestone", "step", "log", "judgment"]);
+
+/**
  * Classifies a stated preference that the sensitive check rejected. If the preference is a
  * request to avoid a topic ("don't bring up my health", "stop asking about my ex"), returns
  * the neutral wording to save on Coaching and the topic to record as a forget topic.
@@ -432,9 +479,18 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (["todo", "event", "followup", "result", "decision", "milestone"].includes(input.type) && !input.when) {
         return { ok: false, error: `${input.type} entries require a 'when' date.` };
       }
-      // Sensitive check
+      // Sensitive check: tiered by entry type (#420)
       const textToCheck = [input.text, input.detail].filter(Boolean).join(" ");
-      const rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      let rejection: string | null = null;
+      if (SENSITIVE_CHECK_SKIP_TYPES.has(input.type)) {
+        // Commitments and rhythms carry a quoted yes — skip the check
+        rejection = null;
+      } else if (SENSITIVE_CHECK_NARROW_TYPES.has(input.type)) {
+        // Accountability kinds: allow the person's own health content
+        rejection = await accountabilitySensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      } else {
+        rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      }
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       // #421: exact-duplicate backstop — refuse only if a current entry has the same type,
@@ -580,9 +636,11 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.create_page>;
       const parent = await findPage(ctx.db, ctx.tester.id, input.parent);
       if (!parent) return { ok: false, error: `No page ${input.parent} for this tester.` };
-      // Sensitive check on title and about
+      // Sensitive check on title and about: skip for goal pages (#420)
       const toCheck = [input.title, input.about].filter(Boolean).join(" ");
-      const rejection = await sensitiveCheck(ctx.checker, toCheck, ctx.forgetTopics);
+      const rejection = input.kind === "goal"
+        ? null // Goal page titles state the person's own goal — skip the check
+        : await sensitiveCheck(ctx.checker, toCheck, ctx.forgetTopics);
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       // Validate goal_slug exists in the goals table

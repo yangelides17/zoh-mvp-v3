@@ -1,5 +1,5 @@
 {
-  "id": "c3474c8b-0710-4a32-98ff-6d43f2fd95b4",
+  "id": "c0fe6348-b286-458b-a283-45f5d4ca5d5f",
   "prevId": "553bdb17-0bac-4c7b-b35f-f1be416307dd",
   "version": "7",
   "dialect": "postgresql",
@@ -1722,6 +1722,21 @@
           "concurrently": false,
           "method": "gin",
           "with": {}
+        },
+        "memory_entries_replaces_idx": {
+          "name": "memory_entries_replaces_idx",
+          "columns": [
+            {
+              "expression": "replaces_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -1797,25 +1812,558 @@
       "checkConstraints": {
         "memory_entries_type_check": {
           "name": "memory_entries_type_check",
-          "value": "\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone')"
+          "value": "\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'todo', 'event', 'followup', 'result', 'decision', 'milestone', 'commitment', 'rhythm', 'step', 'log', 'judgment')"
         },
         "memory_entries_status_check": {
           "name": "memory_entries_status_check",
-          "value": "\"memory_entries\".\"status\" in ('current', 'expired', 'open', 'done', 'dropped')"
+          "value": "\"memory_entries\".\"status\" in ('current', 'expired', 'open', 'done', 'dropped', 'paused')"
         },
         "memory_entries_type_status_check": {
           "name": "memory_entries_type_status_check",
-          "value": "(\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'result', 'decision') and \"memory_entries\".\"status\" in ('current', 'expired'))\n          or (\"memory_entries\".\"type\" in ('todo', 'event', 'followup', 'milestone') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped'))"
+          "value": "(\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and \"memory_entries\".\"status\" in ('current', 'expired'))\n          or (\"memory_entries\".\"type\" in ('commitment', 'rhythm') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped', 'paused'))\n          or (\"memory_entries\".\"type\" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped'))"
         },
         "memory_entries_when_check": {
           "name": "memory_entries_when_check",
-          "value": "\"memory_entries\".\"type\" in ('fact', 'note', 'unsure') or \"memory_entries\".\"when\" is not null"
+          "value": "\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'commitment', 'rhythm', 'judgment', 'milestone') or \"memory_entries\".\"when\" is not null"
         },
         "memory_entries_origin_check": {
           "name": "memory_entries_origin_check",
           "value": "\"memory_entries\".\"origin\" in ('stated', 'inferred')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.memory_entry_accountability": {
+      "name": "memory_entry_accountability",
+      "schema": "",
+      "columns": {
+        "entry_id": {
+          "name": "entry_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tester_id": {
+          "name": "tester_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "quoted_yes": {
+          "name": "quoted_yes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "quote_message_id": {
+          "name": "quote_message_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ended_reason": {
+          "name": "ended_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "route_version": {
+          "name": "route_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "commitment_id": {
+          "name": "commitment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "order_key": {
+          "name": "order_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "measure_type": {
+          "name": "measure_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "measure_label": {
+          "name": "measure_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "measure_amount": {
+          "name": "measure_amount",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "measure_direction": {
+          "name": "measure_direction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_final": {
+          "name": "is_final",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "by_date": {
+          "name": "by_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "from_date": {
+          "name": "from_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "to_date": {
+          "name": "to_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closed_by_log_id": {
+          "name": "closed_by_log_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closed_on": {
+          "name": "closed_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "drop_reason": {
+          "name": "drop_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "serves_commitments": {
+          "name": "serves_commitments",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "until_date": {
+          "name": "until_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "streak_choice": {
+          "name": "streak_choice",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "streak_choice_reason": {
+          "name": "streak_choice_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "period": {
+          "name": "period",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rhythm_version_id": {
+          "name": "rhythm_version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "milestone_id": {
+          "name": "milestone_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "todo_id": {
+          "name": "todo_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "amount_label": {
+          "name": "amount_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "amount_value": {
+          "name": "amount_value",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "proof_file_id": {
+          "name": "proof_file_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "log_as_of": {
+          "name": "log_as_of",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "step_id": {
+          "name": "step_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "log_milestone_id": {
+          "name": "log_milestone_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "judgment_step_id": {
+          "name": "judgment_step_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "verdict": {
+          "name": "verdict",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "verdict_reason": {
+          "name": "verdict_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "verdict_log_ids": {
+          "name": "verdict_log_ids",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "constraint_break_notes": {
+          "name": "constraint_break_notes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "mea_tester_idx": {
+          "name": "mea_tester_idx",
+          "columns": [
+            {
+              "expression": "tester_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_commitment_idx": {
+          "name": "mea_commitment_idx",
+          "columns": [
+            {
+              "expression": "commitment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_milestone_idx": {
+          "name": "mea_milestone_idx",
+          "columns": [
+            {
+              "expression": "milestone_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_step_idx": {
+          "name": "mea_step_idx",
+          "columns": [
+            {
+              "expression": "step_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_log_milestone_idx": {
+          "name": "mea_log_milestone_idx",
+          "columns": [
+            {
+              "expression": "log_milestone_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_rhythm_version_idx": {
+          "name": "mea_rhythm_version_idx",
+          "columns": [
+            {
+              "expression": "rhythm_version_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_order_key_idx": {
+          "name": "mea_order_key_idx",
+          "columns": [
+            {
+              "expression": "commitment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "order_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "mea_judgment_step_idx": {
+          "name": "mea_judgment_step_idx",
+          "columns": [
+            {
+              "expression": "judgment_step_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "memory_entry_accountability_entry_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_entry_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "entry_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_tester_id_testers_id_fk": {
+          "name": "memory_entry_accountability_tester_id_testers_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "testers",
+          "columnsFrom": [
+            "tester_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_quote_message_id_messages_id_fk": {
+          "name": "memory_entry_accountability_quote_message_id_messages_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "messages",
+          "columnsFrom": [
+            "quote_message_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_commitment_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_commitment_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "commitment_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_closed_by_log_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_closed_by_log_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "closed_by_log_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_rhythm_version_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_rhythm_version_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "rhythm_version_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_milestone_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_milestone_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "milestone_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_todo_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_todo_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "todo_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_proof_file_id_files_id_fk": {
+          "name": "memory_entry_accountability_proof_file_id_files_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "files",
+          "columnsFrom": [
+            "proof_file_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_step_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_step_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "step_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_log_milestone_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_log_milestone_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "log_milestone_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "memory_entry_accountability_judgment_step_id_memory_entries_id_fk": {
+          "name": "memory_entry_accountability_judgment_step_id_memory_entries_id_fk",
+          "tableFrom": "memory_entry_accountability",
+          "tableTo": "memory_entries",
+          "columnsFrom": [
+            "judgment_step_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.memory_entry_people": {
@@ -2326,6 +2874,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "linked_goal_page_id": {
+          "name": "linked_goal_page_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2498,6 +3052,19 @@
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
+        },
+        "memory_pages_linked_goal_page_id_memory_pages_id_fk": {
+          "name": "memory_pages_linked_goal_page_id_memory_pages_id_fk",
+          "tableFrom": "memory_pages",
+          "tableTo": "memory_pages",
+          "columnsFrom": [
+            "linked_goal_page_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2510,7 +3077,7 @@
         },
         "memory_pages_status_check": {
           "name": "memory_pages_status_check",
-          "value": "\"memory_pages\".\"status\" in ('active', 'paused', 'done', 'past')"
+          "value": "\"memory_pages\".\"status\" in ('active', 'paused', 'done', 'dropped', 'past')"
         },
         "memory_pages_tier_check": {
           "name": "memory_pages_tier_check",
@@ -4248,13 +4815,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "adjustable": {
-          "name": "adjustable",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "tester_asked": {
           "name": "tester_asked",
