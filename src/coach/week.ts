@@ -1,6 +1,8 @@
-import { and, asc, count, eq, gte, inArray, isNotNull, lt, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, like, lt, lte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { scheduleEntries, stepDays, type StepDay, type Takeaway, type TakeawayEvidence, type Tester } from "../db/schema.js";
+import { memoryEntries, memoryEntryAccountability, scheduleEntries, type Takeaway, type TakeawayEvidence, type Tester } from "../db/schema.js";
+import { judgedSteps, type JudgedStep } from "../memory/views.js";
+import { TAKEAWAY_HEAD } from "./today.js";
 import { addDays, weekdayOf, zonedTime } from "../time.js";
 import { LOOKBACK_KIND, LOOKBACK_MIN_STEP_DAYS, momentFor, ruleMoment } from "../schedule/moments.js";
 import { activeRules, cancelEntry, meetNeed, pendingEntries } from "../schedule/store.js";
@@ -62,51 +64,66 @@ export function weekStart(date: string): string {
   return addDays(date, -back);
 }
 
+export interface WeekLog {
+  date: string;
+  text: string;
+  amount?: string;
+}
+
 export interface WeekLookback {
   /** Monday to the Sunday it's for. */
   from: string;
   to: string;
-  /** This week's closed step days, oldest first. */
-  days: StepDay[];
-  learnings: Learnings;
+  /** #445: this week's judged steps, oldest first (the planning pass's verdicts, and the coach's on proof). */
+  judged: JudgedStep[];
+  /** What they logged this week, oldest first. */
+  logs: WeekLog[];
+  /** The lessons saved this week (save_takeaway's notes), oldest first. */
+  takeaways: string[];
   /** The recap already happened today (in conversation, or the 6 pm text is being or was written). */
   recapped: boolean;
   /** Recorded in the reply being written now: that text still has to give it. */
   recappedNow: boolean;
 }
 
-/** Closed step days through `date` (a reset deletes them, so these are since they started): the look-back needs a few first. */
-export async function closedStepDays(db: Db, tester: Pick<Tester, "id">, date: string): Promise<number> {
-  const [row] = await db
-    .select({ n: count() })
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), isNotNull(stepDays.status), lte(stepDays.date, date)));
-  return row?.n ?? 0;
+/** Their judged steps through `date`: the look-back needs a few behind them first. */
+export async function judgedStepCount(db: Db, tester: Pick<Tester, "id">, date: string): Promise<number> {
+  return (await judgedSteps(db, tester.id, addDays(date, -365), date)).length;
 }
 
 /**
- * The week the Sunday look-back reads, on a Sunday with enough step days behind them; undefined on
- * any other day. `takeaways`: their recent lessons (the state already loads the last two weeks).
+ * The week the Sunday look-back reads, on a Sunday with enough judged steps behind them; undefined on any other day.
+ * #445: from the week's judgments and logs, and the takeaways saved in it.
  */
-export async function loadWeek(
-  db: Db,
-  tester: Pick<Tester, "id" | "timeZone">,
-  today: string,
-  takeaways: Pick<Takeaway, "text" | "day" | "evidence">[],
-  now: Date,
-): Promise<WeekLookback | undefined> {
+export async function loadWeek(db: Db, tester: Pick<Tester, "id" | "timeZone">, today: string, now: Date): Promise<WeekLookback | undefined> {
   if (weekdayOf(today) !== "sun") return undefined;
-  if ((await closedStepDays(db, tester, today)) < LOOKBACK_MIN_STEP_DAYS) return undefined;
+  if ((await judgedStepCount(db, tester, today)) < LOOKBACK_MIN_STEP_DAYS) return undefined;
   const from = weekStart(today);
-  const days = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), isNotNull(stepDays.status), gte(stepDays.date, from), lte(stepDays.date, today)))
-    .orderBy(asc(stepDays.date));
+  const judged = await judgedSteps(db, tester.id, from, today);
+  const logRows = await db
+    .select({ entry: memoryEntries, detail: memoryEntryAccountability })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "log"), gte(memoryEntries.createdAt, zonedTime(addDays(from, -1), "00:00", tester.timeZone))))
+    .orderBy(asc(memoryEntries.createdAt));
+  const logs = logRows
+    .map(({ entry, detail }): WeekLog => ({
+      date: detail.logAsOf ?? entry.when ?? localDay(entry.createdAt, tester.timeZone),
+      text: entry.text,
+      ...(detail.amountLabel ? { amount: [detail.amountValue, detail.amountLabel].filter(Boolean).join(" ") } : {}),
+    }))
+    .filter((l) => l.date >= from && l.date <= today);
+  const notes = await db
+    .select({ text: memoryEntries.text })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), like(memoryEntries.text, `${TAKEAWAY_HEAD}%`), gte(memoryEntries.when, from), lte(memoryEntries.when, today)))
+    .orderBy(asc(memoryEntries.createdAt));
   const given = await recapGiven(db, tester, today);
   // A reply's tool calls all run at its `now`: a recap recorded at exactly this instant is this reply's.
-  return { from, to: today, days, learnings: learnings(takeaways, from), recapped: Boolean(given), recappedNow: given?.getTime() === now.getTime() };
+  return { from, to: today, judged, logs, takeaways: notes.map((n) => n.text), recapped: Boolean(given), recappedNow: given?.getTime() === now.getTime() };
 }
+
+const localDay = (at: Date, timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 
 /** The outcome on the record a reply leaves when it gives the week's recap: the 6 pm text's slot, taken. */
 export const RECAP_IN_CONVERSATION = "the week's recap was given in conversation";

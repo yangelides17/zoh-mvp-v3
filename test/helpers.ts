@@ -83,6 +83,27 @@ export async function seedStep(
   return step;
 }
 
+/** #445: what a tester with a running plan has now: their commitment, and a step a day from `first` for `days` days, expected at `time`. */
+export async function seedCommittedDays(db: Db, tester: Pick<schema.Tester, "id" | "phone">, yesAt: Date, first: string, days: number, time: string, text?: string): Promise<Committed> {
+  const { addDays } = await import("../src/time.js");
+  const c = await seedCommitment(db, tester, yesAt);
+  for (let i = 0; i < days; i++) await seedStep(db, tester, c, addDays(first, i), [time], text);
+  return c;
+}
+
+/** #445: a step with its verdict: kept and partly kept rest on a log of theirs (as a verdict must); missed needs none. */
+export async function seedJudgedStep(db: Db, tester: Pick<schema.Tester, "id">, c: Committed, date: string, verdict: "kept" | "partly_kept" | "missed", o: { text?: string; log?: string; amount?: [string, string] } = {}): Promise<schema.MemoryEntry> {
+  if (verdict === "missed") return seedMissedStep(db, tester, c, date);
+  const { addAccountabilityDetail, addEntry, writeJudgment } = await import("../src/memory/store.js");
+  const { zonedTime } = await import("../src/time.js");
+  const at = zonedTime(date, "19:30", "America/New_York");
+  const step = await seedStep(db, tester, c, date, [], o.text ?? `Read 10 pages (${date})`);
+  const log = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "log", text: o.log ?? "Did it, photo sent", when: date, sourceMessageId: c.yes.id }, at);
+  await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id, ...(o.amount ? { amountValue: o.amount[0], amountLabel: o.amount[1] } : {}) });
+  await writeJudgment(db, { stepEntryId: step.id, goalPageId: c.goal.id, testerId: tester.id, verdict, verdictReason: "Their photo shows it", verdictLogIds: [log.id], judgedBy: "coach" }, at);
+  return step;
+}
+
 /** #445: a step the planning pass judged missed at 3 am the next day (the verdict that needs no log). */
 export async function seedMissedStep(db: Db, tester: Pick<schema.Tester, "id">, c: Committed, date: string, reason = "No reply that day"): Promise<schema.MemoryEntry> {
   const { writeJudgment } = await import("../src/memory/store.js");
@@ -129,32 +150,6 @@ export function entryMoment(text: string): string {
 }
 
 /**
- * #445: build a step schedule from rhythm_needs when available, falling back to the old plan
- * for tests that set up the old system. This bridge disappears when old tests are rewritten.
- */
-export async function stepScheduleWithFallback(
-  db: Db, tester: schema.Tester, dates: string[],
-): Promise<import("../src/schedule/needs.js").StepSchedule> {
-  const { loadStepSchedule } = await import("../src/schedule/needs.js");
-  const schedule = await loadStepSchedule(db, tester.id, dates);
-  if (Object.keys(schedule).length > 0) return schedule;
-  // Fall back to old plan data for tests that haven't migrated.
-  const { loadCurrentPlan } = await import("../src/coach/state.js");
-  const { weekdayOf } = await import("../src/time.js");
-  const date = dates[0] ?? "";
-  const plan = tester.phase === "active" || tester.phase === "planning" ? await loadCurrentPlan(db, tester, date) : undefined;
-  if (!plan) return {};
-  const result: import("../src/schedule/needs.js").StepSchedule = {};
-  for (const d of dates) {
-    if (plan.startDate && plan.startDate > d) continue;
-    if (plan.days.includes(weekdayOf(d))) {
-      result[d] = [{ time: plan.stepTime, minutes: plan.minutes ?? 60 }];
-    }
-  }
-  return result;
-}
-
-/**
  * #261: deterministic fake planner for tests. For each required need whose window
  * has opened, creates one entry at the window start. Used by jump tests and the eval's
  * "advance to" lines where the real planner isn't wired.
@@ -174,7 +169,7 @@ export async function fakePlannerTick(db: Db, tester: schema.Tester, now: Date):
     await copyRulesForTester(db, tester.id);
     testerRules = await activeRules(db, tester.id);
   }
-  const stepSchedule = await stepScheduleWithFallback(db, tester, [date]);
+  const stepSchedule = await loadStepSchedule(db, tester.id, [date]);
   const needs = needsForDays(testerRules, stepSchedule, tester, [date]);
   // Check ALL entries (pending, claimed, sent) — not just pending — to avoid duplicates.
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");

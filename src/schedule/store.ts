@@ -582,21 +582,6 @@ export async function pendingEntries(db: Db, testerId: string, now?: Date): Prom
     .orderBy(scheduleEntries.dueAt);
 }
 
-/** Entries for a tester within a date range. */
-export async function entriesInRange(db: Db, testerId: string, from: Date, to: Date): Promise<ScheduleEntry[]> {
-  return db
-    .select()
-    .from(scheduleEntries)
-    .where(
-      and(
-        eq(scheduleEntries.testerId, testerId),
-        gte(scheduleEntries.dueAt, from),
-        lte(scheduleEntries.dueAt, to),
-      ),
-    )
-    .orderBy(scheduleEntries.dueAt);
-}
-
 /** Pointers for an entry. */
 export async function entryPointers(db: Db, entryId: string) {
   return db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entryId));

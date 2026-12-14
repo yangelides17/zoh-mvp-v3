@@ -31,6 +31,7 @@ import {
   type ScheduleHook,
 } from "../memory/store.js";
 import { accountabilitySensitiveCheck } from "../memory/writer.js";
+import { alertOnJudgment } from "../memory/judgment-alerts.js";
 import { verifyQuotedYes, verifySourceMessage } from "../planning/verify.js";
 import type { ClaudeModel } from "../claude/replier.js";
 
@@ -83,14 +84,24 @@ async function alertAccountabilityVersion(db: Db, testerId: string, type: "commi
 
 export async function makeCommitment(
   db: Db, tester: Tester, input: {
-    goal_page_id: string; text: string; quoted_yes: string; source_message: string;
+    goal_page_id?: string; goal_title?: string; goal_area?: string; text: string; quoted_yes: string; source_message: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
   const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
-  const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
-  if (!goalPageId) return { ok: false, error: `Goal page not found: ${input.goal_page_id}` };
+  let goalPageId: string | undefined;
+  if (input.goal_page_id) {
+    goalPageId = (await resolvePageRef(db, tester.id, input.goal_page_id)) ?? undefined;
+    if (!goalPageId) return { ok: false, error: `Goal page not found: ${input.goal_page_id}` };
+  } else {
+    // #445: a first commitment toward a goal that has no page yet (a new person after their call, or a new goal):
+    // the goal page is made with it, under its area, so their yes creates both.
+    if (!input.goal_title || !input.goal_area) return { ok: false, error: "Give goal_page_id for a goal they already have, or goal_title (the outcome) and goal_area (the part of their life it belongs to) for a new one." };
+    const made = await newGoalPage(db, tester, input.goal_title, input.goal_area, now);
+    if (!made.ok) return made;
+    goalPageId = made.pageId;
+  }
 
   const entry = await addEntry(db, {
     pageId: goalPageId, testerId: tester.id, type: "commitment",
@@ -111,7 +122,25 @@ export async function makeCommitment(
 
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
   await alertAccountabilityVersion(db, tester.id, "commitment", entry.id, input.text, now);
-  return { ok: true, message: `Commitment created: ${entryRef(entry.id)} "${input.text}"` };
+  return { ok: true, message: `Commitment created: ${entryRef(entry.id)} "${input.text}" on goal page ${pageRef(goalPageId)}` };
+}
+
+/** A new goal page under its area (the area made if they have none by that name); the nightly pass checks its placement. */
+async function newGoalPage(db: Db, tester: Tester, title: string, areaTitle: string, now: Date): Promise<{ ok: true; pageId: string } | { ok: false; error: string }> {
+  const { createPage, ensureRequiredPages, getPages } = await import("../memory/store.js");
+  const { root } = await ensureRequiredPages(db, tester, now);
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const pages = await getPages(db, tester.id);
+  const existing = pages.find((p) => p.kind === "goal" && same(p.title, title));
+  if (existing) return { ok: true, pageId: existing.id };
+  let area = pages.find((p) => p.kind === "area" && same(p.title, areaTitle));
+  if (!area) {
+    const made = await createPage(db, tester.id, { kind: "area", title: areaTitle.trim(), parentId: root.id }, now);
+    if (!made.ok) return { ok: false, error: made.error };
+    area = made.value;
+  }
+  const goal = await createPage(db, tester.id, { kind: "goal", title: title.trim(), parentId: area.id }, now);
+  return goal.ok ? { ok: true, pageId: goal.value.id } : { ok: false, error: goal.error };
 }
 
 // ─── change_commitment ────────────────────────────────────────────────
@@ -465,6 +494,8 @@ export async function judgeStep(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
+  // #445: the founders hear of a streak milestone or a second miss in a row.
+  await alertOnJudgment(db, tester.id, stepId, now);
   return { ok: true, message: `Judgment: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}` };
 }
 

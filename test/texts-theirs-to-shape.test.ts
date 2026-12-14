@@ -12,7 +12,7 @@ import { buildStateBlock, TEXTS_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool, type ToolResult } from "../src/coach/tools.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
-import { runPlanner } from "../src/schedule/planner.js";
+import { runPlanningPass } from "../src/planning/pass.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { addEntry, declineNeed, pendingEntries, rulesWithKeys, startRule, stopRule } from "../src/schedule/store.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
@@ -247,34 +247,27 @@ describe("every other text can go, and come back", () => {
   });
 });
 
-describe("a text they stopped is still off after the overnight planner", () => {
-  it("the planner can't add it back, stop or restart a built-in text, or decline the one that has to go", async () => {
+describe("a text they stopped is still off after the overnight planning pass", () => {
+  it("the pass can't plan it back, or pass on the one that has to go; the rest are planned from their rules", async () => {
     await tool({ action: "stop_rule", rule_id: "checkin" }, et("21:00", "2026-11-30"));
     await tool({ action: "stop_rule", rule_id: "extras" }, et("21:00", "2026-11-30"));
-    const [checkin, followup, kickoff] = [await rule("checkin"), await rule("followup"), await rule("kickoff")];
+    const wakeup = (rule: string, hhmm: string) => ({ name: "add_wakeup", input: { due_at: `${TUE}T${hhmm}`, purpose: rule, why: "their rule", rule_id: rule, need_date: TUE, reason: "nightly" } });
     const model = new FakeClaudeModel("Done.").script({
-      tools: [
-        { name: "add_wakeup", input: { due_at: `${TUE}T13:50`, purpose: "checkin", why: "before the step", rule_id: checkin.id, need_date: TUE, reason: "nightly" } },
-        { name: "add_wakeup", input: { due_at: `${TUE}T13:45`, purpose: "a nudge before the step", why: "they do better with one", reason: "nightly" } },
-        { name: "add_rule", input: { title: "Before the step", guidance: "nudge", days: "step_days", window: { from: "13:00", to: "14:00" }, reason: "nightly" } },
-        { name: "change_rule", input: { rule_id: checkin.id, active: true, reason: "they need it" } },
-        { name: "stop_rule", input: { rule_id: followup.id, reason: "too many texts" } },
-        { name: "decline_need", input: { rule_id: followup.id, date: TUE, reason: "light day" } },
-        { name: "add_wakeup", input: { due_at: `${TUE}T09:30`, purpose: "kickoff", why: "step day", rule_id: kickoff.id, need_date: TUE, reason: "nightly" } },
-        { name: "add_wakeup", input: { due_at: `${TUE}T15:05`, purpose: "followup", why: "after the step", rule_id: followup.id, need_date: TUE, reason: "nightly" } },
-      ],
+      tools: [wakeup("checkin", "13:50"), { name: "decline_rule_need", input: { rule_id: "followup", need_date: TUE, reason: "light day" } }, wakeup("kickoff", "09:30"), wakeup("followup", "15:05")],
     });
-    await runPlanner({ db, log, model, checker: new FakeClaudeModel("SAFE"), now: et("03:00") }, await fresh());
+    await runPlanningPass({ db, log, model, checker: new FakeClaudeModel("SAFE"), trigger: "review" }, await fresh(), et("03:00"));
 
-    // What the planner was told: their choice is in front of it.
-    expect(JSON.stringify(model.requests[0]!.messages)).toContain("TURNED OFF BY THEM");
+    // What the pass was shown: the check-in isn't among the texts their rules call for.
+    const portrait = model.requests[0]!.system.map((b) => b.text).join("\n");
+    expect(portrait).toContain("- kickoff [");
+    expect(portrait).toContain("- followup [");
+    expect(portrait).not.toContain("- checkin [");
     const back = (model.requests[1]!.messages.at(-1)!.content as { content: string }[]).map((r) => r.content);
-    expect(back.slice(0, 3).every((r) => r.includes("turned off") || r.startsWith("Error"))).toBe(true);
-    expect(back[4]).toContain("built-in text");
-    expect(back[5]).toContain("required need");
+    expect(back[0]).toContain('their rules call for no "checkin" text');
+    // With the check-in off, the follow-up is the one text around the step: it has to go.
+    expect(back[1]).toContain('"followup" is required');
     expect((await rule("checkin")).active).toBe(false);
     expect((await rule("followup")).active).toBe(true);
-    expect((await rulesWithKeys(db, tester.id)).filter((r) => !r.key)).toEqual([]);
     expect(await day()).toEqual(["Yo, kickoff", "Yo, followup"]);
   });
 });

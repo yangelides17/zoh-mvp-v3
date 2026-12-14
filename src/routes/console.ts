@@ -72,7 +72,7 @@ import type { RecordingTranscriber } from "../transcription/recordings.js";
 import { memoryBlock } from "../memory/context.js";
 import { searchMemory, renderPageForCoach } from "../memory/writer.js";
 import { findPage, getForgetTopics } from "../memory/store.js";
-import { readTexts, formatText, forgottenMessageIds } from "../schedule/portrait.js";
+import { readTexts, formatText, forgottenMessageIds } from "../schedule/texts.js";
 import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
 

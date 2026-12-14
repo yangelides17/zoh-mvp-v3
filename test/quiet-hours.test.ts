@@ -19,7 +19,7 @@ import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, entryMoment, seedCommitment, seedStep, stepScheduleWithFallback, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, entryMoment, seedCommitment, seedStep, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /**
@@ -115,7 +115,7 @@ async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
     testerRules = await activeRules(t.db, tester.id);
   }
   // Pass clock2 (with steps) so quiet hours are stretched for the step time.
-  const stepSchedule = await stepScheduleWithFallback(t.db, tester, [date]);
+  const stepSchedule = await (await import("../src/schedule/needs.js")).loadStepSchedule(t.db, tester.id, [date]);
   const needs = needsForDays(testerRules, stepSchedule, { ...tester, ...clock2 }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
 

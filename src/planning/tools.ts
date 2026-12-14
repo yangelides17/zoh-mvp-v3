@@ -21,6 +21,7 @@ import {
   type Tester,
 } from "../db/schema.js";
 import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findMessage, findPage, getForgetTopics } from "../memory/store.js";
+import { alertOnJudgment } from "../memory/judgment-alerts.js";
 import { writeBrief } from "../schedule/brief.js";
 import { addEntry as addScheduleEntry, declineNeed, type StoreError } from "../schedule/store.js";
 import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
@@ -245,6 +246,8 @@ export async function executeJudgeTool(
       sourceMessageId: sourceMessage?.id,
       judgedBy: "planning_pass",
     }, now);
+    // #445: the founders hear of a streak milestone or a second miss in a row.
+    await alertOnJudgment(db, tester.id, stepId, now);
     return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
   } catch (err) {
     return `Judgment refused: ${err instanceof Error ? err.message : String(err)}`;

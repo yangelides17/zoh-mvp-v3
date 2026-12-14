@@ -6,14 +6,14 @@ import type { CoachState } from "../src/coach/state.js";
 import { CONSOLE_MAX_TOKENS } from "../src/console/chat.js";
 import { messages } from "../src/db/schema.js";
 import { DEV, FakeClaudeModel, ME, WESTERN, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
-import { at, plan, state, tester, week } from "./sheet-fixtures.js";
+import { at, state, tester, week } from "./sheet-fixtures.js";
 
 /**
  * #308: high effort only where ZOH makes a decision; medium everywhere else. #445: steps are the planning pass's,
  * so what's left at high is an onboarding call and the Sunday recap text.
  */
 
-const SUNDAY = { today: "2026-11-15", now: at("2026-11-15T22:00:00Z"), plan: plan({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }) };
+const SUNDAY = { today: "2026-11-15", now: at("2026-11-15T22:00:00Z") };
 
 const CASES: { name: string; state: CoachState; effort: "medium" | "high" }[] = [
   { name: "onboarding", state: state({ tester: tester({ phase: "onboarding" }) }), effort: "medium" },

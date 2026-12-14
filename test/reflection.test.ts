@@ -5,11 +5,12 @@ import { buildStateBlock } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
 import { runTool } from "../src/coach/tools.js";
-import { messages, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
+import { memoryEntries, messages, plans, stepDays, takeaways, testers, type Tester } from "../src/db/schema.js";
+import { entryRef, messageRef } from "../src/memory/store.js";
 import { zonedTime } from "../src/time.js";
 import { getTester, resetTester, updateTester } from "../src/testers/testers.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, seedCommitment, seedStep, startedText, type TestApp } from "./helpers.js";
 
 const silent: Logger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
 
@@ -81,69 +82,80 @@ const state = async (now: Date, lastTesterText = "") => loadCoachState(t.db, awa
 const block = async (now: Date) => buildStateBlock(await state(now));
 const tool = async (name: string, input: unknown, now: Date, lastTesterText = "") =>
   runTool(t.db, await state(now, lastTesterText), name, input, now);
-const row = async (date: string) => (await t.db.select().from(stepDays).where(eq(stepDays.date, date)))[0];
+const notes = async () => (await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "note"))).filter((e) => e.status === "current").map((e) => e.text);
 
-/** Monday's step done with a Strava screenshot at 7:30 pm. */
-async function doneMonday() {
-  await say("inbound", at(MON, "19:30"), "", true);
-  expect(await tool("mark_step_done", { how: "full", proof: "clear", seen: "Strava run, 1.2 mi" }, at(MON, "19:30"))).toMatchObject({ ok: true });
+/** Monday's step, kept: their screenshot at 7:30 pm, logged against the step and judged by ZOH, through its own tools. */
+async function keptMonday() {
+  const c = await seedCommitment(t.db, await me(), at(SUN, "11:59"), { goal: "Run a mile without stopping", commitment: "Jog 3 times a week", rhythm: "Mon, Wed, Fri at 7 pm; a Strava screenshot as proof" });
+  const step = await seedStep(t.db, await me(), c, MON, ["19:00"], "1 min easy jog, 2 min walk, 3 rounds around the block");
+  const [proof] = await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "done! 1.2 miles", createdAt: at(MON, "19:30"), sentAt: at(MON, "19:30"), mediaUrl: "https://cdn.example/strava.png", mediaContentType: "image/png" }).returning();
+  const logged = await tool("add_log", { source_message: messageRef(proof!.id), step: entryRef(step.id) }, at(MON, "19:30"));
+  expect(logged).toMatchObject({ ok: true });
+  const [log] = await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "log"));
+  expect(await tool("judge_step", { step: entryRef(step.id), verdict: "kept", reason: "Strava screenshot of the run", log_ids: [entryRef(log!.id)] }, at(MON, "19:30"))).toMatchObject({ ok: true });
+  return { c, step };
 }
 
-const NEXT = "2 min jog, 1 min walk, 4 rounds on your block at 6:30 pm";
-/** #211: what the next step's own section opens with, to tell whether a reply read it. */
-const NEXT_STEP_GUIDANCE = "Once they've chosen to move on, the next step is where";
-
-/**
- * #131, #157: a reflection that's run its course in earlier replies, so a proposal after it isn't early: how it went
- * and what went well (7:32), then one question deeper on something they said, answered (7:34).
- */
-async function reflected() {
-  await say("outbound", at(MON, "19:31"), "Nice! How did it feel?");
-  await say("inbound", at(MON, "19:32"), "harder than I thought, the hill in round 3. but slowing down on the flat parts worked");
-  await tool(
-    "save_reflection",
-    { summary: "Hill in round 3 was hard; slowing on the flats worked", how_it_went: true, went_well: "Slowing down on the flats kept them going", take: "Full step, hill was hard." },
-    at(MON, "19:32"),
-  );
-  await say("outbound", at(MON, "19:33"), "What happened on the hill?");
-  await say("inbound", at(MON, "19:34"), "I sprinted the start of it and ran out of gas halfway");
-  // #211: ZOH lands it once it understands what happened, which opens the next step.
-  const landed = await tool(
-    "save_reflection",
-    { summary: "Sprinted the hill's start, gassed halfway; slowing on the flats worked", how_it_went: true, take: "Pacing on hills is the gap.", landed: "Pacing is the gap: sprinting the hill's start gassed them" },
-    at(MON, "19:34"),
-  );
-  expect(landed).toMatchObject({ ok: true, message: expect.stringContaining("landed") });
-}
-
-
-describe("takeaways", () => {
-
-  it("shows only the last two weeks, and is gone after a reset", async () => {
+describe("the reflection follows a kept step (#211, #445)", () => {
+  it("opens with the verdict, lands when its note is saved on the goal page, and a later save replaces the note", async () => {
     await setup();
-    await tool("save_takeaway", { text: "Slow enough to talk", evidence: "applied" }, at(MON, "20:00"));
-    expect(await block(at("2026-11-16", "10:00"))).toContain('- 14 days ago (Mon): "Slow enough to talk" (applied)');
-    expect(await block(at("2026-11-17", "10:00"))).not.toContain("Takeaways");
-    await resetTester(t.db, await me(), at(TUE, "10:00"));
-    expect(await t.db.select().from(takeaways)).toHaveLength(0);
+    const { c, step } = await keptMonday();
+    const ref = entryRef(step.id);
+    expect((await state(at(MON, "19:31"))).reflection).toMatchObject({ open: true, step: { id: step.id, verdict: "kept" } });
+    expect(await block(at(MON, "19:31"))).toContain(`Reflection on [${ref}]: none saved yet. The reflection is still open.`);
+
+    await say("inbound", at(MON, "19:32"), "harder than I thought, the hill in round 3. but slowing down on the flat parts worked");
+    const saved = await tool("save_reflection", { summary: "Hill in round 3 was hard", went_well: "Slowing down on the flats kept them going" }, at(MON, "19:32"));
+    expect(saved).toMatchObject({ ok: true, message: expect.stringContaining("landed") });
+    expect(await notes()).toEqual([`Reflection on ${MON} ("1 min easy jog, 2 min walk, 3 rounds around the block"): Hill in round 3 was hard. Went well: Slowing down on the flats kept them going`]);
+    const [note] = await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "note"));
+    expect(note).toMatchObject({ pageId: c.goal.id, when: MON });
+    expect((await state(at(MON, "19:33"))).reflection).toMatchObject({ open: false, closedBy: "landed" });
+    expect(await block(at(MON, "19:33"))).toContain("The reflection has landed.");
+
+    // The talk goes deeper: the next save is the one that stands.
+    await tool("save_reflection", { summary: "Sprinted the hill's start and gassed halfway", gaps: "Pacing on hills" }, at(MON, "19:35"));
+    expect(await notes()).toEqual([`Reflection on ${MON} ("1 min easy jog, 2 min walk, 3 rounds around the block"): Sprinted the hill's start and gassed halfway. Still shaky: Pacing on hills`]);
+    // Nothing went to the old step-day rows.
+    expect(await t.db.select().from(stepDays)).toEqual([]);
   });
 
-  it("needs a locked plan and a known evidence type", async () => {
+  it("a text ZOH starts after the verdict closes it; with nothing kept today there's none, and a step can be named instead", async () => {
     await setup();
-    expect(await tool("save_takeaway", { text: "x", evidence: "guessed" }, at(MON, "20:00"))).toMatchObject({ ok: false });
-    await updateTester(t.db, (await me()).id, { phase: "planning" });
-    expect(await tool("save_takeaway", { text: "x", evidence: "explained" }, at(MON, "20:00"))).toMatchObject({ ok: false, error: "No locked plan yet." });
+    const { step } = await keptMonday();
+    await startedText(t.db, await me(), at(MON, "20:00"), "How did tonight go?");
+    expect((await state(at(MON, "20:05"))).reflection).toMatchObject({ open: false, closedBy: "started" });
+    // Tuesday: nothing kept today, so no reflection is open; yesterday's can still be saved by naming the step.
+    expect((await state(at(TUE, "09:00"))).reflection).toBeUndefined();
+    expect(await tool("save_reflection", { summary: "Too tired to say much last night" }, at(TUE, "09:00"))).toMatchObject({ ok: false, error: expect.stringContaining("name the step") });
+    await say("inbound", at(TUE, "09:01"), "was wiped after, sorry");
+    expect(await tool("save_reflection", { summary: "Wiped after the run", step: entryRef(step.id) }, at(TUE, "09:02"))).toMatchObject({ ok: true });
+    expect((await notes())[0]).toContain(`Reflection on ${MON}`);
   });
 });
 
-describe("reflection", () => {
-
-  it("yesterday's reflection goes on yesterday's row; a reflection alone never closes a day", async () => {
+describe("takeaways and the week's recap are notes on the goal page (#445)", () => {
+  it("a takeaway is saved with its evidence; an unknown evidence type and a tester with nothing agreed are refused", async () => {
     await setup();
-    await tool("save_reflection", { summary: "Too tired, work ran late", how_it_went: true, in_the_way: "work ran late", take: "Missed it after a long day.", day: "yesterday" }, at(TUE, "09:00"));
-    expect(await row(MON)).toMatchObject({ reflection: "Too tired, work ran late", status: null, inTheWay: "work ran late" });
+    expect(await tool("save_takeaway", { text: "x", evidence: "explained" }, at(MON, "20:00"))).toMatchObject({ ok: false, error: "They haven't committed to anything yet." });
+    const { c } = await keptMonday();
+    expect(await tool("save_takeaway", { text: "x", evidence: "guessed" }, at(MON, "20:00"))).toMatchObject({ ok: false });
+    expect(await tool("save_takeaway", { text: "Slow enough to talk is the right pace", evidence: "applied" }, at(MON, "20:00"))).toMatchObject({ ok: true });
+    const [note] = await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "note"));
+    expect(note).toMatchObject({ pageId: c.goal.id, text: "Takeaway (applied): Slow enough to talk is the right pace", when: MON });
+    expect(await t.db.select().from(takeaways)).toEqual([]);
   });
 
+  it("Sunday's recap, given in conversation, is recorded and kept as a note; said again, the note is replaced", async () => {
+    await setup();
+    await keptMonday();
+    const SUNDAY = "2026-11-08";
+    await say("inbound", at(SUNDAY, "12:00"), "how was my week?");
+    expect(await tool("record_week_recap", { summary: "One run kept, the hill was the hard part" }, at(SUNDAY, "12:01"))).toMatchObject({ ok: true, message: expect.stringContaining("no recap text goes out later today") });
+    expect(await notes()).toContain(`Week recap, week ending ${SUNDAY}: One run kept, the hill was the hard part`);
+    // Not on a weekday.
+    expect(await tool("record_week_recap", { summary: "x" }, at(MON, "12:00"))).toMatchObject({ ok: false, error: "The week's recap is on Sundays." });
+  });
 });
 
 describe("#211: reflect before the next step", () => {
@@ -157,16 +169,6 @@ describe("#211: reflect before the next step", () => {
   async function text(content: string) {
     await postWebhook(t, inboundEvent({ content, from_number: ME, number: ME }));
     await t.queue.idle();
-  }
-
-  /** Proof at 7:30, celebrated at 7:31, their first real answer at 7:32 (saved), ZOH's follow-up at 7:33. */
-  async function answered() {
-    await setup();
-    await doneMonday();
-    await say("outbound", at(MON, "19:31"), "Nice! How did it feel?");
-    await say("inbound", at(MON, "19:32"), "harder than I thought, the hill in round 3 was rough");
-    await tool("save_reflection", { summary: "Hill in round 3 was hard", how_it_went: true, take: "Full step." }, at(MON, "19:32"));
-    await say("outbound", at(MON, "19:33"), "What happened on the hill?");
   }
 
   // #314 PR 3: a text ZOH starts can look things up in memory (Yanni, Dec 5: memory only), with a reply's caps;

@@ -10,10 +10,8 @@ import {
   fullVoiceInstructions,
   instructionsFor,
   ONBOARDING,
-  PLAN_AGREEMENT,
   PROMPT_BUDGET_CHARS,
   WEEK_LOOKBACK,
-  TODAYS_STEP,
 } from "../src/coach/prompt.js";
 import { loadVoiceDoc, RULE_KEYS, splitVoicePage, voiceForCoach, VOICE_DOC_PATH } from "../src/coach/voice.js";
 import { readFileSync } from "node:fs";
@@ -76,7 +74,7 @@ afterEach(async () => {
 });
 
 describe("first text", () => {
-  it("creates the tester and asks the coach with first-text state, the intro rules and the goal list", async () => {
+  it("creates the tester and asks the coach with first-text state and the intro rules", async () => {
     model.script("Yo! I'm ZOH…");
     await text(ME, "Start");
 
@@ -95,16 +93,16 @@ describe("first text", () => {
     // The coaching-style line belongs in the intro, not dropped mid-conversation.
     expect(req.system[0]!.text).toContain('"stop" anytime, and they can change how you coach anytime');
     expect(req.system[0]!.text.match(/change how you coach/g)).toHaveLength(1);
-    expect(req.system[0]!.text).toContain("help them get better at one thing, a small step a day");
+    expect(req.system[0]!.text).toContain("help them get better at something they care about, a small step at a time");
     const state = model.stateOf();
-    // #199: the sheet states the facts (first text, no name, no goal, the exact goal lines); what to ask is ONBOARDING's.
+    // #199, #445: the sheet states the facts (first text, no name); what to ask is ONBOARDING's, and there's no goal menu.
     expect(state).toContain("First text from this tester: yes\n");
     expect(state).toContain("Name: not given yet");
-    expect(state).toContain("Goal: not chosen yet");
-    expect(ONBOARDING).toContain(`no name yet either: "What's your name, and what are you looking to work on?" (the only text with two questions)`);
-    expect(ONBOARDING).toContain("followed by the state's goal list, exactly those lines");
-    expect(state).toContain(`Goal list:\n${GOAL_LINES.join("\n")}\n`);
-    expect(state).not.toContain("• Something else");
+    expect(ONBOARDING).toContain(`"What's your name, and what are you looking to work on?" (the only text with two questions`);
+    for (const gone of ["Goal list", "choose_goal", "Goal: not chosen yet"]) expect(state, gone).not.toContain(gone);
+    // Their yes is what ends onboarding: the goal, the commitment and the rhythm are made from it.
+    expect(ONBOARDING).toContain("make_commitment with goal_title");
+    expect(req.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));
     expect(state).toContain("Time zone: Eastern (assumed");
     // #309: their text, then the app note with the sheet; the API caches up to the end itself.
     expect(req.messages).toEqual([{ role: "user", content: [{ type: "text", text: "Start" }] }, { role: "system", content: [{ type: "text", text: state }] }]);
@@ -118,8 +116,7 @@ describe("first text", () => {
     // #199: the facts on the sheet; the ask is ONBOARDING's.
     expect(model.stateOf()).toContain("First text from this tester: yes\n");
     expect(model.stateOf()).toContain("Name: Pat");
-    expect(model.stateOf()).toContain("Goal: not chosen yet");
-    expect(ONBOARDING).toContain("No goal yet: ask what they're looking to work on, followed by the state's goal list");
+    expect(ONBOARDING).toContain("Then ask what they're looking to work on");
   });
 
   it("is no longer the first text once ZOH has replied", async () => {
@@ -187,93 +184,6 @@ describe("tools", () => {
 
   it("rejects unknown tools", async () => {
     expect(await run("propose_plan", {})).toMatchObject({ ok: false });
-  });
-
-});
-
-describe("finishing onboarding", () => {
-  // #443: planning phase retired; make_commitment moves to active.
-  it.skip("moves to planning when the last required answer is saved; that reply carries on into the plan with no recap; later texts don't restart onboarding", async () => {
-    model.script(
-      "intro",
-      { tools: [{ name: "save_name", input: { name: "Alex" } }, { name: "choose_goal", input: { slug: "exercise" } }] },
-      "Let's go, Alex. Have you lifted before?",
-      { tools: [{ name: "save_plan_inputs", input: { what: "dumbbells, used to lift in college" } }] },
-      "When are you free?",
-      { tools: [{ name: "save_plan_inputs", input: { when: "mornings 7:30", how_long: "20 min" } }] },
-      "Where will you work out?",
-    );
-    await text(ME, "Start");
-    await text(ME, "Alex. Exercise, wanna get back to the gym");
-    await text(ME, "used to lift in college");
-    await text(ME, "mornings 7:30, 20 min tops");
-    expect((await tester()).phase).toBe("onboarding");
-    expect(model.stateOf()).toContain("Still open, required: where [where]");
-    // #199: "not finished" is the phase, a fact; no recap or plan talk until then is ONBOARDING's.
-    expect(model.stateOf()).toContain("Phase: onboarding");
-    expect(model.stateOf()).not.toContain("ONBOARDING JUST FINISHED");
-    expect(ONBOARDING).toContain("No recap or plan talk until the state says onboarding just finished.");
-
-    // Get fitter needs where; tracks_with is optional, so it doesn't hold onboarding open.
-    model.script({ tools: [{ name: "save_plan_inputs", input: { where: "home, has dumbbells" } }] }, "Which exercises do you like doing with the dumbbells?");
-    await text(ME, "at home, I've got dumbbells");
-    expect((await tester()).phase).toBe("planning");
-    expect(await inputs()).toMatchObject({ where: "home, has dumbbells", tracksWith: null });
-    const handoff = model.stateOf();
-    // #199: the sheet states it finished; carrying on with no recap is ONBOARDING's, in the prompt this reply reads.
-    expect(handoff).toContain("ONBOARDING JUST FINISHED with this text: every required answer is saved.");
-    expect(handoff).toContain("Moments now: Plan agreement");
-    expect(ONBOARDING).toContain("carry straight on into PLAN AGREEMENT with no recap");
-    expect(ONBOARDING).toContain("without saying you have everything");
-    expect(model.requests.at(-1)!.system[0]!.text).toContain(ONBOARDING);
-    expect(handoff).not.toMatch(/buffering|on its way/);
-    expect(handoff).toContain("Still open, required: none");
-    expect(handoff).toContain("Plan: not proposed yet");
-    expect(model.requests.at(-1)!.messages.findLast((m) => m.role === "user")!.content).toEqual([
-      expect.objectContaining({ content: expect.stringContaining("Onboarding finished: ask the next thing the plan needs, or bridge into the plan") }),
-    ]);
-    // #443: the reply that finishes onboarding can create a commitment and rhythm.
-    expect(model.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));
-
-    model.script("Here's your plan…");
-    await text(ME, "rows and presses mostly");
-    const later = model.stateOf();
-    expect(later).toContain("Phase: planning");
-    expect(later).not.toContain("ONBOARDING JUST FINISHED");
-    expect(later).toContain("Still open, required: none");
-    // #200: plan agreement is in the part a planning reply loads, after the core.
-    const fixed = model.requests.at(-1)!.system.map((b) => b.text).join("\n\n");
-    expect(fixed).toContain(`## Plan agreement\n\n${GOALS.plan}`);
-    expect(fixed).not.toContain("PLAN COMING");
-    expect(model.requests.at(-1)!.tools.map((x) => x.name)).not.toContain("choose_goal");
-    expect((await tester()).phase).toBe("planning");
-  });
-
-  it("requires what, when and how long on every starter, plus where for Get fitter; tracks_with is optional", async () => {
-    await text(ME, "Start");
-    const row = await tester();
-    const required: Record<string, string[]> = {};
-    const optional: Record<string, string[]> = {};
-    for (const slug of ["ai", "reading", "side_project", "deep_work", "speak_connect", "exercise", "nutrition", "bedtime", "fun_skill", "something_else"]) {
-      await updateTester(t.db, row.id, { goalSlug: slug });
-      const s = await loadCoachState(t.db, await tester(), { now: new Date(), isFirstText: false });
-      required[slug] = s.openRequired.map((q) => q.key);
-      optional[slug] = s.openOptional.map((q) => q.key);
-    }
-    const base = ["what", "when", "how_long"];
-    expect(required).toEqual({
-      ai: base,
-      reading: base,
-      side_project: base,
-      deep_work: base,
-      speak_connect: base,
-      exercise: ["what", "where", "when", "how_long"],
-      nutrition: base,
-      bedtime: base,
-      fun_skill: base,
-      something_else: base,
-    });
-    for (const keys of Object.values(optional)) expect(keys).toContain("tracks_with");
   });
 
 });
@@ -512,22 +422,6 @@ describe("instructions", () => {
     expect(words([...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL])).toBeLessThanOrEqual(PROMPT_BUDGET_CHARS.tools);
   });
 
-  it("keep follow-ups, the commitment ask and the quiet-hours offer natural", () => {
-    // The coach echoed "say it like you mean it" back word for word.
-    expect(PLAN_AGREEMENT).not.toContain("say it like they mean it");
-    // #86/#157: no label for a soft yes, nothing to type. #314 PR 3: one clear yes locks it, asked however fits.
-    expect(PLAN_AGREEMENT).toContain("a reply that likes the plan without committing to it gets a question back");
-    expect(PLAN_AGREEMENT).not.toContain('soft "ok"');
-    // #91: "That's everything I need, here's your plan:" felt like a checkout screen; one text bridges in warmly.
-    expect(PLAN_AGREEMENT).not.toContain("everything I need");
-    expect(PLAN_AGREEMENT).toContain("Show it your way: start from something specific they shared");
-    // "Ha, I need a number" after "yea" to an either/or question.
-    expect(ONBOARDING).toContain("never correcting them");
-    expect(PLAN_AGREEMENT).toContain("Something vague that shapes the plan gets a kind follow-up, never a correction.");
-    // #48: default quiet hours move to fit the step on their own.
-    expect(PLAN_AGREEMENT).toContain("default hours move on their own, so just mention you'll still reach them then");
-  });
-
   // #314 PR 3: a yes already given isn't asked for again (was #92's "still in?").
   it("ask a kickoff for their yes only when today isn't settled", () => {
     expect(GOALS.kickoff).toContain("Ask for their yes only when today isn't settled; when they already said yes, a reminder and some belief in them is enough.");
@@ -545,51 +439,6 @@ describe("instructions", () => {
     expect(GOALS.kickoff).not.toContain("a question to commit");
     // The voice page's kickoff examples were the source: none asks for a time any more.
     for (const phrase of ["What time are we locking in?", "What time works?"]) expect(loadVoiceDoc()).not.toContain(phrase);
-  });
-
-  // #443: todaysStep retired.
-  it.skip("let the coach pick each day's step, and send only a new goal to the team (#76)", () => {
-    // #312: how a step is chosen is the step designer's section now.
-    expect(splitVoicePage(loadVoiceDoc()).rules.stepDesigner).toContain("keep it the same or easier, because a shaky jump breaks their run of wins");
-    // #370: whether to ask before designing is the designer's call; ZOH weaves its question in.
-    expect(TODAYS_STEP).not.toContain("ask before designing");
-    expect(TODAYS_STEP).toContain("A question from the designer gets the same care: woven in, with a word on why you ask.");
-    expect(GOALS.planChange).toContain("A new goal, whether they ask for one or you think they're ready, goes to the team first (suggest_next_step)");
-    expect(loadVoiceDoc()).not.toContain("Raises a level-up, a harder step");
-    expect(fullVoiceInstructions("v")).toContain(TODAYS_STEP);
-    expect(fullVoiceInstructions("v")).toContain(WEEK_LOOKBACK);
-    // Onboarding has no day's step to pick.
-    expect(FIXED_INSTRUCTIONS).not.toContain(TODAYS_STEP);
-  });
-
-  it("choose any step, today's or the next one, from best practices that each carry their reason (#164)", () => {
-    // #312: one place says how a step is chosen, the step designer's section; the reply's sections point to it.
-    const { stepDesigner, nextStep } = splitVoicePage(loadVoiceDoc()).rules;
-    expect(stepDesigner).toContain("small enough to start, interesting enough to want");
-    expect(stepDesigner).toContain("learning before results");
-    expect(stepDesigner).toContain("help with the hard part");
-    expect(stepDesigner).toContain("an if-then for what's likely to get in the way");
-    // Guidance, not a checklist: worked examples show the judgment (Dec 5 rewrite).
-    expect(stepDesigner).toContain("These show the kind of thinking, not lines to reuse");
-    expect(TODAYS_STEP).not.toContain("simple enough to do");
-    expect(TODAYS_STEP).toContain("The step designer designs new ones (design_step)");
-    expect(nextStep).toContain("design_step designs it from what they said and everything before");
-    expect(nextStep).toContain('present it as your own idea ("Today\'s step")');
-  });
-
-  it("make the destination a near goal built on what they've shared, renewed each week (#165)", () => {
-    // #312 PR B: the step designer builds the plan, destination included; plan agreement asks for one once.
-    // #370: the plan guidance is the designer's own part, read only when it designs a plan.
-    const { stepDesigner, planDesigner } = splitVoicePage(loadVoiceDoc()).rules;
-    expect(planDesigner).toContain("about 3 to 7 steps out (a week fits best)");
-    expect(planDesigner).toContain("built only on what they've shared");
-    expect(planDesigner).toContain("so each step builds toward something");
-    // #314 PR 3: "No destination yet" is the step designer's (since #351), cut from plan agreement.
-    expect(PLAN_AGREEMENT).not.toContain("No destination yet");
-    expect(PLAN_AGREEMENT).not.toContain("about 3 to 7 steps");
-    // After lock, plan agreement isn't loaded: the step designer and the Sunday look-back carry the goal on (#312).
-    expect(stepDesigner).toContain("how the step moves them toward their near goal");
-    expect(WEEK_LOOKBACK).toContain("kept, adjusted or moved up");
   });
 
   // #314 PR 2: no counts for character traits: Greek words are rare enough to stay special, a judgment, not a quota.

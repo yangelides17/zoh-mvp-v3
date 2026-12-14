@@ -76,17 +76,17 @@ beforeEach(async () => {
 
 describe("the status sheet after lock (#311)", () => {
   it("keeps the live facts and drops the reference lines; the console's fuller sheet keeps them", async () => {
-    await db.insert(stepDays).values({ testerId: tester.id, date: WED, status: "done", step: "12 pages", note: "on the train" });
+    await seedStep(db, tester, await seedCommitment(db, tester, at("2026-11-30", "08:00")), THU, ["19:00"], "12 pages of Dune");
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     const s = await sheet();
-    expect(s).toContain("Locked plan (version 1");
-    expect(s).not.toContain("reason: Ten pages");
-    expect(s).toContain(`Yesterday:\n- Wed ${WED}, done: "12 pages" (they said: on the train)`);
-    expect(s).toContain("Streak:");
-    for (const gone of ["Goal list:", "Goal slugs for choose_goal", "Saved plan answers", "Still open, required", "Time zone:", "Quiet hours:", "Their words when they committed"]) {
+    // #445: today and its step; nothing of the old plan (what they've agreed to is the accountability state).
+    expect(s).toContain(`Today: Thu ${THU}.`);
+    expect(s).toMatch(/Today's step \[e:\w{8}\]: "12 pages of Dune"\. Verdict: not judged yet\. Logs: none yet\./);
+    for (const gone of ["Locked plan", "Streak:", "Yesterday:", "Goal list:", "Goal slugs for choose_goal", "Saved plan answers", "Still open, required", "Time zone:", "Quiet hours:", "Their words when they committed"]) {
       expect(s, gone).not.toContain(gone);
     }
     const full = await sheet({ full: true });
-    for (const kept of ["Goal list:", "Time zone:", "Quiet hours: 22:00 to 09:00 (default)"]) expect(full, kept).toContain(kept);
+    for (const kept of ["Time zone:", "Quiet hours: 22:00 to 09:00 (default)"]) expect(full, kept).toContain(kept);
   });
 
   it("an unsettled time zone and quiet hours they chose stay on the sheet", async () => {

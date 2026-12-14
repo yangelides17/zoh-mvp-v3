@@ -14,7 +14,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type FakeStep, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type FakeStep, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const TUE = "2026-11-03";
@@ -45,6 +45,8 @@ beforeEach(async () => {
     days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "photo", reason: "Ten pages a night builds the habit.", minutes: 20,
     startDate: "2026-11-02", lockedAt: at("2026-11-01", "12:00"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester, at("2026-11-01", "11:00"), "2026-11-02", 10, "19:00");
 });
 afterEach(async () => {
   await t?.close();

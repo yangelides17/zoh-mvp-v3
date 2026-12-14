@@ -38,11 +38,11 @@ import { memoryBlock, usesMemory } from "../memory/context.js";
 import { newGaps } from "./gaps.js";
 import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
-import { getTester, updateTester } from "../testers/testers.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
+import { getTester } from "../testers/testers.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
 import { ACCOUNTABILITY_INSTRUCTIONS } from "./accountability-prompt.js";
 import { effortFor } from "./effort.js";
-import { loadCoachState, localTime, morningText, onboardingComplete, type CoachState } from "./state.js";
+import { loadCoachState, localTime, morningText, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
 import { MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL } from "../schedule/tools.js";
 
@@ -219,7 +219,9 @@ export function createCoach(opts: CoachOptions): Replier {
   // block) so the API's 4-breakpoint limit isn't exceeded. Before this PR the fixed blocks were
   // [core, moments] + memory = 3; a separate ACCOUNTABILITY_INSTRUCTIONS would push it to 4+1.
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
-    if (phase === "onboarding") return [`${FIXED_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
+    // #445: in onboarding after a founder's call (the after-call part is loaded), the call's instructions apply, not
+    // text onboarding's.
+    if (phase === "onboarding" && !parts.includes("afterCall")) return [`${FIXED_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
     if (phase === "call") return [`${CALL_WAITING_INSTRUCTIONS}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
     const { core, moments } = instructionsFor(parts, opts.voice);
     if (moments) return [core, `${moments}\n\n${ACCOUNTABILITY_INSTRUCTIONS}`];
@@ -241,7 +243,7 @@ export function createCoach(opts: CoachOptions): Replier {
   };
   /** #309: the moment instructions for parts reached partway through a reply, for its next app note. */
   const partsNote = (phase: Tester["phase"], added: readonly Part[]): string | undefined => {
-    if (added.length === 0 || (phase !== "planning" && phase !== "active")) return undefined;
+    if (added.length === 0 || phase !== "active") return undefined;
     return `${NEW_PARTS_HEADER}\n${instructionsFor(added, opts.voice).moments}`;
   };
   return {
@@ -354,14 +356,13 @@ export function createCoach(opts: CoachOptions): Replier {
       const lastZohText = turns.findLast((t) => t.role === "assistant")?.text ?? "";
 
       let tester: Tester = initial;
-      let justFinished = false;
       let state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
       // #162: the team's requests (and anything else on the sheet) may carry a link to pass on.
       addSeen(allowed, buildStateBlock(state));
       let fallbackText = "";
       // Fixed for the whole reply: changing tools mid-loop breaks the cache and the history's tool calls. #162: the old
       // way re-caps the web tools at what's left each round; #309: with app notes a spent one is withdrawn by a note.
-      const ownTools = [...toolsFor(initial, state.goals), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
+      const ownTools = [...toolsFor(initial), ...(opts.watcher && initial.phase !== "call" ? [WATCH_VIDEO_TOOL] : [])];
       // #282: waiting for the call, nothing to look up: the front desk answers about ZOH and the call.
       const replyTools = initial.phase === "call" ? ownTools : [...ownTools, ...webTools(webBudget())];
       const withdrawn = new Set<string>();
@@ -513,7 +514,7 @@ export function createCoach(opts: CoachOptions): Replier {
             result = { ok: false, error: TOOL_BROKE };
             // It may have saved part of its work before breaking: the sheet shows what's really there.
             tester = (await getTester(db, tester.id)) ?? tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
+            state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
           }
           if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
           // #258: record memory tool calls so the eval grader can verify retrieval.
@@ -530,19 +531,14 @@ export function createCoach(opts: CoachOptions): Replier {
             // #162: a document or memory it opened may hold a link to pass on.
             addSeen(allowed, result.message);
             tester = result.tester;
-            state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
-            if (tester.phase === "onboarding" && onboardingComplete(state)) {
-              tester = await updateTester(db, tester.id, { phase: "planning" });
-              justFinished = true;
-              state = await loadCoachState(db, tester, { now, isFirstText, justFinished, lastTesterText, lastZohText, carrying }, gaps);
-            }
+            state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
             parts = grown(parts, partsFor(state, reach));
           } else {
             onRefusal?.(`${call.name}: ${result.error.slice(0, ACTION_RESULT_CHARS)}`);
           }
           // #163: open_file hands back the file itself (a photo, a PDF) after its words.
           const files = result.ok && "blocks" in result ? (result.blocks ?? []) : [];
-          const words = result.ok ? `${result.message}${progress(state)}` : "";
+          const words = result.ok ? result.message : "";
           results.push({
             type: "tool_result",
             tool_use_id: call.id,
@@ -603,7 +599,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
         : [
-            ...toolsFor(tester, state.goals).filter((t) => startTools.includes(t.name)),
+            ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
             ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
             ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
             ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
@@ -941,20 +937,15 @@ function record(effort: Effort, r: ModelResponse): CallRecord {
 const grown = (had: readonly Part[], now: readonly Part[]): Part[] => PARTS.filter((p) => had.includes(p) || now.includes(p));
 
 /** #200: what a reply or text ZOH started read, for the log. */
-const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => (phase === "onboarding" || phase === "call" ? [phase] : ["core", ...parts]);
+const loadedNames = (phase: Tester["phase"], parts: readonly Part[]): string[] => ((phase === "onboarding" && !parts.includes("afterCall")) || phase === "call" ? [phase] : ["core", ...parts]);
 
 /** #282: waiting for the call, ZOH only saves their name, passes feedback on, or stops. */
 const CALL_WAITING_TOOLS = ["save_name", "opt_out", "send_feedback"];
 
-/**
- * The tools for a reply: onboarding adds choose_goal; once the plan is locked, the memory lookups and forget. #311:
- * switch_goal lists the goals (titles and slugs), which the sheet no longer carries after lock.
- */
-function toolsFor(tester: Tester, goals: readonly Pick<Goal, "slug" | "title">[]): Anthropic.Tool[] {
+/** The tools for a reply: the front desk's three while they wait for a call; once they've committed, the memory lookups, forget and their schedule. */
+function toolsFor(tester: Tester): Anthropic.Tool[] {
   if (tester.phase === "call") return TOOL_DEFINITIONS.filter((t) => CALL_WAITING_TOOLS.includes(t.name));
-  const base = (tester.phase === "onboarding" ? TOOL_DEFINITIONS : TOOL_DEFINITIONS.filter((t) => t.name !== "choose_goal")).map((t) =>
-    t.name === "switch_goal" ? { ...t, description: `${t.description} ${goalListFor(goals)}` } : t,
-  );
+  const base = TOOL_DEFINITIONS;
   const memory = MEMORY_TOOL_DEFINITIONS.filter((t) => usesMemory(tester) || ALWAYS_MEMORY_TOOLS.includes(t.name as MemoryToolName));
   // #334: schedule tools only in active phase.
   const schedule = tester.phase === "active" ? [MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL] : [];
@@ -1000,11 +991,3 @@ function addUsage(total: TokenUsage, u: TokenUsage | undefined): void {
   if (u.fetches) total.fetches = (total.fetches ?? 0) + u.fetches;
 }
 
-/** Short progress note on each successful tool result, so the next round sees what's left. */
-function progress(state: CoachState): string {
-  if (!state.goal) return " Goal: not chosen yet.";
-  // #445: the plan tools are gone; what follows onboarding is their commitment, saved on their yes.
-  if (state.justFinished) return " Onboarding finished: ask the next thing you need, or bridge into what they'll commit to (make_commitment saves it on their yes).";
-  const open = state.openRequired.map((q) => q.key).join(", ");
-  return open ? ` Still open: ${open}.` : "";
-}

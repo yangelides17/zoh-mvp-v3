@@ -22,7 +22,7 @@ const collapse = (text: string) => text.replace(/\n{3,}/g, "\n\n").trim();
 export const RULE_KEYS = [
   "callWaiting", "onboardingCall", "firstStep", "afterCall", "plan", "planChange", "reflection", "nextStep", "todaysStep", "weekLookback",
   "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
-  "planner", "stepDesigner", "planDesigner",
+  "planner", "stepDesigner",
 ] as const;
 export type RuleKey = (typeof RULE_KEYS)[number];
 

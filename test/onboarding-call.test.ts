@@ -279,6 +279,18 @@ describe("confirming the first step", () => {
 });
 
 describe("during the call, before the plan is locked", () => {
+  it("#445: between the Confirm and their yes, ZOH reads the after-call instructions, never text onboarding's", async () => {
+    await confirmed();
+    coachModel.script("Glad that's right!");
+    await text("yeah that's what we said");
+    const system = coachModel.requests.at(-1)!.system.map((b) => b.text).join("\n");
+    expect(system).toContain("The founder just confirmed the onboarding call.");
+    expect(system).toContain("a clear yes in their own words is saved with make_commitment");
+    expect(system).not.toContain('ONBOARDING (phase "onboarding")');
+    expect(coachModel.stateOf()).toContain("Goal picked on their call:");
+    expect(coachModel.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));
+  });
+
   it("a photo and a voice note go through the pipeline and get replies", async () => {
     await confirmed();
     coachModel.script("Love it!", "Heard you!");

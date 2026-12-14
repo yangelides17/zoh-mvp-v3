@@ -14,6 +14,7 @@ import type { Db } from "../db/client.js";
 import type { Tester } from "../db/schema.js";
 import { DESIGNER_TOOLS, executeDesignerTool, type ToolContext } from "./tools.js";
 import { buildPlanningPortrait } from "./portrait.js";
+import { GOALS } from "../coach/prompt.js";
 import { weekdayOf } from "../time.js";
 import { localDate } from "../coach/state.js";
 import type { Logger } from "../pipeline/inbound.js";
@@ -64,6 +65,11 @@ function designerInstructions(): string {
     "- Stall signal: 14 days without progress on the current milestone — flag it if unaddressed.",
     "- Nothing that changes what someone agreed to happens without their quoted yes.",
     "- When in doubt, do less. Plan the texts most likely to get an honest reply, and little else.",
+    "",
+    // #445: how a step is designed, from the voice page (docs/coach-voice.md, "Designing steps").
+    "## Designing steps",
+    "",
+    GOALS.stepDesigner,
   ].join("\n");
 }
 

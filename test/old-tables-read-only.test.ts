@@ -22,8 +22,6 @@ const DELETES_THAT_STAY: Record<string, string[]> = {
 
 /** Still to remove in 5b (each line here is work owed, and comes off as it's done). */
 const STILL_TO_REMOVE: Record<string, number> = {
-  // proof_unclear, save_reflection, save_takeaway and mark_agreed still write step days and takeaways (founder decision pending).
-  "src/coach/tools.ts": 4,
   // The synthetic testers for the memory lab are still built in the old shape.
   "src/synthetic/loader.ts": 7,
 };

@@ -1,18 +1,19 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildStateBlock, GOALS, WEEK_LOOKBACK } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { learnings, weekStart } from "../src/coach/week.js";
-import { messages, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
-import { zonedTime } from "../src/time.js";
+import { memoryEntries, messages, plans, scheduleEntries, stepDays, takeaways, testers, type Plan, type Tester } from "../src/db/schema.js";
+import { addDays, weekdayOf, zonedTime } from "../src/time.js";
 import type { StartMoment } from "../src/schedule/moments.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { startPause } from "../src/testers/pauses.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, entryMoment, type TestApp, seedCommitment, seedStep, type Committed } from "./helpers.js";
+import { addAccountabilityDetail, addEntry as addMemoryEntry, writeJudgment } from "../src/memory/store.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /** The Sunday look-back (#78): the 6 pm recap's timing and guards, "understood", and the state block. */
@@ -74,19 +75,30 @@ async function setup(o: { days?: Plan["days"]; time?: string; minutes?: number; 
     startDate: MON,
     lockedAt: at(SUN, "12:00"),
   });
-  await say(tester!, "inbound", at(SUN, "11:59"), "I'm in");
   await say(tester!, "outbound", at(SUN, "12:00"), "LET'S GO");
+  // #445: what they've agreed to, and three weeks of steps on their days at their time, as the planning pass designs them.
+  committed = await seedCommitment(t.db, tester!, at(SUN, "11:59"));
+  const on = o.days ?? ["mon", "tue", "wed", "thu", "fri", "sat"];
+  for (let i = 0; i < 21; i++) {
+    const date = addDays(MON, i);
+    if ((on as string[]).includes(weekdayOf(date))) await seedStep(t.db, tester!, committed, date, [o.time ?? "19:00"], "10 pages of Dune");
+  }
   return tester!;
 }
+let committed: Committed;
 
 async function say(tester: Tester, direction: "inbound" | "outbound", when: Date, content: string) {
   await t.db.insert(messages).values({ direction, contactNumber: tester.phone, content, createdAt: when, sentAt: when });
 }
 
-/** Step days done, as the coach marks them. */
+/** Steps kept, as the coach judges them on their proof: a log of theirs, then the verdict. */
 async function done(tester: Tester, ...dates: string[]) {
-  const [plan] = await t.db.select().from(plans);
-  await t.db.insert(stepDays).values(dates.map((date) => ({ testerId: tester.id, date, planId: plan!.id, status: "done" as const })));
+  for (const date of dates) {
+    const [step] = await t.db.select().from(memoryEntries).where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), eq(memoryEntries.when, date)));
+    const log = await addMemoryEntry(t.db, { pageId: committed.goal.id, testerId: tester.id, type: "log", text: `Read 10 pages (${date})`, when: date, sourceMessageId: committed.yes.id }, at(date, "19:30"));
+    await addAccountabilityDetail(t.db, log.id, tester.id, { stepId: step!.id });
+    await writeJudgment(t.db, { stepEntryId: step!.id, goalPageId: committed.goal.id, testerId: tester.id, verdict: "kept", verdictReason: "Their photo shows it", verdictLogIds: [log.id], judgedBy: "coach" }, at(date, "19:31"));
+  }
 }
 
 /**
@@ -102,7 +114,7 @@ async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
   const { copyRulesForTester } = await import("../src/schedule/seed.js");
   const { scheduleEntries: seTable } = await import("../src/db/schema.js");
   const { eq: eqOp, and: andOp, inArray: inOp } = await import("drizzle-orm");
-  const { closedStepDays, recapGiven } = await import("../src/coach/week.js");
+  const { judgedStepCount, recapGiven } = await import("../src/coach/week.js");
   const { LOOKBACK_MIN_STEP_DAYS } = await import("../src/schedule/moments.js");
 
   const clock = await withDaySteps(t.db, tester, now);
@@ -112,12 +124,12 @@ async function allNeedsPlannerTick(tester: Tester, now: Date): Promise<void> {
     await copyRulesForTester(t.db, tester.id);
     testerRules = await activeRules(t.db, tester.id);
   }
-  const stepSchedule = await stepScheduleWithFallback(t.db, tester, [date]);
+  const stepSchedule = await (await import("../src/schedule/needs.js")).loadStepSchedule(t.db, tester.id, [date]);
   const needs = needsForDays(testerRules, stepSchedule, { ...tester, ...clock }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
 
   // The real planner checks closedStepDays before creating a lookback entry.
-  const stepDayCount = await closedStepDays(t.db, tester, date);
+  const stepDayCount = await judgedStepCount(t.db, tester, date);
 
   for (const need of needs) {
     if (need.windowEmpty) continue;
@@ -204,18 +216,18 @@ describe("the 6 pm Sunday recap", () => {
     await done(sam, ...WEEK);
     // The 6 pm text was already planned when the reply gives the recap: it's cancelled, and the reply leaves a record.
     await allNeedsPlannerTick(await me(), at(SUN2, "09:00"));
-    expect(await tool("record_week_recap", {}, at(SUN2, "16:00"))).toMatchObject({ ok: true });
+    expect(await tool("record_week_recap", { summary: "A full week of reading" }, at(SUN2, "16:00"))).toMatchObject({ ok: true });
     const recapEntries = async () => (await t.db.select().from(scheduleEntries)).filter((e) => e.purpose.toLowerCase().includes("look"));
     expect((await recapEntries()).map((e) => [e.status, e.createdBy])).toEqual(expect.arrayContaining([["cancelled", "planner"], ["skipped", "coach"]]));
     expect(await day(SUN2, "16:05", "21:55")).toEqual([]);
     // #199: a second recap in a later reply is refused (the sheet no longer says "never again"); on any other day too.
-    expect(await tool("record_week_recap", {}, at(SUN2, "16:10"))).toMatchObject({ ok: false, error: expect.stringContaining("already given") });
+    expect(await tool("record_week_recap", { summary: "A full week of reading" }, at(SUN2, "16:10"))).toMatchObject({ ok: false, error: expect.stringContaining("already given") });
     expect((await recapEntries()).filter((e) => e.createdBy === "coach")).toHaveLength(1);
-    expect(await tool("record_week_recap", {}, at(SAT, "16:00"))).toMatchObject({ ok: false, error: "The week's recap is on Sundays." });
+    expect(await tool("record_week_recap", { summary: "A full week of reading" }, at(SAT, "16:00"))).toMatchObject({ ok: false, error: "The week's recap is on Sundays." });
     // Inside a text ZOH starts, only the recap's own text may call it (a no-op there: its slot is the record).
     const kickoff = await loadCoachState(t.db, await me(), { now: at(SUN2, "09:00"), isFirstText: false, nudgeMoment: "rest_day" });
-    expect(await runTool(t.db, kickoff, "record_week_recap", {}, at(SUN2, "09:00"))).toMatchObject({ ok: false });
-    expect(await runTool(t.db, await state(at(SUN2, "18:00"), "lookback"), "record_week_recap", {}, at(SUN2, "18:00"))).toMatchObject({ ok: true });
+    expect(await runTool(t.db, kickoff, "record_week_recap", { summary: "A full week of reading" }, at(SUN2, "09:00"))).toMatchObject({ ok: false });
+    expect(await runTool(t.db, await state(at(SUN2, "18:00"), "lookback"), "record_week_recap", { summary: "A full week of reading" }, at(SUN2, "18:00"))).toMatchObject({ ok: true });
   });
 
   it("not when paused, on a break or stopped; owed to Monday at the unanswered cap (#110)", async () => {
@@ -274,14 +286,15 @@ describe("the recap's time on a Sunday step day", () => {
     expect(await day(SUN2, "09:00", "21:55")).toEqual(["kickoff@09:00", "lookback@18:00", "checkin@18:50"]);
   });
 
-  it("a 7:30 pm Sunday step lasting 10 minutes: lookback at 18:00, check-in at 19:20, follow-up at 19:45", async () => {
+  it("a 7:30 pm Sunday step: lookback at 18:00, check-in at 19:20, follow-up once the step's hour is up", async () => {
     const sam = await setup({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], time: "19:30", minutes: 10 });
     await done(sam, ...WEEK);
     expect(await day(SUN2, "09:00", "09:00")).toEqual(["kickoff@09:00"]);
     await say(sam, "inbound", at(SUN2, "09:30"), "on it tonight");
     await say(sam, "outbound", at(SUN2, "09:31"), "Love it");
     // #261: lookback fires at 18:00 (the rule's window start), before the check-in and follow-up.
-    expect(await day(SUN2, "09:35", "21:55")).toEqual(["lookback@18:00", "checkin@19:20", "followup@19:45"]);
+    // #445: a step's length isn't stored, so an hour is assumed: the follow-up comes 5 minutes after it.
+    expect(await day(SUN2, "09:35", "21:55")).toEqual(["lookback@18:00", "checkin@19:20", "followup@20:35"]);
   });
 
   it("an ordinary Sunday: quiet hours hold, even after downtime", async () => {
@@ -330,23 +343,20 @@ describe("what counts as understood", () => {
 });
 
 describe("the state block on Sunday", () => {
-  it("lists the week, what's understood with evidence, what's only explained, and the destination; then says the recap is done", async () => {
+  it("lists the week's verdicts, what they logged and the lessons saved; then says the recap is done", async () => {
     const sam = await setup({ destination: "finish Dune by Dec 1" });
     await done(sam, ...WEEK.slice(0, 5));
-    await t.db.insert(takeaways).values([
-      { testerId: sam.id, goalSlug: "reading", day: MON, text: "Phone in the other room", evidence: "explained", createdAt: at(MON, "20:00") },
-      { testerId: sam.id, goalSlug: "reading", day: THU, text: "Phone in the other room", evidence: "applied", createdAt: at(THU, "20:00") },
-      { testerId: sam.id, goalSlug: "reading", day: FRI, text: "Summarize each chapter in a line", evidence: "explained", createdAt: at(FRI, "20:00") },
-    ]);
+    const lesson = (day: string, text: string) => addMemoryEntry(t.db, { pageId: committed.goal.id, testerId: sam.id, type: "note", text, when: day, sourceMessageId: committed.yes.id }, at(day, "20:00"));
+    await lesson(THU, "Takeaway (applied): Phone in the other room");
+    await lesson(FRI, "Takeaway (explained): Summarize each chapter in a line");
     expect(await block(at(SAT, "18:00"))).not.toContain("WEEK LOOK-BACK");
     const sunday = await block(at(SUN2, "17:00"));
     expect(sunday).toContain(
       "WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: not given yet.\n" +
         // #103: the tally is the only count ZOH may give, and "each" only for what's true of every day.
-        "This week: 5 done in full (Mon, Tue, Wed, Thu, Fri), 0 smaller, 0 missed, today included; rest days: Sun.\n" +
-        'Understood this week (applied):\n- "Phone in the other room" (explained Mon 2026-11-02, applied Thu 2026-11-05)\n' +
-        'Only explained so far (starting to click):\n- "Summarize each chapter in a line" (explained Fri 2026-11-06)\n' +
-        "Their destination: finish Dune by Dec 1",
+        "This week's steps: 5 kept (Mon, Tue, Wed, Thu, Fri), 0 partly kept, 0 missed, 0 excused, today included.\n" +
+        `Logged this week:\n${["Mon", "Tue", "Wed", "Thu", "Fri"].map((d, i) => `- ${d}: Read 10 pages (${WEEK[i]})`).join("\n")}\n` +
+        "Lessons saved this week:\n- Takeaway (applied): Phone in the other room\n- Takeaway (explained): Summarize each chapter in a line",
     );
     // #199: how to use these facts is the look-back's goal: the exact numbers (#103), "understood" (#78) and where
     // they stand vs. the destination.
@@ -357,7 +367,7 @@ describe("the state block on Sunday", () => {
     expect(lookback).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: in this text.");
     expect(lookback).toContain("This text carries (not sent yet):\n- the week's recap (WEEK LOOK-BACK below; the app records it)");
     // Recorded in this reply (the tool runs before the text is written): this text still gives it.
-    expect(await tool("record_week_recap", {}, at(SUN2, "17:05"))).toMatchObject({ message: expect.stringContaining("your text now gives the recap") });
+    expect(await tool("record_week_recap", { summary: "A full week of reading" }, at(SUN2, "17:05"))).toMatchObject({ message: expect.stringContaining("your text now gives the recap") });
     const recorded = await block(at(SUN2, "17:05"));
     expect(recorded).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: in this text.");
     expect(recorded).toContain("This text carries (not sent yet):\n- the week's recap (WEEK LOOK-BACK below; recorded)");
@@ -369,13 +379,12 @@ describe("the state block on Sunday", () => {
     expect(WEEK_LOOKBACK).not.toContain("isn't given again that week");
   });
 
-  it("nothing understood yet says so, and no block before 3 step days", async () => {
+  it("no lessons yet says so, and no block before 3 judged steps", async () => {
     const sam = await setup();
     await done(sam, FRI, SAT);
     expect(await block(at(SUN2, "17:00"))).not.toContain("WEEK LOOK-BACK");
     await done(sam, THU);
     const sunday = await block(at(SUN2, "17:00"));
-    expect(sunday).toContain("Understood this week (applied):\n- none yet");
-    expect(sunday).not.toContain("Their destination:");
+    expect(sunday).toContain("Lessons saved this week:\n- none yet");
   });
 });

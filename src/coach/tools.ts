@@ -1,18 +1,14 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { recordRecapInConversation } from "./week.js";
+import { noteWithHead, recapHead, reflectionHead, takeawayHead } from "./today.js";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import {
   pauses,
   scheduleEntries,
-  stepDays,
   ANSWER_STATUSES,
   TAKEAWAY_EVIDENCE,
-  takeaways,
-  type NewStepDay,
-  type Plan,
-  type StepDay,
   type Tester,
 } from "../db/schema.js";
 import { alertFeedback, alertRestart, saveFlag } from "../console/alerts.js";
@@ -31,11 +27,11 @@ import {
   suggestionRef,
 } from "./next-steps.js";
 import { onTesterClock } from "../testers/clock.js";
-import { NAME_MAX, updateTester } from "../testers/testers.js";
+import { getTester, NAME_MAX, updateTester } from "../testers/testers.js";
 import { addDays, quietNow, serviceDate, weekdayOf, type QuietClock, localClock, zonedTime } from "../time.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import { LOOKBACK_KIND } from "../schedule/moments.js";
-import { describeDays, localDate, type CoachState } from "./state.js";
+import { localDate, type CoachState } from "./state.js";
 import { needsForDays, ruleMatchesDay, validWindow, loadStepSchedule } from "../schedule/needs.js";
 import { plannedLabel } from "../schedule/planned.js";
 import { SAVES_HELD } from "./gaps.js";
@@ -58,7 +54,6 @@ const schemas = {
   save_name: z.object({ name: text(NAME_MAX) }).strict(),
   set_time_zone: z.object({ city: text(80), time_zone: text(60) }).strict(),
   set_quiet_hours: z.object({ start: clock, end: clock }).strict(),
-  keep_quiet_hours: z.object({}).strict(),
   opt_out: z.object({}).strict(),
   pause_texts: z
     .object({ reason: text(200), back_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use "YYYY-MM-DD"').optional() })
@@ -67,26 +62,20 @@ const schemas = {
   restart_coaching: z.object({}).strict(),
   send_feedback: z.object({ feedback: text(1000) }).strict(),
   flag_back_off: z.object({ reason: text(300) }).strict(),
-  proof_unclear: z.object({ verdict: z.enum(["unclear", "doesnt_match"]), seen: text(200) }).strict(),
   flag_proof_pattern: z.object({ reason: text(300) }).strict(),
-  mark_agreed: z.object({ day: z.enum(["today", "next"]).optional() }).strict(),
   save_reflection: z
     .object({
       summary: text(300),
-      how_it_went: z.boolean(),
+      step: optionalText(40),
       in_the_way: optionalText(200),
       went_well: optionalText(200),
       differently: optionalText(200),
       can_do: optionalText(200),
       gaps: optionalText(200),
-      take: text(300),
-      day: z.enum(["today", "yesterday"]).optional(),
-      landed: optionalText(200),
-      exit: optionalText(200),
     })
     .strict(),
-  save_takeaway: z.object({ text: text(200), evidence: z.enum(SAVED_EVIDENCE) }).strict(),
-  record_week_recap: z.object({}).strict(),
+  save_takeaway: z.object({ text: text(200), evidence: z.enum(SAVED_EVIDENCE), goal_page_id: optionalText(40) }).strict(),
+  record_week_recap: z.object({ summary: text(300) }).strict(),
   mark_request_done: z.object({ request: text(40) }).strict(),
   record_team_answer: z.object({ question: text(40), outcome: z.enum(ANSWER_STATUSES), answer: optionalText(500) }).strict(),
   manage_schedule: z.object({
@@ -109,7 +98,7 @@ const schemas = {
   }).strict(), // #366: a misnamed field is refused back to ZOH, never dropped without a word
   request_replan: z.object({ reason: text(500) }),
   // #443: accountability tools
-  make_commitment: z.object({ goal_page_id: text(40), text: text(500), quoted_yes: text(500), source_message: text(40) }).strict(),
+  make_commitment: z.object({ goal_page_id: text(40).optional(), goal_title: text(120).optional(), goal_area: text(60).optional(), text: text(500), quoted_yes: text(500), source_message: text(40) }).strict(),
   change_commitment: z.object({ commitment_id: text(40), text: text(500), quoted_yes: text(500), source_message: text(40) }).strict(),
   make_rhythm: z.object({
     goal_page_id: text(40), text: text(500), serves_commitments: z.array(text(40)).min(1),
@@ -167,11 +156,6 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
     },
   },
   {
-    name: "keep_quiet_hours",
-    description: "They said no to moving the quiet hours they chose around their step time: keeps them, and you won't ask about that time again, since they've answered.",
-    input_schema: { type: "object", properties: {} },
-  },
-  {
     name: "opt_out",
     description:
       'They want ZOH to stop texting them for good ("leave me alone", "I\'m done with this"); a break with an end ("till Monday") is a pause. It stops them, and the app sends the confirmation. Thank them sincerely and let them go, because stopping is their call.',
@@ -215,65 +199,46 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
 
   {
-    name: "proof_unclear",
-    description:
-      "Their proof doesn't show the step yet, so the day stays open: unclear (can't tell, blurry, doesn't mention it) or doesnt_match (shows something else).",
-    input_schema: {
-      type: "object",
-      properties: { verdict: { type: "string", enum: ["unclear", "doesnt_match"] }, seen: { type: "string", description: "What it shows, in a line" } },
-      required: ["verdict", "seen"],
-    },
-  },
-  {
     name: "flag_proof_pattern",
     description:
       "For the founders, rarely: they keep sending unclear or mismatched proof over several days and it looks like gaming the system, which is the team's to handle. Saved only; nobody is told.",
     input_schema: { type: "object", properties: { reason: { type: "string", description: "What keeps happening" } }, required: ["reason"] },
   },
   {
-    name: "mark_agreed",
-    description:
-      'They said yes to today\'s step, even a plain yes to the kickoff ("yes! I\'m in", "yep, 7 tonight"), or to the next step day\'s once shown (day next); a yes to something else isn\'t this. That step is then settled (the state says so), so you needn\'t ask again.',
-    input_schema: { type: "object", properties: { day: { type: "string", enum: ["today", "next"] } } },
-  },
-  {
     name: "save_reflection",
     description:
-      "How the step went, from what they told you, because their next steps are chosen from it. Call again as the talk deepens: it replaces what you saved. Only what has something behind it (a reason, a moment, an example) counts; a label alone (\"fine\", \"it went well\") is your cue to ask what's behind it. An idea for tomorrow fits none of the fields: ask about it.",
+      "How a step went, from what they told you, saved as a note on its goal page, because their next steps are designed from it. Call again as the talk deepens: it replaces what you saved for that step. Only what has something behind it (a reason, a moment, an example) counts; a label alone (\"fine\", \"it went well\") is your cue to ask what's behind it. Saving it is what lands the reflection, so save once you could say how it went and why.",
     input_schema: {
       type: "object",
       properties: {
         summary: { type: "string", description: "How it went, in one line, in their words where you can" },
-        how_it_went: { type: "boolean", description: "You know how it went for them (how it felt and why, how hard, effort or time, room for more); a lesson alone isn't that" },
+        step: { type: "string", description: "e: ref of the step it's about; leave out for the step kept today" },
         in_the_way: { type: "string", description: "What got in the way, if they said" },
         went_well: { type: "string", description: "What went well and what made it work" },
         differently: { type: "string", description: "What they'd do differently, in their words" },
         can_do: { type: "string", description: "What this step shows they can now do" },
         gaps: { type: "string", description: "What's still shaky, a later step's next challenge, never a weakness. can_do and gaps only from the proof and their words, never guessed, since next steps build on them" },
-        take: { type: "string", description: "Your candid take for the founders in 1 to 2 sentences (\"Did the full step, found it easy, wants more.\"); they never see it" },
-        day: { type: "string", enum: ["today", "yesterday"], description: "yesterday: for yesterday's step" },
-        landed: { type: "string", description: "Once it has done its job (you could say how it went, why, and what they're taking from it): what you now understand, in a line" },
-        exit: { type: "string", description: "Instead of landed, when they're rushed or done: their words wanting to wrap up" },
       },
-      required: ["summary", "how_it_went", "take"],
+      required: ["summary"],
     },
   },
   {
     name: "save_takeaway",
-    description: 'A lesson from a step, in one line ("slow enough to talk is the right pace"), once it\'s clear, so later steps build on it.',
+    description: 'A lesson from a step, in one line ("slow enough to talk is the right pace"), once it\'s clear, saved as a note on the goal page so later steps build on it.',
     input_schema: {
       type: "object",
       properties: {
         text: { type: "string" },
         evidence: { type: "string", enum: [...SAVED_EVIDENCE], description: "explained: they put it in their own words; applied: they used it in a step" },
+        goal_page_id: { type: "string", description: "p: ref of the goal it belongs to, when they have more than one" },
       },
       required: ["text", "evidence"],
     },
   },
   {
     name: "record_week_recap",
-    description: "Sundays: you gave the week's recap (WEEK LOOK-BACK) in this reply, so no recap text goes out later today.",
-    input_schema: { type: "object", properties: {} },
+    description: "Sundays: you gave the week's recap (WEEK LOOK-BACK) in this reply, so no recap text goes out later today. The summary is kept as a note, so next week's recap can build on this one.",
+    input_schema: { type: "object", properties: { summary: { type: "string", description: "The week in a line or two, as you told it" } }, required: ["summary"] },
   },
   {
     name: "mark_request_done",
@@ -291,7 +256,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
     },
   },
   // #443: accountability tools
-  { name: "make_commitment", description: "Create a commitment under a goal. Requires the person's quoted yes from a recent message.", input_schema: { type: "object", properties: { goal_page_id: { type: "string", description: "p: ref" }, text: { type: "string" }, quoted_yes: { type: "string", description: "Their exact words agreeing" }, source_message: { type: "string", description: "m: ref of that message" } }, required: ["goal_page_id", "text", "quoted_yes", "source_message"] } },
+  { name: "make_commitment", description: "Create a commitment under a goal, on their quoted yes from a recent message. For a goal they already have, give goal_page_id. For a new goal (their first, after onboarding or their call, or another one), give goal_title and goal_area instead and its page is made with the commitment, because a goal only exists once they've agreed to something toward it.", input_schema: { type: "object", properties: { goal_page_id: { type: "string", description: "p: ref of the goal page, when it exists" }, goal_title: { type: "string", description: "For a new goal: the outcome, as its title (\"Pass the AUD exam\")" }, goal_area: { type: "string", description: "For a new goal: the part of their life it belongs to, as a short page title (\"Career\", \"Health\")" }, text: { type: "string" }, quoted_yes: { type: "string", description: "Their exact words of agreement" }, source_message: { type: "string", description: "m: ref of the message containing the quote" } }, required: ["text", "quoted_yes", "source_message"] } },
   { name: "change_commitment", description: "New version of a commitment (new wording, same route). Needs a fresh quoted yes.", input_schema: { type: "object", properties: { commitment_id: { type: "string", description: "e: ref" }, text: { type: "string" }, quoted_yes: { type: "string" }, source_message: { type: "string", description: "m: ref" } }, required: ["commitment_id", "text", "quoted_yes", "source_message"] } },
   { name: "make_rhythm", description: "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes.", input_schema: { type: "object", properties: { goal_page_id: { type: "string" }, text: { type: "string" }, serves_commitments: { type: "array", items: { type: "string" }, description: "e: refs of commitments" }, quoted_yes: { type: "string" }, source_message: { type: "string" }, until: { type: "string", description: "YYYY-MM-DD for temporary rhythm" }, streak_choice: { type: "string", enum: ["carry", "restart"] } }, required: ["goal_page_id", "text", "serves_commitments", "quoted_yes", "source_message"] } },
   { name: "change_rhythm", description: "New version of a rhythm. Needs a fresh quoted yes. streak_choice: carry (keep streak) or restart.", input_schema: { type: "object", properties: { rhythm_id: { type: "string" }, text: { type: "string" }, serves_commitments: { type: "array", items: { type: "string" } }, quoted_yes: { type: "string" }, source_message: { type: "string" }, until: { type: "string" }, streak_choice: { type: "string", enum: ["carry", "restart"] }, streak_reason: { type: "string" } }, required: ["rhythm_id", "text", "quoted_yes", "source_message"] } },
@@ -340,17 +305,9 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     case "set_quiet_hours": {
       const { start, end } = input as z.infer<typeof schemas.set_quiet_hours>;
       if (start === end) return { ok: false, error: "start and end can't be the same" };
-      // #48: hours they chose stay as set (no stretching around the step), and the step time's question is answered.
-      const asked = (state.plan ?? state.draft)?.stepTime ?? tester.quietHoursAskedFor;
-      const updated = await updateTester(db, tester.id, { quietHoursStart: start, quietHoursEnd: end, quietHoursChosen: true, quietHoursAskedFor: asked });
+      // #48: hours they chose stay as set (no stretching around the step).
+      const updated = await updateTester(db, tester.id, { quietHoursStart: start, quietHoursEnd: end, quietHoursChosen: true });
       return saved(updated, `Quiet hours: ${start} to ${end}`);
-    }
-
-    case "keep_quiet_hours": {
-      const time = (state.plan ?? state.draft)?.stepTime;
-      if (!time) return { ok: false, error: "No step time to keep them around yet." };
-      const updated = await updateTester(db, tester.id, { quietHoursAskedFor: time });
-      return saved(updated, quietly(`quiet hours kept at ${tester.quietHoursStart} to ${tester.quietHoursEnd}; no texts from you at ${time}, and you won't ask about it again`));
     }
 
     case "opt_out": {
@@ -389,14 +346,6 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       return saved(tester, "Passed to the team word for word. Acknowledge it in your own words, thank them, and say the team's on it; don't promise or offer a change.");
     }
 
-    case "proof_unclear": {
-      const { verdict, seen } = input as z.infer<typeof schemas.proof_unclear>;
-      if (tester.phase !== "active" || !state.plan) return { ok: false, error: "No locked plan yet." };
-      if (state.todayRow?.status && state.todayRow.status !== "missed") return { ok: false, error: `Today is already ${state.todayRow.status}.` };
-      await saveDay(db, state, state.today, { proofVerdict: verdict, proofSeen: seen, proofPendingAt: at }, at);
-      return saved(tester, "Noted: their proof is being sorted out.");
-    }
-
     case "flag_back_off": {
       const { reason } = input as z.infer<typeof schemas.flag_back_off>;
       await saveFlag(db, tester.id, BACK_OFF_FLAG, reason, onTesterClock(tester, at));
@@ -409,88 +358,39 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       return saved(tester, "Saved for the founders. Say nothing about it to them.");
     }
 
-    case "mark_agreed": {
-      const plan = state.plan;
-      if (tester.phase !== "active" || !plan) return { ok: false, error: "No locked plan yet." };
-      // #366: their yes to the next step day's step is one light call, so "locked in" is said with the yes on record.
-      if ((input as z.infer<typeof schemas.mark_agreed>).day === "next") {
-        const date = nextStepDay(plan, state.today);
-        const row = date ? await loadDay(db, tester.id, date) : undefined;
-        // #131: a yes is only to a step they've seen, so it was set in an earlier reply.
-        if (!date || !row?.step || row.updatedAt.getTime() >= at.getTime()) {
-          return { ok: false, error: "They haven't seen a step for the next step day yet: set it (set_today_step, day next), give it in full in your text and ask if it works; this only after their yes." };
-        }
-        await saveDay(db, state, date, { agreedAt: at }, at);
-        return saved(tester, `Noted: their yes to the step for ${date} is saved. It's settled: don't ask again.`);
-      }
-      if (!isStepDay(plan, state.today, state.todayRow)) return { ok: false, error: "Today isn't a step day: nothing to agree to." };
-      await saveToday(db, state, { agreedAt: at }, at);
-      return saved(tester, "Noted: today's step is settled. Don't re-say it or ask if they're still on.");
-    }
-
     case "save_reflection": {
-      const { summary, how_it_went, in_the_way, went_well, differently, can_do, gaps, take, day, landed, exit } = input as z.infer<typeof schemas.save_reflection>;
-      if (tester.phase !== "active" || !state.plan) return { ok: false, error: "No locked plan yet." };
-      const date = day === "yesterday" ? addDays(state.today, -1) : state.today;
-      // #211: a real answer (not a label) is kept as when one came (the console reads it). #314 PR 3: ZOH decides when
-      // the reflection has landed, with no follow-up gate; an exit records that their wanting to wrap up landed it.
-      const real = how_it_went || !!went_well || !!in_the_way || !!differently;
-      const open = day !== "yesterday" && state.reflection?.open;
-      const land = open && (landed || exit) ? ({ reason: (landed ?? exit)!, by: landed ? "understood" : "exit" } as const) : undefined;
-      // Its own write: saveDay would re-stamp the day's plan, and a reflection never changes how the day went.
-      // #93: once they've said how it went it stays said, however the talk goes on; a later call keeps what got in the way unless it has a new one.
-      const set = {
-        reflection: summary,
-        howItWentSaid: how_it_went ? true : sql`coalesce(${stepDays.howItWentSaid}, false)`,
-        ...(in_the_way ? { inTheWay: in_the_way } : {}),
-        // #157: what went well and what they'd do differently stay once said, for the next step and the console.
-        ...(went_well ? { wentWell: went_well } : {}),
-        ...(differently ? { differently } : {}),
-        // #160: likewise what it shows they can now do, and gaps.
-        ...(can_do ? { canDo: can_do } : {}),
-        ...(gaps ? { gaps } : {}),
-        ...(real ? { answeredAt: sql`coalesce(${stepDays.answeredAt}, ${at.toISOString()}::timestamptz)` } : {}),
-        ...(land ? { landedAt: at, landedReason: land.reason, landedBy: land.by } : {}),
-        coachTake: take,
-        updatedAt: at,
-      };
-      await db
-        .insert(stepDays)
-        .values({
-          testerId: tester.id,
-          date,
-          planId: state.plan.id,
-          reflection: summary,
-          howItWentSaid: how_it_went,
-          inTheWay: in_the_way ?? null,
-          wentWell: went_well ?? null,
-          differently: differently ?? null,
-          canDo: can_do ?? null,
-          gaps: gaps ?? null,
-          coachTake: take,
-          updatedAt: at,
-        })
-        .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set });
-      if (land) return saved(tester, `Reflection for ${date} saved, and landed.`);
-      return saved(tester, quietly(`reflection for ${date}`));
+      const { summary, step: stepRef, in_the_way, went_well, differently, can_do, gaps } = input as z.infer<typeof schemas.save_reflection>;
+      if (!state.committed) return { ok: false, error: NOTHING_AGREED };
+      // The step it's about: the one named, or the one kept today.
+      const step = stepRef ? await stepByRef(db, tester.id, stepRef) : state.reflection?.step;
+      if (!step) return { ok: false, error: stepRef ? `No step ${stepRef} of theirs.` : "No step kept today to reflect on: name the step (step, its e: ref)." };
+      const parts = [
+        summary,
+        went_well && `Went well: ${went_well}`,
+        in_the_way && `In the way: ${in_the_way}`,
+        differently && `Differently: ${differently}`,
+        can_do && `Can now: ${can_do}`,
+        gaps && `Still shaky: ${gaps}`,
+      ].filter(Boolean);
+      const head = reflectionHead(step.date);
+      const note = await saveNote(db, tester, step.goalPageId, head, `${head} ("${step.text}"): ${parts.join(". ")}`, step.date, at, ctx?.checker);
+      if (!note.ok) return note;
+      return saved(tester, `Reflection for ${step.date} saved, and landed.`);
     }
 
     case "save_takeaway": {
-      const { text: lesson, evidence } = input as z.infer<typeof schemas.save_takeaway>;
-      if (tester.phase !== "active" || !state.plan) return { ok: false, error: "No locked plan yet." };
-      await db.insert(takeaways).values({ testerId: tester.id, goalSlug: state.plan.goalSlug, day: state.today, text: lesson, evidence, createdAt: at });
-      // #211: a lesson they offered is a real answer in today's reflection.
-      if (state.reflection) {
-        await db
-          .update(stepDays)
-          .set({ answeredAt: sql`coalesce(${stepDays.answeredAt}, ${at.toISOString()}::timestamptz)` })
-          .where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, state.today)));
-      }
+      const { text: lesson, evidence, goal_page_id } = input as z.infer<typeof schemas.save_takeaway>;
+      if (!state.committed) return { ok: false, error: NOTHING_AGREED };
+      const pageId = await goalPageFor(db, state, goal_page_id);
+      if (!pageId) return { ok: false, error: goal_page_id ? `No goal page ${goal_page_id} of theirs.` : "Say which goal it belongs to (goal_page_id): they have more than one." };
+      const note = await saveNote(db, tester, pageId, undefined, `${takeawayHead(evidence)}${lesson}`, state.today, at, ctx?.checker);
+      if (!note.ok) return note;
       return saved(tester, quietly(`takeaway (${evidence}): ${lesson}`));
     }
 
     case "record_week_recap": {
-      if (tester.phase !== "active" || !state.plan) return { ok: false, error: "No locked plan yet." };
+      const { summary } = input as z.infer<typeof schemas.record_week_recap>;
+      if (!state.committed) return { ok: false, error: NOTHING_AGREED };
       if (weekdayOf(state.today) !== "sun") return { ok: false, error: "The week's recap is on Sundays." };
       // Allowed in texts ZOH starts only for the 6 pm recap's own: a stray call in a Sunday kickoff would cancel it.
       if (state.nudgeMoment && state.nudgeMoment !== LOOKBACK_KIND) return { ok: false, error: "Not in this text: the recap is its own text or part of a conversation." };
@@ -498,17 +398,19 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       if (!state.nudgeMoment && state.week?.recapped && !state.week.recappedNow) {
         return { ok: false, error: "The week's recap was already given today. Their replies to it are the week talk: write this text without a recap." };
       }
-      // Spec #78: the week comes after the day's reflection, never in the text that celebrates their proof.
-      const done = state.todayRow?.status === "done" || state.todayRow?.status === "done_reduced";
-      if (!state.nudgeMoment && done && state.proof.today > 0 && state.proof.zohTextsSince === 0) {
-        return { ok: false, error: "Not in the text that celebrates their proof: today's reflection first (PROOF); turn to the week at its wrap-up. Write this text without the recap." };
-      }
       // #211: the turn to the week is the reflection's wrap-up, so it waits until the reflection has landed.
       if (state.reflection?.open) {
         return { ok: false, error: "Today's reflection is still open: the week comes once it has landed. Write this text without the recap." };
       }
+      // #445: the recap as a note on their goal page (the first, when they have several), replaced if said again.
+      const pageId = (await goalPageFor(db, state)) ?? (await firstGoalPage(db, tester.id, state.today));
+      if (pageId) {
+        const head = recapHead(state.today);
+        const note = await saveNote(db, tester, pageId, head, `${head}: ${summary}`, state.today, at, ctx?.checker);
+        if (!note.ok) return note;
+      }
       // The look-back text's own call: the sent text is the record.
-      if (state.nudgeMoment) return saved(tester, "Nothing to record: this text is the recap, and the app records it when it goes out.");
+      if (state.nudgeMoment) return saved(tester, "Noted: this text is the recap, and the app records it when it goes out.");
       // The 6 pm text's slot, taken: one recap a week, in conversation or as its own text, never both.
       await recordRecapInConversation(db, tester, state.today, at);
       return saved(tester, "Recorded: no recap text goes out later today. Nothing has been sent yet: your text now gives the recap.");
@@ -821,63 +723,63 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         default: return { ok: false, error: `Unknown accountability tool: ${name}` };
       }
       if (!result.ok) return result;
-      return saved(tester, result.message);
+      // A first commitment moves them to active: the reply goes on with them as they are now.
+      return saved((await getTester(db, tester.id)) ?? tester, result.message);
     }
   }
 }
 
-type DayValues = Partial<
-  Pick<NewStepDay, "status" | "note" | "movedTime" | "onItAt" | "agreedAt" | "proofVerdict" | "proofSeen" | "proofPendingAt" | "step" | "stepKind" | "stepMinutes" | "stepProof" | "doneAt">
->;
+const NOTHING_AGREED = "They haven't committed to anything yet.";
 
-async function loadDay(db: Db, testerId: string, date: string): Promise<StepDay | undefined> {
-  const [row] = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, testerId), eq(stepDays.date, date)));
-  return row;
+/** One of their steps by its e: ref, as the reflection needs it. */
+async function stepByRef(db: Db, testerId: string, ref: string): Promise<{ date: string; text: string; goalPageId: string } | undefined> {
+  const { findEntry } = await import("../memory/store.js");
+  const entry = await findEntry(db, testerId, ref);
+  return entry?.type === "step" && entry.when ? { date: entry.when, text: entry.text, goalPageId: entry.pageId } : undefined;
 }
 
-/** Creates or updates the tester's row for today's step. */
-function saveToday(db: Db, state: CoachState, values: DayValues, at: Date): Promise<void> {
-  return saveDay(db, state, state.today, values, at);
+/** Their active goal pages' ids, in the coach's order. */
+async function activeGoalPageIds(db: Db, testerId: string, date: string): Promise<string[]> {
+  const { getActiveGoalPages } = await import("../memory/views.js");
+  return (await getActiveGoalPages(db, testerId, date, 10)).map((p) => p.id);
 }
+const firstGoalPage = async (db: Db, testerId: string, date: string) => (await activeGoalPageIds(db, testerId, date))[0];
 
-/** Creates or updates the tester's row for one local day (today, or yesterday with dated proof). */
-async function saveDay(db: Db, state: CoachState, date: string, values: DayValues, at: Date): Promise<void> {
-  const set = { ...values, planId: state.plan?.id ?? null, updatedAt: at };
-  await db
-    .insert(stepDays)
-    .values({ testerId: state.tester.id, date, ...set })
-    .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set });
+/** The goal page a note belongs on: the one named, the reflection's, or their only one. Undefined when it can't be told. */
+async function goalPageFor(db: Db, state: CoachState, ref?: string): Promise<string | undefined> {
+  if (ref) {
+    const { findPage } = await import("../memory/store.js");
+    const page = await findPage(db, state.tester.id, ref);
+    return page?.kind === "goal" ? page.id : undefined;
+  }
+  if (state.reflection) return state.reflection.step.goalPageId;
+  const pages = await activeGoalPageIds(db, state.tester.id, state.today);
+  return pages.length === 1 ? pages[0] : undefined;
 }
-
-type PlanValues = Pick<Plan, "destination" | "setupStep" | "step" | "place" | "stepTime" | "days" | "proof" | "proofNote" | "reason" | "minutes">;
 
 /**
- * #370: the plan a founder's Confirm creates on an onboarding call is a placeholder: its days and time are every day
- * at the minute of confirming, which nobody chose. It stays one until a plan is saved over it (propose_plan).
+ * #445: a note ZOH writes on a goal page in conversation (a reflection, a takeaway, the week's recap), in place of the
+ * old step-day columns. With `head`, the note that opens with it is replaced, so a later save is the one that stands.
+ * Checked like any knowledge entry (other people's sensitive details stay out).
  */
-export const callPlaceholder = (p: Pick<Plan, "createdAt" | "updatedAt">): boolean => p.createdAt.getTime() === p.updatedAt.getTime();
-
-/** One line for tool results and the state block. `when: false` (#370) leaves the days and time out, as not chosen yet. */
-export function describePlan(p: PlanValues, opts: { reason?: boolean; when?: boolean } = {}): string {
-  return [
-    p.destination && `headed for: ${p.destination}`,
-    p.setupStep && `setup: ${p.setupStep}`,
-    `step: ${p.step}`,
-    p.place && `where: ${p.place}`,
-    opts.when === false ? "days and time: not chosen yet" : `at ${p.stepTime}, ${describeDays(p.days)}`,
-    p.minutes != null && `takes ${p.minutes} min`,
-    `proof: ${p.proof}${p.proofNote ? ` (${p.proofNote})` : ""}`,
-    opts.reason !== false && `reason: ${p.reason}`,
-  ]
-    .filter(Boolean)
-    .join("; ");
+async function saveNote(
+  db: Db, tester: Tester, pageId: string, head: string | undefined, noteText: string, when: string, at: Date, checker?: import("../claude/replier.js").ClaudeModel,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { addEntry, findMessageForSource, getForgetTopics, replaceEntry } = await import("../memory/store.js");
+  if (checker) {
+    const { sensitiveCheck } = await import("../memory/writer.js");
+    const rejection = await sensitiveCheck(checker, noteText, await getForgetTopics(db, tester.id));
+    if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
+  }
+  const sourceMessageId = await findMessageForSource(db, tester);
+  if (!sourceMessageId) return { ok: false, error: "No text of theirs to cite for it yet." };
+  const entry = { pageId, testerId: tester.id, type: "note" as const, text: noteText, when, sourceMessageId, learnedOn: localDate(at, tester.timeZone) };
+  const old = head ? await noteWithHead(db, pageId, head) : undefined;
+  if (old) await replaceEntry(db, old, entry, at, { timeZone: tester.timeZone });
+  else await addEntry(db, entry, at, { timeZone: tester.timeZone });
+  return { ok: true };
 }
 
-// #386: an id is looked up among this tester's own rows before anything is written, so one that matches nothing
-// (mistyped, already sent, someone else's) is an answer the coach can use, never a database error or a false "done".
 const NO_REMINDER = `No pending reminder with that id: it may have already gone out or been cancelled. "list" shows what's pending.`;
 const NO_RULE = `No repeating text with that id: it may have been stopped already. "list" shows what's set.`;
 

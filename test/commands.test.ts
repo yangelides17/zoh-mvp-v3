@@ -12,7 +12,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import { SYSTEM_DOWN_REPLY, type Logger } from "../src/pipeline/inbound.js";
 import { activePause, pausedOn } from "../src/testers/pauses.js";
 import { getTester } from "../src/testers/testers.js";
-import { LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp, seedCommittedDays } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { scheduleEntries } from "../src/db/schema.js";
 
@@ -85,6 +85,8 @@ async function setup(): Promise<Tester> {
     { direction: "inbound", contactNumber: ME, content: "I'm in", createdAt: new Date(lockedAt.getTime() - 60_000), sentAt: new Date(lockedAt.getTime() - 60_000) },
     { direction: "outbound", contactNumber: ME, content: "LET'S GO", createdAt: lockedAt, sentAt: lockedAt },
   ]);
+  // #445: what they've agreed to, and a step each day at 7 pm, as the planning pass designs them.
+  await seedCommittedDays(t.db, tester!, new Date(lockedAt.getTime() - 90_000), MON, 10, "19:00");
   return tester!;
 }
 

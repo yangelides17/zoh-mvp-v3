@@ -8,7 +8,7 @@ import { buildStateBlock, STATE_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { messages as messageRows, plans, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp, seedCommittedDays } from "./helpers.js";
 
 /**
  * #309: app notes as system messages, and each reply only ever adds to what it sent. Every shape a reply can take is
@@ -53,6 +53,8 @@ async function active(): Promise<Tester> {
     commitment: "I'm in",
     lockedAt: at("08:30"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester!, at("08:00"), MON, 7, "19:00");
   return tester!;
 }
 
@@ -108,15 +110,14 @@ describe("every shape a reply takes is valid and append-only", () => {
     expect(model.stateOf(0)).toMatch(new RegExp(`^\\${STATE_HEADER.slice(0, 6)}`));
   });
 
-  it("tool rounds: a tool that changes the sheet brings a fresh one; their yes reads as settled", async () => {
+  it("tool rounds: a tool that changes the sheet brings a fresh one", async () => {
     const tester = await active();
-    model.script({ tools: [{ name: "mark_agreed", input: {} }] }, "Locked in for 7.");
-    await reply(tester, "yes I'm in");
+    model.script({ tools: [{ name: "set_quiet_hours", input: { start: "23:00", end: "07:00" } }] }, "Done, I'll keep it to those hours.");
+    await reply(tester, "only text me between 7 and 11");
     expectAppendOnly(model.requests);
-    expect(model.stateOf(0)).not.toContain("They said yes to it today");
+    expect(model.stateOf(0)).not.toContain("they chose these");
     expect(model.notesOf(1)).toHaveLength(2);
-    expect(model.stateOf(1)).toContain("They said yes to it today");
-    expect(model.stateOf(1)).toContain(": settled.");
+    expect(model.stateOf(1)).toContain("Quiet hours: 23:00 to 07:00 (they chose these)");
   });
 
   it("a tool that changes nothing on the sheet brings no new one", async () => {

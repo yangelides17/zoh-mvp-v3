@@ -19,7 +19,7 @@ import { addEntry } from "../src/schedule/store.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const NOW = zonedTime("2026-12-03", "10:00", TZ);
@@ -47,6 +47,8 @@ async function activeTester(db: Db): Promise<Tester> {
     testerId: row!.id, goalSlug: "reading", status: "locked", version: 1, step: "10 pages of Dune", stepTime: "19:00",
     days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "photo", reason: "Ten pages a night builds the habit.",
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(db, row!, zonedTime("2026-11-30", "08:00", TZ), "2026-12-01", 7, "19:00");
   return row!;
 }
 
@@ -58,9 +60,9 @@ const PIECES: [table: string, name: string][] = [
   ["planner_briefs", "the planner's account of their week"],
   ["memory_daily", "their recent days' summaries"],
   ["memory_entries", "their memory pages"],
-  ["takeaways", "recent lessons"],
   ["coaching_guidance", "the team's coaching guidance"],
-  ["plan_inputs", "their plan"],
+  // #445: what they've agreed to and today's steps, in place of the plan's own tables.
+  ["rhythm_needs", "today's steps"],
 ];
 
 describe("a reply with a piece of context broken (#344)", () => {
@@ -129,8 +131,8 @@ describe("a reply with a piece of context broken (#344)", () => {
     expect(await alertsOf(t.db)).toEqual([]);
   });
 
-  it("their plan can't be read: a save is turned down and nothing is written", async () => {
-    await breakTable(t.db, "plan_inputs");
+  it("today's steps can't be read: a save is turned down and nothing is written", async () => {
+    await breakTable(t.db, "rhythm_needs");
     model.script({ tools: [{ name: "save_name", input: { name: "Samuel" } }] }, "Can't save that just now.");
     await text("call me Samuel");
     expect(sent()).toEqual(["Can't save that just now."]);

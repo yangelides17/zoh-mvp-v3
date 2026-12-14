@@ -4,7 +4,7 @@ import type { CoachState } from "../src/coach/state.js";
 import { buildStateBlock, FIXED_INSTRUCTIONS, fullVoiceInstructions, moments, MOMENTS, type Moment } from "../src/coach/prompt.js";
 import { TOOL_DEFINITIONS } from "../src/coach/tools.js";
 import { VOICE_DOC_PATH } from "../src/coach/voice.js";
-import { at, day, note, plan, state, tester, week } from "./sheet-fixtures.js";
+import { at, note, state, step, tester, week } from "./sheet-fixtures.js";
 
 /**
  * #199: the status sheet states facts, never orders. Built here as plain objects (no database) for the situations
@@ -17,67 +17,76 @@ const sheet = (o: Partial<CoachState> = {}) => buildStateBlock(state(o));
 const carries = (s: string) => /This text carries \(not sent yet\):\n((?:- .*\n?)*)/.exec(s)?.[1] ?? "";
 
 describe("the status sheet's code-guaranteed facts, each when it applies (#199)", () => {
-  it("a first text during onboarding: first text, no name, no goal, and the exact goal lines", () => {
-    const s = sheet({ tester: tester({ phase: "onboarding", name: null }), goal: undefined, isFirstText: true });
-    expect(s).toContain("First text from this tester: yes");
-    expect(s).toContain("Name: not given yet");
-    expect(s).toContain("Goal: not chosen yet");
-    expect(s).toContain("Goal list:\n• Read more\n• Not sure? Let's figure it out together");
-    expect(s).toContain("Moments now: Onboarding");
+  it("a first text during text onboarding: first text, no name, and nothing about a plan, a goal menu or plan questions (#445)", () => {
+    const s = state({ tester: tester({ phase: "onboarding", name: null, goalSlug: null }), goal: undefined, isFirstText: true });
+    const block = buildStateBlock(s);
+    expect(block).toContain("First text from this tester: yes");
+    expect(block).toContain("Name: not given yet");
+    for (const gone of ["Goal list", "choose_goal", "Still open", "Saved plan answers", "Locked plan", "Today:"]) expect(block, gone).not.toContain(gone);
+    expect(moments(s)).toEqual(["Onboarding"]);
   });
 
-  it("onboarding just finished: said, and plan agreement is a moment now", () => {
-    const s = sheet({ tester: tester({ phase: "onboarding" }), justFinished: true });
-    expect(s).toContain("ONBOARDING JUST FINISHED with this text: every required answer is saved.");
-    // #443: Plan agreement retired.
-    expect(moments(state({ tester: tester({ phase: "onboarding" }), justFinished: true }))).toEqual(["Onboarding"]);
+  it("#445: in onboarding after a founder's call: the goal picked on the call, the call is on, and it isn't text onboarding", () => {
+    const s = state({ tester: tester({ phase: "onboarding" }), onboardingCall: { notesReady: true } });
+    const block = buildStateBlock(s);
+    expect(block).toContain("Goal picked on their call: Read more");
+    expect(block).toContain("Onboarding call: on (a founder has confirmed their call; nothing is agreed by text yet, so their yes to your summary is what starts it)");
+    expect(moments(s)).toEqual(["Onboarding call"]);
   });
 
-  // #443: "planning" phase retired — plans are no longer saved/shown.
-  it.skip("#37: plan draft shown (retired)", () => {});
-
-  it("#48: a step inside quiet hours they chose, until asked once; default ones just move", () => {
-    const chosen = tester({ phase: "planning", quietHoursChosen: true, quietHoursStart: "21:00", quietHoursEnd: "07:00" });
-    const draft = plan({ status: "draft", stepTime: "06:30" });
-    expect(sheet({ tester: chosen, draft })).toContain("The step time 06:30 is inside the quiet hours they chose, so no text can reach them then; no answer saved yet for this time.");
-    expect(sheet({ tester: tester({ ...chosen, quietHoursAskedFor: "06:30" }), draft })).not.toContain("inside the quiet hours");
-    const byDefault = tester({ phase: "planning", quietHoursStart: "22:00", quietHoursEnd: "09:00" });
-    expect(sheet({ tester: byDefault, draft })).toContain("The step time 06:30 is inside their default quiet hours, which move to fit it.");
+  it("#48: default quiet hours moved to fit today's step say so; ones they chose are stated as theirs", () => {
+    expect(sheet({ quietToday: { start: "00:30", end: "09:00" } })).toContain("Quiet hours: 00:30 to 09:00 (today's, moved to fit the step; usually 22:00 to 09:00)");
+    expect(sheet({ tester: tester({ quietHoursStart: "23:00", quietHoursEnd: "08:00", quietHoursChosen: true }), quietToday: { start: "23:00", end: "08:00" } })).toContain("Quiet hours: 23:00 to 08:00 (they chose these)");
+    expect(sheet()).not.toContain("Quiet hours");
   });
 
-  it("#42, #77: a yes today is settled; a yes from an earlier day is ahead", () => {
-    expect(sheet({ todayRow: day({ agreedAt: at("2026-11-10T13:00:00Z") }) })).toContain("They said yes to it today (Tue 8:00 AM): settled.");
-    expect(sheet({ todayRow: day({ agreedAt: at("2026-11-10T01:00:00Z") }) })).toContain("They said yes to it ahead of time, on an earlier day (Mon 8:00 PM).");
-    expect(sheet()).not.toContain("They said yes");
+  it("#445: today's steps, each with its verdict, its logs and their proof files; proof is a moment once there's any", () => {
+    const quiet = state({ steps: [step()] });
+    expect(buildStateBlock(quiet)).toContain("Today: Tue 2026-11-10.");
+    expect(buildStateBlock(quiet)).toContain('Today\'s step [e:11111111]: "10 pages of Dune". Verdict: not judged yet. Logs: none yet.');
+    expect(buildStateBlock(quiet)).toContain("No photo, screenshot, voice note, video or document from them today.");
+    expect(moments(quiet)).not.toContain("Proof");
+
+    const logged = state({
+      steps: [step({ logs: [{ ref: "e:22222222", text: "Read 12 pages", amount: "12 pages", proofFile: "f:33333333" }] }), step({ ref: "e:44444444", text: "Run 3 times", date: "2026-11-09", verdict: "partly_kept", judgedAt: at("2026-11-10T14:00:00Z") })],
+      proof: { today: 1, zohTextsSince: 0 } as unknown as CoachState["proof"],
+    });
+    const block = buildStateBlock(logged);
+    expect(block).toContain('Logs: e:22222222 "Read 12 pages" (12 pages), proof file f:33333333.');
+    expect(block).toContain('This week\'s step [e:44444444]: "Run 3 times". Verdict: partly kept. Logs: none yet.');
+    expect(block).toContain("Proof sent today: 1.");
+    expect(moments(logged)).toContain("Proof");
+    // A log with no file sent today is still proof in play.
+    expect(moments(state({ steps: [step({ logs: [{ ref: "e:2", text: "did it" }] })] }))).toContain("Proof");
   });
 
-  // #314 PR 3: no count of texts and no long talk (ZOH decides when the reflection has landed).
-  it("#93: no count of texts since their proof, no long talk, and yesterday's untold step", () => {
-    const doneToday = { todayRow: day({ status: "done", howItWentSaid: true }), proof: { today: 1, zohTextsSince: 7 } as unknown as CoachState["proof"] };
-    expect(sheet(doneToday)).not.toContain("since their proof today");
-    expect(sheet(doneToday)).not.toContain("long talk");
-    const yesterday = { recentDays: [day({ date: "2026-11-09", status: "done", howItWentSaid: false })] };
-    expect(sheet(yesterday)).toContain("Yesterday's step was done with no word yet on how it went.");
-    expect(moments(state(yesterday))).toContain("Proof");
-    // Never in a text ZOH starts.
-    expect(sheet({ ...yesterday, nudgeMoment: "kickoff" })).not.toContain("Yesterday's step");
+  it("#211, #445: the reflection follows a kept step: open, then landed once its note is saved, or closed by a text ZOH started or their going quiet", () => {
+    const kept = step({ verdict: "kept", judgedAt: at("2026-11-10T14:00:00Z") });
+    const open = sheet({ steps: [kept], reflection: { open: true, step: kept } });
+    expect(open).toContain("Reflection on [e:11111111]: none saved yet. The reflection is still open.");
+    expect(sheet({ steps: [kept], reflection: { open: false, closedBy: "landed", step: kept, saved: "Reflection on 2026-11-10: easier than I thought" } })).toContain('Reflection on [e:11111111]: "Reflection on 2026-11-10: easier than I thought". The reflection has landed.');
+    expect(sheet({ steps: [kept], reflection: { open: false, closedBy: "quiet", step: kept } })).toContain("The reflection has closed: they went quiet for a while after your last text.");
+    expect(sheet({ steps: [kept], reflection: { open: false, closedBy: "started", step: kept } })).toContain("The reflection has closed: you've texted them since.");
+    // Nothing kept today: no reflection line.
+    expect(sheet({ steps: [step()] })).not.toContain("Reflection on");
   });
 
-  it("rule 7: two reduced days in a row show as a count, and slipping is a moment", () => {
-    const s = state({ days: { streak: 3, streakThrough: "2026-11-09", missesInARow: 0, reducedInARow: 2 } as unknown as CoachState["days"], recentDays: [day({ date: "2026-11-09", status: "done_reduced" })] });
-    expect(buildStateBlock(s)).toContain("Reduced in a row: 2.");
+  it("#445: misses in a row are stated per commitment, from its judgments, and slipping is a moment", () => {
+    const s = state({ slips: [{ commitmentRef: "e:55555555", commitment: "Read 10 pages a day", missesInARow: 2 }] });
+    expect(buildStateBlock(s)).toContain('Missed in a row: 2 on "Read 10 pages a day" [e:55555555].');
     expect(moments(s)).toContain("When they start to slip");
+    expect(moments(state())).not.toContain("When they start to slip");
   });
 
-  it("#78, #102: Sunday's recap, not given, in this text (the 6 pm one, recorded by the app), then given", () => {
+  it("#78, #102, #445: Sunday's recap, not given, in this text (the 6 pm one, recorded by the app), then given; the week from its verdicts, logs and lessons", () => {
     const sunday = { today: "2026-11-15", now: at("2026-11-15T22:00:00Z") };
     expect(sheet({ ...sunday, week: week() })).toContain("WEEK LOOK-BACK, Mon 2026-11-09 to today. Recap: not given yet.");
-    // #103, #199: the tally names its days and the rest days between them, so "in a row" or "every day" can be checked
-    // against the sheet itself (the eval caught "four step days in a row" across rest days once the order left it).
-    expect(sheet({ ...sunday, week: week() })).toContain("This week: 1 done in full (Mon), 0 smaller, 1 missed (Tue), today included; rest days: Sun.");
-    // Days before day 1 weren't rest days: the plan hadn't started.
-    const firstWeek = { ...sunday, plan: plan({ startDate: "2026-11-11" }), week: week({ days: [day({ date: "2026-11-11", status: "done" })] }) };
-    expect(sheet(firstWeek)).toContain("This week: 1 done in full (Wed), 0 smaller, 0 missed, today included; rest days: Sun.");
+    // #103, #199: the tally names its days, so "every day" can be checked against the sheet itself.
+    expect(sheet({ ...sunday, week: week() })).toContain("This week's steps: 1 kept (Mon), 0 partly kept, 1 missed (Tue), 0 excused, today included.");
+    expect(sheet({ ...sunday, week: week() })).toContain("Logged this week:\n- nothing yet\nLessons saved this week:\n- none yet");
+    const full = sheet({ ...sunday, week: week({ logs: [{ date: "2026-11-09", text: "Read 12 pages", amount: "12 pages" }], takeaways: ["Takeaway (applied): mornings work better"] }) });
+    expect(full).toContain("Logged this week:\n- Mon: Read 12 pages (12 pages)");
+    expect(full).toContain("Lessons saved this week:\n- Takeaway (applied): mornings work better");
     const lookback = sheet({ ...sunday, week: week(), nudgeMoment: "lookback" });
     expect(carries(lookback)).toContain("- the week's recap (WEEK LOOK-BACK below; the app records it)");
     expect(lookback).toContain("Recap: in this text.");
@@ -106,19 +115,13 @@ describe("the status sheet's code-guaranteed facts, each when it applies (#199)"
     expect(stopped(false)).toContain("STOPPED: they texted stop on 2026-11-08. Nothing you'd start goes out. Not asked yet if they want to restart.");
     expect(stopped(true)).toContain("You've asked if they want to restart.");
   });
-
-  it("a day 1 still ahead: nothing to do yet, and no step-day moments", () => {
-    const s = state({ plan: plan({ startDate: "2026-11-11" }) });
-    expect(buildStateBlock(s)).toContain("Today: Tue 2026-11-10. Day 1 is Wed 2026-11-11: nothing to do yet.");
-    expect(moments(s)).not.toContain("Today's step");
-  });
 });
 
 /** Which phases can show each moment, and the instructions each phase reads. */
 // #443: "planning" phase retired.
 const PHASES: Record<Moment, ("onboarding" | "active")[]> = {
   Onboarding: ["onboarding"],
-  // #282: only once ZOH joins the call, after the first plan is in place.
+  // #445: between a founder's Confirm and their yes they're in onboarding, reading the call's instructions (the full voice).
   "Onboarding call": ["active"],
   // #443: Plan agreement, Today's step, Changing the plan retired.
   "Every text you start": ["active"],
@@ -147,10 +150,9 @@ describe("moments and their guidance (#199)", () => {
     const busy = state({
       today: "2026-11-15",
       week: week(),
-      todayRow: day({ status: "done" }),
+      steps: [step({ date: "2026-11-15", verdict: "kept", judgedAt: at("2026-11-15T20:00:00Z") })],
       proof: { today: 1, zohTextsSince: 1 } as unknown as CoachState["proof"],
       teamNotes: [note("n1", "x")],
-      plan: plan({ days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }),
     });
     // #443: Today's step retired. Proof and Sunday look-back stay.
     expect(moments(busy)).toEqual(["Proof", "Sunday look-back"]);

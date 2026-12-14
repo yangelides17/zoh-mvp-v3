@@ -445,7 +445,7 @@ describe("#261 follow-up #12: store rejects planner entry in quiet hours", () =>
 
 describe("planner cost calculation", () => {
   it("computes cost correctly with known token counts", async () => {
-    const { plannerCost } = await import("../src/schedule/planner.js");
+    const { plannerCost } = await import("../src/schedule/planner-guard.js");
     // 10,000 input (fresh, excludes cache), 50,000 cache read, 20,000 cache write, 5,000 output
     const cost = plannerCost({ input: 10_000, cacheRead: 50_000, cacheWrite: 20_000, output: 5_000 });
     // Expected: 10000×3/1M + 50000×0.3/1M + 20000×3.75/1M + 5000×15/1M
@@ -454,7 +454,7 @@ describe("planner cost calculation", () => {
   });
 
   it("handles zero cache", async () => {
-    const { plannerCost } = await import("../src/schedule/planner.js");
+    const { plannerCost } = await import("../src/schedule/planner-guard.js");
     const cost = plannerCost({ input: 1_000_000, output: 1_000_000 });
     // 1M×3/1M + 1M×15/1M = 3 + 15 = 18
     expect(cost).toBeCloseTo(18, 6);
