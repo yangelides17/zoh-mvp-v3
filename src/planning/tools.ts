@@ -65,11 +65,12 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       rhythm_version_id: str("The rhythm version entry ref"),
       milestone_id: str("The milestone this step advances (optional)"),
       todo_id: str("The to-do this step fulfils (optional)"),
+      expected_work_times: { type: "array", items: str(), description: "Expected work times for this rhythm on this day, e.g. [\"09:00\", \"13:00\"]. Read from the rhythm text." },
     }, ["commitment_id", "goal_page_id", "text", "period", "period_date", "rhythm_version_id"]),
   },
   {
     name: "add_wakeup",
-    description: "Add a wake-up schedule entry. For ZOH-delivered items, one entry per item.",
+    description: "Add a wake-up schedule entry. For ZOH-delivered items, one entry per item. Include commitment_id to link this wake-up to its commitment for silence checks.",
     input_schema: obj({
       due_at: str("Tester's local time: YYYY-MM-DDTHH:MM"),
       too_late_at: str("Missed after this (default: due_at + 2h)"),
@@ -78,6 +79,9 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       wrong_if: str("What would make this text wrong"),
       rule_id: str("The rule this entry meets, if any"),
       need_date: str("YYYY-MM-DD: the date this meets (with rule_id)"),
+      commitment_id: str("The commitment this wake-up is for (for silence checks)"),
+      step_id: str("The step entry ref this wake-up is for (optional)"),
+      rhythm_id: str("The rhythm entry ref (for marking rhythm need met)"),
       reason: str("One-line reason"),
     }, ["due_at", "purpose", "why", "reason"]),
   },
@@ -253,6 +257,13 @@ export async function executeDesignerTool(
         milestoneId: milestoneId ?? undefined,
         todoId: todoId ?? undefined,
       });
+
+      // Upsert the rhythm_need for this rhythm + period (the model provides expected_work_times)
+      if (rhythmVersionId) {
+        const { upsertRhythmNeed } = await import("./needs.js");
+        await upsertRhythmNeed(db, tester.id, rhythmVersionId, commitmentId, input.period_date, input.period, input.expected_work_times ?? []);
+      }
+
       return `Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`;
     }
 
@@ -286,6 +297,31 @@ export async function executeDesignerTool(
       // Meet a rule need if specified
       if (input.rule_id && input.need_date) {
         await meetNeed(db, input.rule_id, tester.id, input.need_date, entry.entry.id);
+      }
+
+      // Link to commitment via pointer (for silence checks)
+      if (input.commitment_id) {
+        const cid = await resolveEntryRef(db, tester.id, input.commitment_id);
+        if (cid) {
+          const { schedulePointers } = await import("../db/schema.js");
+          await db.insert(schedulePointers).values({ entryId: entry.entry.id, kind: "memory_entry", ref: cid.slice(0, 8) });
+        }
+      }
+      if (input.step_id) {
+        const sid = await resolveEntryRef(db, tester.id, input.step_id);
+        if (sid) {
+          const { schedulePointers } = await import("../db/schema.js");
+          await db.insert(schedulePointers).values({ entryId: entry.entry.id, kind: "memory_entry", ref: sid.slice(0, 8) });
+        }
+      }
+
+      // Mark rhythm need as met
+      if (input.rhythm_id && input.need_date) {
+        const rid = await resolveEntryRef(db, tester.id, input.rhythm_id);
+        if (rid) {
+          const { markRhythmNeedMet } = await import("./needs.js");
+          await markRhythmNeedMet(db, rid, input.need_date, entry.entry.id);
+        }
       }
 
       return `Wake-up added: ${entry.entry.id} at ${input.due_at} — ${input.purpose}`;

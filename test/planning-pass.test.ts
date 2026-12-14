@@ -362,17 +362,27 @@ describe("case 13: starting today — review and needs", () => {
     expect(t!.rqa).toBeTruthy();
   });
 
-  it("rhythm_needs and silence_needs populated after a pass", async () => {
+  it("design_step creates rhythm_needs; silence_needs populated after a pass", async () => {
     await setupGoalStructure();
 
+    // The model designs a step with expected_work_times → upserts rhythm_need
     const model = new FakeClaudeModel().script(
-      { tools: [{ name: "write_brief", input: { brief: "Study plan.", refs: {} } }]},
+      { tools: [
+        { name: "design_step", input: {
+          commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id),
+          text: "Study session", period: "day", period_date: "2026-12-15",
+          rhythm_version_id: eref(rhythmEntry.id),
+          expected_work_times: ["18:00"],
+        }},
+        { name: "write_brief", input: { brief: "Study plan.", refs: {} } },
+      ]},
       "Done.",
     );
     await runPlanningPass(makeDeps(model), tester, NOW);
 
     const rNeeds = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(rNeeds.length).toBeGreaterThan(0);
+    expect(rNeeds[0]!.expectedWorkTimes).toEqual(["18:00"]);
 
     const sNeeds = await db.select().from(silenceNeeds).where(eq(silenceNeeds.testerId, tester.id));
     expect(sNeeds.length).toBeGreaterThan(0);
@@ -559,7 +569,7 @@ describe("review run while lock is held", () => {
     );
     // runPlanningPass acquires the lock internally — it should skip
     const result = await runPlanningPass(makeDeps(model), tester, NOW);
-    expect(result.runId).toBe(""); // empty runId = skipped
+    expect(result.ran).toBe(false); // lock held = skipped
 
     // No planner_runs row should exist
     const runs = await db.select().from(plannerRuns).where(eq(plannerRuns.testerId, tester.id));

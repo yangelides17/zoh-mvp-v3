@@ -13,7 +13,7 @@ import type { Tester, PlannerTrigger } from "../db/schema.js";
 import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, isPastMemoryRunAt, isTesterActiveForPlanner, alertIfExhausted } from "../schedule/planner-guard.js";
 import { runJudge, type JudgeResult } from "./judge.js";
 import { runDesigner, type DesignerResult } from "./designer.js";
-import { populateRhythmNeeds, populateSilenceNeeds } from "./needs.js";
+import { populateSilenceNeeds } from "./needs.js";
 import { checkPatterns } from "./risk.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { addDays, serviceDate } from "../time.js";
@@ -39,6 +39,8 @@ export async function nightlyGate(
 }
 
 export interface PlanningPassResult {
+  /** Whether the planner actually ran (false when lock was held). */
+  ran: boolean;
   judge: JudgeResult;
   designer: DesignerResult;
   totalCostUsd: number;
@@ -66,7 +68,7 @@ export async function runPlanningPass(
   // Per-tester in-memory lock (same as the old planner guard)
   if (!acquireLock(tester.id)) {
     log.info({ ...ctx, event: "planning.lock_held" }, "Planning pass already running, skipping");
-    return { judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { ran: false, judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   const runId = await recordRunStart(db, tester.id, trigger, now);
@@ -103,12 +105,9 @@ export async function runPlanningPass(
       failed = true;
     }
 
-    // Phase 3: Populate needs (after steps are designed)
+    // Phase 3: Silence needs (rhythm needs are created by design_step, not code)
     const date = serviceDate(now, tester);
-    const dates: string[] = [];
-    for (let i = 0; i < 3; i++) dates.push(addDays(date, i));
-    await populateRhythmNeeds(db, tester.id, dates);
-    await populateSilenceNeeds(db, tester.id, date);
+    await populateSilenceNeeds(db, tester.id, date, tester.timeZone);
 
     // Phase 4: Check patterns (>3 excused in 7 → founder review)
     await checkPatterns(db, tester, date, now);
@@ -129,5 +128,5 @@ export async function runPlanningPass(
     }, "Planning pass complete");
   }
 
-  return { judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
+  return { ran: true, judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
 }
