@@ -157,21 +157,20 @@ const REF_LENGTH = 8;
 /** Resolve an e:xxxxxxxx ref to a full UUID by prefix match. */
 async function resolveEntryRef(db: Db, testerId: string, ref: string): Promise<string | null> {
   const prefix = ref.replace(/^e:/, "").slice(0, REF_LENGTH).toLowerCase();
-  const [row] = await db
+  // Use SQL LIKE for prefix match on uuid cast to text
+  const { sql } = await import("drizzle-orm");
+  const rows = await db
     .select({ id: memoryEntries.id })
     .from(memoryEntries)
-    .where(and(eq(memoryEntries.testerId, testerId), eq(memoryEntries.id, prefix)))
+    .where(and(eq(memoryEntries.testerId, testerId), sql`${memoryEntries.id}::text LIKE ${prefix + "%"}`))
     .limit(1);
-  if (row) return row.id;
-  // Prefix search
-  const rows = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.testerId, testerId));
-  return rows.find((r) => r.id.toLowerCase().startsWith(prefix))?.id ?? null;
+  return rows[0]?.id ?? null;
 }
 
 /** Resolve a p:xxxxxxxx ref to a full page UUID. */
 async function resolvePageRef(db: Db, testerId: string, ref: string): Promise<string | null> {
-  const prefix = ref.replace(/^p:/, "").slice(0, REF_LENGTH).toLowerCase();
-  const page = await findPage(db, testerId, prefix);
+  const cleaned = ref.replace(/^p:/, "").slice(0, REF_LENGTH);
+  const page = await findPage(db, testerId, cleaned);
   return page?.id ?? null;
 }
 
