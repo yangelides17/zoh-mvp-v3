@@ -74,8 +74,8 @@ async function alertAccountabilityVersion(db: Db, testerId: string, type: "commi
   try {
     const { raiseAlert } = await import("../console/alerts.js");
     await raiseAlert(db, { testerId, topic: "accountability_review", key: `${type}:${entryId}`, body: `New ${type}: "${text.slice(0, 150)}"`, at });
-  } catch {
-    // Alert is best-effort; the commitment/rhythm is already created.
+  } catch (err) {
+    console.error("alertAccountabilityVersion failed", { testerId, type, entryId, error: err instanceof Error ? err.message : String(err) });
   }
 }
 
