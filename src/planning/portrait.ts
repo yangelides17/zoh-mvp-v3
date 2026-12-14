@@ -218,6 +218,27 @@ export async function buildPlanningPortrait(
     }
   }
 
+  // #442: milestone rules due today — tell the planner why it was woken
+  const { rules } = await import("../db/schema.js");
+  const { milestoneRuleFiresOn, resolveMilestoneRuleDate } = await import("./rules.js");
+  const { activeRules } = await import("../schedule/store.js");
+  const allRules = await activeRules(db, tester.id);
+  const msRules = allRules.filter((r) => (r as { windowType?: string }).windowType === "relative_milestone");
+  const dueRules: string[] = [];
+  for (const rule of msRules) {
+    const scope = (rule as { scope?: string }).scope;
+    const offset = (rule as { offsetDays?: number }).offsetDays;
+    if (!scope || offset == null) continue;
+    if (await milestoneRuleFiresOn(db, scope, offset, date)) {
+      const fireDate = await resolveMilestoneRuleDate(db, scope, offset);
+      dueRules.push(`"${rule.title}": ${rule.guidance} (fires today, milestone date ${fireDate ?? "?"})`);
+    }
+  }
+  if (dueRules.length > 0) {
+    sections.push("\n## Milestone rules due today\nMeet each with an add_wakeup carrying its rule_id.");
+    for (const r of dueRules) sections.push(`- ${r}`);
+  }
+
   return {
     text: sections.join("\n"),
     goalViews,

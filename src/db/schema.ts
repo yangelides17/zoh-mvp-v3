@@ -1463,6 +1463,8 @@ export const rhythmNeeds = pgTable(
     metBy: text("met_by").array(),
     /** Why it was declined (the planning pass chose not to design a step). */
     declinedReason: text("declined_reason"),
+    /** Set by the dispatcher when it triggers a review for this unmet need. One attempt only. */
+    reviewRanAt: timestamp("review_ran_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1489,6 +1491,8 @@ export const silenceNeeds = pgTable(
     nextWakeupEntryId: uuid("next_wakeup_entry_id").references(() => scheduleEntries.id, { onDelete: "set null" }),
     /** Why silence is acceptable (the planning pass or coach declined). */
     declinedReason: text("declined_reason"),
+    /** Set by the dispatcher when it triggers a review for this unmet need. One attempt only. */
+    reviewRanAt: timestamp("review_ran_at", { withTimezone: true }),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

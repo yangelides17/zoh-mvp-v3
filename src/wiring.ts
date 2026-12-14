@@ -16,8 +16,8 @@ import { createGeminiWatcher, type VideoWatcher } from "./video/gemini.js";
 import { createS3MediaStore, fetchMedia, type MediaStore } from "./media/storage.js";
 import { createMediaDescriber } from "./memory/describe.js";
 import { createMemoryKeeper, KEEPER_MAX_TOKENS, type MemoryKeeper } from "./memory/keeper.js";
-import { runPlanner, PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
-import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, alertIfExhausted, isTesterActiveForPlanner, isPastMemoryRunAt } from "./schedule/planner-guard.js";
+import { PLANNER_MAX_ROUNDS } from "./schedule/planner.js";
+import { isTesterActiveForPlanner } from "./schedule/planner-guard.js";
 import { raiseAlert } from "./console/alerts.js";
 import { createDispatcher, type Dispatcher } from "./schedule/dispatcher.js";
 import { createWakeUpFn } from "./schedule/wakeup.js";
@@ -161,18 +161,7 @@ export function appDeps(
   return deps;
 }
 
-/**
- * #261 follow-up #5: finish a planner run — mark succeeded or failed (no brief).
- * One place for the no-brief check, used by both the console and nightly paths.
- */
-async function finishPlannerRun(db: Db, runId: string, testerId: string, result: import("./schedule/planner.js").PlannerResult, now: Date): Promise<void> {
-  if (!result.briefWritten) {
-    await recordRunEnd(db, runId, "failed", now, result.costUsd, "write_brief not called");
-    await raiseAlert(db, { testerId, topic: "planner_no_brief", key: `planner_no_brief:${testerId}:${now.toISOString().slice(0, 10)}`, body: "Planner finished without writing a brief", at: now });
-    return;
-  }
-  await recordRunEnd(db, runId, "succeeded", now, result.costUsd);
-}
+// finishPlannerRun removed: the planning pass (pass.ts) handles its own run recording.
 
 /** The release (package.json) and commit (Railway) this app runs, for "env" and the console (#82). */
 export function buildInfo(): BuildInfo {
@@ -267,14 +256,8 @@ export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts
     // #442: the planning pass with the daily gate. One planner — no afterMemoryPass or stepDesign.
     planningPass: plannerModel && checkerModel && !opts?.ruleSeedFailed
       ? async (tester, now) => {
-          if (!isPastMemoryRunAt(now, tester.timeZone)) return;
-          if (!(await isTesterActiveForPlanner(p.db, tester, now))) return;
-          const check = await nightlyAllowed(p.db, tester.id, now, tester.timeZone);
-          if (!check.allowed) {
-            await alertIfExhausted(p.db, tester.id, now, tester.timeZone, log);
-            return;
-          }
-          const { runPlanningPass } = await import("./planning/pass.js");
+          const { nightlyGate, runPlanningPass } = await import("./planning/pass.js");
+          if (!(await nightlyGate(p.db, tester, now, log))) return;
           await runPlanningPass({ db: p.db, log, model: plannerModel, checker: checkerModel, trigger: "nightly" }, tester, now);
         }
       : undefined,

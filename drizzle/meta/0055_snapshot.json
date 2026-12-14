@@ -1,5 +1,5 @@
 {
-  "id": "d0002518-1fab-42d0-bb14-1f62992aab6e",
+  "id": "595f8a43-9026-44e5-b047-38ebbb2e77e7",
   "prevId": "3497d04e-976b-483f-88e1-86776903e571",
   "version": "7",
   "dialect": "postgresql",
@@ -4726,6 +4726,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "review_ran_at": {
+          "name": "review_ran_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -5806,6 +5812,12 @@
         "declined_reason": {
           "name": "declined_reason",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review_ran_at": {
+          "name": "review_ran_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

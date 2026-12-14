@@ -10,13 +10,33 @@
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
 import type { Tester, PlannerTrigger } from "../db/schema.js";
-import { acquireLock, releaseLock, recordRunStart, recordRunEnd } from "../schedule/planner-guard.js";
+import { acquireLock, releaseLock, recordRunStart, recordRunEnd, nightlyAllowed, isPastMemoryRunAt, isTesterActiveForPlanner, alertIfExhausted } from "../schedule/planner-guard.js";
 import { runJudge, type JudgeResult } from "./judge.js";
 import { runDesigner, type DesignerResult } from "./designer.js";
 import { populateRhythmNeeds, populateSilenceNeeds } from "./needs.js";
 import { checkPatterns } from "./risk.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { addDays, serviceDate } from "../time.js";
+
+/**
+ * The nightly gate: should the planning pass run now for this tester?
+ * Uses the same checks the old planner used. Exported for testing.
+ */
+export async function nightlyGate(
+  db: Db,
+  tester: Tester,
+  now: Date,
+  log: Logger,
+): Promise<boolean> {
+  if (!isPastMemoryRunAt(now, tester.timeZone)) return false;
+  if (!(await isTesterActiveForPlanner(db, tester, now))) return false;
+  const check = await nightlyAllowed(db, tester.id, now, tester.timeZone);
+  if (!check.allowed) {
+    await alertIfExhausted(db, tester.id, now, tester.timeZone, log);
+    return false;
+  }
+  return true;
+}
 
 export interface PlanningPassResult {
   judge: JudgeResult;
