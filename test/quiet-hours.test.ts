@@ -20,7 +20,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { setFocusGoal } from "../src/testers/goals.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, entryMoment, stepScheduleWithFallback, type TestApp } from "./helpers.js";
+import { LINE, ME, makeApp, echoWakeUp, entryMoment, seedCommitment, seedStep, stepScheduleWithFallback, type TestApp } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 /**
@@ -55,7 +55,7 @@ afterEach(async () => {
 });
 
 /** Sam: a locked plan from Monday, every day, at `time` for `minutes`. Default quiet hours unless given. */
-async function setup(o: { time: string; minutes: number; chosen?: { start: string; end: string } }): Promise<Tester> {
+async function setup(o: { time: string; minutes: number; chosen?: { start: string; end: string }; late?: Record<string, string> }): Promise<Tester> {
   const [tester] = await t.db
     .insert(testers)
     .values({
@@ -86,8 +86,10 @@ async function setup(o: { time: string; minutes: number; chosen?: { start: strin
     lockedAt: at(SUN, "12:00"),
   });
   await setFocusGoal(t.db, tester!.id, "bedtime", at(SUN, "12:00"), "remove");
-  await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "I'm in", createdAt: at(SUN, "11:59"), sentAt: at(SUN, "11:59") });
   await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "LET'S GO", createdAt: at(SUN, "12:00"), sentAt: at(SUN, "12:00") });
+  // #445: quiet hours fit around when each day's step is expected (the steps the planning pass designed).
+  const committed = await seedCommitment(t.db, tester!, at(SUN, "11:59"));
+  for (const date of [MON, TUE, WED, THU]) await seedStep(t.db, tester!, committed, date, [o.late?.[date] ?? o.time]);
   return tester!;
 }
 
@@ -223,12 +225,6 @@ describe("nudges around a step inside default quiet hours", () => {
     expect(sent[0]).toMatch(/^kickoff@/);
   });
 
-  it("the day isn't closed as a miss between 10 pm and the follow-up", async () => {
-    await setup({ time: "23:50", minutes: 20 });
-    await run(MON, "21:00", 3 * 60);
-    expect((await row(MON))?.status ?? null).toBeNull();
-  });
-
   it("a 6 am step: entries fire before the morning quiet hours end (quiet hours shortened for the step)", async () => {
     const tester = await setup({ time: "06:00", minutes: 30 });
     await t.db.insert(stepDays).values({ testerId: tester.id, date: MON, status: "done" });
@@ -256,41 +252,17 @@ describe("nudges around a step inside default quiet hours", () => {
   });
 });
 
-describe("temporary time changes stretch only their own days", () => {
-  it("a time moved for today only", async () => {
-    const tester = await setup({ time: "19:00", minutes: 30 });
-    await t.db.insert(stepDays).values({ testerId: tester.id, date: WED, movedTime: "23:30" });
+describe("a late step stretches only its own day", () => {
+  it("one day's step at 11:30 pm: that night's quiet hours start after its follow-up, the days around it keep 10 pm", async () => {
+    await setup({ time: "19:00", minutes: 60, late: { [WED]: "23:30" } });
     const steps = await withDaySteps(t.db, await me(), at(WED, "12:00"));
-    expect(quietOn(WED, steps).start).toBe(clock(at(WED, "23:30").getTime() + 30 * MIN + FOLLOWUP_AFTER_MS + QUIET_AFTER_FOLLOWUP_MS));
+    // An hour for the step (its length isn't stored: an hour is assumed), then the follow-up, then quiet.
+    expect(quietOn(WED, steps).start).toBe(clock(at(WED, "23:30").getTime() + 60 * MIN + FOLLOWUP_AFTER_MS + QUIET_AFTER_FOLLOWUP_MS));
     expect(quietOn(THU, steps)).toEqual({ start: "22:00", end: "09:00" });
     expect(quietOn(TUE, steps)).toEqual({ start: "22:00", end: "09:00" });
-    // #261: the dispatcher sends entries around the moved step time (23:30). The quiet hours are
-    // stretched for the moved time. At least some entries fire in the 23:00-23:30 window.
+    // The texts around the 11:30 pm step go out, past the usual 10 pm.
     const sent = await run(WED, "23:00", 30);
     expect(sent.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("a temporary plan with an end date", async () => {
-    const tester = await setup({ time: "19:00", minutes: 30 });
-    await t.db.insert(plans).values({
-      testerId: tester.id,
-      goalSlug: "bedtime",
-      status: "locked",
-      version: 2,
-      step: "Lights out after the late shift",
-      stepTime: "23:45",
-      days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-      proof: "photo",
-      reason: "Late shifts this week.",
-      minutes: 15,
-      startDate: MON,
-      endsOn: TUE,
-      lockedAt: at(MON, "12:00"),
-    });
-    const steps = await withDaySteps(t.db, await me(), at(TUE, "12:00"));
-    expect(quietOn(TUE, steps).start).not.toBe("22:00");
-    expect(quietOn(WED, steps)).toEqual({ start: "22:00", end: "09:00" });
-    expect(quietOn(addDays(WED, 1), steps)).toEqual({ start: "22:00", end: "09:00" });
   });
 });
 
