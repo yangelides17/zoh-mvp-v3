@@ -123,7 +123,8 @@ describe("waiting for the call", () => {
     await text("hey, is this ZOH?");
     expect((await tester()).phase).toBe("call");
     const req = coachModel.requests[0]!;
-    expect(req.system[0]!.text).toBe(CALL_WAITING_INSTRUCTIONS);
+    // #443: CALL_WAITING_INSTRUCTIONS + ACCOUNTABILITY_INSTRUCTIONS combined into one block.
+    expect(req.system[0]!.text).toContain(CALL_WAITING_INSTRUCTIONS);
     expect(req.tools.map((tool) => tool.name).sort()).toEqual(["opt_out", "save_name", "send_feedback"]);
     // #314: it reads only what it can use: no rules for tools it doesn't have, no goals to pick from.
     expect(req.system[0]!.text).not.toContain("SAVING, STYLE AND REQUESTS");
