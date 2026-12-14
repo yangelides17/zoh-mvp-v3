@@ -348,6 +348,8 @@ function makeCoach(config: Config, db: Db, media: MediaStore | undefined, watche
         watcher,
         replan,
         scheduleHook,
+        // #443: Haiku checker for the tier 2 accountability sensitive check
+        checker: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 }) : undefined,
         ...(designer ? { designer } : {}),
         appNotes: APP_NOTES,
         model: createClaudeModel({

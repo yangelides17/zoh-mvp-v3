@@ -210,6 +210,8 @@ export interface CoachOptions {
   replan?: (tester: Tester, now: Date) => void;
   /** #334: hooks called when memory changes affect the schedule (replace, close). */
   scheduleHook?: import("../memory/store.js").ScheduleHook;
+  /** #443: Haiku model for the tier 2 accountability sensitive check on judge_step and design_step. */
+  checker?: ClaudeModel;
   /** #312: designs the next step in its own call (design_step); without it, ZOH chooses steps itself as before. */
   designer?: StepDesigner;
   /** #312: how often the typing bubble is shown again during a design (tests shorten it). */
@@ -610,7 +612,7 @@ export function createCoach(opts: CoachOptions): Replier {
           const run = () =>
             isMem
               ? runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
-              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer });
+              : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, designer: !!opts.designer, scheduleHook: opts.scheduleHook, checker: opts.checker });
           let result: Awaited<ReturnType<typeof run>>;
           try {
             result = await run();
@@ -812,7 +814,7 @@ export function createCoach(opts: CoachOptions): Replier {
               return { moved: true as const, time: String(input.new_time ?? ""), reason: String(input.reason ?? "moved") };
             }
             const result = startTools.includes(call.name)
-              ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange })
+              ? await runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, scheduleHook: opts.scheduleHook, checker: opts.checker })
               : ({ ok: false, error: `Only ${[...startTools, ...(decides ? DECISION_TOOLS : [])].join(", ")} while writing a text you start.` } as const);
             if (result.ok) {
               state = await loadCoachState(db, result.tester, { now, isFirstText: false, nudgeMoment: moment }, gaps);
