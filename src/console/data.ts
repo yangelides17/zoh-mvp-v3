@@ -4,6 +4,7 @@ import type { Db } from "../db/client.js";
 import {
   consoleMessages,
   goals,
+  memoryPages,
   messages,
   pauses,
   planInputs,
@@ -26,6 +27,7 @@ import {
   type TesterGoal,
 } from "../db/schema.js";
 import { messageTime, switchReasons } from "../memory/helpers.js";
+import { goalPageView, type GoalPageView } from "../memory/views.js";
 import { getCall, onboardingOpen } from "../onboarding/call.js";
 import type { HitRate, StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
@@ -371,6 +373,17 @@ export async function liveItems(db: Db, testerId: string, ids: string[]): Promis
     .where(and(eq(consoleMessages.testerId, testerId), inArray(consoleMessages.id, ids), ne(consoleMessages.kind, "alert")));
   const ideas = await db.select().from(suggestions).where(and(eq(suggestions.testerId, testerId), inArray(suggestions.id, ids)));
   return threadItems(db, lines, ideas);
+}
+
+/**
+ * #445: every goal page of theirs as the founders read it: commitments with their milestones, rhythms, steps with
+ * their verdicts, logs and the summary lines. Active goals first, then the rest, newest first.
+ */
+export async function goalPageViews(db: Db, tester: Tester, now: Date): Promise<GoalPageView[]> {
+  const pages = await db.select().from(memoryPages).where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal"))).orderBy(desc(memoryPages.updatedAt));
+  const date = localDate(now, tester.timeZone);
+  const live = (p: { status: string | null }) => (p.status === "active" ? 0 : 1);
+  return Promise.all([...pages].sort((a, b) => live(a) - live(b)).map((p) => goalPageView(db, p.id, "planning_pass", date)));
 }
 
 export interface ProgressTab {

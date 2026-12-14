@@ -8,6 +8,7 @@ import { clearedSessionCookie, decodeSession, encodeSession, newSession, parseCo
 import {
   CHUNK,
   consoleTab,
+  goalPageViews,
   mediaMessage,
   progressTab,
   recentLines,
@@ -33,6 +34,7 @@ import { currentNotes, saveCardEdit } from "../memory/person.js";
 import { artifactsData } from "../console/artifacts-view.js";
 import { artifactsTabHtml } from "../console/views/artifacts.js";
 import { metricsView } from "../console/views/metrics.js";
+import { accountabilityHtml } from "../console/views/accountability.js";
 import { progressTabHtml } from "../console/views/progress.js";
 import { scheduleTabHtml } from "../console/views/schedule.js";
 import { loadScheduleTab } from "../console/schedule-data.js";
@@ -320,7 +322,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (header.tester.checkpointOk) checkpointPanels += checkpointExportHtml(header.tester, id);
       content = scheduleTabHtml(schedData, id, checkpointPanels);
     }
-    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
+    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + `<h2 id="accountability">Goals and commitments</h2>${accountabilityHtml(await goalPageViews(opts.db, header.tester, now))}` + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     html(reply, testerView(header, tab, content, name, notice), code);
     // Sent. Not the reply itself: awaiting a Fastify reply gives undefined, which callers read as "no such tester".
     return true;

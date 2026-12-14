@@ -26,7 +26,8 @@ import type { StepDayView } from "../src/console/data.js";
 import { stepLogSections } from "../src/console/views/progress.js";
 import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { FakeClaudeModel, ME, WESTERN, makeApp, type TestApp } from "./helpers.js";
+import { writeJudgment } from "../src/memory/store.js";
+import { FakeClaudeModel, ME, WESTERN, makeApp, seedCommitment, seedStep, type TestApp } from "./helpers.js";
 
 const TZ = "America/New_York";
 const PASSWORD = "open sesame";
@@ -599,6 +600,27 @@ describe("editing a tester's name", () => {
     }
     const [row] = await t.db.select().from(testers).where(eq(testers.id, s.tester.id));
     expect(row!.name).toBe("Sam");
+  });
+});
+
+describe("#445: the Progress tab shows what they've agreed to", () => {
+  const progressOf = async (id: string) => (await get(`/console/testers/${id}?tab=progress`, cookieFor("Yanni"))).body;
+
+  it("says so when they have no goal page yet", async () => {
+    const s = await seed();
+    const page = await progressOf(s.tester.id);
+    expect(page.slice(page.indexOf('id="accountability"'), page.indexOf('id="goals"'))).toContain("No goal pages yet.");
+  });
+
+  it("lists the goal with its commitment, rhythm, each step and its verdict", async () => {
+    const s = await seed();
+    const c = await seedCommitment(t.db, s.tester, at("2026-11-01", "12:00"), { goal: "Read more", commitment: "Read 10 pages a day", rhythm: "Every night at 7; a photo as proof" });
+    const kept = await seedStep(t.db, s.tester, c, "2026-11-02", ["19:00"], "Read the first chapter");
+    await seedStep(t.db, s.tester, c, "2026-11-03", ["19:00"], "Read the second chapter");
+    await writeJudgment(t.db, { stepEntryId: kept.id, goalPageId: c.goal.id, testerId: s.tester.id, verdict: "missed", verdictReason: "No reply that day", judgedBy: "planning_pass" }, at("2026-11-03", "03:10"));
+    const page = await progressOf(s.tester.id);
+    const shown = page.slice(page.indexOf('id="accountability"'), page.indexOf('id="goals"'));
+    for (const text of ["Read more", "Read 10 pages a day", "Every night at 7; a photo as proof", "Read the first chapter", "Read the second chapter", "missed"]) expect(shown).toContain(text);
   });
 });
 
