@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { Db } from "../db/client.js";
 import { blasts, messages, scheduleEntries, testers, type Blast, type BlastFile, type Tester } from "../db/schema.js";
@@ -181,7 +181,10 @@ export async function sendBlast(db: Db, deps: SendDeps, id: string, now: Date): 
 
   const notQueued: string[] = [];
   for (const tester of to) {
-    const result = await createSendTextEntry(db, { tester, body: blast.body, reason: `Blast from ${blast.author}`, now: testerNow(tester, now), createdByRef: blastRef(id) });
+    // One person's text failing to queue is theirs alone: the rest still go, and a second send would text them twice.
+    const result = await createSendTextEntry(db, { tester, body: blast.body, reason: `Blast from ${blast.author}`, now: testerNow(tester, now), createdByRef: blastRef(id) }).catch((err: unknown) => ({
+      error: `couldn't be queued (${err instanceof Error ? err.message : String(err)})`,
+    }));
     if (!("entry" in result)) notQueued.push(`${whoIs(tester)}: ${result.error}`);
   }
   await db.update(blasts).set({ status: "sent", sentAt: now, notQueued }).where(eq(blasts.id, id));
@@ -204,9 +207,9 @@ export interface BlastLine {
   failures: string[];
 }
 
-/** Sent blasts, newest first, each with who didn't get it. */
+/** Blasts past the draft, newest first, each with who didn't get it. One cut off mid-send shows too: some people have it. */
 export async function blastLines(db: Db, limit = 30): Promise<BlastLine[]> {
-  const sent = await db.select().from(blasts).where(eq(blasts.status, "sent")).orderBy(desc(blasts.sentAt)).limit(limit);
+  const sent = await db.select().from(blasts).where(ne(blasts.status, "draft")).orderBy(desc(blasts.createdAt)).limit(limit);
   if (sent.length === 0) return [];
   const entries = await db
     .select({ ref: scheduleEntries.createdByRef, status: scheduleEntries.status, outcome: scheduleEntries.outcome, name: testers.name, phone: testers.phone })

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { blastLines } from "../src/console/blast.js";
@@ -257,6 +257,26 @@ describe("a blast: when it can't go", () => {
     expect(page).toMatch(/blast-failed">Didn't reach Bea/);
     // The line is where a blast's failures show: no alert on each tester's card.
     expect((await t.db.select().from(consoleMessages)).filter((m) => m.kind === "alert")).toHaveLength(0);
+  });
+
+  it("one person's text can't be queued: the others still get it once, and the line names who didn't", async () => {
+    const ana = await tester("Ana");
+    const bea = await tester("Bea");
+    const cal = await tester("Cal");
+    // The database refuses Bea's entry, as a hiccup mid-send would.
+    await t.db.execute(sql.raw(`create function refuse_bea() returns trigger as $$ begin if new.tester_id = '${bea.id}' then raise exception 'refused'; end if; return new; end $$ language plpgsql`));
+    await t.db.execute(sql.raw("create trigger refuse_bea before insert on schedule_entries for each row execute function refuse_bea()"));
+    try {
+      const { sent } = await blast(WORDS);
+      expect(sent.statusCode).toBe(303);
+    } finally {
+      await t.db.execute(sql.raw("drop function refuse_bea() cascade"));
+    }
+    await tick();
+    expect(sendsTo(ana)).toHaveLength(1);
+    expect(sendsTo(cal)).toHaveLength(1);
+    expect(sendsTo(bea)).toHaveLength(0);
+    expect((await get("/console/blast")).body).toMatch(/blast-failed">Didn't reach Bea[^<]*couldn&#39;t be queued/);
   });
 
   it("waits out a tester's quiet hours and goes when their morning starts", async () => {
