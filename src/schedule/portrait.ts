@@ -231,7 +231,8 @@ export async function buildPortrait(db: Db, tester: Tester, now: Date): Promise<
   if (upcoming.length > 0) {
     const entryLines = upcoming.map((e) => {
       const stamp = localStamp(e.dueAt, tz);
-      return `- ${e.id} ${stamp} [${e.status}] ${e.purpose} (why: ${e.why}${e.wrongIf ? `; wrong_if: ${e.wrongIf}` : ""})`;
+      // #433: one cancelled ahead of its time says why (its outcome), so it isn't planned again blind.
+      return `- ${e.id} ${stamp} [${e.status}] ${e.purpose} (why: ${e.why}${e.wrongIf ? `; wrong_if: ${e.wrongIf}` : ""})${e.outcome ? ` → ${e.outcome}` : ""}`;
     });
     sections.push(`SCHEDULE (next 7 days)\n${entryLines.join("\n")}`);
   }

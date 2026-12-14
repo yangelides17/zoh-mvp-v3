@@ -244,7 +244,7 @@ describe("console chat route", () => {
 
 describe("console coach capabilities", () => {
   it("is a list of capabilities, each drafted for a founder to confirm (#155)", () => {
-    expect(Object.keys(CAPABILITIES)).toEqual(["save_note", "add_guidance", "plan_request", "send_text", "suggest_next_step", "propose_plan_change", "decide_suggestion", "cancel", "take_back", "mark_alert"]);
+    expect(Object.keys(CAPABILITIES)).toEqual(["save_note", "add_guidance", "plan_request", "send_text", "suggest_next_step", "propose_plan_change", "decide_suggestion", "cancel", "take_back", "mark_alert", "change_schedule"]);
   });
 
   it("suggest_next_step files the founder's next step as approved by them, shown in the chat as a card (#63)", async () => {
