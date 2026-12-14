@@ -78,6 +78,12 @@ export async function makeCommitment(
     quotedYes: input.quoted_yes, quoteMessageId: input.source_message, routeVersion: 0,
   });
 
+  // #443: the first commitment moves the tester to active (replaces choose_goal → lock_plan flow).
+  if (tester.phase !== "active") {
+    const { updateTester } = await import("../testers/testers.js");
+    await updateTester(db, tester.id, { phase: "active" });
+  }
+
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
   return { ok: true, message: `Commitment created: ${entryRef(entry.id)} "${input.text}"` };
 }

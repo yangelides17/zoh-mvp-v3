@@ -194,7 +194,8 @@ function coreFor(voice: string): string {
  * reply and cached on its own, so it's shared by all of them.
  */
 export const PARTS = [
-  "onboardingCall", "firstStep", "plan", "planChange", "todaysStep", "slip", "proof", "reflection", "nextStep", "weekLookback",
+  // #443: firstStep, plan, planChange, todaysStep, nextStep retired — the new system uses accountability tools.
+  "onboardingCall", "slip", "proof", "reflection", "weekLookback",
   // #314 PR 3: a text ZOH starts reads "Every text you start" (startText adds it) and its own goal, one part each.
   "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
 ] as const;
@@ -203,14 +204,9 @@ export type Part = (typeof PARTS)[number];
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
   onboardingCall: { heading: "Onboarding call", rule: "onboardingCall" },
-  firstStep: { rule: "firstStep" },
-  plan: { rule: "plan" },
-  planChange: { rule: "planChange" },
-  todaysStep: { rule: "todaysStep" },
   slip: { heading: "When they start to slip" },
   proof: { heading: "Proof" },
   reflection: { rule: "reflection" },
-  nextStep: { rule: "nextStep" },
   weekLookback: { heading: "Sunday look-back", rule: "weekLookback" },
   // #305 leftover: a text the scheduler wakes ZOH for (never a reply, so partsFor never adds it; startText does).
   wakeup: { rule: "wakeup" },
@@ -236,12 +232,14 @@ const START_PART: Record<StartMoment, Part> = {
   team: "teamText",
   reminder: "reminder",
   planned: "planned",
-  call_first_step: "firstStep",
+  // #443: call_first_step retired — first step comes from the review run.
+  call_first_step: "wakeup",
 };
 const PART_HEADINGS = new Set(PARTS.flatMap((p) => PART_SOURCES[p].heading ?? []));
 
 /** The fixed part of the system prompt during (dormant) text onboarding; cached. #314 PR 2: on the core. */
-export const FIXED_INSTRUCTIONS = [coreFor(PAGE.voice), ONBOARDING, PLAN_AGREEMENT, goal("stall"), EXAMPLES].join("\n\n");
+// #443: PLAN_AGREEMENT removed — the accountability instructions teach the new model.
+export const FIXED_INSTRUCTIONS = [coreFor(PAGE.voice), ONBOARDING, goal("stall"), EXAMPLES].join("\n\n");
 
 /** #282: the whole prompt while they wait for their onboarding call: the core and the front desk's own section. */
 export const CALL_WAITING_INSTRUCTIONS = [coreFor(PAGE.voice), goal("callWaiting")].join("\n\n");
@@ -258,44 +256,23 @@ export interface Reach {
  * switch into a new plan), never drops one partway through. Onboarding keeps its own prompt.
  */
 export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
-  // #314: the first-step text reads only its own goal: it must go out, and other moments' rules reshape it.
-  if (s.nudgeMoment === "call_first_step") return ["firstStep"];
+  // #443: plan/planChange/todaysStep/nextStep/firstStep retired. The accountability instructions
+  // are always in the system prompt; here we load only the moments and their voice sections.
   const parts = new Set<Part>();
-  const plan = s.tester.phase === "active" ? s.plan : undefined;
   if (s.nudgeMoment) parts.add(START_PART[s.nudgeMoment]);
-  if (s.tester.phase === "planning") {
-    parts.add("plan").add("planChange");
-  } else if (plan) {
+  if (s.tester.phase === "active") {
     const now = moments(s);
-    const started = !(plan.startDate && plan.startDate > s.today);
-    const stepDay = started && isStepDay(plan, s.today, s.todayRow);
-    // #211: the reply celebrating proof just sent (not marked done yet, nor found unclear in this reply) holds back the
-    // next step: the reflection comes first. The celebration skips the "can't today" slip load too (a slip the state
-    // shows still loads; once today is done it no longer shows). #314 PR 3: an open reflection no longer holds it:
-    // ZOH decides when the reflection has landed and moves on to the next step itself.
-    const celebrating = !s.nudgeMoment && !!reach.media && stepDay && !isDone(s.todayRow) && s.todayRow?.proofPendingAt?.getTime() !== s.now.getTime();
     if (s.nudgeMoment) {
-      if (now.includes("Today's step")) parts.add("todaysStep");
       if (now.includes("Proof")) parts.add("proof");
     } else {
-      // Any reply can bring a tweak, a switch, a request for more or a team-approved next step.
-      parts.add("planChange");
-      if (started) parts.add("todaysStep");
-      if (stepDay || reach.media || now.includes("Proof")) parts.add("proof");
-      // A first "can't today" is only in their text: until today's step is done, it can slip.
-      if (stepDay && !isDone(s.todayRow) && !celebrating) parts.add("slip");
+      if (reach.media || now.includes("Proof")) parts.add("proof");
+      // Slip detection stays (it's about behaviour, not plan structure)
+      if (now.includes("When they start to slip")) parts.add("slip");
     }
-    if (now.includes("When they start to slip")) parts.add("slip");
     if (now.includes("Sunday look-back")) parts.add("weekLookback");
-    if (now.includes("Changing the plan")) parts.add("planChange");
-    // #282/#283: ZOH joined an onboarding call: the call's own goal, its first step's proof and reflection as on any
-    // day, and plan agreement for the plan it ends on.
-    if (s.onboardingCall) parts.add("onboardingCall").add("plan").add("proof");
-    // #314 PR 3: the reflection comes with proof (proof points to it), and the week's recap with the look-back.
+    if (s.onboardingCall) parts.add("onboardingCall").add("proof");
     if (parts.has("proof")) parts.add("reflection");
     if (parts.has("lookbackText")) parts.add("weekLookback");
-    // #211: the next step, wherever proof or the week talk can lead to it, unless this reply celebrates new proof.
-    if ((parts.has("proof") || parts.has("weekLookback")) && !celebrating && !s.nudgeMoment) parts.add("nextStep");
   }
   return PARTS.filter((p) => parts.has(p));
 }
@@ -333,13 +310,11 @@ export function fullVoiceInstructions(voice: string = PAGE.voice): string {
 export const MOMENTS = [
   "Onboarding",
   "Onboarding call",
-  "Plan agreement",
+  // #443: Plan agreement, Today's step, Changing the plan retired.
   "Every text you start",
-  "Today's step",
   "Proof",
   "When they start to slip",
   "Sunday look-back",
-  "Changing the plan",
 ] as const;
 export type Moment = (typeof MOMENTS)[number];
 
@@ -351,17 +326,15 @@ export function moments(s: CoachState): Moment[] {
   const m: Moment[] = [];
   if (t.phase === "onboarding") m.push("Onboarding");
   if (s.onboardingCall) m.push("Onboarding call");
-  if (t.phase === "planning" || s.justFinished || s.onboardingCall) m.push("Plan agreement");
+  // #443: "Plan agreement" retired — the accountability instructions teach the new model.
   if (s.nudgeMoment) m.push("Every text you start");
-  const plan = t.phase === "active" ? s.plan : undefined;
-  if (plan) {
-    const started = !(plan.startDate && plan.startDate > s.today);
-    if (started && isStepDay(plan, s.today, s.todayRow)) m.push("Today's step");
+  if (t.phase === "active") {
+    // #443: "Today's step" retired. Proof moment stays (it's about evidence, not plan steps).
     if (isDone(s.todayRow) || s.proof.today > 0 || s.todayRow?.proofPendingAt || yesterdayUntold(s)) m.push("Proof");
     if (s.days.missesInARow > 0 || s.days.reducedInARow >= 2) m.push("When they start to slip");
     if (s.week) m.push("Sunday look-back");
     const carriesNext = !!s.carry && "suggestionId" in s.carry;
-    if (carriesNext || s.suggestions.some((x) => readyToRaise(x) || awaitingAnswer(x))) m.push("Changing the plan");
+    // #443: "Changing the plan" retired — the accountability tools handle changes.
   }
   return m;
 }
@@ -405,7 +378,7 @@ const raisable = (s: CoachState) =>
 function carriesLines(s: CoachState): string[] {
   const items: string[] = [];
   // #37: "shown" only once a text with it went out; a draft saved in a turn that sent nothing, or revised since, wasn't seen.
-  if (s.tester.phase === "planning" && s.draft && !s.draftShown) items.push("the plan, saved but not shown to them yet");
+  // #443: "planning" phase retired — make_commitment moves to active directly.
   if (s.week && s.nudgeMoment === "lookback" && !s.week.recapped) items.push(`the week's recap (WEEK LOOK-BACK below; ${RECORDED_BY_APP})`);
   else if (s.week?.recappedNow) items.push("the week's recap (WEEK LOOK-BACK below; recorded)");
   const plan = s.tester.phase === "active" ? s.plan : undefined;

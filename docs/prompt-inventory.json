@@ -290,13 +290,6 @@
    "change": "moved from src/coach/prompt.ts (MOMENTS)"
   },
   {
-   "text": "Today's step",
-   "file": "src/coach/prompt.ts",
-   "where": "partsFor",
-   "kind": "not read by ZOH",
-   "change": "moved from src/coach/prompt.ts (MOMENTS)"
-  },
-  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "partsFor",
@@ -311,21 +304,7 @@
    "change": "moved from src/coach/prompt.ts (MOMENTS)"
   },
   {
-   "text": "Changing the plan",
-   "file": "src/coach/prompt.ts",
-   "where": "partsFor",
-   "kind": "not read by ZOH",
-   "change": "new"
-  },
-  {
    "text": "Onboarding call",
-   "file": "src/coach/prompt.ts",
-   "where": "MOMENTS",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Plan agreement",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
    "kind": "status sheet",
@@ -339,13 +318,6 @@
    "change": "new"
   },
   {
-   "text": "Today's step",
-   "file": "src/coach/prompt.ts",
-   "where": "MOMENTS",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
@@ -354,13 +326,6 @@
   },
   {
    "text": "Sunday look-back",
-   "file": "src/coach/prompt.ts",
-   "where": "MOMENTS",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Changing the plan",
    "file": "src/coach/prompt.ts",
    "where": "MOMENTS",
    "kind": "status sheet",
@@ -374,21 +339,7 @@
    "change": "new"
   },
   {
-   "text": "Plan agreement",
-   "file": "src/coach/prompt.ts",
-   "where": "moments",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
    "text": "Every text you start",
-   "file": "src/coach/prompt.ts",
-   "where": "moments",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Today's step",
    "file": "src/coach/prompt.ts",
    "where": "moments",
    "kind": "status sheet",
@@ -403,13 +354,6 @@
   },
   {
    "text": "Sunday look-back",
-   "file": "src/coach/prompt.ts",
-   "where": "moments",
-   "kind": "status sheet",
-   "change": "new"
-  },
-  {
-   "text": "Changing the plan",
    "file": "src/coach/prompt.ts",
    "where": "moments",
    "kind": "status sheet",
@@ -477,13 +421,6 @@
    "where": "suggestionWhat",
    "kind": "status sheet",
    "change": "moved from src/coach/prompt.ts (nextStepLines > what)"
-  },
-  {
-   "text": "the plan, saved but not shown to them yet",
-   "file": "src/coach/prompt.ts",
-   "where": "carriesLines",
-   "kind": "status sheet",
-   "change": "new"
   },
   {
    "text": "the week's recap (WEEK LOOK-BACK below; ${RECORDED_BY_APP})",

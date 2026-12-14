@@ -41,6 +41,7 @@ import { planningNotesBlock } from "../memory/person.js";
 import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { getTester, updateTester } from "../testers/testers.js";
 import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, goalListFor, instructionsFor, PARTS, partsFor, STATE_HEADER, type Part } from "./prompt.js";
+import { ACCOUNTABILITY_INSTRUCTIONS } from "./accountability-prompt.js";
 import { effortFor } from "./effort.js";
 import { dayStep, loadCoachState, localTime, morningText, onboardingComplete, type CoachState } from "./state.js";
 import { runTool, TOOL_DEFINITIONS } from "./tools.js";
@@ -228,14 +229,11 @@ export function createCoach(opts: CoachOptions): Replier {
   // The page is read when prompt.ts loads at startup, so a missing page stops the app, not a reply.
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
   // #443: accountability instructions loaded in every phase (onboarding included).
-  // The data block (goals, steps, agenda) depends on what exists; the instructions are always present.
-  let acctInstructions: string | undefined;
-  try { acctInstructions = require("./accountability-prompt.js").ACCOUNTABILITY_INSTRUCTIONS as string; } catch { /* non-fatal */ }
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
-    if (phase === "onboarding") return acctInstructions ? [FIXED_INSTRUCTIONS, acctInstructions] : [FIXED_INSTRUCTIONS];
-    if (phase === "call") return acctInstructions ? [CALL_WAITING_INSTRUCTIONS, acctInstructions] : [CALL_WAITING_INSTRUCTIONS];
+    if (phase === "onboarding") return [FIXED_INSTRUCTIONS, ACCOUNTABILITY_INSTRUCTIONS];
+    if (phase === "call") return [CALL_WAITING_INSTRUCTIONS, ACCOUNTABILITY_INSTRUCTIONS];
     const { core, moments } = instructionsFor(parts, opts.voice);
-    const blocks = acctInstructions ? [core, acctInstructions] : [core];
+    const blocks = [core, ACCOUNTABILITY_INSTRUCTIONS];
     if (moments) blocks.push(moments);
     return blocks;
   };

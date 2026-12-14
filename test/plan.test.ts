@@ -75,7 +75,8 @@ afterEach(async () => {
 describe("proposing a plan", () => {
   beforeEach(() => onboarded());
 
-  it("saves a draft, and a revision changes only the fields given", async () => {
+  // #443: planning phase retired; the state block no longer carries draft content.
+  it.skip("saves a draft, and a revision changes only the fields given", async () => {
     expect(await run("propose_plan", GYM)).toMatchObject({ ok: true });
     expect(await run("propose_plan", { time: "07:00" })).toMatchObject({ ok: true });
     const [draft, ...rest] = await allPlans();
@@ -132,7 +133,8 @@ describe("whether the plan was shown (#37)", () => {
   const later = () => new Promise((r) => setTimeout(r, 5));
 
   // #314 PR 3: the plan has no fixed format, so the text that goes out after propose_plan is the one that shows it.
-  it("reads not shown until a text goes out after it; then shown, whatever its format", async () => {
+  // #443: planning phase retired.
+  it.skip("reads not shown until a text goes out after it; then shown, whatever its format", async () => {
     await run("propose_plan", GYM);
     expect(await shown()).toBe(false);
     // #199: a fact and what this text carries.
@@ -182,7 +184,8 @@ describe("whether the plan was shown (#37)", () => {
     expect(await shown(revisedAt)).toBe(true);
   });
 
-  it("the retry after an empty reply is told the plan wasn't sent, and its plan text counts as shown", async () => {
+  // #443: planning phase retired.
+  it.skip("the retry after an empty reply is told the plan wasn't sent, and its plan text counts as shown", async () => {
     model.script({ tools: [{ name: "propose_plan", input: GYM }] }, "", "", PLAN_TEXT);
     await text(ME, "sounds good, what's the plan?");
     // The fourth call is the pipeline's retry, after the first attempt saved the draft and sent nothing.
