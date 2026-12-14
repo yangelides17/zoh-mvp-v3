@@ -454,6 +454,8 @@ export interface ScheduleHook {
   onReplace?: (db: Db, testerId: string, oldEntryId: string, newEntryId: string, now: Date) => Promise<void>;
   onClose?: (db: Db, testerId: string, entryId: string, now: Date) => Promise<void>;
   onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
+  /** #442: fires when a commitment, milestone, or rhythm is created, replaced, or closed. Triggers an immediate review run. */
+  onAccountabilityChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
 }
 
 /** Replace an entry (the world changed). New entry with replaces_id; old one expired. */

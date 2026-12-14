@@ -174,3 +174,8 @@ export async function onClose(db: Db, testerId: string, _entryId: string, now: D
 export async function onPlanChange(db: Db, testerId: string, now: Date): Promise<void> {
   await queueReview(db, testerId, now);
 }
+
+/** #442: a commitment, milestone, or rhythm was created, replaced, or closed. Queue a review run of the planning pass. */
+export async function onAccountabilityChange(db: Db, testerId: string, now: Date): Promise<void> {
+  await queueReview(db, testerId, now);
+}

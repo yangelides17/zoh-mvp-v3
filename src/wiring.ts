@@ -30,7 +30,7 @@ import { createGeminiRecordingTranscriber } from "./transcription/recordings.js"
 import { createJumper } from "./testers/jump.js";
 import { ReplyLines } from "./pipeline/conversation.js";
 import type { BuildInfo } from "./testers/env.js";
-import { onReplace, onClose, onPlanChange } from "./schedule/hooks.js";
+import { onReplace, onClose, onPlanChange, onAccountabilityChange } from "./schedule/hooks.js";
 
 /**
  * Everything the app needs, built from config the way production runs it.
@@ -57,7 +57,7 @@ export function appDeps(
   // #432: every text ZOH sends passes this gate, so a deleted number never gets one that was already on its way.
   const sendblue = client && onlyToTesters(db, client);
   // #334: schedule hooks for memory changes (replace, close) → queue planner review.
-  const scheduleHook = { onReplace, onClose, onPlanChange };
+  const scheduleHook = { onReplace, onClose, onPlanChange, onAccountabilityChange };
   const deps: AppDeps = {
     pipeline: {
       ...overrides,
