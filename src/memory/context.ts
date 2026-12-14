@@ -1,16 +1,16 @@
-import { and, desc, eq, gt, gte, isNotNull, isNull, lt, notExists } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, notExists } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { recentConversation } from "../db/messages.js";
-import { memoryForgotten, messages, onboardingCalls, stepDays, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryForgotten, messages, onboardingCalls, type Message, type Tester, type Verdict } from "../db/schema.js";
 import { currentBrief } from "../schedule/brief.js";
 import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
 import { notesSections } from "./person.js";
+import { judgedSteps } from "./views.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { addDays, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { memoryStart, messageRef, sentTime, stepPath, switchReasons } from "./helpers.js";
 import {
   ensureRequiredPages,
-  getChildren,
   getDailies,
   getEntries,
   getEntrySourcesBatch,
@@ -28,8 +28,10 @@ import type { MemoryEntry, MemoryPage } from "../db/schema.js";
 
 /** Daily docs shown on every reply, newest first. */
 export const DAILY_DOCS_SHOWN = 7;
-/** #311: step days shown in the step history (the days before yesterday; yesterday is on the sheet). */
+/** #311, #445: judged steps shown in the step history (before today; open steps are in the accountability state). */
 export const STEP_HISTORY_DAYS = 14;
+/** How far back the step history looks for judged steps. */
+const STEP_HISTORY_REACH_DAYS = 60;
 /** #311: files they sent, listed by ref so an earlier one can be opened. */
 export const FILES_SHOWN = 10;
 /** #311: the brief's label: what it is, and that its notes on what to send are for planned texts, not replies. */
@@ -81,11 +83,11 @@ export async function memoryBlock(db: Db, tester: Tester, now: Date = new Date()
   sections.push(...(await section("the planner's account of their week", () => briefSection(db, tester))));
   sections.push(...(await section("their memory pages", () => pageSections(db, tester, now))));
 
-  // 5. The step history before yesterday.
+  // 5. The step history before today.
   sections.push(
     ...(await section("their step history", async () => {
-      const yesterday = addDays(serviceDate(now, await withDaySteps(db, tester, now)), -1);
-      return stepHistory(db, tester, yesterday, opts.stepHistoryDays ?? STEP_HISTORY_DAYS);
+      const today = serviceDate(now, await withDaySteps(db, tester, now));
+      return stepHistory(db, tester, today, opts.stepHistoryDays ?? STEP_HISTORY_DAYS);
     })),
   );
 
@@ -164,38 +166,21 @@ async function pageSections(db: Db, tester: Tester, now: Date): Promise<string[]
   return sections;
 }
 
-const STATUS: Record<NonNullable<StepDay["status"]>, string> = { done: "done", done_reduced: "done (smaller)", missed: "missed" };
+const VERDICT: Record<Verdict, string> = { kept: "kept", partly_kept: "partly kept", missed: "missed", excused: "excused" };
 const dayLabel = (date: string) => `${weekdayOf(date).slice(0, 1).toUpperCase()}${weekdayOf(date).slice(1)} ${date}`;
-/** Texts from before "forget everything" are never read again; nor are step days or files from then. */
 
 /**
- * #311: closed step days before yesterday (up to 14; #312: the step designer reads 28), with how each went in their words. Never ZOH's private take or
- * what they can now do (those stay with the founders), nor days from before "forget everything".
+ * #311, #445: their judged steps before today (up to `days` of them), newest first, each with its verdict and the
+ * reason it was given. Open steps (today's, overdue) are in the accountability block. Never steps from before
+ * "forget everything".
  */
-async function stepHistory(db: Db, tester: Tester, yesterday: string, days: number): Promise<string[]> {
+async function stepHistory(db: Db, tester: Tester, today: string, days: number): Promise<string[]> {
   // The day of "forget everything" is left out whole: what they said that morning was forgotten too.
-  const since = tester.memorySince ? serviceDate(tester.memorySince, tester) : undefined;
-  const rows = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), lt(stepDays.date, yesterday), isNotNull(stepDays.status), ...(since ? [gt(stepDays.date, since)] : [])))
-    .orderBy(desc(stepDays.date))
-    .limit(days);
+  const since = tester.memorySince ? addDays(serviceDate(tester.memorySince, tester), 1) : addDays(today, -STEP_HISTORY_REACH_DAYS);
+  const rows = (await judgedSteps(db, tester.id, since, addDays(today, -1))).reverse().slice(0, days);
   if (!rows.length) return [];
-  const lines = rows.map((d) => {
-    const how = [
-      d.note && `they said: ${d.note}`,
-      d.proofSeen && `proof: ${d.proofSeen}`,
-      d.reflection && `reflection: ${d.reflection}`,
-      d.wentWell && `went well: ${d.wentWell}`,
-      d.inTheWay && `in the way: ${d.inTheWay}`,
-      d.differently && `differently: ${d.differently}`,
-      d.gaps && `gaps: ${d.gaps}`,
-    ].filter(Boolean);
-    const moved = d.movedTime ? `, moved to ${d.movedTime} that day` : "";
-    return `- ${dayLabel(d.date)}, ${STATUS[d.status!]}${moved}: ${d.step ? `"${d.step}"` : "the plan's step"}${how.length ? ` (${how.join("; ")})` : ""}`;
-  });
-  return [`STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)\n${lines.join("\n")}`];
+  const lines = rows.map((j) => `- ${dayLabel(j.date)}, ${VERDICT[j.verdict]}: "${j.text}"${j.reason ? ` (${j.reason})` : ""}`);
+  return [`STEP HISTORY (before today, newest first; today's and overdue steps are in the accountability state)\n${lines.join("\n")}`];
 }
 
 /** #311: the last files they sent, by ref, so one from earlier in the week can be opened (open_file).

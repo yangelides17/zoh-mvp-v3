@@ -4455,9 +4455,9 @@
    "change": "moved from src/memory/context.ts (memoryBlock)"
   },
   {
-   "text": "done (smaller)",
+   "text": "partly kept",
    "file": "src/memory/context.ts",
-   "where": "STATUS > done_reduced",
+   "where": "VERDICT > partly_kept",
    "kind": "memory block",
    "change": "new"
   },
@@ -4469,77 +4469,14 @@
    "change": "new"
   },
   {
-   "text": "they said: ${d.note}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
-  },
-  {
-   "text": "proof: ${d.proofSeen}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
-  },
-  {
-   "text": "reflection: ${d.reflection}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
-  },
-  {
-   "text": "went well: ${d.wentWell}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "in the way: ${d.inTheWay}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "differently: ${d.differently}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "gaps: ${d.gaps}",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > how",
-   "kind": "memory block",
-   "change": "moved from src/coach/prompt.ts (recentLines > recent > how)"
-  },
-  {
-   "text": ", moved to ${d.movedTime} that day",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines > moved",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "- ${dayLabel(d.date)}, ${STATUS[d.status!]}${moved}: ${d.step ? `\"${d.step}\"` : \"the plan's step\"}${how.length ? ` (${how.join(\"; \")})` : \"\"}",
+   "text": "- ${dayLabel(j.date)}, ${VERDICT[j.verdict]}: \"${j.text}\"${j.reason ? ` (${j.reason})` : \"\"}",
    "file": "src/memory/context.ts",
    "where": "stepHistory > lines",
    "kind": "memory block",
    "change": "new"
   },
   {
-   "text": "the plan's step",
-   "file": "src/memory/context.ts",
-   "where": "stepHistory > lines",
-   "kind": "memory block",
-   "change": "moved from src/coach/prompt.ts (recentLines > recent)"
-  },
-  {
-   "text": "STEP HISTORY (before yesterday, newest first; yesterday and today are on the sheet)",
+   "text": "STEP HISTORY (before today, newest first; today's and overdue steps are in the accountability state)",
    "file": "src/memory/context.ts",
    "where": "stepHistory",
    "kind": "memory block",
@@ -5450,20 +5387,6 @@
   },
   {
    "text": "${e.text}${val ? ` (${val})` : \"\"}",
-   "file": "src/memory/store.ts",
-   "where": "getResults > text",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "— ${d.note}",
-   "file": "src/memory/store.ts",
-   "where": "getResults > how",
-   "kind": "memory block",
-   "change": "new"
-  },
-  {
-   "text": "${d.step ?? \"step\"}: ${d.status}${how}",
    "file": "src/memory/store.ts",
    "where": "getResults > text",
    "kind": "memory block",

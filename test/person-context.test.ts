@@ -26,7 +26,7 @@ import { writeBrief } from "../src/schedule/brief.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { allRules, changeEntry } from "../src/schedule/store.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, seedCommitment, seedMissedStep, seedStep, type TestApp } from "./helpers.js";
 
 /** #311: the person context (cached, overnight) and the status sheet (live), split by how often each part changes. */
 
@@ -168,9 +168,10 @@ describe("the person context (#311)", () => {
     await db.update(memoryPages).set({ about: "ROOT ABOUT" }).where(eq(memoryPages.id, root.id));
     const area = await createPage(db, tester.id, { kind: "area", title: "Reading", parentId: root.id }, NOW);
     if (!area.ok) throw new Error(area.error);
-    await createPage(db, tester.id, { kind: "goal", title: "Read more", parentId: area.value.id, goalSlug: "reading" }, NOW);
+    const goal = await createPage(db, tester.id, { kind: "goal", title: "Read more", parentId: area.value.id, goalSlug: "reading" }, NOW);
+    if (!goal.ok) throw new Error(goal.error);
     await writeBrief(db, { testerId: tester.id, brief: "Reading on the train is working.", refs: {}, runId: "r", at: at(THU, "03:00") });
-    await db.insert(stepDays).values({ testerId: tester.id, date: MON, status: "done" });
+    await seedMissedStep(db, tester, await seedCommitment(db, tester, at("2026-11-29", "12:00"), { goalPage: goal.value }), MON);
     await db.insert(memoryDaily).values({ testerId: tester.id, date: WED, summary: "Read on the train." });
     await db.insert(messageRows).values({ direction: "inbound", contactNumber: ME, mediaUrl: "https://cdn.example/p.jpg", mediaContentType: "image/jpeg", createdAt: at(WED, "19:00") });
     await db.insert(onboardingCalls).values({ testerId: tester.id, notes: "Loves sci-fi." });
@@ -184,26 +185,28 @@ describe("the person context (#311)", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
-  it("step history: up to 14 days before yesterday, with how each went, never ZOH's take or what they can now do, nothing from before 'forget everything'", async () => {
-    const days = Array.from({ length: 16 }, (_, i) => {
+  it("step history: up to 14 judged steps before today, each with its verdict and why, nothing from before 'forget everything'", async () => {
+    const c = await seedCommitment(db, tester, at("2026-11-14", "12:00"));
+    // Nov 15 to Nov 30, each judged missed the night after.
+    for (let i = 0; i < 16; i++) {
       const d = new Date(Date.UTC(2026, 10, 15 + i)).toISOString().slice(0, 10);
-      return { testerId: tester.id, date: d, status: "done" as const, reflection: `felt ok ${d}`, coachTake: "PRIVATE TAKE", canDo: "PRIVATE CAN DO" };
-    });
-    await db.insert(stepDays).values(days); // Nov 15 – Nov 30
+      await seedMissedStep(db, tester, c, d, `no reply ${d}`);
+    }
+    // Today's step is open: it's in the accountability state, not the history.
+    await seedStep(db, tester, c, TUE, ["19:00"], "TODAY'S OPEN STEP");
     const block = await memoryBlock(db, tester, at(TUE, "10:00"));
-    expect(block).not.toContain(`Mon ${MON}`); // yesterday: on the sheet
-    expect(block).toContain("reflection: felt ok 2026-11-29");
-    expect(block).toContain("reflection: felt ok 2026-11-16");
-    expect(block).not.toContain("felt ok 2026-11-15"); // the 15th day back
-    for (const hidden of ["PRIVATE TAKE", "PRIVATE CAN DO"]) expect(block).not.toContain(hidden);
+    expect(block).toContain(`- Mon ${MON}, missed: "Read 10 pages (${MON})" (no reply ${MON})`);
+    expect(block).toContain("no reply 2026-11-17");
+    expect(block).not.toContain("no reply 2026-11-16"); // the 15th back
+    expect(block.slice(block.indexOf("STEP HISTORY"))).not.toContain("TODAY'S OPEN STEP");
 
     await db.update(testers).set({ memorySince: at("2026-11-25", "12:00") }).where(eq(testers.id, tester.id));
     tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     const after = await memoryBlock(db, tester, at(TUE, "10:00"));
     // The day of "forget everything" is left out whole: that morning's words were forgotten too.
-    expect(after).toContain("felt ok 2026-11-26");
-    expect(after).not.toContain("felt ok 2026-11-25");
-    expect(after).not.toContain("felt ok 2026-11-24");
+    expect(after).toContain("no reply 2026-11-26");
+    expect(after).not.toContain("no reply 2026-11-25");
+    expect(after).not.toContain("no reply 2026-11-24");
   });
 
   it("file index: Monday's photo is listed on Thursday and opens; forgotten, deleted and pre-reset files aren't listed", async () => {
