@@ -235,6 +235,13 @@ const schemas = {
 
 export type ToolName = keyof typeof schemas;
 
+/** #443: old plan/step tools removed in this layer. The switch cases stay as dead code until layer 5 deletes them. */
+const RETIRED_TOOLS = new Set([
+  "choose_goal", "save_plan_inputs", "propose_plan", "lock_plan", "change_plan",
+  "switch_goal", "suggest_next_step", "record_next_step", "mark_step_done",
+  "mark_missed", "mark_on_it", "move_today", "set_today_step",
+]);
+
 /** What the model sees. Descriptions are part of the instructions: keep them short. */
 export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
@@ -556,7 +563,7 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   { name: "judge_step", description: "Judge a step: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person.", input_schema: { type: "object", properties: { step: { type: "string", description: "e: ref" }, verdict: { type: "string", enum: ["kept", "partly_kept", "missed", "excused"] }, reason: { type: "string" }, log_ids: { type: "array", items: { type: "string" } }, constraint_break_notes: { type: "string" }, source_message: { type: "string", description: "m: ref" } }, required: ["step", "verdict", "reason"] } },
   { name: "accept_goal_proposal", description: "Accept a goal proposal from the planning pass. Create the goal page and commitment next.", input_schema: { type: "object", properties: { proposal_id: { type: "string" } }, required: ["proposal_id"] } },
   { name: "decline_goal_proposal", description: "Decline a goal proposal — the signal didn't warrant a goal.", input_schema: { type: "object", properties: { proposal_id: { type: "string" } }, required: ["proposal_id"] } },
-];
+].filter((t) => !RETIRED_TOOLS.has(t.name)) as Anthropic.Tool[];
 
 export function planProperties(): Record<string, unknown> {
   return {

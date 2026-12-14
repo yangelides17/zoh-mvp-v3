@@ -227,11 +227,17 @@ export function createCoach(opts: CoachOptions): Replier {
   const { db, model } = opts;
   // The page is read when prompt.ts loads at startup, so a missing page stops the app, not a reply.
   /** #200: the cached instruction blocks: onboarding's own prompt, or the core and the parts loaded so far. */
+  // #443: accountability instructions loaded in every phase (onboarding included).
+  // The data block (goals, steps, agenda) depends on what exists; the instructions are always present.
+  let acctInstructions: string | undefined;
+  try { acctInstructions = require("./accountability-prompt.js").ACCOUNTABILITY_INSTRUCTIONS as string; } catch { /* non-fatal */ }
   const instructions = (phase: Tester["phase"], parts: readonly Part[]): string[] => {
-    if (phase === "onboarding") return [FIXED_INSTRUCTIONS];
-    if (phase === "call") return [CALL_WAITING_INSTRUCTIONS];
+    if (phase === "onboarding") return acctInstructions ? [FIXED_INSTRUCTIONS, acctInstructions] : [FIXED_INSTRUCTIONS];
+    if (phase === "call") return acctInstructions ? [CALL_WAITING_INSTRUCTIONS, acctInstructions] : [CALL_WAITING_INSTRUCTIONS];
     const { core, moments } = instructionsFor(parts, opts.voice);
-    return moments ? [core, moments] : [core];
+    const blocks = acctInstructions ? [core, acctInstructions] : [core];
+    if (moments) blocks.push(moments);
+    return blocks;
   };
   /** #309: the API turned app notes down as unsupported (another model): #200's placement until the app restarts. */
   let notesUnsupported = false;
@@ -305,12 +311,11 @@ export function createCoach(opts: CoachOptions): Replier {
         // #311: its size, kept with the message for later cost-per-tester work (no alert).
         onMemory?.(memory.length);
       }
-      // #443: accountability block — goals, commitments, steps, agenda, proposals.
-      // Only present when the tester has active goal pages (accountability entries).
+      // #443: accountability data block — always loaded (the instructions are in the system prompt).
       let acctBlock: string | undefined;
       try {
         const { accountabilityBlock: buildAcctBlock } = await import("./accountability-context.js");
-        acctBlock = (await buildAcctBlock(db, initial, now)) ?? undefined;
+        acctBlock = await buildAcctBlock(db, initial, now);
       } catch {
         // Non-fatal: accountability context not available
       }

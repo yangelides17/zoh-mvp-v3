@@ -325,8 +325,8 @@ describe("finishing onboarding", () => {
     expect(model.requests.at(-1)!.messages.findLast((m) => m.role === "user")!.content).toEqual([
       expect.objectContaining({ content: expect.stringContaining("Onboarding finished: ask the next thing the plan needs, or bridge into the plan") }),
     ]);
-    // The reply that finishes onboarding can already propose the plan.
-    expect(model.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["propose_plan", "lock_plan"]));
+    // #443: the reply that finishes onboarding can create a commitment and rhythm.
+    expect(model.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));
 
     model.script("Here's your plan…");
     await text(ME, "rows and presses mostly");
@@ -579,7 +579,7 @@ describe("a tool's name written as text (#108)", () => {
   it("a text ZOH starts never carries one either", async () => {
     await text(ME, "Start");
     const coach = createCoach({ db: t.db, model, voice: "v" });
-    model.script("mark_on_it\nHey! Ten pages at 7 tonight.");
+    model.script("add_log\nHey! Ten pages at 7 tonight.");
     expect(await coach.startText!({ tester: await tester(), turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" })).toBe("Hey! Ten pages at 7 tonight.");
   });
 });
