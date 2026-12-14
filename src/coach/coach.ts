@@ -305,6 +305,14 @@ export function createCoach(opts: CoachOptions): Replier {
         // #311: its size, kept with the message for later cost-per-tester work (no alert).
         onMemory?.(memory.length);
       }
+      // #443: accountability block — goals, commitments, steps, agenda, proposals
+      let acctBlock: string | undefined;
+      try {
+        const { accountabilityBlock: buildAcctBlock } = await import("./accountability-context.js");
+        acctBlock = await buildAcctBlock(db, initial, now);
+      } catch {
+        // Non-fatal: accountability context not available
+      }
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       const web = webBudget();
       const usage: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
@@ -393,11 +401,11 @@ export function createCoach(opts: CoachOptions): Replier {
       const build = (): Pick<ModelRequest, "system" | "messages" | "tools" | "cacheLast"> =>
         inline
           ? {
-              system: systemBlocks(instructions(initial.phase, parts), memory),
+              system: systemBlocks(instructions(initial.phase, parts), memory, acctBlock),
               messages: inlineView(messages, state, true),
               tools: initial.phase === "call" ? ownTools : [...ownTools, ...webTools(web)],
             }
-          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory), messages, tools: replyTools, cacheLast: true };
+          : { system: systemBlocks(instructions(initial.phase, fixedParts), memory, acctBlock), messages, tools: replyTools, cacheLast: true };
       /** Tool names and outcomes per round (never their inputs), for the error if no text comes back. */
       const trail: string[] = [];
       let retried = false;
@@ -887,10 +895,11 @@ export function createCoach(opts: CoachOptions): Replier {
  * moment loads); then the memory block once the plan is locked, cached too (it changes overnight). #309: the status
  * sheet is never here: it's an app note in the conversation (or, the old way, the end of the latest message).
  */
-export function systemBlocks(fixed: string[], memory?: string): Anthropic.TextBlockParam[] {
+export function systemBlocks(fixed: string[], memory?: string, accountability?: string): Anthropic.TextBlockParam[] {
   return [
     ...fixed.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } })),
     ...(memory ? [{ type: "text" as const, text: memory, cache_control: { type: "ephemeral" as const } }] : []),
+    ...(accountability ? [{ type: "text" as const, text: accountability, cache_control: { type: "ephemeral" as const } }] : []),
   ];
 }
 

@@ -1,0 +1,179 @@
+/**
+ * #443: Accountability block for the coach's system prompt.
+ *
+ * Up to 3 goals in full (code-enforced). Priority:
+ * (a) has steps due/overdue today, (b) nearest milestone date, (c) most recent activity.
+ * Per goal: commitments, milestones, rhythms, today's steps, streaks, summary lines, patterns.
+ * One line each for the rest.
+ *
+ * Also includes pending goal proposals and today's agenda with step/commitment pointers.
+ */
+
+import { and, asc, eq, gte, lte } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import {
+  goalProposals,
+  memoryEntries,
+  memoryEntryAccountability,
+  scheduleEntries,
+  schedulePointers,
+  type Tester,
+} from "../db/schema.js";
+import { goalPageView, computeStreak, getActiveGoalPages, type GoalPageView } from "../memory/views.js";
+import { pageRef, entryRef } from "../memory/store.js";
+import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
+import { localDate } from "./state.js";
+
+/** Max goals shown in full. */
+const MAX_FULL_GOALS = 3;
+
+/** Build the accountability block for the coach's system prompt. */
+export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Promise<string> {
+  const date = serviceDate(now, tester);
+  const tz = tester.timeZone;
+  const sections: string[] = [];
+
+  const goalPages = await getActiveGoalPages(db, tester.id, date);
+  if (goalPages.length === 0) {
+    sections.push("No active goals.");
+  } else {
+    // Load all views for priority sorting
+    const views: { gv: GoalPageView; priority: { hasDueSteps: boolean; nearestMilestoneDate: string | null; latestActivity: Date } }[] = [];
+
+    for (const gp of goalPages) {
+      const gv = await goalPageView(db, gp.id, "coach", date);
+      const hasDueSteps = gv.steps.some((s) => s.entry.status === "open" && (s.entry.when ?? "") <= date);
+      const milestoneDates = gv.commitments
+        .flatMap((c) => c.milestones.filter((m) => m.entry.status === "open" && m.detail.byDate).map((m) => m.detail.byDate!))
+        .sort();
+      const nearestMilestoneDate = milestoneDates[0] ?? null;
+      const latestActivity = gv.commitments.reduce((latest, c) => {
+        const e = c.entry.updatedAt ?? c.entry.createdAt;
+        return e > latest ? e : latest;
+      }, gp.updatedAt ?? gp.createdAt);
+
+      views.push({ gv, priority: { hasDueSteps, nearestMilestoneDate, latestActivity } });
+    }
+
+    // Sort by priority
+    views.sort((a, b) => {
+      if (a.priority.hasDueSteps !== b.priority.hasDueSteps) return a.priority.hasDueSteps ? -1 : 1;
+      if (a.priority.nearestMilestoneDate !== b.priority.nearestMilestoneDate) {
+        if (!a.priority.nearestMilestoneDate) return 1;
+        if (!b.priority.nearestMilestoneDate) return -1;
+        return a.priority.nearestMilestoneDate.localeCompare(b.priority.nearestMilestoneDate);
+      }
+      return b.priority.latestActivity.getTime() - a.priority.latestActivity.getTime();
+    });
+
+    // Top 3 in full, rest in one line
+    for (let i = 0; i < views.length; i++) {
+      const { gv } = views[i]!;
+      if (i < MAX_FULL_GOALS) {
+        sections.push(formatGoalFull(gv, date));
+      } else {
+        const latest = views[i]!.priority.latestActivity;
+        sections.push(`${gv.page.title} [${pageRef(gv.page.id)}] — ${gv.page.status} (last activity: ${localDate(latest, tz)})`);
+      }
+    }
+  }
+
+  // Pending goal proposals
+  const proposals = await db.select().from(goalProposals)
+    .where(and(eq(goalProposals.testerId, tester.id), eq(goalProposals.status, "proposed")));
+  if (proposals.length > 0) {
+    sections.push("\n## Goal proposals (from the planning pass)");
+    sections.push("Raise one when it fits naturally in conversation. Use accept_goal_proposal or decline_goal_proposal.");
+    for (const p of proposals) {
+      sections.push(`- "${p.signal}" (id: ${p.id})`);
+    }
+  }
+
+  // Today's agenda: pending schedule entries for the next 24h with pointers
+  const agendaFrom = now;
+  const agendaTo = new Date(now.getTime() + 24 * 60 * 60_000);
+  const agenda = await db.select().from(scheduleEntries).where(and(
+    eq(scheduleEntries.testerId, tester.id),
+    eq(scheduleEntries.status, "pending"),
+    gte(scheduleEntries.dueAt, agendaFrom),
+    lte(scheduleEntries.dueAt, agendaTo),
+  )).orderBy(asc(scheduleEntries.dueAt));
+
+  if (agenda.length > 0) {
+    sections.push(`\n## Today's agenda (${agenda.length} entries)`);
+    for (const e of agenda) {
+      const time = localClock(e.dueAt, tz);
+      // Look up pointers to show which commitment this serves
+      const ptrs = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, e.id));
+      const commitmentPtr = ptrs.find((p) => p.kind === "memory_entry");
+      const ptrNote = commitmentPtr ? ` [linked: ${commitmentPtr.ref}]` : "";
+      sections.push(`${time}: ${e.purpose}${ptrNote} (${e.id})`);
+    }
+  }
+
+  return sections.join("\n");
+}
+
+function formatGoalFull(gv: GoalPageView, date: string): string {
+  const lines: string[] = [];
+  const p = gv.page;
+  lines.push(`### ${p.title} [${pageRef(p.id)}] — ${p.status}`);
+  if (p.about) lines.push(p.about);
+
+  if (gv.summaryLines.adherence) lines.push(`Adherence: ${gv.summaryLines.adherence}`);
+  if (gv.summaryLines.progress) lines.push(`Progress: ${gv.summaryLines.progress}`);
+
+  for (const cv of gv.commitments) {
+    lines.push(`\n**${cv.label}** [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status}`);
+    if (cv.routeAtRisk) {
+      lines.push(`  ⚠ ROUTE AT RISK since ${cv.routeAtRisk.since}: ${cv.routeAtRisk.reason}`);
+    }
+
+    if (cv.milestones.length > 0) {
+      lines.push("  Milestones:");
+      for (const ms of cv.milestones) {
+        const current = ms === cv.currentMilestone ? " ← current" : "";
+        const status = ms.entry.status !== "open" ? ` (${ms.entry.status})` : "";
+        const datePart = ms.detail.byDate ? ` by ${ms.detail.byDate}` : "";
+        const measure = ms.detail.measureType
+          ? ` [${ms.detail.measureType}: ${ms.detail.measureAmount ?? "?"} ${ms.detail.measureLabel ?? ""}]`
+          : "";
+        lines.push(`    ${ms.label}: ${ms.entry.text}${datePart}${measure}${status}${current}`);
+      }
+    }
+  }
+
+  for (const r of gv.rhythms) {
+    const serves = r.detail.servesCommitments?.length
+      ? ` (serves ${r.detail.servesCommitments.map((id: string) => id.slice(0, 8)).join(", ")})`
+      : "";
+    const temp = r.detail.untilDate ? ` [temporary until ${r.detail.untilDate}]` : "";
+    lines.push(`\nRhythm [${entryRef(r.entry.id)}]: ${r.entry.text}${serves}${temp} — ${r.entry.status}`);
+  }
+
+  // Today's and overdue steps
+  const dueSteps = gv.steps.filter((s) => s.entry.status === "open" && (s.entry.when ?? "") <= date);
+  if (dueSteps.length > 0) {
+    lines.push("\nSteps (today/overdue):");
+    for (const s of dueSteps) {
+      lines.push(`  [${entryRef(s.entry.id)}] ${s.entry.text} — ${s.detail.period ?? "day"} ${s.entry.when ?? ""}`);
+    }
+  }
+
+  // Patterns
+  const pt = gv.patterns;
+  if (pt.excused7d || pt.partlyKept7d || pt.missRunLength || pt.constraintBreaks) {
+    const parts: string[] = [];
+    if (pt.excused7d) parts.push(`${pt.excused7d} excused (7d)`);
+    if (pt.partlyKept7d) parts.push(`${pt.partlyKept7d} partly kept (7d)`);
+    if (pt.missRunLength) parts.push(`miss run: ${pt.missRunLength}`);
+    if (pt.constraintBreaks) parts.push(`constraint breaks: ${pt.constraintBreaks}`);
+    lines.push(`Patterns: ${parts.join(", ")}`);
+  }
+
+  for (const s of gv.stallSignals) {
+    lines.push(`⚠ Stall: ${s.daysSinceProgress} days without progress on commitment ${entryRef(s.commitmentId)}`);
+  }
+
+  return lines.join("\n");
+}

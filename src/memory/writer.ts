@@ -579,8 +579,16 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const src = await validateSource(ctx, input.source);
       if (!src.ok) return { ok: false, error: src.error };
-      // Sensitive check
-      const rejection = await sensitiveCheck(ctx.checker, [input.text, input.detail].filter(Boolean).join(" "), ctx.forgetTopics);
+      // #443: tiered sensitive check on replace — same tiers as add_entry
+      const textToCheck = [input.text, input.detail].filter(Boolean).join(" ");
+      let rejection: string | null;
+      if (SENSITIVE_CHECK_SKIP_TYPES.has(entry.type)) {
+        rejection = null; // commitments, rhythms: skip (quoted yes)
+      } else if (SENSITIVE_CHECK_NARROW_TYPES.has(entry.type)) {
+        rejection = await accountabilitySensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      } else {
+        rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      }
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       // #422: validate file pointer if present
