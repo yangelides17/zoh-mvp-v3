@@ -452,34 +452,46 @@ ${memTree}`;
         // #444: what leans on the entries about to go, read while they still exist.
         cascade = await (await import("./forget-cascade.js")).collectForgetCascade(db, tester.id, forgottenEntryIds);
 
-        // ── Phase 3: Execute (now do the actual forgetting) ───────────
+        // ── Phase 3: Execute (deletes + cascade in one transaction, so a cascade failure leaves nothing deleted) ──
 
-        // 3a. Delete direct-ref entries
-        for (const { id, text } of directEntries) {
-          await deleteEntryWithHistory(db, tester.id, id);
-          removed.push(text);
-        }
-        // 3b. Delete direct-ref and identified pages
-        for (const { page, entries } of directPages) {
-          const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
-          if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
-          await scrubChangesForPage(db, page.id);
-          for (const e of entries) {
-            if (e.sourceMessageId) {
-              await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
+        const { applyForgetCascade } = await import("./forget-cascade.js");
+        const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
+        await db.transaction(async (tx) => {
+          const txDb = tx as unknown as Db;
+          // 3a. Delete direct-ref entries
+          for (const { id, text } of directEntries) {
+            await deleteEntryWithHistory(txDb, tester.id, id);
+            removed.push(text);
+          }
+          // 3b. Delete direct-ref and identified pages
+          for (const { page, entries } of directPages) {
+            if (entries.length) await scrubChangesForEntries(txDb, entries.map((e) => e.id));
+            await scrubChangesForPage(txDb, page.id);
+            for (const e of entries) {
+              if (e.sourceMessageId) {
+                await tx.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
+              }
+            }
+            const result = await deletePage(txDb, page);
+            if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
+          }
+          // 3c. Delete identified entries (from model identification, not already in directEntries)
+          if (identified) {
+            for (const ref of identified.entries ?? []) {
+              const entry = await findEntry(txDb, tester.id, ref);
+              if (!entry) continue;
+              await deleteEntryWithHistory(txDb, tester.id, entry.id);
             }
           }
-          const result = await deletePage(db, page);
-          if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
-        }
-        // 3c. Delete identified entries (from model identification, not already in directEntries)
-        if (identified) {
-          for (const ref of identified.entries ?? []) {
-            const entry = await findEntry(db, tester.id, ref);
-            if (!entry) continue;
-            await deleteEntryWithHistory(db, tester.id, entry.id);
+          // #444: steps and milestones that leaned on a forgotten log reopen; a forgotten milestone bumps its route.
+          if (forgottenEntryIds.length) {
+            const reopened = await applyForgetCascade(txDb, tester.id, forgottenEntryIds, cascade, at);
+            if (reopened.length) removed.push(`reopened: ${reopened.join(", ")}`);
           }
-          // 3d. Rewrite identified daily summaries
+        });
+
+        // 3d. Rewrite identified daily summaries (model calls, outside the transaction)
+        if (identified) {
           for (const dateStr of identified.summaries ?? []) {
             const allDailies = await getDailies(db, tester.id, 1000);
             const daily = allDailies.find((d) => d.date === dateStr);
@@ -528,13 +540,6 @@ ${memTree}`;
             sourceMessageId: sourceForNote, learnedOn: localDate(at, tester.timeZone),
           }, at);
         }
-      }
-
-      // #444: steps and milestones that leaned on a forgotten log reopen; a forgotten milestone bumps its route.
-      if (forgottenEntryIds.length) {
-        const { applyForgetCascade } = await import("./forget-cascade.js");
-        const reopened = await applyForgetCascade(db, tester.id, forgottenEntryIds, cascade, at);
-        if (reopened.length) removed.push(`reopened: ${reopened.join(", ")}`);
       }
       // #411: delete files and chunks for forgotten messages
       if (forgottenMsgIds.length) {

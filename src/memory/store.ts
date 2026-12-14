@@ -264,6 +264,7 @@ export async function movePage(db: Db, page: MemoryPage, parent: MemoryPage, at:
 
 /** #444: move an entry, with its history, to another of the tester's pages. Its source and dates are unchanged. */
 export async function moveEntry(db: Db, entry: MemoryEntry, target: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<void> {
+  if (entry.testerId !== target.testerId) throw new Error("Cannot move an entry to a page belonging to another tester.");
   const ids = [entry.id, ...(await getReplacesChain(db, entry.id))];
   await db.update(memoryEntries).set({ pageId: target.id, updatedAt: at }).where(inArray(memoryEntries.id, ids));
   if (changelog) {

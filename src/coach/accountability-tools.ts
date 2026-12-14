@@ -69,10 +69,14 @@ async function resolveFileRef(db: Db, testerId: string, ref: string): Promise<st
 
 type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
-/** #444: raise a founder-console alert for a new commitment or rhythm version. Deduped by entry ID. */
+/** #444: raise a founder-console alert for a new commitment or rhythm version. Deduped by entry ID. Never fails the caller. */
 async function alertAccountabilityVersion(db: Db, testerId: string, type: "commitment" | "rhythm", entryId: string, text: string, at: Date): Promise<void> {
-  const { raiseAlert } = await import("../console/alerts.js");
-  await raiseAlert(db, { testerId, topic: "accountability_review", key: `${type}:${entryId}`, body: `New ${type}: "${text.slice(0, 150)}"`, at });
+  try {
+    const { raiseAlert } = await import("../console/alerts.js");
+    await raiseAlert(db, { testerId, topic: "accountability_review", key: `${type}:${entryId}`, body: `New ${type}: "${text.slice(0, 150)}"`, at });
+  } catch {
+    // Alert is best-effort; the commitment/rhythm is already created.
+  }
 }
 
 // ─── make_commitment ──────────────────────────────────────────────────

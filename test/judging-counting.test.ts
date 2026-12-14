@@ -6,8 +6,21 @@
  * "waiting on someone", and the two nightly goal reviews. All people and goals here are invented.
  */
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
+
+/** Toggle for the forget-cascade mock: when true, applyForgetCascade throws. */
+let cascadeShouldFail = false;
+vi.mock("../src/memory/forget-cascade.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/memory/forget-cascade.js")>();
+  return {
+    ...actual,
+    applyForgetCascade: (...args: Parameters<typeof actual.applyForgetCascade>) => {
+      if (cascadeShouldFail) throw new Error("cascade failure (test)");
+      return actual.applyForgetCascade(...args);
+    },
+  };
+});
 import type { Db } from "../src/db/client.js";
 import {
   consoleMessages,
@@ -21,9 +34,10 @@ import {
   type Message,
   type Tester,
 } from "../src/db/schema.js";
-import { addAccountabilityDetail, addEntry, createPage, ensureRequiredPages, entryRef, messageRef, movePage, pageRef } from "../src/memory/store.js";
+import { addAccountabilityDetail, addEntry, createPage, ensureRequiredPages, entryRef, messageRef, moveEntry, movePage, pageRef } from "../src/memory/store.js";
 import { closeMilestone, getMilestonesForCommitment, insertMilestone } from "../src/memory/milestone-tools.js";
-import { computeProgress, computeStreak, goalPageView } from "../src/memory/views.js";
+import { computeProgress, computeStreak, goalPageView, type GoalPageView } from "../src/memory/views.js";
+import { buildPlanningPortrait } from "../src/planning/portrait.js";
 import { addLog, changeRhythm, judgeStep, makeCommitment, makeRhythm } from "../src/coach/accountability-tools.js";
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
@@ -635,6 +649,59 @@ describe("case 5: a goal ends", () => {
   });
 });
 
+// ─── noLiveCommitment timing ─────────────────────────────────────────────
+
+describe("noLiveCommitment timing", () => {
+  const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
+  const close = (c: MemoryEntry, status: "done" | "dropped") =>
+    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+
+  it("the coach view shows noLiveCommitment immediately; the planning brief waits 3+ days", async () => {
+    const c = await commit();
+    expect((await close(c, "done")).ok).toBe(true);
+
+    // The coach's view shows it right away.
+    const coachView = await goalPageView(db, goalPage.id, "coach", TODAY);
+    expect(coachView.noLiveCommitment).toBe(true);
+    expect(coachView.noLiveCommitmentSince).toBe(TODAY);
+
+    // The planning brief on the same day does NOT show the warning.
+    const briefSameDay = await buildPlanningPortrait(db, tester, NOW);
+    expect(briefSameDay.text).not.toContain("No live commitment");
+
+    // 3 days later it does.
+    const threeDaysLater = new Date("2026-12-18T15:00:00Z");
+    await db.update(testers).set({ memoryThrough: "2026-12-18" }).where(eq(testers.id, tester.id));
+    const [t] = await db.select().from(testers).where(eq(testers.id, tester.id));
+    const briefLater = await buildPlanningPortrait(db, t!, threeDaysLater);
+    expect(briefLater.text).toContain("No live commitment");
+  });
+});
+
+// ─── Forget cascade is transactional ─────────────────────────────────────
+
+describe("forget cascade is transactional", () => {
+  it("a cascade failure rolls back the delete: the log still exists and the judgment is unchanged", async () => {
+    const c = await commit();
+    const s = await step(TODAY, c, { rhythm: await rhythm(c) });
+    const proof = await log("Two hours done", { step: s });
+    expect((await judge(s, "kept", { logs: [proof] })).ok).toBe(true);
+
+    cascadeShouldFail = true;
+    try {
+      await expect(forget([entryRef(proof.id)])).rejects.toThrow("cascade failure");
+    } finally {
+      cascadeShouldFail = false;
+    }
+
+    // The log still exists because the transaction rolled back.
+    expect(await reload(proof)).toBeDefined();
+    // The judgment is unchanged.
+    expect((await currentJudgment(s))!.verdict).toBe("kept");
+    expect((await reload(s))!.status).toBe("done");
+  });
+});
+
 // ─── Move guards ────────────────────────────────────────────────────────
 
 describe("move guards", () => {
@@ -657,6 +724,16 @@ describe("move guards", () => {
     const result = await movePage(db, moved, career, NOW, { timeZone: TZ });
     expect(result.ok).toBe(true);
     expect(result.ok && result.value.parentId).toBe(career.id);
+  });
+
+  it("moveEntry refuses to move an entry to a page belonging to another tester", async () => {
+    const [other] = await db.insert(testers).values({
+      phone: "+15559999999", name: "Other", phase: "active",
+      timeZone: TZ, timeZoneStatus: "confirmed", consentAt: NOW, contextStartedAt: NOW,
+    }).returning();
+    const otherRoot = (await ensureRequiredPages(db, other!, NOW)).root;
+    const entry = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "fact", text: "Studies best at 7 am", sourceMessageId: yesMsg.id }, NOW);
+    await expect(moveEntry(db, entry, otherRoot, NOW)).rejects.toThrow("another tester");
   });
 });
 

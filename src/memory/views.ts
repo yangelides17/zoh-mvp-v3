@@ -36,6 +36,8 @@ export interface GoalPageView {
   commitments: CommitmentView[];
   /** True when every commitment on this goal is closed (done/dropped/forgotten) — the coach should ask the person whether the goal is finished. */
   noLiveCommitment: boolean;
+  /** The date (YYYY-MM-DD) the last commitment was closed, or null. The planning brief waits 3 days before flagging it. */
+  noLiveCommitmentSince: string | null;
   rhythms: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
   steps: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
   logs: { entry: MemoryEntry; detail: MemoryEntryAccountability }[];
@@ -492,11 +494,18 @@ export async function goalPageView(
   }
 
   const noLiveCommitment = commitments.length > 0 && commitments.every((c) => c.entry.status !== "open" && c.entry.status !== "paused");
+  const noLiveCommitmentSince = noLiveCommitment
+    ? commitments.reduce<string | null>((latest, c) => {
+        const d = c.entry.updatedAt.toISOString().slice(0, 10);
+        return !latest || d > latest ? d : latest;
+      }, null)
+    : null;
 
   return {
     page,
     commitments,
     noLiveCommitment,
+    noLiveCommitmentSince,
     rhythms: rhythmsWithDetail,
     steps: stepsWithDetail,
     logs: logsWithDetail,
