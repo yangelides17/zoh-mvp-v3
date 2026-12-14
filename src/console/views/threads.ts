@@ -52,6 +52,7 @@ const DRAFT_TITLES: Record<string, string> = {
   cancel: "Cancel",
   take_back: "Take back",
   mark_alert: "Alert",
+  change_schedule: "Schedule change",
 };
 
 /**

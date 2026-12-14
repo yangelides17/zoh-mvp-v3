@@ -6,6 +6,7 @@ import { settled, toClaudeMessages, type ClaudeModel, type Turn } from "../claud
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import { buildStateBlock } from "../coach/prompt.js";
 import { loadCoachState, localTime } from "../coach/state.js";
+import { EXTRAS, findRule, runTool, scheduleList, type ToolResult } from "../coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../coach/voice.js";
 import type { Db } from "../db/client.js";
 import { addGuidance } from "../coaching/coaching.js";
@@ -44,13 +45,13 @@ import { isStepDay } from "../tracker/plan.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
 import { goalTitles } from "./data.js";
-import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, COACH_AUTHOR, findRequest, founderTime, openRequests, requestRef } from "./requests.js";
+import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, COACH_AUTHOR, findRequest, founderTime, moveRequest, openRequests, requestRef } from "./requests.js";
 import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, cancelSuggestion, decided, decideSuggestion, identicalOpen, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
 import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
 import { addEntry, type AddEntryResult, type StoreError } from "../schedule/store.js";
-import { MAX_DAYS_AHEAD_MS, pendingEntries } from "../schedule/store.js";
+import { MAX_DAYS_AHEAD_MS, pendingEntries, rulesWithKeys } from "../schedule/store.js";
 
 /**
  * The console chat's coach (spec: GitHub issue "Founder console", 4): the same model, voice page,
@@ -82,6 +83,7 @@ Answering the founders:
 - A next step they want (deepen, upgrade, a new focus): suggest_next_step once the goal and kind are clear (ask in a line if not).
 - When you ask the tester about either is the founders' call, as with a request: naturally, morning, now or a time (at), the last two as its own text with the words in text.
 - Deciding a next step waiting for them ("reject it", "approve that"): decide_suggestion.
+- A change to what's planned for them (SCHEDULE): change_schedule, one change a card, with the founders' reason when they gave one, because the planner and you, texting, read it and work around the change. If more than one text could be the one they mean, ask which: a guess moves or drops the wrong one.
 - "Cancel that": cancel. Already raised with the tester: take_back.
 - An alert: explain it from the record (a plan to review is already active: they committed; reviewing it only records that a founder looked). Marking one handled: mark_alert.
 - They've stopped: answer questions, but nothing can be sent.`;
@@ -258,6 +260,24 @@ async function proposalTiming(
 }
 
 /** Everything the console coach can do: each one is drafted, and happens only once a founder confirms it (#155). */
+/** #433: what change_schedule can do: the coach's schedule tool, without its list (the console reads SCHEDULE). Lengths fit that tool's. */
+const SCHEDULE_ACTIONS = ["create_reminder", "create_rule", "change", "cancel", "stop_rule", "start_rule"] as const;
+const SCHEDULE_CHANGE = z
+  .object({
+    action: z.enum(SCHEDULE_ACTIONS),
+    due_at: localStamp.optional(),
+    purpose: text(300).optional(),
+    title: text(80).optional(),
+    guidance: text(500).optional(),
+    days: z.union([z.string(), z.array(z.string())]).optional(),
+    window: z.object({ from: z.string(), to: z.string() }).optional(),
+    entry_id: text(40).optional(),
+    rule_id: text(40).optional(),
+    new_due_at: localStamp.optional(),
+    new_purpose: text(300).optional(),
+    reason: text(160).optional(),
+  })
+  .strict();
 export const CAPABILITIES: Record<string, Capability> = {
   save_note: {
     tool: {
@@ -715,7 +735,169 @@ export const CAPABILITIES: Record<string, Capability> = {
       };
     },
   },
+  change_schedule: {
+    tool: {
+      name: "change_schedule",
+      description:
+        'Draft one change to what\'s planned for them (SCHEDULE), by the id or name shown there. create_reminder: a text at a time (due_at, purpose), written by you then and theirs to move or cancel like their own reminder; something from the team they shouldn\'t be able to drop is a plan_request. change: move or reword a planned text (entry_id with new_due_at, new_purpose), or retime a repeating one (rule_id with window, days). cancel: drop a planned text (entry_id). stop_rule, start_rule: a repeating text off or on (rule_id). create_rule: a new repeating text (title, guidance, days, window). Times are theirs, "YYYY-MM-DD HH:MM". reason: why the founders want it, in a line, whenever they said.',
+      input_schema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: [...SCHEDULE_ACTIONS] },
+          due_at: { type: "string" },
+          purpose: { type: "string" },
+          title: { type: "string" },
+          guidance: { type: "string" },
+          days: { description: 'step_days, rest_days, every_day, or a weekday list like ["mon","wed","fri"]' },
+          window: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } }, required: ["from", "to"] },
+          entry_id: { type: "string" },
+          rule_id: { type: "string" },
+          new_due_at: { type: "string" },
+          new_purpose: { type: "string" },
+          reason: { type: "string" },
+        },
+        required: ["action"],
+      },
+    },
+    async prepare(ctx, input) {
+      const { summary, toolInput, done, behind, movedTo } = await scheduleChange(ctx, parse(SCHEDULE_CHANGE, input));
+      // The coach's own schedule tool, with the founder as who's acting: every check it makes for a tester's ask
+      // (quiet hours, the two-week limit, the one text that stays around the step) is made here too.
+      const run = async (db: Db) =>
+        runTool(db, await loadCoachState(db, ctx.tester, { now: ctx.now, isFirstText: false }), "manage_schedule", toolInput, ctx.now, { founder: ctx.founder });
+      // Tried and undone first, so a change that would be refused never becomes a card.
+      const tried = await undone(ctx.db, run);
+      if (!tried.ok) throw new CapabilityError(tried.error);
+      return {
+        summary,
+        apply: async () => {
+          const result = await run(ctx.db);
+          if (!result.ok) throw new CapabilityError(result.error);
+          // A cancelled text takes what's behind it along (the console's own cancel does the same): a request left
+          // open would be raised in ZOH's next reply, the very thing the founders just cancelled. A moved text's
+          // request moves with it, for the same reason.
+          const [kind, id] = (behind ?? "").split(":");
+          if (kind === "request" && id && movedTo) {
+            const clock = await withDaySteps(ctx.db, ctx.tester, ctx.now);
+            await moveRequest(ctx.db, { testerId: ctx.tester.id, requestId: id, dueAt: movedTo, dayEnd: new Date(dayBounds(serviceDate(movedTo, clock), clock).end) });
+            return done ?? result.message;
+          }
+          if (kind === "request" && id) await cancelRequest(ctx.db, { testerId: ctx.tester.id, requestId: id, at: ctx.now, by: ctx.founder });
+          if (kind === "suggestion" && id) await cancelSuggestion(ctx.db, { testerId: ctx.tester.id, suggestionId: id, by: ctx.founder, at: ctx.now });
+          return done ?? result.message;
+        },
+      };
+    },
+  },
 };
+
+const NO_TEXT = "No pending text with that id: it already went out or was cancelled. SCHEDULE shows what's planned.";
+const NO_REPEATING = "No repeating text with that name or id. SCHEDULE shows what's set.";
+
+/**
+ * Runs a change and rolls it back: what it would answer, with nothing written. Only database writes are undone, so
+ * what runs here must do nothing else (no text sent, no planner run, no outside call): see manage_schedule.
+ */
+async function undone(db: Db, run: (db: Db) => Promise<ToolResult>): Promise<ToolResult> {
+  const rollback = new Error("undone");
+  let result: ToolResult | undefined;
+  try {
+    // A transaction has the same query API as the database, as in confirmInTransaction.
+    await db.transaction(async (tx) => {
+      result = await run(tx as unknown as Db);
+      throw rollback;
+    });
+  } catch (err) {
+    if (err !== rollback) throw err;
+  }
+  return result!;
+}
+
+/**
+ * #433: a founder's schedule change as its card says it, and as the coach's schedule tool takes it. The founder's
+ * reason (or, with none, the bare fact) goes where the planner and the text's writer read it: the text's why on an
+ * add, move or reword, the outcome on a cancel, so they work around the change with nothing in code holding it.
+ */
+async function scheduleChange(
+  ctx: CapabilityContext,
+  c: z.infer<typeof SCHEDULE_CHANGE>,
+): Promise<{ summary: string; toolInput: Record<string, unknown>; done?: string; /** A cancelled or moved text's request or next step ("request:<id>", "suggestion:<id>"): cancelled with it, a request's time moved with it. */ behind?: string; movedTo?: Date }> {
+  const tz = ctx.tester.timeZone;
+  const because = c.reason ? `: ${c.reason}` : "";
+  const why = c.reason ? ` Why: ${c.reason}` : "";
+  const when = (stamp: string) => zonedTime(stamp.slice(0, 10), stamp.slice(11, 16), tz);
+  const entry = async () => {
+    const found = c.entry_id ? (await pendingEntries(ctx.db, ctx.tester.id)).find((e) => e.id === c.entry_id) : undefined;
+    if (!found) throw new CapabilityError(NO_TEXT);
+    const rule = found.ruleId ? (await rulesWithKeys(ctx.db, ctx.tester.id)).find((r) => r.id === found.ruleId) : undefined;
+    return { ...found, label: rule ? rule.title.replace(/_/g, " ") : short(found.purpose, 60) };
+  };
+  const repeating = async () => {
+    if (c.rule_id === EXTRAS) return "the planner's extra texts";
+    const rule = c.rule_id ? await findRule(ctx.db, ctx.tester, c.rule_id) : undefined;
+    if (!rule) throw new CapabilityError(NO_REPEATING);
+    return `"${rule.title.replace(/_/g, " ")}"`;
+  };
+  switch (c.action) {
+    case "create_reminder": {
+      if (!c.due_at || !c.purpose) throw new CapabilityError("create_reminder needs due_at and purpose.");
+      return {
+        summary: `Add a text: ${short(c.purpose)}, ${theirs(when(c.due_at), ctx.tester)}. ZOH writes it then; it's theirs to move or cancel.${why}`,
+        toolInput: { action: c.action, due_at: c.due_at, purpose: c.purpose, why: `${ctx.founder} added this${because}`, reason: `${ctx.founder} added it${because}` },
+        done: "Added.",
+      };
+    }
+    case "change": {
+      if (c.entry_id) {
+        if (!c.new_due_at && !c.new_purpose) throw new CapabilityError("change needs new_due_at or new_purpose.");
+        const e = await entry();
+        const from = localTime(e.dueAt, tz);
+        const to = c.new_due_at ? localTime(when(c.new_due_at), tz) : undefined;
+        // "This one text": the planner reads the note, and a one-off change isn't a new standing time or wording.
+        const note = `${ctx.founder} ${[to ? `moved this one text from ${from} to ${to}${e.ruleId ? " (its usual time stands)" : ""}` : "", c.new_purpose ? (to ? "reworded it" : "reworded this one text") : ""].filter(Boolean).join(" and ")}${because}`;
+        const reworded = c.new_purpose ? ` Now for: ${short(c.new_purpose)}.` : "";
+        return {
+          summary: to ? `Move: ${e.label}, ${from} → ${to} their time.${reworded}${why}` : `Reword: ${e.label}, ${from} their time.${reworded}${why}`,
+          toolInput: { action: c.action, entry_id: e.id, new_due_at: c.new_due_at, new_purpose: c.new_purpose, why: note.length > 270 ? note : `${short(e.why, 297 - note.length)} | ${note}`, reason: note },
+          done: to ? "Moved." : "Reworded.",
+          ...(c.new_due_at && e.createdByRef?.startsWith("request:") ? { behind: e.createdByRef, movedTo: when(c.new_due_at) } : {}),
+        };
+      }
+      const name = await repeating();
+      const parts = [c.days !== undefined ? `on ${Array.isArray(c.days) ? c.days.join(", ") : c.days.replace(/_/g, " ")}` : "", c.window ? `at ${c.window.from} to ${c.window.to}` : "", c.guidance ? `for: ${short(c.guidance)}` : ""].filter(Boolean);
+      if (!parts.length) throw new CapabilityError("change needs what changes: days, window or guidance.");
+      return {
+        summary: `Change ${name}: ${parts.join(", ")}. What's planned from it follows.${why}`,
+        toolInput: { action: c.action, rule_id: c.rule_id, days: c.days, window: c.window, guidance: c.guidance, reason: `${ctx.founder} changed it${because}` },
+      };
+    }
+    case "cancel": {
+      const e = await entry();
+      const behind = e.createdByRef && /^(request|suggestion):/.test(e.createdByRef) ? e.createdByRef : undefined;
+      return {
+        summary: `Cancel: ${e.label}, ${theirs(e.dueAt, ctx.tester)}. It won't go out.${behind ? ` Its ${behind.startsWith("request") ? "request" : "next step"} is cancelled with it.` : ""}${why}`,
+        toolInput: { action: c.action, entry_id: e.id, reason: `${ctx.founder} cancelled this one text${because}` },
+        done: "Cancelled.",
+        ...(behind ? { behind } : {}),
+      };
+    }
+    case "stop_rule":
+    case "start_rule": {
+      const off = c.action === "stop_rule";
+      return {
+        summary: `Turn ${off ? "off" : "on"} ${await repeating()}.${off ? " What's planned from it is cancelled." : ""}${why}`,
+        toolInput: { action: c.action, rule_id: c.rule_id, reason: `${ctx.founder} turned it ${off ? "off" : "on"}${because}` },
+      };
+    }
+    case "create_rule": {
+      if (!c.title || !c.guidance || c.days === undefined || !c.window) throw new CapabilityError("create_rule needs title, guidance, days and window.");
+      return {
+        summary: `Add a repeating text "${c.title}": ${short(c.guidance)}, on ${Array.isArray(c.days) ? c.days.join(", ") : c.days.replace(/_/g, " ")}, at ${c.window.from} to ${c.window.to}, from tomorrow.${why}`,
+        toolInput: { action: c.action, title: c.title, guidance: c.guidance, days: c.days, window: c.window, reason: `${ctx.founder} added it${because}` },
+      };
+    }
+  }
+}
 
 /** A founder's plan change in plain words: "step at 7:30 am at the gym, on mon, wed, fri, proof by screenshot". */
 function describeChanges(c: PlanChanges): string {
@@ -1221,6 +1403,7 @@ async function recordBlock(db: Db, tester: Tester, now: Date): Promise<string> {
     `RECENT TEXTS (oldest first, their local time)\n${texts.map((m) => textLine(m, tester)).join("\n") || "(none yet)"}`,
     ...(state.plan ? [`STEP LOG (their focus goal, one line per local day; count from this, never work dates out yourself)\n${await stepLog(db, tester, state.plan, state.today)}`] : []),
     `OPEN REQUESTS\n${requests.join("\n") || "(none)"}`,
+    `SCHEDULE (change_schedule, by the id or name shown; times are theirs)\n${await scheduleList(db, tester, { forFounders: true })}`,
     `YOUR OPEN DRAFTS (waiting for a founder's go-ahead; newest last)\n${(await openDrafts(db, tester.id)).map((d) => `- [${draftRef(d.id)}] ${d.createdAt.getTime() === now.getTime() ? "you just drafted it in this answer" : `for ${d.author ?? "the team"}`}: ${d.body}`).join("\n") || "(none)"}`,
     `NEXT STEPS WAITING FOR THE FOUNDERS' DECISION (decide_suggestion)\n${(await listSuggestions(db, tester.id)).filter((x) => x.decision === "waiting").map((x) => `- [${suggestionRef(x.id)}] ${x.kind.replace("_", " ")}${x.newGoalSlug ? ` to ${x.newGoalSlug}` : ""}, raised by ${x.raisedBy === "tester" ? "them" : x.raisedBy}: ${x.proposal}${x.reasoning ? ` (${x.reasoning})` : ""}`).join("\n") || "(none)"}`,
     `NEXT CHANCE to reach them: ${await nextChance(db, tester, now)}`,
