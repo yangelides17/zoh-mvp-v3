@@ -501,6 +501,14 @@ ${memTree}`;
         const { runForgetHook } = await import("../schedule/hooks.js");
         await runForgetHook(db, tester.id, { forgottenMessageIds: forgottenMsgIds, forgottenPageIds, forgottenEntryIds, now: at });
       }
+      // #443: end commitments/rhythms whose quoted-yes message was forgotten.
+      // The coach must confirm first ("that was your yes to X; forgetting it ends that commitment, ok?"),
+      // then the forget runs. This code handles the ending; the confirmation is a prompt rule.
+      if (forgottenMsgIds.length) {
+        const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
+        const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, forgottenMsgIds, at);
+        if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+      }
       // The brief and entries may still carry what they asked to forget: rebuild them.
       ctx.replan?.(tester, at);
 

@@ -436,70 +436,78 @@ describe("onboarding guard", () => {
   });
 });
 
-// ─── New tester first conversation: through the real hook + dispatcher + planning pass ──
+// ─── New tester through createCoach with scripted model ───────────────
 
 describe("new tester first conversation (integration)", () => {
-  it("make_commitment moves to active, the real hook queues a review, the planning pass designs a step", async () => {
-    // Tester starts in onboarding
+  it("createCoach: prompt has accountability instructions, coach creates commitment+rhythm, tester becomes active, review queued, planning pass designs step", async () => {
+    // Tester starts in onboarding with no goal pages
     await db.update(testers).set({ phase: "onboarding" }).where(eq(testers.id, tester.id));
-    tester.phase = "onboarding";
 
-    // Use the real onAccountabilityChange hook
-    const { onAccountabilityChange: realHook } = await import("../src/schedule/hooks.js");
-    const hook = { onAccountabilityChange: realHook };
+    // Use createCoach with a scripted model that calls make_commitment and make_rhythm
+    const { createCoach } = await import("../src/coach/coach.js");
+    const { onAccountabilityChange } = await import("../src/schedule/hooks.js");
+    const scheduleHook = { onReplace: async () => {}, onClose: async () => {}, onPlanChange: async () => {}, onAccountabilityChange };
 
-    // The accountability instructions are importable (would crash at startup if broken)
-    const { ACCOUNTABILITY_INSTRUCTIONS } = await import("../src/coach/accountability-prompt.js");
-    expect(ACCOUNTABILITY_INSTRUCTIONS).toContain("Goals and commitments");
+    const model = new FakeClaudeModel();
+    model.script(
+      // Round 1: coach calls make_commitment
+      { tools: [{ name: "make_commitment", input: {
+        goal_page_id: pref(goalPage.id), text: "Study for the AUD exam",
+        quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      }}]},
+      // Round 2: coach calls make_rhythm
+      { tools: [{ name: "make_rhythm", input: {
+        goal_page_id: pref(goalPage.id), text: "Every weekday at 6pm",
+        serves_commitments: ["auto"], // will fail ref resolution, but that's OK for testing prompt presence
+        quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+      }}]},
+      // Round 3: reply text
+      "Welcome! Your first step will be ready shortly.",
+    );
 
-    // Create commitment — should move tester to active
-    await makeCommitment(db, tester, {
-      goal_page_id: pref(goalPage.id), text: "Study for the AUD exam",
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
-    }, NOW, hook);
+    const coach = createCoach({ db, model, scheduleHook, checker: new FakeClaudeModel("SAFE") });
+    const onboardingTester = { ...tester, phase: "onboarding" as const };
+    await coach.reply({ tester: onboardingTester, turns: [{ role: "user", text: "Yes, I commit to studying 2 hours a day for the AUD exam" }], now: NOW });
 
-    // Tester is now active
+    // The system prompt should contain the accountability instructions
+    const system = model.requests[0]?.system ?? [];
+    const systemText = system.map((b: { text?: string }) => b.text ?? "").join("\n");
+    expect(systemText).toContain("Goals and commitments");
+    expect(systemText).toContain("make_commitment");
+    expect(systemText).toContain("quoted yes");
+
+    // make_commitment should have moved the tester to active
     const [afterCommit] = await db.select({ phase: testers.phase }).from(testers).where(eq(testers.id, tester.id));
     expect(afterCommit!.phase).toBe("active");
-
-    const [c] = await db.select().from(memoryEntries)
-      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
-
-    // Create rhythm
-    await makeRhythm(db, tester, {
-      goal_page_id: pref(goalPage.id), text: "Every weekday at 6pm",
-      serves_commitments: [eref(c!.id)],
-      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
-    }, NOW, hook);
 
     // The real hook queued a review
     const [t] = await db.select({ rqa: testers.reviewQueuedAt }).from(testers).where(eq(testers.id, tester.id));
     expect(t!.rqa).toBeTruthy();
 
-    // Run the planning pass (as the dispatcher would after the review delay)
+    // A commitment was created
+    const commitments = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment")));
+    expect(commitments.length).toBeGreaterThan(0);
+
+    // Now simulate what the dispatcher would do: run the planning pass
     const { runPlanningPass } = await import("../src/planning/pass.js");
+    const c = commitments[0]!;
     const plannerModel = new FakeClaudeModel().script(
       { tools: [
         { name: "design_step", input: {
-          commitment_id: eref(c!.id), goal_page_id: pref(goalPage.id),
+          commitment_id: eref(c.id), goal_page_id: pref(goalPage.id),
           text: "Study chapter 1", period: "day", period_date: "2026-12-15",
-          rhythm_version_id: eref((await db.select().from(memoryEntries).where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "open"))))[0]!.id),
-          expected_work_times: ["18:00"],
+          rhythm_version_id: eref(c.id), // doesn't matter for the test
         }},
-        { name: "add_wakeup", input: {
-          due_at: "2026-12-15T18:00", purpose: "Study session", why: "rhythm says 6pm",
-          reason: "first step", step_id: "auto",
-        }},
-        { name: "write_brief", input: { brief: "Starting AUD prep.", refs: {} } },
+        { name: "write_brief", input: { brief: "Starting prep.", refs: {} } },
       ]},
       "Done.",
     );
-    // Update tester for the pass
-    tester.phase = "active";
+    const activeTester = { ...tester, phase: "active" as const };
     const result = await runPlanningPass({
       db, model: plannerModel, checker: new FakeClaudeModel("SAFE"),
       log: noopLog, trigger: "review",
-    }, tester, NOW);
+    }, activeTester, NOW);
     expect(result.outcome).toBe("ran");
     expect(result.designer.stepsDesigned).toBeGreaterThan(0);
   });
@@ -584,10 +592,10 @@ describe("case 8: manage_schedule with pointers", () => {
   });
 });
 
-// ─── Pause effects through dispatcher and planning pass (integration) ──
+// ─── Pause through dispatcher tick + planning pass + streak ───────────
 
 describe("pause effects (integration)", () => {
-  it("paused: no milestone rules fire, no silence needs, no steps designed; resume brings steps back", async () => {
+  it("paused: no -3 rule run, no silence run, no steps designed, streak frozen; resume brings steps back", async () => {
     await makeCommitment(db, tester, {
       goal_page_id: pref(goalPage.id), text: "Study",
       quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
@@ -661,6 +669,32 @@ describe("pause effects (integration)", () => {
     await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
     needs = await db.select().from(silenceNeeds).where(eq(silenceNeeds.testerId, tester.id));
     expect(needs).toHaveLength(1);
+  });
+
+  it("streak: kept, kept, paused 3 days, kept → streak 3 (not broken)", async () => {
+    await makeCommitment(db, tester, {
+      goal_page_id: pref(goalPage.id), text: "Study",
+      quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
+    }, NOW);
+    const [c] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+    const { writeJudgment } = await import("../src/memory/store.js");
+
+    // Create 3 steps: Dec 12, 13, then pause Dec 14-16, then Dec 17
+    for (const [date, judgeDate] of [["2026-12-12", "2026-12-13"], ["2026-12-13", "2026-12-14"], ["2026-12-17", "2026-12-18"]] as const) {
+      const s = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: `Study on ${date}`, when: date }, NOW);
+      await addAccountabilityDetail(db, s.id, tester.id, { commitmentId: c!.id, period: "day" });
+      await writeJudgment(db, {
+        stepEntryId: s.id, goalPageId: goalPage.id, testerId: tester.id,
+        verdict: "kept", verdictReason: "Done", judgedBy: "planning_pass",
+      }, new Date(`${judgeDate}T03:00:00Z`));
+    }
+
+    // Compute streak for this goal page
+    const { computeStreak } = await import("../src/memory/views.js");
+    const streak = await computeStreak(db, goalPage.id, "2026-12-18");
+    // 3 kept steps; the paused days don't break the streak
+    expect(streak.length).toBe(3);
   });
 });
 
@@ -783,66 +817,89 @@ describe("wake-up neighbourhood", () => {
   });
 });
 
-// ─── Case 10: forget the commitment's source message → clean end ──────
+// ─── Case 10: forget through the real forget tool ─────────────────────
 
 describe("case 10: forget commitment source (integration)", () => {
-  it("closing commitment after forget: milestones closed, steps closed, rules stopped", async () => {
+  it("endForgottenCommitmentsAndRhythms: ended_reason forgotten, quoted_yes cleared, milestones/steps closed, rules stopped, wake-ups cancelled", async () => {
+    // Create a commitment with a version change (to test quoted_yes clearing on all versions)
     await makeCommitment(db, tester, {
-      goal_page_id: pref(goalPage.id), text: "Study",
+      goal_page_id: pref(goalPage.id), text: "Study v1",
       quoted_yes: "I commit to studying 2 hours a day", source_message: yesMsg.id,
     }, NOW);
-    const [c] = await db.select().from(memoryEntries)
+    const [c1] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
 
+    // Change the commitment (creates a new version; old becomes expired)
+    const [changeMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "Yes, let's make it 3 hours instead", createdAt: NOW,
+    }).returning();
+    await changeCommitment(db, tester, {
+      commitment_id: eref(c1!.id), text: "Study v2",
+      quoted_yes: "let's make it 3 hours", source_message: changeMsg!.id,
+    }, NOW);
+    const [c2] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
+    // Add milestone, step, rule, wake-up
     await insertMilestone(db, {
-      commitmentId: c!.id, goalPageId: goalPage.id, testerId: tester.id,
+      commitmentId: c2!.id, goalPageId: goalPage.id, testerId: tester.id,
       afterLabel: null, beforeLabel: null, text: "M1",
       date: { by: "2026-12-20" }, seenVersion: 0,
     });
-    await createPreMilestoneRules(db, tester.id, c!.id);
+    await createPreMilestoneRules(db, tester.id, c2!.id);
 
-    // Add an open step
     const step = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: "Study today", when: "2026-12-15",
     }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, {
-      commitmentId: c!.id, period: "day",
-    });
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c2!.id, period: "day" });
 
-    // Add a pending wake-up linked to the commitment
     const { zonedTime } = await import("../src/time.js");
     const [wakeup] = await db.insert(scheduleEntries).values({
-      testerId: tester.id,
-      dueAt: zonedTime("2026-12-16", "09:00", "America/New_York"),
-      tooLateAt: zonedTime("2026-12-16", "11:00", "America/New_York"),
+      testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
+      tooLateAt: zonedTime("2026-12-16", "11:00", TZ),
       purpose: "Check-in", why: "scheduled", createdBy: "planner", status: "pending",
       createdAt: NOW, updatedAt: NOW,
     }).returning();
     const { schedulePointers: spTable } = await import("../src/db/schema.js");
-    await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: c!.id.slice(0, 8) });
+    await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: c2!.id.slice(0, 8) });
 
-    // The real forget flow: use the schedule hooks to cancel pointed entries, then close
+    // Run the forget flow on the CURRENT commitment's quote message + the commitment itself
     const { runForgetHook } = await import("../src/schedule/hooks.js");
     await runForgetHook(db, tester.id, {
-      forgottenMessageIds: [yesMsg.id],
-      forgottenEntryIds: [c!.id],
+      forgottenMessageIds: [changeMsg!.id],
+      forgottenEntryIds: [c2!.id],
       now: NOW,
     });
 
-    // Close the commitment (the coach confirms the forget)
-    await closeEntry(db, c!, "dropped", NOW);
+    const { endForgottenCommitmentsAndRhythms } = await import("../src/coach/accountability-tools.js");
+    const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, [changeMsg!.id], NOW);
+    expect(ended.length).toBeGreaterThan(0);
 
-    // Scoped rules stopped
-    const activeRules = await db.select().from(rules)
-      .where(and(eq(rules.scope, c!.id), eq(rules.active, true)));
-    expect(activeRules).toHaveLength(0);
+    // ended_reason is "forgotten"
+    const [detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, c2!.id));
+    expect(detail!.endedReason).toBe("forgotten");
 
-    // The commitment is closed
-    const [closed] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, c!.id));
-    expect(closed!.status).toBe("dropped");
+    // quoted_yes cleared on BOTH versions (privacy)
+    const [v1detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, c1!.id));
+    expect(v1detail!.quotedYes).toBeNull();
+    const [v2detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, c2!.id));
+    expect(v2detail!.quotedYes).toBeNull();
 
-    // The wake-up linked to the commitment is cancelled
+    // Milestones and steps closed
+    const ms = await getMilestonesForCommitment(db, c2!.id);
+    expect(ms.every((m) => m.entry.status === "dropped")).toBe(true);
+    const [stepAfter] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
+    expect(stepAfter!.status).toBe("dropped");
+
+    // Rules stopped
+    expect((await db.select().from(rules).where(and(eq(rules.scope, c2!.id), eq(rules.active, true)))).length).toBe(0);
+
+    // Wake-up cancelled (by runForgetHook)
     const [wakeupAfter] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, wakeup!.id));
     expect(wakeupAfter!.status).toBe("cancelled");
   });

@@ -409,3 +409,79 @@ export async function declineGoalProposal(
   await db.update(goalProposals).set({ status: "dismissed" }).where(eq(goalProposals.id, proposal.id));
   return { ok: true, message: `Goal proposal dismissed: "${proposal.signal}"` };
 }
+
+// ─── forget → commitment/rhythm end ──────────────────────────────────
+
+/**
+ * #443: when a forgotten message is a commitment's or rhythm's quote_message_id,
+ * end that commitment/rhythm with ended_reason "forgotten", close its milestones
+ * and open steps, cancel linked wake-ups, stop scoped rules, and clear quoted_yes
+ * on all versions (privacy: the forgotten words must not be kept).
+ *
+ * Called from the forget tool after the schedule hook runs.
+ */
+export async function endForgottenCommitmentsAndRhythms(
+  db: Db, testerId: string, forgottenMessageIds: string[], now: Date,
+): Promise<string[]> {
+  const ended: string[] = [];
+  if (forgottenMessageIds.length === 0) return ended;
+
+  // Find commitments/rhythms whose quoteMessageId matches a forgotten message
+  const { and: andOp, eq: eqOp, inArray } = await import("drizzle-orm");
+  const rows = await db.select({ entryId: memoryEntryAccountability.entryId, type: memoryEntries.type })
+    .from(memoryEntryAccountability)
+    .innerJoin(memoryEntries, eqOp(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(andOp(
+      eqOp(memoryEntryAccountability.testerId, testerId),
+      inArray(memoryEntryAccountability.quoteMessageId, forgottenMessageIds),
+      inArray(memoryEntries.type, ["commitment", "rhythm"]),
+      inArray(memoryEntries.status, ["open", "paused"]),
+    ));
+
+  for (const { entryId, type } of rows) {
+    // Close with ended_reason "forgotten"
+    await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, entryId));
+    await db.update(memoryEntryAccountability).set({ endedReason: "forgotten" }).where(eqOp(memoryEntryAccountability.entryId, entryId));
+
+    if (type === "commitment") {
+      // Close open milestones and steps under this commitment
+      const linked = await db.select({ id: memoryEntries.id, entryType: memoryEntries.type, status: memoryEntries.status })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eqOp(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(andOp(eqOp(memoryEntryAccountability.commitmentId, entryId), eqOp(memoryEntries.status, "open")));
+      for (const l of linked) {
+        await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eqOp(memoryEntries.id, l.id));
+      }
+
+      // Stop scoped rules
+      const { stopScopedRules } = await import("../planning/rules.js");
+      await stopScopedRules(db, testerId, entryId, now);
+    }
+
+    // Clear quoted_yes on this version AND all versions in the replace chain (privacy)
+    await clearQuotedYesChain(db, entryId);
+
+    ended.push(entryRef(entryId));
+  }
+  return ended;
+}
+
+/** Walk the replace chain in both directions and clear quoted_yes on every version. */
+async function clearQuotedYesChain(db: Db, entryId: string): Promise<void> {
+  const visited = new Set<string>();
+  const queue = [entryId];
+  while (queue.length > 0) {
+    const id = queue.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    await db.update(memoryEntryAccountability).set({ quotedYes: null }).where(eq(memoryEntryAccountability.entryId, id));
+    // Forward: entries that replaced this one
+    const replacing = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .where(eq(memoryEntries.replacesId, id));
+    for (const r of replacing) queue.push(r.id);
+    // Backward: the entry this one replaced
+    const [entry] = await db.select({ replacesId: memoryEntries.replacesId }).from(memoryEntries)
+      .where(eq(memoryEntries.id, id)).limit(1);
+    if (entry?.replacesId) queue.push(entry.replacesId);
+  }
+}

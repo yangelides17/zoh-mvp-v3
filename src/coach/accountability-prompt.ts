@@ -109,6 +109,15 @@ Sobriety, recovery, mental health commitments are created and tracked normally. 
 chose to track this — their own health content is allowed. Only other people's sensitive
 details are blocked.
 
+## Forgetting a commitment's yes
+
+When the person asks to forget a message that is a commitment's or rhythm's quoted yes:
+confirm first. Say plainly what it means: "That was your yes to [commitment text];
+forgetting it ends that commitment. Go ahead?" Only if they confirm, call forget.
+Code handles the rest: the commitment ends as "forgotten", open milestones and steps close,
+linked wake-ups are cancelled, scoped rules stop, and the quoted words are cleared
+from every version (privacy: the forgotten words must not be kept anywhere).
+
 ## Stopping-something reframe
 
 When someone says "no phone after midnight": that's an avoidance frame. Reframe it as a

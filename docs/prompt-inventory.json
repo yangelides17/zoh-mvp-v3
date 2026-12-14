@@ -5358,6 +5358,13 @@
    "change": "new"
   },
   {
+   "text": "ended commitments/rhythms: ${ended.join(\", \")}",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "Forgotten${removed.length ? `: ${removed.join(\"; \")}` : \"\"}${forgetNote ? ` (won't keep: ${forgetNote})` : \"\"}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
