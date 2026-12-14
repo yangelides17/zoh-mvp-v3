@@ -1,5 +1,5 @@
 {
-  "id": "10398c35-8afc-4fae-92b8-5c306697fa0f",
+  "id": "4a04420d-1f81-4246-a6d3-9e90ba85db6b",
   "prevId": "3497d04e-976b-483f-88e1-86776903e571",
   "version": "7",
   "dialect": "postgresql",
@@ -5833,9 +5833,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "review_ran_at": {
-          "name": "review_ran_at",
-          "type": "timestamp with time zone",
+        "reviewed_for": {
+          "name": "reviewed_for",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

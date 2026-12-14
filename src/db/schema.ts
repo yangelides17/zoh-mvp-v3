@@ -1493,8 +1493,8 @@ export const silenceNeeds = pgTable(
     nextWakeupEntryId: uuid("next_wakeup_entry_id").references(() => scheduleEntries.id, { onDelete: "set null" }),
     /** Why silence is acceptable (the planning pass or coach declined). */
     declinedReason: text("declined_reason"),
-    /** Set by the dispatcher when it triggers a review for this unmet need. One attempt only. */
-    reviewRanAt: timestamp("review_ran_at", { withTimezone: true }),
+    /** The key the last review ran for: milestone ID, or "undated:<week-start>". Eligible when different from current. */
+    reviewedFor: text("reviewed_for"),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

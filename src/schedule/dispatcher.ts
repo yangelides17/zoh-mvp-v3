@@ -834,7 +834,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     let outcome: "ran" | "skipped_lock" | "failed" | void;
     try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
     if (outcome === "ran" || outcome === "failed") {
-      await markSilenceNeedReviewed(deps.db, need.id, now);
+      await markSilenceNeedReviewed(deps.db, need.id, need.commitmentId, date);
       // Re-derive: is the commitment still silent?
       const stillUnmet = await unmetSilenceNeeds(deps.db, tester.id, date, tz);
       if (stillUnmet.some((n) => n.id === need.id)) {

@@ -25,7 +25,7 @@ import {
 } from "../src/db/schema.js";
 import { addEntry, addAccountabilityDetail, createPage, closeEntry } from "../src/memory/store.js";
 import { insertMilestone } from "../src/memory/milestone-tools.js";
-import { upsertRhythmNeed, populateSilenceNeeds } from "../src/planning/needs.js";
+import { upsertRhythmNeed, populateSilenceNeeds, refreshSilenceNeed } from "../src/planning/needs.js";
 import { nightlyGate, runPlanningPass } from "../src/planning/pass.js";
 import { createDispatcher, type DispatcherDeps } from "../src/schedule/dispatcher.js";
 import { noopDayKeeper, makeDb, FakeClaudeModel } from "./helpers.js";
@@ -291,14 +291,15 @@ describe("weekly 3x rhythm", () => {
 // ─── Silence: fires, planner adds wake-up, days later fires again ────
 
 describe("silence need lifecycle", () => {
-  it("fires, wake-up added, sent, days later fires again", async () => {
+  it("fires, wake-up added, sent, days later fires again — no manual resets", async () => {
+    // Day 1: no wake-up → silence fires
     await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
 
     let calls = 0;
     const d = createDispatcher(deps({
       runPlanner: async () => {
         calls++;
-        // Planner adds a wake-up linked to the commitment
+        // Planner adds a pending wake-up linked to the commitment (future date so dispatcher doesn't dispatch it)
         const [entry] = await db.insert(scheduleEntries).values({
           testerId: tester.id, dueAt: zonedTime("2026-12-16", "09:00", TZ),
           tooLateAt: zonedTime("2026-12-16", "11:00", TZ),
@@ -315,26 +316,25 @@ describe("silence need lifecycle", () => {
     await d.tick();
     expect(calls).toBe(1);
 
-    // The wake-up was added → silence need is now met. Refresh to see it.
-    await populateSilenceNeeds(db, tester.id, "2026-12-16", TZ);
-    // Reset reviewRanAt to simulate time passing and milestone advancing
-    await db.update(silenceNeeds).set({ reviewRanAt: null }).where(eq(silenceNeeds.testerId, tester.id));
+    // Refresh: wake-up exists → need met → reviewedFor cleared
+    await refreshSilenceNeed(db, tester.id, commitmentEntry.id, "2026-12-16", TZ);
+    const [afterMet] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.commitmentId, commitmentEntry.id));
+    expect(afterMet!.reviewedFor).toBeNull(); // cleared because met
 
-    // Mark the wake-up as sent (simulating delivery)
+    // Simulate: wake-up was sent (no longer pending)
     await db.update(scheduleEntries).set({ status: "sent" }).where(eq(scheduleEntries.testerId, tester.id));
 
-    // Days later, no new pending wake-up → fires again
+    // Refresh: now no pending wake-up → need is unmet again, reviewedFor is null → eligible
+    await refreshSilenceNeed(db, tester.id, commitmentEntry.id, "2026-12-18", TZ);
+
+    // Day 3: fires again because reviewedFor is null and the need is unmet
     calls = 0;
     const d2 = createDispatcher(deps({
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-18", "12:00", TZ),
     }));
-    // Refresh silence needs for the new date
-    await populateSilenceNeeds(db, tester.id, "2026-12-18", TZ);
-    // Reset so it can fire again
-    await db.update(silenceNeeds).set({ reviewRanAt: null }).where(eq(silenceNeeds.testerId, tester.id));
     await d2.tick();
-    expect(calls).toBe(1); // fires again
+    expect(calls).toBe(1); // fires again, no manual reset needed
   });
 });
 

@@ -30,7 +30,7 @@ CREATE TABLE "silence_needs" (
 	"milestone_id" uuid,
 	"next_wakeup_entry_id" uuid,
 	"declined_reason" text,
-	"review_ran_at" timestamp with time zone,
+	"reviewed_for" text,
 	"checked_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "silence_needs_commitment_unique" UNIQUE("commitment_id")
 );
