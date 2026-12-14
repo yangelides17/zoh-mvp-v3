@@ -901,12 +901,14 @@ export function createCoach(opts: CoachOptions): Replier {
  * Fixed instructions first, each block cached (tools are cached with the first; #200: the core, then the parts this
  * moment loads); then the memory block once the plan is locked, cached too (it changes overnight). #309: the status
  * sheet is never here: it's an app note in the conversation (or, the old way, the end of the latest message).
+ * #443: the accountability data block is not cached (it changes every reply) so the API's 4-breakpoint limit
+ * isn't exceeded (fixed can be 2–3, plus memory = 3–4, leaving no room for a 5th).
  */
 export function systemBlocks(fixed: string[], memory?: string, accountability?: string): Anthropic.TextBlockParam[] {
   return [
     ...fixed.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } })),
     ...(memory ? [{ type: "text" as const, text: memory, cache_control: { type: "ephemeral" as const } }] : []),
-    ...(accountability ? [{ type: "text" as const, text: accountability, cache_control: { type: "ephemeral" as const } }] : []),
+    ...(accountability ? [{ type: "text" as const, text: accountability }] : []),
   ];
 }
 
