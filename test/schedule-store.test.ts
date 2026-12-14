@@ -55,6 +55,12 @@ describe("schedule store write-time checks", () => {
     expect((result as { error: string }).error).toContain("too_late_at");
   });
 
+  it.each(["plan", "goal"] as const)("#445: refuses a %s pointer and says where to point instead", async (kind) => {
+    const result = await addEntry(db, { ...validInput(), pointers: [{ kind, ref: "reading" }] });
+    expect("ok" in result && !result.ok).toBe(true);
+    expect((result as { error: string }).error).toContain(`A ${kind} pointer is no longer used: point at the commitment (memory_entry) or the goal page (memory_page)`);
+  });
+
   it("rejects bad pointer", async () => {
     const result = await addEntry(db, {
       ...validInput(),

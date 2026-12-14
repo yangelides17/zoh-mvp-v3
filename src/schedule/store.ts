@@ -12,8 +12,6 @@ import {
   memoryForgotten,
   memoryPages,
   messages,
-  plans,
-  testerGoals,
   scheduleEntries,
   schedulePointers,
   scheduleLinks,
@@ -166,18 +164,10 @@ async function checkPointers(
         }
         break;
       }
-      case "plan": {
-        const prefix = refPrefix(p.ref, "");
-        const [row] = await db.select({ id: plans.id }).from(plans).where(and(uuidLike(plans.id, prefix), eq(plans.testerId, testerId))).limit(1);
-        if (!row) return `Pointer to plan ${p.ref} does not resolve`;
-        break;
-      }
-      case "goal": {
-        // Goal refs use the slug, not a UUID.
-        const [row] = await db.select({ id: testerGoals.id }).from(testerGoals).where(and(eq(testerGoals.goalSlug, p.ref), eq(testerGoals.testerId, testerId))).limit(1);
-        if (!row) return `Pointer to goal ${p.ref} does not resolve`;
-        break;
-      }
+      // #445: plans and the goal menu are history. What a text is about is the commitment or its goal page.
+      case "plan":
+      case "goal":
+        return `A ${p.kind} pointer is no longer used: point at the commitment (memory_entry) or the goal page (memory_page)`;
     }
   }
   return null;
