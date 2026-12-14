@@ -40,6 +40,7 @@ CREATE TABLE "silence_needs" (
 --> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_since" date;--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_reason" text;--> statement-breakpoint
+ALTER TABLE "memory_entry_accountability" ADD COLUMN "judged_by" text;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "window_type" text DEFAULT 'clock' NOT NULL;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "day_semantics" text;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "offset_days" integer;--> statement-breakpoint

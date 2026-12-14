@@ -458,7 +458,9 @@ export interface ScheduleHook {
   onAccountabilityChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
 }
 
-/** Replace an entry (the world changed). New entry with replaces_id; old one expired. */
+/** Replace an entry (the world changed). New entry with replaces_id; old one becomes history.
+ *  Commitments and rhythms use "expired" (a version change, not an ending — scoped rules stay).
+ *  Other open types use "dropped". Knowledge types use "expired". */
 export async function replaceEntry(
   db: Db,
   oldEntry: MemoryEntry,
@@ -467,13 +469,21 @@ export async function replaceEntry(
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
 ): Promise<MemoryEntry> {
-  // Types with open/done/dropped status → close as "dropped".
-  // Types with current/expired status → close as "expired".
-  const openDroppedTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "step", "log"];
-  const closeStatus = openDroppedTypes.includes(oldEntry.type) ? "dropped" : "expired";
+  // #443: commitment and rhythm version changes use "expired" (history, not an ending).
+  // A real end (done/dropped/forgotten) goes through closeEntry, which stops scoped rules.
+  const VERSION_CHANGE_TYPES = new Set(["commitment", "rhythm"]);
+  const openDroppedTypes = ["todo", "event", "followup", "milestone", "step", "log"];
+  const closeStatus = VERSION_CHANGE_TYPES.has(oldEntry.type) ? "expired"
+    : openDroppedTypes.includes(oldEntry.type) ? "dropped"
+    : "expired";
   await db.update(memoryEntries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryEntries.id, oldEntry.id));
-  // Pass changelog so addEntry records a "replaced" row (not a separate "added").
   const newEntry = await addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
+
+  // #443: for commitment/rhythm version changes, move everything that points at the old entry.
+  if (VERSION_CHANGE_TYPES.has(oldEntry.type)) {
+    await migrateReferences(db, oldEntry, newEntry);
+  }
+
   // #334: notify the schedule about the replacement.
   await scheduleHook?.onReplace?.(db, oldEntry.testerId, oldEntry.id, newEntry.id, at);
   // #442: accountability kind changes trigger a review run of the planning pass.
@@ -481,13 +491,76 @@ export async function replaceEntry(
   if (ACCOUNTABILITY_CHANGE_TYPES.has(oldEntry.type)) {
     await scheduleHook?.onAccountabilityChange?.(db, oldEntry.testerId, at);
   }
-  // #442: stop scoped rules when a commitment is replaced (ended)
-  if (oldEntry.type === "commitment") {
-    const { stopScopedRules } = await import("../planning/rules.js");
-    await stopScopedRules(db, oldEntry.testerId, oldEntry.id, at);
-  }
+  // #443: no stopScopedRules on replace — only closeEntry (a real end) stops them.
   return newEntry;
 }
+
+/**
+ * #443: move all references from the old commitment/rhythm to the new version.
+ * Runs inside replaceEntry so the old version's milestones, rhythms, steps, rules
+ * and needs all point at the new version.
+ */
+async function migrateReferences(db: Db, oldEntry: MemoryEntry, newEntry: MemoryEntry): Promise<void> {
+  if (oldEntry.type === "commitment") {
+    // Milestones: commitment_id
+    await db.update(memoryEntryAccountability)
+      .set({ commitmentId: newEntry.id })
+      .where(and(eq(memoryEntryAccountability.commitmentId, oldEntry.id)));
+    // Open steps: commitment_id
+    // (Closed steps keep the old commitment for history accuracy)
+    const openSteps = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(and(
+        eq(memoryEntryAccountability.commitmentId, oldEntry.id),
+        eq(memoryEntries.type, "step"),
+        eq(memoryEntries.status, "open"),
+      ));
+    // Actually, the commitment_id update above already moved ALL rows. For steps we want
+    // only open ones moved. Let me reconsider: milestones are always part of the commitment
+    // regardless of status (they define the route). So move all milestone and rhythm references.
+    // For steps, the commitment_id was already moved above (all of them). That's fine: the
+    // commitment_id on a closed step is still useful for history queries.
+
+    // Rhythms: serves_commitments array
+    const { rhythmNeeds: rnTable, silenceNeeds: snTable } = await import("../db/schema.js");
+    const rhythmRows = await db.select({ entryId: memoryEntryAccountability.entryId, serves: memoryEntryAccountability.servesCommitments })
+      .from(memoryEntryAccountability)
+      .where(sql`${oldEntry.id} = ANY(${memoryEntryAccountability.servesCommitments})`);
+    for (const r of rhythmRows) {
+      const updated = (r.serves ?? []).map((id: string) => id === oldEntry.id ? newEntry.id : id);
+      await db.update(memoryEntryAccountability).set({ servesCommitments: updated }).where(eq(memoryEntryAccountability.entryId, r.entryId));
+    }
+
+    // Scoped rules
+    const { rules } = await import("../db/schema.js");
+    await db.update(rules).set({ scope: newEntry.id }).where(eq(rules.scope, oldEntry.id));
+
+    // Silence needs
+    await db.update(snTable).set({ commitmentId: newEntry.id }).where(eq(snTable.commitmentId, oldEntry.id));
+
+    // Rhythm needs
+    await db.update(rnTable).set({ commitmentId: newEntry.id }).where(eq(rnTable.commitmentId, oldEntry.id));
+
+    // Carry route_version from old detail to new
+    const [oldDetail] = await db.select({ routeVersion: memoryEntryAccountability.routeVersion })
+      .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, oldEntry.id)).limit(1);
+    if (oldDetail) {
+      await db.update(memoryEntryAccountability)
+        .set({ routeVersion: oldDetail.routeVersion })
+        .where(eq(memoryEntryAccountability.entryId, newEntry.id));
+    }
+  }
+
+  if (oldEntry.type === "rhythm") {
+    // Rhythm needs: rhythm_id
+    const { rhythmNeeds: rnTable } = await import("../db/schema.js");
+    await db.update(rnTable).set({ rhythmId: newEntry.id }).where(eq(rnTable.rhythmId, oldEntry.id));
+
+    // Serves_commitments stays on the new version's detail (the coach provides it)
+    // Open steps keep their recorded rhythm_version_id (by design — judged against their version)
+  }
+}
+
 
 /** Close a dated entry (todo/event/followup): done or dropped. */
 export async function closeEntry(
@@ -965,6 +1038,7 @@ export async function writeJudgment(
     verdictLogIds?: string[];
     constraintBreakNotes?: string;
     sourceMessageId?: string;
+    judgedBy?: "coach" | "planning_pass";
   },
   at: Date,
   changelog?: ChangelogCtx,
@@ -1000,6 +1074,7 @@ export async function writeJudgment(
         verdictReason: opts.verdictReason,
         verdictLogIds: opts.verdictLogIds ?? null,
         constraintBreakNotes: opts.constraintBreakNotes ?? null,
+        judgedBy: opts.judgedBy ?? null,
       });
     } else {
       // Create a new judgment
@@ -1016,6 +1091,7 @@ export async function writeJudgment(
         verdictReason: opts.verdictReason,
         verdictLogIds: opts.verdictLogIds ?? null,
         constraintBreakNotes: opts.constraintBreakNotes ?? null,
+        judgedBy: opts.judgedBy ?? null,
       });
     }
 

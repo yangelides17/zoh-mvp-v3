@@ -1,5 +1,5 @@
 {
-  "id": "430d4edd-2365-4085-84c2-fc343fe64581",
+  "id": "3aba1075-494a-47f0-8d09-5fd46b380bd4",
   "prevId": "3497d04e-976b-483f-88e1-86776903e571",
   "version": "7",
   "dialect": "postgresql",
@@ -2224,6 +2224,12 @@
         },
         "constraint_break_notes": {
           "name": "constraint_break_notes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "judged_by": {
+          "name": "judged_by",
           "type": "text",
           "primaryKey": false,
           "notNull": false

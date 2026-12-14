@@ -957,6 +957,8 @@ export type MeasureDirection = (typeof MEASURE_DIRECTIONS)[number];
 export const STEP_PERIODS = ["day", "week"] as const;
 export type StepPeriod = (typeof STEP_PERIODS)[number];
 export const VERDICTS = ["kept", "partly_kept", "missed", "excused"] as const;
+export const JUDGED_BY = ["coach", "planning_pass"] as const;
+export type JudgedBy = (typeof JUDGED_BY)[number];
 export type Verdict = (typeof VERDICTS)[number];
 export const STREAK_CHOICES = ["carry", "restart"] as const;
 export type StreakChoice = (typeof STREAK_CHOICES)[number];
@@ -1053,6 +1055,8 @@ export const memoryEntryAccountability = pgTable(
     verdictLogIds: text("verdict_log_ids").array(),
     /** Constraint break notes. */
     constraintBreakNotes: text("constraint_break_notes"),
+    /** Who made this judgment: "coach" (on proof/report) or "planning_pass" (period-end). */
+    judgedBy: text("judged_by", { enum: JUDGED_BY }),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
