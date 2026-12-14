@@ -1,0 +1,398 @@
+/**
+ * #442: Planning pass tool definitions and execution.
+ *
+ * Two call phases use different tool sets:
+ * - Judge: write_judgment
+ * - Designer: design_step, add_wakeup, write_brief, flag_route_at_risk,
+ *   decline_rhythm_need, decline_silence, propose_goal, plus discovery tools
+ *
+ * Execution converts model tool_use blocks into real writes.
+ */
+
+import type Anthropic from "@anthropic-ai/sdk";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import {
+  goalProposals,
+  memoryEntries,
+  memoryEntryAccountability,
+  rhythmNeeds,
+  silenceNeeds,
+  type Tester,
+} from "../db/schema.js";
+import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findPage, getForgetTopics } from "../memory/store.js";
+import { writeBrief } from "../schedule/brief.js";
+import { addEntry as addScheduleEntry, meetNeed, type StoreError } from "../schedule/store.js";
+import { entryRef, pageRef } from "../memory/store.js";
+import { searchMemory, sensitiveCheck } from "../memory/writer.js";
+import { parseLocalDateTime } from "../time.js";
+
+// ─── Helpers ──────────────────────────────────────────────────────────
+
+function str(description?: string): { type: "string"; description?: string } {
+  return description ? { type: "string", description } : { type: "string" };
+}
+function obj(properties: Record<string, unknown>, required: string[]): Anthropic.Tool.InputSchema {
+  return { type: "object" as const, properties, required };
+}
+
+// ─── Tool definitions ─────────────────────────────────────────────────
+
+export const JUDGE_TOOLS: Anthropic.Tool[] = [
+  {
+    name: "write_judgment",
+    description: "Judge a step whose period has ended. Verdict: kept, partly_kept, missed, or excused. Excused needs the rhythm's exception text or a message from the person; without one, it's missed.",
+    input_schema: obj({
+      step_id: str("The step entry ref (e:xxxxxxxx)"),
+      verdict: str("kept | partly_kept | missed | excused"),
+      reason: str("Why, citing the rhythm text and the logs used"),
+      log_ids: { type: "array", items: str(), description: "Log entry refs used for this judgment" },
+      constraint_break_notes: str("If kept but a constraint was broken, note it here"),
+    }, ["step_id", "verdict", "reason"]),
+  },
+];
+
+export const DESIGNER_TOOLS: Anthropic.Tool[] = [
+  {
+    name: "design_step",
+    description: "Design a step for a commitment. The step is an action with no clock time. Daily rhythms: through tomorrow. Weekly: coming week. Include the rhythm version ref so the step is judged against it.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref (e:xxxxxxxx)"),
+      goal_page_id: str("The goal page ref (p:xxxxxxxx)"),
+      text: str("The step's action text"),
+      period: str("day | week"),
+      period_date: str("YYYY-MM-DD: the day, or the week's Monday"),
+      rhythm_version_id: str("The rhythm version entry ref"),
+      milestone_id: str("The milestone this step advances (optional)"),
+      todo_id: str("The to-do this step fulfils (optional)"),
+    }, ["commitment_id", "goal_page_id", "text", "period", "period_date", "rhythm_version_id"]),
+  },
+  {
+    name: "add_wakeup",
+    description: "Add a wake-up schedule entry. For ZOH-delivered items, one entry per item.",
+    input_schema: obj({
+      due_at: str("Tester's local time: YYYY-MM-DDTHH:MM"),
+      too_late_at: str("Missed after this (default: due_at + 2h)"),
+      purpose: str("What this wake-up is for"),
+      why: str("Why, citing pointers (e:/p:/m: refs)"),
+      wrong_if: str("What would make this text wrong"),
+      rule_id: str("The rule this entry meets, if any"),
+      need_date: str("YYYY-MM-DD: the date this meets (with rule_id)"),
+      reason: str("One-line reason"),
+    }, ["due_at", "purpose", "why", "reason"]),
+  },
+  {
+    name: "write_brief",
+    description: "Write the situation brief. ~150 words, forward-looking, every claim citing its source ref.",
+    input_schema: obj({
+      brief: str("The brief text (~150 words)"),
+      refs: { type: "object", description: "What each claim cites: { 'claim summary': 'source ref (m:/e:/p:)' }" },
+    }, ["brief", "refs"]),
+  },
+  {
+    name: "flag_route_at_risk",
+    description: "Flag a commitment's route as at risk. The model decides; code supplies the mechanical facts.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref (e:xxxxxxxx)"),
+      reason: str("Why the route can't be met within the rhythm"),
+    }, ["commitment_id", "reason"]),
+  },
+  {
+    name: "clear_route_at_risk",
+    description: "Clear a route-at-risk flag when progress or a change resolves it.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref"),
+    }, ["commitment_id"]),
+  },
+  {
+    name: "decline_rhythm_need",
+    description: "Decline a rhythm need — the planning pass chose not to design a step for this period.",
+    input_schema: obj({
+      rhythm_id: str("The rhythm entry ref"),
+      period_date: str("YYYY-MM-DD"),
+      reason: str("Why no step is needed"),
+    }, ["rhythm_id", "period_date", "reason"]),
+  },
+  {
+    name: "decline_silence",
+    description: "Decline a silence need — it's acceptable that this commitment has no upcoming wake-up.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref"),
+      reason: str("Why silence is acceptable"),
+    }, ["commitment_id", "reason"]),
+  },
+  {
+    name: "propose_goal",
+    description: "Propose a new goal from repeated signals across conversations. The coach will raise it naturally; nothing is created without a yes.",
+    input_schema: obj({
+      signal: str("What you noticed repeating"),
+      refs: { type: "object", description: "Message/entry refs showing the signal" },
+    }, ["signal"]),
+  },
+  // Discovery tools (read-only)
+  {
+    name: "open_pages",
+    description: "Read memory pages in full (p: refs). Shows every entry with its e: ref.",
+    input_schema: obj({ pages: { type: "array", items: str() } }, ["pages"]),
+  },
+  {
+    name: "search_memory",
+    description: "Search the person's memory.",
+    input_schema: obj({ query: str() }, ["query"]),
+  },
+  {
+    name: "read_texts",
+    description: "Read texts between two dates in the tester's local time (YYYY-MM-DDTHH:MM).",
+    input_schema: obj({
+      from: str("Start: YYYY-MM-DDTHH:MM"),
+      to: str("End: YYYY-MM-DDTHH:MM"),
+    }, ["from", "to"]),
+  },
+];
+
+// ─── Ref resolution ───────────────────────────────────────────────────
+
+const REF_LENGTH = 8;
+
+/** Resolve an e:xxxxxxxx ref to a full UUID by prefix match. */
+async function resolveEntryRef(db: Db, testerId: string, ref: string): Promise<string | null> {
+  const prefix = ref.replace(/^e:/, "").slice(0, REF_LENGTH).toLowerCase();
+  const [row] = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, testerId), eq(memoryEntries.id, prefix)))
+    .limit(1);
+  if (row) return row.id;
+  // Prefix search
+  const rows = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.testerId, testerId));
+  return rows.find((r) => r.id.toLowerCase().startsWith(prefix))?.id ?? null;
+}
+
+/** Resolve a p:xxxxxxxx ref to a full page UUID. */
+async function resolvePageRef(db: Db, testerId: string, ref: string): Promise<string | null> {
+  const prefix = ref.replace(/^p:/, "").slice(0, REF_LENGTH).toLowerCase();
+  const page = await findPage(db, testerId, prefix);
+  return page?.id ?? null;
+}
+
+// ─── Tool execution ───────────────────────────────────────────────────
+
+export interface ToolContext {
+  db: Db;
+  tester: Tester;
+  now: Date;
+  runId: string;
+  checker?: import("../claude/replier.js").ClaudeModel;
+}
+
+/** Execute a judge tool call. Returns the text result. */
+export async function executeJudgeTool(
+  ctx: ToolContext,
+  name: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- model tool inputs are untyped
+  input: any,
+): Promise<string> {
+  if (name !== "write_judgment") return `Unknown tool: ${name}`;
+  const { db, tester, now } = ctx;
+
+  const stepId = await resolveEntryRef(db, tester.id, input.step_id);
+  if (!stepId) return `Step not found: ${input.step_id}`;
+
+  // Find the step's goal page
+  const [step] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, stepId)).limit(1);
+  if (!step) return `Step entry not found`;
+
+  const logIds: string[] = [];
+  for (const ref of input.log_ids ?? []) {
+    const id = await resolveEntryRef(db, tester.id, ref);
+    if (id) logIds.push(id);
+  }
+
+  const entry = await writeJudgment(db, {
+    stepEntryId: stepId,
+    goalPageId: step.pageId,
+    testerId: tester.id,
+    verdict: input.verdict,
+    verdictReason: input.reason,
+    verdictLogIds: logIds.length > 0 ? logIds : undefined,
+    constraintBreakNotes: input.constraint_break_notes,
+  }, now);
+
+  return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
+}
+
+/** Execute a designer tool call. Returns the text result. */
+export async function executeDesignerTool(
+  ctx: ToolContext,
+  name: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- model tool inputs are untyped
+  input: any,
+): Promise<string> {
+  const { db, tester, now } = ctx;
+
+  switch (name) {
+    case "design_step": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
+      if (!goalPageId) return `Goal page not found: ${input.goal_page_id}`;
+      const rhythmVersionId = await resolveEntryRef(db, tester.id, input.rhythm_version_id);
+      const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
+      const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
+
+      const entry = await addEntry(db, {
+        pageId: goalPageId,
+        testerId: tester.id,
+        type: "step",
+        text: input.text,
+        when: input.period_date,
+      }, now);
+      await addAccountabilityDetail(db, entry.id, tester.id, {
+        commitmentId,
+        period: input.period,
+        rhythmVersionId: rhythmVersionId ?? undefined,
+        milestoneId: milestoneId ?? undefined,
+        todoId: todoId ?? undefined,
+      });
+      return `Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`;
+    }
+
+    case "add_wakeup": {
+      const dueAt = parseLocalDateTime(input.due_at, tester.timeZone);
+      const tooLateAt = input.too_late_at
+        ? parseLocalDateTime(input.too_late_at, tester.timeZone)
+        : new Date(dueAt.getTime() + 2 * 60 * 60_000);
+
+      // Sensitive check on the brief-visible fields (full check, tier 3)
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await sensitiveCheck(ctx.checker, `${input.purpose}: ${input.why}`, forgetTopics);
+        if (rejection) return `Blocked by sensitive check: ${rejection}`;
+      }
+
+      const result = await addScheduleEntry(db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt,
+        purpose: input.purpose,
+        why: input.why,
+        wrongIf: input.wrong_if,
+        createdBy: "planner",
+        reason: input.reason,
+        now,
+      });
+      if ("ok" in result && !result.ok) return `Failed: ${(result as StoreError).error}`;
+      const entry = result as { entry: import("../db/schema.js").ScheduleEntry; warnings: string[] };
+
+      // Meet a rule need if specified
+      if (input.rule_id && input.need_date) {
+        await meetNeed(db, input.rule_id, tester.id, input.need_date, entry.entry.id);
+      }
+
+      return `Wake-up added: ${entry.entry.id} at ${input.due_at} — ${input.purpose}`;
+    }
+
+    case "write_brief": {
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await sensitiveCheck(ctx.checker, input.brief, forgetTopics);
+        if (rejection) return `Brief blocked by sensitive check: ${rejection}`;
+      }
+      const brief = await writeBrief(db, {
+        testerId: tester.id,
+        brief: input.brief,
+        refs: input.refs ?? {},
+        runId: ctx.runId,
+        at: now,
+      });
+      return `Brief written (${input.brief.length} chars)`;
+    }
+
+    case "flag_route_at_risk": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      const today = now.toISOString().slice(0, 10);
+      await db
+        .update(memoryEntryAccountability)
+        .set({ riskSince: today, riskReason: input.reason })
+        .where(eq(memoryEntryAccountability.entryId, commitmentId));
+      return `Route flagged at risk for ${entryRef(commitmentId)}: ${input.reason}`;
+    }
+
+    case "clear_route_at_risk": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      await db
+        .update(memoryEntryAccountability)
+        .set({ riskSince: null, riskReason: null })
+        .where(eq(memoryEntryAccountability.entryId, commitmentId));
+      return `Route risk cleared for ${entryRef(commitmentId)}`;
+    }
+
+    case "decline_rhythm_need": {
+      const rhythmId = await resolveEntryRef(db, tester.id, input.rhythm_id);
+      if (!rhythmId) return `Rhythm not found: ${input.rhythm_id}`;
+      await db
+        .update(rhythmNeeds)
+        .set({ declinedReason: input.reason })
+        .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)));
+      return `Rhythm need declined for ${input.period_date}: ${input.reason}`;
+    }
+
+    case "decline_silence": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      await db
+        .update(silenceNeeds)
+        .set({ declinedReason: input.reason })
+        .where(eq(silenceNeeds.commitmentId, commitmentId));
+      return `Silence declined for ${entryRef(commitmentId)}: ${input.reason}`;
+    }
+
+    case "propose_goal": {
+      await db.insert(goalProposals).values({
+        testerId: tester.id,
+        signal: input.signal,
+        refs: input.refs ?? {},
+      });
+      return `Goal proposed: ${input.signal}`;
+    }
+
+    // Discovery tools
+    case "open_pages": {
+      const results: string[] = [];
+      for (const ref of input.pages ?? []) {
+        const pageId = await resolvePageRef(db, tester.id, ref);
+        if (!pageId) { results.push(`Page not found: ${ref}`); continue; }
+        const entries = await getEntries(db, pageId);
+        results.push(`## ${ref}\n${entries.map((e) => `[${entryRef(e.id)}] ${e.type}: ${e.text} (${e.status})`).join("\n")}`);
+      }
+      return results.join("\n\n") || "No pages found.";
+    }
+
+    case "search_memory": {
+      const results = await searchMemory(db, tester, input.query, 10);
+      if (results.length === 0) return "No results.";
+      return results.map((r) => `[${r.ref}] ${r.where}: ${r.text}`).join("\n");
+    }
+
+    case "read_texts": {
+      const from = parseLocalDateTime(input.from, tester.timeZone);
+      const to = parseLocalDateTime(input.to, tester.timeZone);
+      const { messages: msgs } = await import("../db/schema.js");
+      const { and: andOp, gte, lte, eq: eqOp } = await import("drizzle-orm");
+      const rows = await db
+        .select()
+        .from(msgs)
+        .where(andOp(eqOp(msgs.contactNumber, tester.phone), gte(msgs.createdAt, from), lte(msgs.createdAt, to)))
+        .orderBy(msgs.createdAt);
+      return rows.map((m) => {
+        const who = m.direction === "inbound" ? "Tester" : "ZOH";
+        return `[${m.createdAt.toISOString()}] ${who}: ${m.content ?? ""}`;
+      }).join("\n") || "No texts in this range.";
+    }
+
+    default:
+      return `Unknown tool: ${name}`;
+  }
+}
