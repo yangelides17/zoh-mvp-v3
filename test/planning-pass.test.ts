@@ -136,6 +136,12 @@ beforeEach(async () => {
   goalPage = goalResult.value;
 });
 
+/** Default ToolContext for tests. G8: checker and quietClock are required. */
+const defaultQuietClock = { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00" };
+function testCtx(overrides: Partial<ToolContext> = {}): ToolContext {
+  return { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("SAFE"), quietClock: defaultQuietClock, ...overrides };
+}
+
 // ─── Case 1: Route + rhythm — route_at_risk via planning pass ─────────
 
 describe("case 1: route + rhythm", () => {
@@ -779,7 +785,7 @@ describe("#465 F10: planner cancel/move/replace", () => {
   it("cancel_wakeup cancels a planner entry", async () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
     // Create a wakeup
     const r1 = await executeDesignerTool(ctx, "add_wakeup", {
       due_at: "2026-12-15T14:00", purpose: "test", why: "test", reason: "test",
@@ -798,7 +804,7 @@ describe("#465 F10: planner cancel/move/replace", () => {
     const r = await add(db, { testerId: tester.id, dueAt: new Date(NOW.getTime() + 3600_000), purpose: "test", why: "test", createdBy: "founder", reason: "test", now: NOW });
     const entryId = "entry" in r ? r.entry.id : "";
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
     const result = await executeDesignerTool(ctx, "cancel_wakeup", { entry_id: entryId, reason: "test" });
     expect(result).toContain("created by founder");
   });
@@ -806,7 +812,7 @@ describe("#465 F10: planner cancel/move/replace", () => {
   it("replace_step replaces an open step with no log", async () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
     // Create a step
     const r1 = await executeDesignerTool(ctx, "design_step", {
       commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id),
@@ -831,7 +837,7 @@ describe("#465 F10: planner cancel/move/replace", () => {
     const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Judged", when: "2026-12-15" }, NOW);
     await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", verdict: "kept", verdictReason: "did it" });
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
     const r = await executeDesignerTool(ctx, "replace_step", { old_step_id: eref(step.id), text: "New", reason: "test" });
     expect(r).toContain("verdict");
   });
@@ -841,7 +847,7 @@ describe("#465 F10: planner cancel/move/replace", () => {
     const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Past", when: "2026-12-14" }, NOW);
     await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day" });
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
     const r = await executeDesignerTool(ctx, "replace_step", { old_step_id: eref(step.id), text: "New", reason: "test" });
     expect(r).toContain("ended");
   });
@@ -854,7 +860,7 @@ describe("#465 F31: add_wakeup inside quiet hours is refused", () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
     const quietClock = { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00" };
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("SAFE"), quietClock };
+    const ctx = testCtx({ quietClock });
 
     // 2 am ET on Dec 16 = 07:00 UTC, well inside 10pm-9am quiet hours
     const result = await executeDesignerTool(ctx, "add_wakeup", {
@@ -895,7 +901,7 @@ describe("#465 N15: own health passes the narrow check", () => {
     await setupGoalStructure({ rhythmText: "Walk 30 min every day for my blood pressure" });
     const { executeDesignerTool } = await import("../src/planning/tools.js");
     // The checker uses accountabilitySensitiveCheck — "SAFE" means it passes.
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("SAFE") };
+    const ctx = testCtx();
 
     const result = await executeDesignerTool(ctx, "add_wakeup", {
       due_at: "2026-12-15T14:00",
@@ -910,7 +916,7 @@ describe("#465 N15: own health passes the narrow check", () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
     // The checker rejects other people's health details.
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("REJECT: mentions another person's therapy") };
+    const ctx = testCtx({ checker: new FakeClaudeModel("REJECT: mentions another person's therapy") });
 
     const result = await executeDesignerTool(ctx, "add_wakeup", {
       due_at: "2026-12-15T14:00",
@@ -962,7 +968,7 @@ describe("#465 N18: design_step called twice, one step", () => {
   it("same commitment + period + date returns the existing step", async () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
 
     const stepInput = {
       commitment_id: eref(commitmentEntry.id),
@@ -994,7 +1000,7 @@ describe("#465 N17: decline records", () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
     const { upsertRhythmNeed } = await import("../src/planning/needs.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
 
     // Create a step so there's a rhythm need to decline
     const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Study", when: "2026-12-15" }, NOW);
@@ -1016,7 +1022,7 @@ describe("#465 N17: decline records", () => {
   it("declining a rhythm with no step and no existing row creates a row", async () => {
     await setupGoalStructure();
     const { executeDesignerTool } = await import("../src/planning/tools.js");
-    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const ctx = testCtx();
 
     // No step, no rhythm_needs row — just the rhythm entry
     const result = await executeDesignerTool(ctx, "decline_rhythm_need", {

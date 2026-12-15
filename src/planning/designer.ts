@@ -92,7 +92,7 @@ export async function runDesigner(
   db: Db,
   tester: Tester,
   model: ClaudeModel,
-  checker: ClaudeModel | undefined,
+  checker: ClaudeModel,
   now: Date,
   runId: string,
   log: Logger,

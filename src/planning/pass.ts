@@ -53,7 +53,8 @@ export interface PlanningPassResult {
 export interface PlanningPassDeps {
   db: Db;
   model: ClaudeModel;
-  checker?: ClaudeModel;
+  /** #465 G8: required — leaving it out doesn't compile. */
+  checker: ClaudeModel;
   log: Logger;
   trigger: PlannerTrigger;
 }

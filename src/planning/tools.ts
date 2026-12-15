@@ -27,7 +27,7 @@ import { addEntry as addScheduleEntry, cancelEntry, changeEntry, declineNeed, ty
 import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
 import { entryRef, pageRef } from "../memory/store.js";
 import { searchMemory, accountabilitySensitiveCheck } from "../memory/writer.js";
-import { parseLocalDateTime } from "../time.js";
+import { parseLocalDateTime, quietNow } from "../time.js";
 import { localDate } from "../coach/state.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
@@ -225,10 +225,10 @@ export interface ToolContext {
   tester: Tester;
   now: Date;
   runId: string;
-  /** #465 G8: the checker for sensitive content. When set, every write is checked. */
-  checker?: import("../claude/replier.js").ClaudeModel;
-  /** #465 F31/G8: the quiet-hours clock so add_wakeup rejects times in quiet hours. Required for planner calls. */
-  quietClock?: import("../time.js").QuietClock;
+  /** #465 G8: required — leaving it out doesn't compile. */
+  checker: import("../claude/replier.js").ClaudeModel;
+  /** #465 G8: required — the quiet-hours clock so add_wakeup rejects times in quiet hours. */
+  quietClock: import("../time.js").QuietClock;
 }
 
 /** Execute a judge tool call. Returns the text result. */
@@ -521,9 +521,11 @@ export async function executeDesignerTool(
 
     // #465 F10: planner can cancel, move, and replace its own items.
     case "cancel_wakeup": {
+      if (!input.entry_id || !/^[0-9a-f-]{36}$/i.test(input.entry_id)) return `Invalid entry ID: ${input.entry_id ?? "(missing)"}`;
       const { scheduleEntries: se } = await import("../db/schema.js");
       const [entry] = await db.select().from(se).where(eq(se.id, input.entry_id)).limit(1);
       if (!entry) return `Entry not found: ${input.entry_id}`;
+      if (entry.testerId !== tester.id) return `Entry belongs to a different person`;
       if (entry.createdBy !== "planner") return `Only the planner's own entries can be cancelled (this one was created by ${entry.createdBy})`;
       const result = await cancelEntry(db, input.entry_id, input.reason, "planner", now);
       if (!result.ok) return `Failed: ${result.error}`;
@@ -531,10 +533,16 @@ export async function executeDesignerTool(
     }
 
     case "move_wakeup": {
+      if (!input.entry_id || !/^[0-9a-f-]{36}$/i.test(input.entry_id)) return `Invalid entry ID: ${input.entry_id ?? "(missing)"}`;
       const newDue = parseLocalDateTime(input.new_due_at, tester.timeZone);
+      // #465: refuse quiet hours for moves
+      if (ctx.quietClock && quietNow(newDue, ctx.quietClock)) {
+        return `Failed: ${input.new_due_at} is in quiet hours`;
+      }
       const { scheduleEntries: se } = await import("../db/schema.js");
       const [entry] = await db.select().from(se).where(eq(se.id, input.entry_id)).limit(1);
       if (!entry) return `Entry not found: ${input.entry_id}`;
+      if (entry.testerId !== tester.id) return `Entry belongs to a different person`;
       if (entry.createdBy !== "planner") return `Only the planner's own entries can be moved (this one was created by ${entry.createdBy})`;
       const shift = newDue.getTime() - entry.dueAt.getTime();
       const result = await changeEntry(db, {

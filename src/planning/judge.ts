@@ -157,7 +157,7 @@ export async function runJudge(
   db: Db,
   tester: Tester,
   model: ClaudeModel,
-  checker: ClaudeModel | undefined,
+  checker: ClaudeModel,
   now: Date,
   runId: string,
   log: Logger,
@@ -205,7 +205,9 @@ export async function runJudge(
   );
 
   const userMessage = buildJudgePrompt(stepContexts);
-  const toolCtx: ToolContext = { db, tester, now, runId, checker };
+  // #465 G8: checker and quietClock are required on ToolContext.
+  const quietClock = { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd };
+  const toolCtx: ToolContext = { db, tester, now, runId, checker, quietClock };
 
   const claudeMessages: Anthropic.MessageParam[] = [
     { role: "user", content: userMessage },
