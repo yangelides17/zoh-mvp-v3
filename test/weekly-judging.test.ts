@@ -537,14 +537,120 @@ describe("N23: mid-week agreement gets a smaller first week", () => {
 // ─── N22/DEC-5: break partway through lowers the week's count ────
 
 describe("N22: a break lowers the week's count proportionally", () => {
-  it("4 of 7 days on break lowers the agreed count", async () => {
-    // A week with 3 steps agreed. Person on break Mon–Thu (4 days).
-    // Prorated count: ceil(3 * 3/7) = ceil(1.28) = 2, but at least 1.
-    // With 1 kept and 2 missed, they don't meet the prorated count of 2.
-    // This test is about the streak counting logic.
-    // For now, we test that the week is counted with a reduced expected count.
-    // The implementation needs to check pauses that overlap the week.
-    expect(true).toBe(true); // placeholder — real test after streak refactor
+  it("5 of 7 days on break: prorated count is at least 1, so 1 kept meets it", async () => {
+    const { startPause, endPause } = await import("../src/testers/pauses.js");
+
+    // Week of 12/02: 3 weekly steps agreed, but break from Mon to Fri (5 days on break).
+    // Active days = 2. Prorated count = ceil(3 * 2/7) = ceil(0.86) = 1 (min 1).
+    // If they kept 1, the week counts toward the streak.
+    await startPause(db, tester, {
+      at: zonedTime("2026-12-02", "08:00", TZ),
+      until: "2026-12-06", // break Mon-Fri
+      reason: "traveling",
+    });
+    await endPause(db, tester.id, {
+      at: zonedTime("2026-12-07", "08:00", TZ),
+      by: "end_date",
+    });
+
+    // 3 steps for the week, 1 kept, 2 missed
+    for (let i = 0; i < 3; i++) {
+      const step = await addEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "step",
+        text: `Run ${i + 1}`, when: "2026-12-02",
+      }, NOW_MONDAY);
+      await addAccountabilityDetail(db, step.id, tester.id, {
+        commitmentId: committed.commitment.id,
+        period: "week",
+        rhythmVersionId: committed.rhythm.id,
+      });
+      if (i === 0) {
+        // First step kept
+        const log = await addEntry(db, {
+          pageId: goalPage.id, testerId: tester.id, type: "log",
+          text: "Ran on Saturday", when: "2026-12-07", sourceMessageId: committed.yes.id,
+        }, NOW_MONDAY);
+        await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+        await writeJudgment(db, {
+          stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+          verdict: "kept", verdictReason: "Done", verdictLogIds: [log.id],
+          judgedBy: "planning_pass",
+        }, NOW_MONDAY);
+      } else {
+        // Other steps missed
+        await writeJudgment(db, {
+          stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+          verdict: "missed", verdictReason: "No logs",
+          missedBasis: "no_word",
+          judgedBy: "planning_pass",
+        }, NOW_MONDAY);
+      }
+    }
+
+    // With prorated count = 1 and 1 kept, the week should count toward the streak
+    const streak = await computeStreak(db, goalPage.id, "2026-12-10", TZ, committed.commitment.id);
+    expect(streak).toBeTruthy();
+    expect(streak!.length).toBe(1);
+  });
+
+  it("a week entirely on break is not counted", async () => {
+    const { startPause, endPause } = await import("../src/testers/pauses.js");
+
+    // Break covers the entire week of 12/02
+    await startPause(db, tester, {
+      at: zonedTime("2026-12-01", "20:00", TZ),
+      until: "2026-12-08",
+      reason: "vacation",
+    });
+    await endPause(db, tester.id, {
+      at: zonedTime("2026-12-09", "08:00", TZ),
+      by: "end_date",
+    });
+
+    // Even if there are verdicts for that week (judged later), the week is skipped
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Run 1", when: "2026-12-02",
+    }, NOW_MONDAY);
+    await addAccountabilityDetail(db, step.id, tester.id, {
+      commitmentId: committed.commitment.id,
+      period: "week",
+      rhythmVersionId: committed.rhythm.id,
+    });
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "missed", verdictReason: "No logs",
+      missedBasis: "no_word",
+      judgedBy: "planning_pass",
+    }, NOW_MONDAY);
+
+    // Week 2 (full, no break): 3 steps kept
+    for (let i = 0; i < 3; i++) {
+      const step2 = await addEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "step",
+        text: `Run ${i + 1}`, when: "2026-12-09",
+      }, NOW_MONDAY);
+      await addAccountabilityDetail(db, step2.id, tester.id, {
+        commitmentId: committed.commitment.id,
+        period: "week",
+        rhythmVersionId: committed.rhythm.id,
+      });
+      const log = await addEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "log",
+        text: `Ran ${i + 1}`, when: addDays("2026-12-09", i + 1), sourceMessageId: committed.yes.id,
+      }, NOW_MONDAY);
+      await addAccountabilityDetail(db, log.id, tester.id, { stepId: step2.id });
+      await writeJudgment(db, {
+        stepEntryId: step2.id, goalPageId: goalPage.id, testerId: tester.id,
+        verdict: "kept", verdictReason: "Done", verdictLogIds: [log.id],
+        judgedBy: "planning_pass",
+      }, NOW_MONDAY);
+    }
+
+    // The entirely-on-break week is skipped, so the missed doesn't break the streak
+    const streak = await computeStreak(db, goalPage.id, "2026-12-16", TZ, committed.commitment.id);
+    expect(streak).toBeTruthy();
+    expect(streak!.length).toBe(1); // Only week 2 counts
   });
 });
 

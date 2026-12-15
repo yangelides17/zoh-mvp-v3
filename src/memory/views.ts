@@ -512,23 +512,45 @@ export async function computeStreak(
 
     // The commitment's createdAt determines if the first week is partial (N23)
     let commitmentCreatedDate: string | null = null;
+    let testerId: string | null = null;
     if (commitmentId) {
-      const [cRow] = await db.select({ createdAt: memoryEntries.createdAt })
+      const [cRow] = await db.select({ createdAt: memoryEntries.createdAt, testerId: memoryEntries.testerId })
         .from(memoryEntries).where(eq(memoryEntries.id, commitmentId)).limit(1);
-      if (cRow) commitmentCreatedDate = localDate(cRow.createdAt, timeZone);
+      if (cRow) {
+        commitmentCreatedDate = localDate(cRow.createdAt, timeZone);
+        testerId = cRow.testerId;
+      }
     }
 
+    // #465 N22 (DEC-5): load pauses to check for breaks overlapping each week
+    const { pausesSince } = await import("../testers/pauses.js");
+    const { addDays: ad, zonedTime: zt } = await import("../time.js");
     const mondays = [...weekMap.keys()].sort();
+    const earliestMonday = mondays[0]!;
+    const pauses = testerId ? await pausesSince(db, testerId, zt(earliestMonday, "00:00", timeZone)) : [];
+
     const weeks = mondays.map((monday) => {
       const verdicts = weekMap.get(monday)!;
-      // Count of non-dropped weekly steps for this commitment in this week
-      const agreedCount = verdicts.length;
+      const fullAgreed = verdicts.length;
+
+      // N22 (DEC-5): count how many days in this week were on a break
+      let breakDays = 0;
+      for (let d = 0; d < 7; d++) {
+        const dayDate = ad(monday, d);
+        const dayEnd = zt(dayDate, "23:59", timeZone).getTime();
+        const onBreak = pauses.some((p) =>
+          p.startedAt.getTime() <= dayEnd && (p.endedAt === null || p.endedAt.getTime() > dayEnd),
+        );
+        if (onBreak) breakDays++;
+      }
+      const activeDays = 7 - breakDays;
+      // Prorate: ceil(fullAgreed * activeDays / 7), minimum 1 when activeDays > 0, 0 when entirely on break
+      const agreedCount = activeDays <= 0 ? 0 : Math.max(1, Math.ceil(fullAgreed * activeDays / 7));
+
       // N23: is this the first partial week?
       let isFirstPartial = false;
       if (commitmentCreatedDate && monday === mondays[0]) {
-        // If commitment was created after Monday of this week, it's partial
-        const mondayDate = monday;
-        if (commitmentCreatedDate > mondayDate) isFirstPartial = true;
+        if (commitmentCreatedDate > monday) isFirstPartial = true;
       }
       return { monday, verdicts, agreedCount, isFirstPartial };
     });
