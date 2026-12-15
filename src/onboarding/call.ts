@@ -175,12 +175,18 @@ Their feedback: what they said about ZOH and about the onboarding itself (the ca
 The plan: the plan as agreed (the step, when, how long, which days, how they'll show it) and the next step.
 Only what they said or agreed to; the founders' own words are context, not facts about the person. Never invent. End with the line "${NOT_TRUE}" and nothing under it.`;
 
-/** #284: the card from both transcripts and every text since the first step. Replaces any card not yet approved. */
+/** #284: the card from both transcripts and every text since the first step. Replaces any card not yet approved.
+ *  #465 N12: gated on an open commitment, not planLockedAt (which confirmCall now sets immediately). */
 export async function makeCard(deps: Pick<RecordingDeps, "db" | "model" | "now">, testerId: string, at: Date): Promise<OnboardingCall | string> {
   const { db } = deps;
   const call = await getCall(db, testerId);
-  if (!call?.planLockedAt) return "The card comes once their plan is locked.";
+  if (!call?.confirmedAt) return "The card comes after a founder confirms the call.";
   if (call.cardApprovedAt) return "Already approved.";
+  // N12: the card requires an open commitment — the person must have said yes by text first.
+  const [commitment] = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, testerId), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")))
+    .limit(1);
+  if (!commitment) return "The card comes once they've committed by text.";
   const [tester] = await db.select().from(testers).where(eq(testers.id, testerId));
   const since = call.confirmedAt ?? call.createdAt;
   const texts = await db
