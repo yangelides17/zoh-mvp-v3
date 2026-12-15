@@ -911,7 +911,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
     for (const need of unmetRhythm) {
       deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
-      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
       if (outcome === "ran") {
         await markRhythmNeedReviewed(deps.db, need.id, now);
@@ -932,7 +932,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, now, tz);
     for (const need of unmetSilence) {
       deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
-      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
       const sKey = await silenceKey(deps.db, need.commitmentId, date);
       if (outcome === "ran") {
@@ -971,7 +971,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     const [marked] = await deps.db.select({ id: scheduleNeeds.id }).from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, unmetRule.ruleId), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
     if (!marked) {
       deps.log.info({ contact: maskNumber(tester.phone), ruleId: unmetRule.ruleId, rule: unmetRule.ruleTitle }, "Required rule has no text planned; running planner");
-      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for required rule failed"); outcome = "failed"; }
       // A held lock tries again next tick; anything else was this rule's one run today.
       if (outcome !== "skipped_lock") {
