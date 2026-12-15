@@ -3,7 +3,7 @@
  * End to end through wiring: save a tester's account, load it, verify the state matches.
  */
 import { describe, expect, it, beforeEach } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { makeDb, FakeMedia, ME, DEV } from "./helpers.js";
 import * as schema from "../src/db/schema.js";
 import { exportBundle, importBundle } from "../src/checkpoint/bundle.js";
@@ -347,5 +347,74 @@ describe("checkpoint export/import", () => {
     // And must not point to any message in the first account
     const firstAccountMsgIds = new Set(msgs.map((m) => m.id));
     expect(firstAccountMsgIds.has(reply2!.inReplyTo!)).toBe(false);
+  });
+
+  it("text[] columns (serves_commitments, verdict_log_ids) survive roundtrip", async () => {
+    // Seed a tester "Alex" with accountability rows that have text[] columns.
+    const [alex] = await db.insert(schema.testers).values({
+      phone: ME, phase: "active", timeZone: "America/New_York", timeZoneStatus: "confirmed",
+      consentAt: new Date("2026-12-01"), contextStartedAt: new Date("2026-12-01"),
+      name: "Alex",
+    }).returning();
+    const tid = alex!.id;
+
+    const [rootPage] = await db.insert(schema.memoryPages).values({
+      testerId: tid, tier: 0, kind: "root", title: "Alex",
+    }).returning();
+    const [goalPage] = await db.insert(schema.memoryPages).values({
+      testerId: tid, tier: 1, kind: "goal", title: "Exercise daily", parentId: rootPage!.id,
+    }).returning();
+
+    // Rhythm entry with serves_commitments (text[]) — no commitmentId FK to avoid
+    // the deferred-FK update issue on memory_entry_accountability (PK is entry_id, not id).
+    const [rhythm] = await db.insert(schema.memoryEntries).values({
+      pageId: goalPage!.id, testerId: tid, type: "rhythm", status: "open",
+      text: "every weekday around 07:00", origin: "stated",
+    }).returning();
+    const fakeCommitId = "aaaa1111-0000-4000-8000-000000000001";
+    await db.insert(schema.memoryEntryAccountability).values({
+      entryId: rhythm!.id, testerId: tid,
+      servesCommitments: [fakeCommitId],
+    });
+
+    // Judgment entry with verdict_log_ids (text[]) — same approach, no deferred FKs.
+    const [judgment] = await db.insert(schema.memoryEntries).values({
+      pageId: goalPage!.id, testerId: tid, type: "judgment", status: "current",
+      text: "kept: ran 2.5 miles", origin: "stated",
+    }).returning();
+    const fakeLogId = "bbbb2222-0000-4000-8000-000000000002";
+    await db.insert(schema.memoryEntryAccountability).values({
+      entryId: judgment!.id, testerId: tid,
+      verdict: "kept", verdictReason: "ran 2.5 miles",
+      verdictLogIds: [fakeLogId], judgedBy: "coach",
+    });
+
+    // Export
+    const bundle = await exportBundle({
+      db, media, testerId: tid, testerPhone: ME, migrationIdx: 50,
+      takenAt: new Date("2026-12-10T12:00:00Z"), embedMedia: true,
+    });
+
+    // Import into a fresh tester
+    const targetId = await createTarget(DEV);
+    await importBundle({ db, media, bundle, targetTesterId: targetId, targetPhone: DEV, checkpointName: "text-arr" });
+
+    // Verify: rhythm's serves_commitments is a real array, not null
+    const importedRhythms = await db.select().from(schema.memoryEntries)
+      .where(and(eq(schema.memoryEntries.testerId, targetId), eq(schema.memoryEntries.type, "rhythm")));
+    expect(importedRhythms).toHaveLength(1);
+    const [rhythmDetail] = await db.select().from(schema.memoryEntryAccountability)
+      .where(eq(schema.memoryEntryAccountability.entryId, importedRhythms[0]!.id));
+    expect(rhythmDetail!.servesCommitments).toBeInstanceOf(Array);
+    expect(rhythmDetail!.servesCommitments).toHaveLength(1);
+
+    // Verify: judgment's verdict_log_ids is a real array, not null
+    const importedJudgments = await db.select().from(schema.memoryEntries)
+      .where(and(eq(schema.memoryEntries.testerId, targetId), eq(schema.memoryEntries.type, "judgment")));
+    expect(importedJudgments).toHaveLength(1);
+    const [judgmentDetail] = await db.select().from(schema.memoryEntryAccountability)
+      .where(eq(schema.memoryEntryAccountability.entryId, importedJudgments[0]!.id));
+    expect(judgmentDetail!.verdictLogIds).toBeInstanceOf(Array);
+    expect(judgmentDetail!.verdictLogIds).toHaveLength(1);
   });
 });

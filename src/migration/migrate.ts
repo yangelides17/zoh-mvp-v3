@@ -62,6 +62,7 @@ export interface MigrateResult {
   rulesReScoped: number;
   pointersRewritten: number;
   pointersCancelled: number;
+  plannerEntriesCancelled: number;
   rhythmNeedsCreated: number;
   silenceNeedsCreated: number;
   streakOld: number;
@@ -77,6 +78,7 @@ export interface MigrateResult {
   oldGoals: { slug: string; catalogTitle: string }[];
   /** Fix 1: existing goal pages when goal matching fails. */
   existingGoalPages: { ref: string; title: string; parentTitle: string | null }[];
+  adoptedPageTitle: string | null;
   /** Fix 6: the commitment text written. */
   commitmentText: string | null;
   /** Fix 6: each rhythm version's details. */
@@ -157,12 +159,13 @@ function emptyResult(tester: Tester): MigrateResult {
     logs: 0, logsWithProof: 0,
     resultsMergedIntoStepLogs: 0, resultsStandalone: 0,
     resultsConverted: { toFacts: 0 },
-    rulesReScoped: 0, pointersRewritten: 0, pointersCancelled: 0,
+    rulesReScoped: 0, pointersRewritten: 0, pointersCancelled: 0, plannerEntriesCancelled: 0,
     rhythmNeedsCreated: 0, silenceNeedsCreated: 0,
     streakOld: 0, streakNew: null, streakMismatch: false, streakAnchorDate: null,
     phaseTransition: null, needsConfirmation: false, quotedYesSource: null,
     skipped: false,
     oldGoals: [], existingGoalPages: [],
+    adoptedPageTitle: null,
     commitmentText: null, rhythmDetails: [], stepDetails: [],
     quotedYesText: null, rulesConverted: [], takeawaysMigrated: 0,
   };
@@ -340,6 +343,9 @@ async function runMigration(
   // 2f. Schedule pointers: rewrite from plan/goal kinds to memory_entry/memory_page
   await migratePointers(db, tester, planToCommitment, planToRhythm, goalSlugToPage, result);
 
+  // Cancel pending planner entries: the planning pass at migration replaces them.
+  await cancelPlannerEntries(db, tester, result);
+
   // Phase transition
   if (tester.phase === "planning") {
     const hasCommitment = result.commitments > 0;
@@ -373,6 +379,7 @@ async function adoptOrCreateGoalPage(
     const page = allGoalPages.find((p) => p.id.startsWith(pageId));
     if (page) {
       result.goalPageAdopted = true;
+      result.adoptedPageTitle = page.title;
       if (role === "dropped" && page.status !== "dropped") {
         await db.update(memoryPages).set({ status: "dropped", updatedAt: now }).where(eq(memoryPages.id, page.id));
       }
@@ -814,6 +821,25 @@ async function migratePointers(
   }
 }
 
+// ─── Cancel planner entries ─────────────────────────────────────────────
+
+/**
+ * Cancel every pending schedule entry created by the planner for this tester.
+ * The planning pass at migration replaces them; coach and person entries stay.
+ */
+async function cancelPlannerEntries(db: Db, tester: Tester, result: MigrateResult): Promise<void> {
+  const now = new Date();
+  const pending = await db.select({ id: scheduleEntries.id, createdBy: scheduleEntries.createdBy })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending")));
+
+  for (const entry of pending) {
+    if (entry.createdBy !== "planner") continue;
+    await cancelEntry(db, entry.id, "cancelled: replaced by the planning pass at migration", "migration", now);
+    result.plannerEntriesCancelled++;
+  }
+}
+
 // ─── Takeaways migration (Fix 7) ────────────────────────────────────────
 
 async function migrateTakeaways(
@@ -859,7 +885,8 @@ export function formatReport(result: MigrateResult): string {
     lines.push(`  ${label}: ${value ?? "none"}`);
   };
 
-  add("Goal page", result.goalPageAdopted ? `adopted "${result.goalTitle}"`
+  add("Goal page", result.goalPageAdopted
+    ? `adopted "${result.adoptedPageTitle}" (old goal: ${result.goalTitle})`
     : result.goalPageCreated ? `created "${result.goalTitle}"`
     : "none");
 
@@ -917,6 +944,9 @@ export function formatReport(result: MigrateResult): string {
 
   // Pointers
   add("Pointers", `rewritten ${result.pointersRewritten}, cancelled ${result.pointersCancelled}`);
+
+  // Planner entries cancelled
+  add("Planner entries cancelled", result.plannerEntriesCancelled);
 
   // Takeaways
   if (result.takeawaysMigrated > 0) {

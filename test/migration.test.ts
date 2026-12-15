@@ -15,6 +15,7 @@ import {
   plans,
   rules,
   scheduleEntries,
+  scheduleEvents,
   schedulePointers,
   stepDays,
   takeaways,
@@ -388,6 +389,60 @@ describe("rules and pointers", () => {
   });
 });
 
+// ─── Planner entry cancellation ─────────────────────────────────────────
+
+describe("planner entry cancellation", () => {
+  it("pending planner entries are cancelled; coach entries stay pending", async () => {
+    const tooLate = new Date(NOW.getTime() + 2 * 60 * 60_000);
+
+    // 2 planner entries
+    const [plannerEntry1] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt: NOW, tooLateAt: tooLate, purpose: "Kickoff",
+      why: "Morning text", createdBy: "planner", status: "pending",
+      createdAt: NOW, updatedAt: NOW,
+    }).returning();
+    await db.insert(schedulePointers).values({ entryId: plannerEntry1!.id, kind: "plan", ref: plan1.id });
+
+    const [plannerEntry2] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt: new Date(NOW.getTime() + 60_000), tooLateAt: tooLate, purpose: "Check-in",
+      why: "Evening text", createdBy: "planner", status: "pending",
+      createdAt: NOW, updatedAt: NOW,
+    }).returning();
+    await db.insert(schedulePointers).values({ entryId: plannerEntry2!.id, kind: "plan", ref: plan2.id });
+
+    // 1 coach entry
+    const [coachEntry] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt: new Date(NOW.getTime() + 120_000), tooLateAt: tooLate, purpose: "Follow-up",
+      why: "Coach follow-up", createdBy: "coach", status: "pending",
+      createdAt: NOW, updatedAt: NOW,
+    }).returning();
+
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.plannerEntriesCancelled).toBe(2);
+
+    // Both planner entries cancelled
+    const [pe1] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, plannerEntry1!.id));
+    expect(pe1!.status).toBe("cancelled");
+    const [pe2] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, plannerEntry2!.id));
+    expect(pe2!.status).toBe("cancelled");
+
+    // Coach entry still pending
+    const [ce] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, coachEntry!.id));
+    expect(ce!.status).toBe("pending");
+
+    // Schedule events logged for cancelled entries
+    const events = await db.select().from(scheduleEvents)
+      .where(eq(scheduleEvents.kind, "cancelled"));
+    const cancelledIds = events.map((e) => e.entryId);
+    expect(cancelledIds).toContain(plannerEntry1!.id);
+    expect(cancelledIds).toContain(plannerEntry2!.id);
+
+    // Report shows the count
+    const report = formatReport(result);
+    expect(report).toContain("Planner entries cancelled: 2");
+  });
+});
+
 // ─── Idempotent ──────────────────────────────────────────────────────────
 
 describe("idempotent", () => {
@@ -684,5 +739,24 @@ describe("Fix 3: duplicate logs merged", () => {
     expect(result.resultsMergedIntoStepLogs).toBe(1);
     const report = formatReport(result);
     expect(report).toContain("merged into step logs");
+  });
+});
+
+// ─── Adopted page title in report ──────────────────────────────────────
+
+describe("adopted page title in report", () => {
+  it("report shows adopted page title alongside old goal title", async () => {
+    // The beforeEach creates goalPage titled GOAL_TITLE and testerGoal with GOAL_SLUG.
+    // Rename the goal page to something different from the catalog goal title.
+    await db.update(memoryPages).set({ title: "CPA AUD exam" }).where(eq(memoryPages.id, goalPage.id));
+
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.skipped).toBe(false);
+    expect(result.goalPageAdopted).toBe(true);
+    expect(result.adoptedPageTitle).toBe("CPA AUD exam");
+
+    const report = formatReport(result);
+    expect(report).toContain('adopted "CPA AUD exam"');
+    expect(report).toContain(`(old goal: ${GOAL_TITLE})`);
   });
 });
