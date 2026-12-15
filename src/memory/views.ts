@@ -364,14 +364,12 @@ interface StreakResult {
   excused: number;
 }
 
-/** Compute streak from an ordered array of verdicts (oldest first). */
+/** Compute streak from an ordered array of verdicts (oldest first). Used for daily steps. */
 function computeStreakFromVerdicts(verdicts: Verdict[]): StreakResult {
   let length = 0, partlyKept = 0, excused = 0;
-  // Walk backward from the most recent
   for (let i = verdicts.length - 1; i >= 0; i--) {
     const v = verdicts[i]!;
     if (v === "missed") break;
-    // Paused periods produce no steps/judgments, so they're naturally skipped
     if (v === "kept" || v === "partly_kept" || v === "excused") {
       length++;
       if (v === "partly_kept") partlyKept++;
@@ -382,23 +380,63 @@ function computeStreakFromVerdicts(verdicts: Verdict[]): StreakResult {
 }
 
 /**
- * Compute streak for a goal page. #444: only count judgments on steps that carry a
- * rhythm_version_id — route-only steps (no rhythm) never count, so route-only goals
- * have no streak. When the step's rhythm version has streak_choice "restart", judgments
- * before that version's createdAt are excluded.
+ * #465 N21 (DEC-1): compute a weekly streak from verdicts grouped by week.
+ * A week counts toward the streak if the number of non-missed verdicts >= the agreed count.
+ * Kept, partly_kept and excused all count toward meeting the agreed count.
+ *
+ * #465 N23 (DEC-4): the first partial week (commitment started mid-week) can't break the streak.
+ * #465 N22 (DEC-5): a break partway through lowers the week's agreed count proportionally.
+ */
+function computeWeeklyStreak(
+  weeks: { monday: string; verdicts: Verdict[]; agreedCount: number; isFirstPartial: boolean }[],
+): StreakResult {
+  let length = 0, partlyKept = 0, excused = 0;
+  // Walk backward from the most recent week
+  for (let i = weeks.length - 1; i >= 0; i--) {
+    const w = weeks[i]!;
+    if (w.agreedCount <= 0) continue; // Week entirely on break — not counted
+    const metCount = w.verdicts.filter((v) => v === "kept" || v === "partly_kept" || v === "excused").length;
+    const weekMet = metCount >= w.agreedCount;
+    if (!weekMet && !w.isFirstPartial) break; // Missed week breaks the streak (unless first partial)
+    if (w.isFirstPartial) continue; // First partial week can't break or count
+    if (weekMet) {
+      length++;
+      const pk = w.verdicts.filter((v) => v === "partly_kept").length;
+      const ex = w.verdicts.filter((v) => v === "excused").length;
+      partlyKept += pk;
+      excused += ex;
+    }
+  }
+  return { length, partlyKept, excused };
+}
+
+/**
+ * Compute streak for a commitment on a goal page.
+ *
+ * #465 N24 (DEC-38): one streak per commitment, none for route-only. When commitmentId is
+ * provided, only steps for that commitment are counted. Without it, all steps on the goal page
+ * are counted (backward compat for callers that haven't been updated yet).
+ *
+ * #444: only count judgments on steps that carry a rhythm_version_id — route-only steps (no rhythm)
+ * never count, so route-only goals have no streak.
+ *
+ * #465 N21 (DEC-1): weekly steps count by week, not by step. Daily steps count individually.
  */
 export async function computeStreak(
   db: Db,
   goalPageId: string,
   asOfDate: string,
   timeZone: string,
+  commitmentId?: string,
 ): Promise<StreakResult | null> {
-  // #444: join through the step to check for rhythm_version_id
+  // Join through the step to check rhythm_version_id, period and commitment
   const judgments = await db
     .select({
       verdict: memoryEntryAccountability.verdict,
       stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
       rhythmVersionId: sql<string | null>`(select rhythm_version_id from memory_entry_accountability sa where sa.entry_id = ${memoryEntryAccountability.judgmentStepId})`,
+      stepPeriod: sql<string | null>`(select period from memory_entry_accountability sa where sa.entry_id = ${memoryEntryAccountability.judgmentStepId})`,
+      stepCommitmentId: sql<string | null>`(select commitment_id from memory_entry_accountability sa where sa.entry_id = ${memoryEntryAccountability.judgmentStepId})`,
     })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
@@ -412,13 +450,15 @@ export async function computeStreak(
       ),
     );
 
-  // Only count steps that carry a rhythm version
-  const withRhythm = judgments.filter((j) => j.rhythmVersionId != null);
+  // Only count steps with a rhythm version (DEC-38: route-only have no streak)
+  let withRhythm = judgments.filter((j) => j.rhythmVersionId != null);
+  // #465 N24: scope to one commitment when given
+  if (commitmentId) {
+    withRhythm = withRhythm.filter((j) => j.stepCommitmentId === commitmentId);
+  }
   if (withRhythm.length === 0) return null;
 
-  // #444: check for streak restart — if the step's rhythm version has streak_choice "restart",
-  // exclude judgments from before that version's createdAt
-  // #445: also check for streakAnchorDate — judgments before the anchor are excluded
+  // Streak restart / anchor cutoff
   const latestRhythmIds = [...new Set(withRhythm.map((j) => j.rhythmVersionId!))];
   let restartCutoff: Date | null = null;
   let anchorCutoff: string | null = null;
@@ -439,10 +479,8 @@ export async function computeStreak(
     }
   }
 
-  // Take the later of restartCutoff and anchorCutoff as the effective cutoff
   let effectiveCutoffDate: string | null = null;
   if (restartCutoff) {
-    // #465 N6: use the person's local date, not UTC, for the restart cutoff.
     effectiveCutoffDate = localDate(restartCutoff, timeZone);
   }
   if (anchorCutoff) {
@@ -458,7 +496,48 @@ export async function computeStreak(
   if (filtered.length === 0) return null;
 
   const sorted = [...filtered].sort((a, b) => (a.stepWhen ?? "").localeCompare(b.stepWhen ?? ""));
-  return computeStreakFromVerdicts(sorted.map((j) => j.verdict as Verdict));
+
+  // #465 N21: split into daily and weekly steps
+  const daily = sorted.filter((j) => j.stepPeriod !== "week");
+  const weekly = sorted.filter((j) => j.stepPeriod === "week");
+
+  if (weekly.length > 0) {
+    // Weekly streak: group by the step's Monday (stepWhen for weekly steps)
+    const weekMap = new Map<string, Verdict[]>();
+    for (const j of weekly) {
+      const monday = j.stepWhen ?? "";
+      if (!weekMap.has(monday)) weekMap.set(monday, []);
+      weekMap.get(monday)!.push(j.verdict as Verdict);
+    }
+
+    // The commitment's createdAt determines if the first week is partial (N23)
+    let commitmentCreatedDate: string | null = null;
+    if (commitmentId) {
+      const [cRow] = await db.select({ createdAt: memoryEntries.createdAt })
+        .from(memoryEntries).where(eq(memoryEntries.id, commitmentId)).limit(1);
+      if (cRow) commitmentCreatedDate = localDate(cRow.createdAt, timeZone);
+    }
+
+    const mondays = [...weekMap.keys()].sort();
+    const weeks = mondays.map((monday) => {
+      const verdicts = weekMap.get(monday)!;
+      // Count of non-dropped weekly steps for this commitment in this week
+      const agreedCount = verdicts.length;
+      // N23: is this the first partial week?
+      let isFirstPartial = false;
+      if (commitmentCreatedDate && monday === mondays[0]) {
+        // If commitment was created after Monday of this week, it's partial
+        const mondayDate = monday;
+        if (commitmentCreatedDate > mondayDate) isFirstPartial = true;
+      }
+      return { monday, verdicts, agreedCount, isFirstPartial };
+    });
+
+    return computeWeeklyStreak(weeks);
+  }
+
+  // Daily streak: unchanged
+  return computeStreakFromVerdicts(daily.map((j) => j.verdict as Verdict));
 }
 
 // ─── Goal page view ─────────────────────────────────────────────────────

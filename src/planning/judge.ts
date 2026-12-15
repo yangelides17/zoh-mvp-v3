@@ -47,6 +47,12 @@ export async function findEndedSteps(
         eq(memoryEntries.status, "open"),
         sql`((${memoryEntryAccountability.period} = 'day' AND ${memoryEntries.when} < ${asOfDate})
           OR (${memoryEntryAccountability.period} = 'week' AND ${memoryEntries.when}::date + 6 < ${asOfDate}::date))`,
+        // #465 F11: skip steps whose commitment is paused — judging freezes while paused.
+        sql`NOT EXISTS (
+          SELECT 1 FROM memory_entries c
+          WHERE c.id = ${memoryEntryAccountability.commitmentId}
+            AND c.status = 'paused'
+        )`,
       ),
     )
     .orderBy(asc(memoryEntries.when));

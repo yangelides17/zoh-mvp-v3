@@ -260,7 +260,8 @@ async function revertExpiredTemporaryRhythms(
       eq(memoryEntries.testerId, tester.id),
       eq(memoryEntries.type, "rhythm"),
       eq(memoryEntries.status, "open"),
-      lte(memoryEntryAccountability.untilDate, date),
+      // #465 F26: the last day counts in full; revert the day AFTER.
+      sql`${memoryEntryAccountability.untilDate} < ${date}`,
     ));
 
   for (const { entry, detail } of expiredRhythms) {

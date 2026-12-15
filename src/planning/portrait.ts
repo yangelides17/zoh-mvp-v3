@@ -146,7 +146,8 @@ export async function buildPlanningPortrait(
     // Compute streaks per commitment
     for (const cv of gv.commitments) {
       if (cv.entry.status !== "open") continue;
-      const streak = await computeStreak(db, gv.page.id, date, tester.timeZone);
+      // #465 N24 (DEC-38): streak is per commitment, not per goal.
+      const streak = await computeStreak(db, gv.page.id, date, tester.timeZone, cv.entry.id);
       if (streak && streak.length > 0) {
         const parts = [`streak ${streak.length}`];
         if (streak.partlyKept) parts.push(`${streak.partlyKept} partly`);
