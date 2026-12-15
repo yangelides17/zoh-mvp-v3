@@ -893,36 +893,45 @@ describe("#305 leftovers", () => {
 
 // ---- #465 N1: onboarding follow-up cap (DEC-30) ----
 
-describe("#465 N1: 20 silent days give 3 follow-ups and 1 alert", () => {
-  it("follow-up fires on days 1, 2, 4 then stops", async () => {
-    const { onboardingCalls } = await import("../src/db/schema.js");
-    const { syncRuleDefaults: syncDefaults, copyRulesForTester } = await import("../src/schedule/seed.js");
-    const { FOLLOWUP_DAYS } = await import("../src/schedule/dispatcher.js");
+describe("#465 N1: onboarding follow-up cap with evening confirm, hour by hour", () => {
+  it("confirmed Monday 7 pm ET → fires Tue, Wed, Fri; 1 alert; nothing else", async () => {
+    const { onboardingCalls, consoleMessages } = await import("../src/db/schema.js");
+    const { copyRulesForTester } = await import("../src/schedule/seed.js");
 
-    // Set up an onboarding tester confirmed 0 days ago
-    const confirmAt = new Date("2026-12-01T12:00:00Z");
+    // Monday Dec 1 at 7 pm ET = Tue Dec 2 00:00 UTC
+    const confirmAt = new Date("2026-12-02T00:00:00Z");
     const onbTester = await insertTester({ phone: "+19085550300", phase: "onboarding" });
     await db.insert(onboardingCalls).values({ testerId: onbTester.id, confirmedAt: confirmAt });
     await copyRulesForTester(db, onbTester.id);
 
     let plannerCalls = 0;
     const runPlanner = async () => { plannerCalls++; return "ran" as const; };
+    const fireDays: string[] = [];
 
-    // Simulate 20 days
-    const days: { day: number; calls: number }[] = [];
-    for (let day = 0; day <= 20; day++) {
-      const now = new Date(confirmAt.getTime() + day * 24 * 60 * 60_000 + 10 * 60 * 60_000); // 10h after confirm each day
+    // Hour by hour from confirm through 20 days
+    for (let h = 0; h < 20 * 24; h++) {
+      const now = new Date(confirmAt.getTime() + h * 60 * 60_000);
       const prevCalls = plannerCalls;
       const d = createDispatcher(deps({ runPlanner, now: () => now }));
       const t = (await db.select().from(testers).where(eq(testers.id, onbTester.id)))[0]!;
       await d.tickTester(t, now);
       await d.waitForPlanner();
-      if (plannerCalls > prevCalls) days.push({ day, calls: plannerCalls - prevCalls });
+      if (plannerCalls > prevCalls) {
+        // Record the local date
+        const localDate = now.toLocaleString("en-CA", { timeZone: "America/New_York" }).split(",")[0]!;
+        if (!fireDays.includes(localDate)) fireDays.push(localDate);
+      }
     }
 
-    // Should have fired on days 1, 2, 4 only → 3 follow-ups
-    expect(days.map((d) => d.day)).toEqual([...FOLLOWUP_DAYS]);
+    // Days 1, 2, 4 from confirm on Mon Dec 1 ET: Tue Dec 2, Wed Dec 3, Fri Dec 5
+    expect(fireDays).toEqual(["2026-12-02", "2026-12-03", "2026-12-05"]);
     expect(plannerCalls).toBe(3);
+
+    // Exactly 1 alert
+    const alerts = await db.select().from(consoleMessages).where(
+      require("drizzle-orm").eq(consoleMessages.topic, "onboarding_stall"),
+    );
+    expect(alerts).toHaveLength(1);
   });
 });
 

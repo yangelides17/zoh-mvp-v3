@@ -901,21 +901,28 @@ export const FOLLOWUP_DAYS = [1, 2, 4] as const;
 /** After this many days with no commitment, alert the founders and stop. */
 const FOLLOWUP_ALERT_DAY = FOLLOWUP_DAYS[FOLLOWUP_DAYS.length - 1]! + 1; // day 5
 
-/** Is the onboarding follow-up allowed today? Returns false (and alerts) when the cap is hit. */
+/** Is the onboarding follow-up allowed today? Returns false (and alerts) when the cap is hit.
+ * #465 N1: uses local calendar days, not 24-hour blocks, so a Monday 7 pm confirm counts
+ * Tuesday as day 1 regardless of the hour. */
 async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Date, log: Logger): Promise<boolean> {
   const { onboardingCalls } = await import("../db/schema.js");
   const [call] = await db.select({ confirmedAt: onboardingCalls.confirmedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id)).limit(1);
   if (!call?.confirmedAt) return true; // No confirm yet — the first run is always allowed.
-  const daysSinceConfirm = Math.floor((now.getTime() - call.confirmedAt.getTime()) / (24 * 60 * 60_000));
-  if (FOLLOWUP_DAYS.includes(daysSinceConfirm as 1 | 2 | 4)) return true;
-  if (daysSinceConfirm >= FOLLOWUP_ALERT_DAY) {
+  // Local calendar days since confirm
+  const { localDate: ld } = await import("../coach/state.js");
+  const confirmDate = ld(call.confirmedAt, tester.timeZone);
+  const todayDate = ld(now, tester.timeZone);
+  // Date diff in days via UTC noon to avoid DST issues
+  const diff = Math.round((new Date(`${todayDate}T12:00:00Z`).getTime() - new Date(`${confirmDate}T12:00:00Z`).getTime()) / (24 * 60 * 60_000));
+  if (FOLLOWUP_DAYS.includes(diff as 1 | 2 | 4)) return true;
+  if (diff >= FOLLOWUP_ALERT_DAY) {
     await raiseAlert(db, {
       testerId: tester.id, topic: "onboarding_stall",
       key: `onboarding_stall:${tester.id}`,
-      body: `${daysSinceConfirm} days since confirmation and no commitment yet. Follow-ups capped.`,
+      body: `${diff} days since confirmation and no commitment yet. Follow-ups capped.`,
       at: now,
     });
-    log.warn({ contact: maskNumber(tester.phone), daysSinceConfirm }, "Onboarding follow-up capped");
+    log.warn({ contact: maskNumber(tester.phone), daysSinceConfirm: diff }, "Onboarding follow-up capped");
   }
   return false;
 }
