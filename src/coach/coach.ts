@@ -602,9 +602,9 @@ export function createCoach(opts: CoachOptions): Replier {
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
         : isAfterCall
-          // #465 S1: the after-call text gets the full tool set (make_commitment, make_rhythm) so it
-          // can save the agreement from the notes right away, then write the text in the same turn.
-          ? toolsFor(tester)
+          // #465 S1: the after-call text gets the base tools (make_commitment, make_rhythm etc) so it
+          // can save the agreement from the notes right away. No memory lookups: the notes are in the prompt.
+          ? toolsFor(tester).filter((t) => !isMemoryTool(t.name))
           : [
               ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
               ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),

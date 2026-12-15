@@ -9,7 +9,7 @@ import { ensureRequiredPages, pageRef } from "../src/memory/store.js";
 import { CARD_INSTRUCTIONS, NOT_TRUE } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, FakeRecordingTranscriber, ME, makeApp, type FakeStep, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, FakeRecordingTranscriber, ME, makeApp, seedCommitment, type FakeStep, type TestApp } from "./helpers.js";
 
 /**
  * #284: after the call, recording 2 and the summary card; approving the card completes onboarding, and that night's
@@ -59,6 +59,8 @@ async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
     { contactNumber: ME, direction: "outbound", content: "Maya! First step: the white cross.", createdAt: zonedTime("2026-11-10", "18:01", TZ) },
     { contactNumber: ME, direction: "inbound", content: "honestly texting you is fun", createdAt: zonedTime("2026-11-10", "18:20", TZ) },
   ]);
+  // #465 N12: makeCard now requires an open commitment.
+  await seedCommitment(t.db, tester!, zonedTime("2026-11-10", "18:30", TZ));
   return tester!;
 }
 

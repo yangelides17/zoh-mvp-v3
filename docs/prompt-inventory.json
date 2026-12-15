@@ -1559,12 +1559,11 @@
    "reason": "since the answer is something the team wants, not something they owe"
   },
   {
-   "text": "Create a commitment under a goal, on their quoted yes from a recent message. For a goal they already have, give goal_page_id. For a new goal (their first, after onboarding or their call, or another one), give goal_title and goal_area instead and its page is made with the commitment, because a goal only exists once they've agreed to something toward it.",
+   "text": "Create a commitment under a goal, on their quoted yes from a recent message. Code finds the message containing the quote automatically — you give only the quote. For a goal they already have, give goal_page_id. For a new goal (their first, after onboarding or their call, or another one), give goal_title and goal_area instead and its page is made with the commitment, because a goal only exists once they've agreed to something toward it.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_commitment > description",
    "kind": "tool description",
-   "change": "new",
-   "reason": "because a goal only exists once they've agreed to something toward it"
+   "change": "new"
   },
   {
    "text": "p: ref of the goal page, when it exists",
@@ -1599,12 +1598,11 @@
    "rule": false
   },
   {
-   "text": "m: ref of the message containing the quote",
+   "text": "m: ref — optional, code finds it automatically",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_commitment > description",
    "kind": "tool description",
-   "change": "new",
-   "rule": false
+   "change": "new"
   },
   {
    "text": "New version of a commitment (new wording, same route). Needs a fresh quoted yes.",
@@ -1631,12 +1629,11 @@
    "rule": false
   },
   {
-   "text": "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes.",
+   "text": "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes. Code finds the source message automatically.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_rhythm > description",
    "kind": "tool description",
-   "change": "new",
-   "rule": false
+   "change": "new"
   },
   {
    "text": "e: refs of commitments",
@@ -1645,6 +1642,13 @@
    "kind": "tool description",
    "change": "new",
    "rule": false
+  },
+  {
+   "text": "m: ref — optional, code finds it automatically",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_rhythm > description",
+   "kind": "tool description",
+   "change": "new"
   },
   {
    "text": "YYYY-MM-DD for temporary rhythm",
@@ -6049,12 +6053,18 @@
    "rule": false
   },
   {
-   "text": "The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the \"when\" and \"how often\" in the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed. Ask once: \"Does that sound right?\", because one round lets them correct before it's saved. If they correct something, fix it and ask once more. When they confirm — explicitly or by stating what they'll do (\"gym 3x a week\") — call make_commitment with the goal and their words, and make_rhythm, because their own words are what gets saved. Two rounds is the limit, because a third ask feels like the coach isn't listening.",
+   "text": "The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the \"when\" and \"how often\" in the Agreed section of the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed.",
    "file": "docs/coach-voice.md",
    "where": "After the call (rules: afterCall)",
    "kind": "rule",
-   "change": "new",
-   "reason": "because their own words are what gets saved"
+   "change": "new"
+  },
+  {
+   "text": "The same yes rule applies here: if the notes show a specific agreement (\"run 3 times a week after work\"), save it right away with make_commitment and make_rhythm, then say back what you saved with an easy undo (\"Saved — if anything's off, just say so\"). If the notes show something unsettled, ask once to settle it. If they correct something, fix it and save. Two rounds is the limit, because a third ask feels like the coach isn't listening.",
+   "file": "docs/coach-voice.md",
+   "where": "After the call (rules: afterCall)",
+   "kind": "rule",
+   "change": "new"
   },
   {
    "text": "They haven't had their onboarding call yet. Their goal and first step get built on that call, with a person who has heard them out, so until then you're a friendly front desk, not a coach: coaching now would start the conversation the call is for.",
