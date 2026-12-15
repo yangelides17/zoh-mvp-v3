@@ -2871,12 +2871,20 @@
    "reason": "use it when they're waiting on someone"
   },
   {
-   "text": "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+   "text": "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment or rhythm that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'. For commitments and rhythms, source_message is required, because ending what they agreed to needs their word.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
    "change": "new",
-   "rule": false
+   "reason": "ending what they agreed to needs their word"
+  },
+  {
+   "text": "m: ref of the person's message saying it's done or they want to stop, because ending what they agreed to needs their word",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
+   "kind": "tool description",
+   "change": "new",
+   "reason": "ending what they agreed to needs their word"
   },
   {
    "text": "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Needs their message saying so. The goal leaves the coach's daily view and gets a nightly closing review.",
@@ -3145,9 +3153,16 @@
   {
    "text": "This would end ${wouldEnd.length === 1 ? \"a\" : wouldEnd.length} commitment${wouldEnd.length > 1 ? \"s\" : \"\"} or rhythm${wouldEnd.length > 1 ? \"s\" : \"\"}: ${list}. Confirm with them before proceeding.",
    "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > message",
-   "kind": "tool result",
-   "change": "new"
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "moved from src/memory/coach-tools.ts (runMemoryTool > message)"
+  },
+  {
+   "text": "This would end ${wouldEnd.length === 1 ? \"a\" : wouldEnd.length} commitment${wouldEnd.length > 1 ? \"s\" : \"\"} or rhythm${wouldEnd.length > 1 ? \"s\" : \"\"}: ${list}. Confirm with them before proceeding.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "moved from src/memory/coach-tools.ts (runMemoryTool > message)"
   },
   {
    "text": "reopened: ${reopened.join(\", \")}",
@@ -3329,6 +3344,20 @@
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
    "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Closing a ${entry.type} requires source_message: the person's message confirming it.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "Closed ${entryRef(entry.id)}: ${status}.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
+   "kind": "tool result",
    "change": "new"
   },
   {

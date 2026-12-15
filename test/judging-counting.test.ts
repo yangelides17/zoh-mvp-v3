@@ -471,10 +471,10 @@ describe("case 10: forgetting", () => {
     const c = await commit();
     const s = await step(TODAY, c, { rhythm: await rhythm(c) });
 
-    // #465 F12: the first forget returns a warning asking for confirmation
+    // #465 F12: the first forget returns ok:false with a warning asking for confirmation
     const result = await forget([entryRef(c.id)]);
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.message).toContain("would end");
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("would end");
 
     // The commitment is still there — nothing was deleted yet
     expect(await reload(c)).toBeDefined();

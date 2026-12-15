@@ -444,12 +444,13 @@ describe("F27 · unfiled atoms are filed on the second night through the keeper"
     // Update tester so night 2 starts from the right date
     tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
 
-    // Night 2 model: sees the carried atom in COMPARE RESULTS and files it
+    // Night 2 model: sees the carried atom in COMPARE RESULTS, files it with add_entry using the original source
     let sawCarriedAtom = false;
+    let writerRound = 0;
     const night2Model: ClaudeModel = {
       async create(req: ModelRequest): Promise<ModelResponse> {
         const sys = req.system?.map((b: { text: string }) => b.text).join(" ") ?? "";
-        // Compare step
+        // Compare step (not a writer round)
         const userText = req.messages.map(m => typeof m.content === "string" ? m.content : "").join(" ");
         if (userText.includes("CURRENT ENTRIES")) {
           return { content: [{ type: "text", text: "[]" }], stopReason: "end_turn" };
@@ -458,14 +459,32 @@ describe("F27 · unfiled atoms are filed on the second night through the keeper"
         if (sys.includes("carried from previous night") || sys.includes("Runs 3 miles")) {
           sawCarriedAtom = true;
         }
-        // Dismiss the carried atom and write the daily summary
-        return {
-          content: [
-            { type: "tool_use", id: "t1", name: "dismiss_items", input: { items: [1], reason: "Already known" } },
-            { type: "tool_use", id: "t2", name: "write_daily_summary", input: { text: "Good day." } },
-          ],
-          stopReason: "tool_use",
-        };
+        writerRound++;
+        if (writerRound === 1) {
+          // First writer round: extract the root page p: ref from the system prompt
+          const rootMatch = sys.match(/p:([0-9a-f]{8})\s+\[root/);
+          const rootRef = rootMatch ? `p:${rootMatch[1]}` : "p:00000000";
+          return {
+            content: [
+              { type: "tool_use", id: "t0", name: "open_pages", input: { pages: [rootRef] } },
+            ],
+            stopReason: "tool_use",
+          };
+        }
+        if (writerRound === 2) {
+          // Second round: file the carried atom (index 1) using the root page and original source
+          const rootMatch = sys.match(/p:([0-9a-f]{8})\s+\[root/);
+          const rootRef = rootMatch ? `p:${rootMatch[1]}` : "p:00000000";
+          return {
+            content: [
+              { type: "tool_use", id: "t1", name: "add_entry", input: { page: rootRef, type: "fact", text: "Runs 3 miles every morning", source: msgRef, items: [1] } },
+              { type: "tool_use", id: "t2", name: "write_daily_summary", input: { text: "Good day." } },
+            ],
+            stopReason: "tool_use",
+          };
+        }
+        // Further rounds: stop
+        return { content: [{ type: "text", text: "Done." }], stopReason: "end_turn" };
       },
       async check() {},
     };
@@ -477,9 +496,11 @@ describe("F27 · unfiled atoms are filed on the second night through the keeper"
     // The carried atom should have appeared in the model's context
     expect(sawCarriedAtom).toBe(true);
 
-    // Night 2's writer wrote a daily summary (complete = true), so unfiled atoms should be cleared
-    // (The model saw them and accounted for them in its summary — the compare step returned []
-    // so only carried atoms were in the list, and they became held/skipped by the empty compare)
+    // The entry should exist in memory (filed from the carried atom)
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    expect(entries.some(e => e.text === "Runs 3 miles every morning")).toBe(true);
+
+    // Night 2 filed all atoms, so unfiled atoms should be cleared
     const runs = await db.select().from(personNoteRuns).where(eq(personNoteRuns.testerId, tester.id));
     const stillUnfiled = runs.filter(r => r.unfiledAtoms !== null);
     expect(stillUnfiled.length).toBe(0);

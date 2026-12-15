@@ -667,6 +667,9 @@
             "done",
             "dropped"
           ]
+        },
+        "source_message": {
+          "type": "string"
         }
       },
       "required": [

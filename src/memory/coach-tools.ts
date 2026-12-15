@@ -66,7 +66,7 @@ const schemas = {
     })
     .strict(),
   add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional(), commitment: text(40).optional() }).strict(),
-  close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
+  close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]), source_message: text(40).optional() }).strict(),
   close_goal: z.object({ page: text(40), status: z.enum(["done", "dropped"]), source_message: text(40) }).strict(),
   // #410: read-only query tools
   open_items: z.object({}).strict(),
@@ -151,10 +151,10 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "close_item",
-    description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+    description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment or rhythm that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'. For commitments and rhythms, source_message is required, because ending what they agreed to needs their word.",
     input_schema: {
       type: "object",
-      properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] } },
+      properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] }, source_message: { type: "string", description: "m: ref of the person's message saying it's done or they want to stop, because ending what they agreed to needs their word" } },
       required: ["ref", "status"],
     },
   },
@@ -219,7 +219,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook; confirmationNote?: string },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});
@@ -498,9 +498,34 @@ ${memTree}`;
             }
           }
           if (wouldEnd.length > 0) {
-            // Return what would end, so the coach can ask the person before proceeding
             const list = wouldEnd.map(w => `${w.type}: "${w.text}"`).join("; ");
-            return { ok: true, message: `This would end ${wouldEnd.length === 1 ? "a" : wouldEnd.length} commitment${wouldEnd.length > 1 ? "s" : ""} or rhythm${wouldEnd.length > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.`, tester };
+            // #465 F12: if the coach provides a confirmation note (the person's words), verify and proceed
+            if (ctx.confirmationNote) {
+              const { findQuotedYes } = await import("../planning/verify.js");
+              const confirmCheck = await findQuotedYes(db, tester, ctx.confirmationNote, at);
+              if (confirmCheck.ok) {
+                // Confirmed: end the commitments/rhythms and continue the forget
+                const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
+                const msgIds = wouldEnd.map(w => {
+                  const detail = forgottenEntryIds.includes(w.entryId) ? w.entryId : undefined;
+                  return detail;
+                }).filter(Boolean) as string[];
+                // Collect the quote message IDs for the entries that would end
+                const quoteMessageIds: string[] = [];
+                for (const w of wouldEnd) {
+                  const detail = await getAccountabilityDetail(db, w.entryId);
+                  if (detail?.quoteMessageId) quoteMessageIds.push(detail.quoteMessageId);
+                }
+                await endForgottenCommitmentsAndRhythms(db, tester.id, quoteMessageIds, at);
+                // Continue with the rest of the forget flow (don't return)
+              } else {
+                // Confirmation words not found in recent messages
+                return { ok: false, error: `This would end ${wouldEnd.length === 1 ? "a" : wouldEnd.length} commitment${wouldEnd.length > 1 ? "s" : ""} or rhythm${wouldEnd.length > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.` };
+              }
+            } else {
+              // No confirmation: return what would end, so the coach can ask the person
+              return { ok: false, error: `This would end ${wouldEnd.length === 1 ? "a" : wouldEnd.length} commitment${wouldEnd.length > 1 ? "s" : ""} or rhythm${wouldEnd.length > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.` };
+            }
           }
         }
 
@@ -671,9 +696,19 @@ ${memTree}`;
     }
 
     case "close_item": {
-      const { ref, status } = parsed.data as z.infer<typeof schemas.close_item>;
+      const { ref, status, source_message } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      // #465: commitments and rhythms can be closed by the coach with the person's source message
+      if (entry.type === "commitment" || entry.type === "rhythm") {
+        if (!source_message) return { ok: false, error: `Closing a ${entry.type} requires source_message: the person's message confirming it.` };
+        const { verifySourceMessage } = await import("../planning/verify.js");
+        const sourceCheck = await verifySourceMessage(db, tester, source_message, at);
+        if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
+        const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook, { allowAccountability: true });
+        if (!result.ok) return { ok: false, error: result.error };
+        return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+      }
       const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };

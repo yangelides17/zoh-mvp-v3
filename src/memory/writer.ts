@@ -22,6 +22,7 @@ import {
   createPage,
   ensureRequiredPages,
   findEntry,
+  findMessage,
   findPage,
   getGoalTitle,
   getChildren,
@@ -1527,6 +1528,15 @@ export async function writeDay(
       });
     }
     log?.info({ contact: maskNumber(tester.phone), date, carried: previousUnfiled.length }, "Added previous unfiled atoms to tonight's list");
+    // #465 F27: add carried atoms' source message IDs to the day set so validateSource accepts them
+    for (let i = 0; i < previousUnfiled.length; i++) {
+      const prev = previousUnfiled[i] as Partial<Atom>;
+      const src = prev.source?.trim();
+      if (src && src.startsWith("m:")) {
+        const msg = await findMessage(db, tester, src);
+        if (msg && msg.direction === "inbound") inboundMsgIds.add(msg.id);
+      }
+    }
   }
 
   // #421: pre-account held and skipped atoms

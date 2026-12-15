@@ -28,7 +28,7 @@ beforeEach(async () => {
 });
 
 const fresh = async () => (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
-const tool = async (name: string, input: Record<string, unknown>, now: Date) => runTool(db, await loadCoachState(db, await fresh(), { now, isFirstText: false }), name, input, now);
+const tool = async (name: string, input: Record<string, unknown>, now: Date) => runTool(db, await loadCoachState(db, await fresh(), { now, isFirstText: false }), name, input, now, { checker: new FakeClaudeModel("SAFE") });
 const alerts = async (topic: string) => (await db.select().from(consoleMessages).where(and(eq(consoleMessages.kind, "alert"), eq(consoleMessages.topic, topic)))).map((a) => a.body);
 
 describe("founder alerts from judgments", () => {

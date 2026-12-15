@@ -522,7 +522,7 @@ export async function addLog(
 // ─── judge_step ───────────────────────────────────────────────────────
 
 export async function judgeStep(
-  db: Db, tester: Tester, checker: ClaudeModel | undefined, input: {
+  db: Db, tester: Tester, checker: ClaudeModel, input: {
     step: string; verdict: string; reason: string; log_ids?: string[];
     rhythm_quote?: string; constraint_break_notes?: string; source_message?: string;
   }, now: Date,
@@ -534,11 +534,9 @@ export async function judgeStep(
   if (!step) return { ok: false, error: "Step entry not found" };
 
   // Tier 2 narrower check on the reason
-  if (checker) {
-    const forgetTopics = await getForgetTopics(db, tester.id);
-    const rejection = await accountabilitySensitiveCheck(checker, input.reason, forgetTopics);
-    if (rejection) return { ok: false, error: `Blocked by accountability check: ${rejection}` };
-  }
+  const forgetTopics = await getForgetTopics(db, tester.id);
+  const rejection = await accountabilitySensitiveCheck(checker, input.reason, forgetTopics);
+  if (rejection) return { ok: false, error: `Blocked by accountability check: ${rejection}` };
 
   const logIds: string[] = [];
   for (const ref of input.log_ids ?? []) {

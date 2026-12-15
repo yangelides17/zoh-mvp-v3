@@ -81,7 +81,7 @@ const me = async () => (await getTester(t.db, (await t.db.select().from(testers)
 const state = async (now: Date, lastTesterText = "") => loadCoachState(t.db, await me(), { now, isFirstText: false, lastTesterText });
 const block = async (now: Date) => buildStateBlock(await state(now));
 const tool = async (name: string, input: unknown, now: Date, lastTesterText = "") =>
-  runTool(t.db, await state(now, lastTesterText), name, input, now);
+  runTool(t.db, await state(now, lastTesterText), name, input, now, { checker: new FakeClaudeModel("SAFE") });
 const notes = async () => (await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "note"))).filter((e) => e.status === "current").map((e) => e.text);
 
 /** Monday's step, kept: their screenshot at 7:30 pm, logged against the step and judged by ZOH, through its own tools. */
