@@ -131,19 +131,15 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   let timer: NodeJS.Timeout | undefined;
 
   // #465 F14/G11: planner work runs outside the tick chain so a hanging planner never blocks
-  // the next tick. One run at a time per person; MAX_CONCURRENT_PLANNER overall.
-  const plannerRunning = new Set<string>(); // tester IDs currently running planner work
-  let plannerQueue: Promise<unknown> = Promise.resolve();
-  let plannerResolvers: (() => void)[] = []; // waitForPlanner resolvers
+  // the next tick. Each tester gets at most one concurrent run; runs are independent.
+  // tickPlannerWork collects ALL promises from the latest tick for waitForPlanner().
+  const plannerRunning = new Set<string>(); // tester IDs with an active run
+  let tickPlannerWork: Promise<void>[] = [];
 
   function enqueuePlannerWork(tester: Tester, now: Date): void {
-    if (plannerRunning.has(tester.id)) return; // already queued/running for this person
+    if (plannerRunning.has(tester.id)) return; // already running for this person
     plannerRunning.add(tester.id);
-    const work = async () => {
-      // Wait until a slot is available
-      while (plannerRunning.size > MAX_CONCURRENT_PLANNER) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
+    const work = (async () => {
       try {
         await checkRequiredNeeds(deps, tester, now);
         await processReviewQueue(deps, tester, now);
@@ -151,14 +147,9 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
         deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Planner work failed for a tester");
       } finally {
         plannerRunning.delete(tester.id);
-        // Notify waiters if the queue is now empty
-        if (plannerRunning.size === 0) {
-          for (const r of plannerResolvers) r();
-          plannerResolvers = [];
-        }
       }
-    };
-    plannerQueue = plannerQueue.then(work, work);
+    })();
+    tickPlannerWork.push(work);
   }
 
   async function run(now: Date): Promise<void> {
@@ -209,11 +200,13 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       if (timer) clearInterval(timer);
       timer = undefined;
       await chain;
-      await plannerQueue;
+      await Promise.allSettled(tickPlannerWork);
+      tickPlannerWork = [];
     },
     async waitForPlanner() {
-      if (plannerRunning.size === 0) return;
-      return new Promise<void>((resolve) => { plannerResolvers.push(resolve); });
+      const batch = tickPlannerWork;
+      tickPlannerWork = [];
+      await Promise.allSettled(batch);
     },
   };
 }

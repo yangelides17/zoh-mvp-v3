@@ -135,12 +135,12 @@ describe("rhythm need TZ", () => {
 
     let calls = 0;
     const d1759 = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "17:59", TZ) }));
-    await d1759.tick();
+await d1759.tick(); await d1759.waitForPlanner();
     expect(calls).toBe(0);
 
     calls = 0;
     const d1801 = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "18:01", TZ) }));
-    await d1801.tick();
+await d1801.tick(); await d1801.waitForPlanner();
     expect(calls).toBe(1);
   });
 
@@ -148,7 +148,7 @@ describe("rhythm need TZ", () => {
     await createStepWithNeed("2026-12-15", ["18:00"]);
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    for (let i = 0; i < 5; i++) await d.tick();
+for (let i = 0; i < 5; i++) await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1);
   });
 });
@@ -161,12 +161,12 @@ describe("a break they asked for", () => {
     await startPause(db, tester, { at: zonedTime("2026-12-15", "08:00", TZ), reason: "flu" });
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
     expect(await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "need_unmet")))).toEqual([]);
 
     await endPause(db, tester.id, { at: zonedTime("2026-12-15", "18:30", TZ), by: "tester" });
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBeGreaterThanOrEqual(1);
   });
 
@@ -175,7 +175,7 @@ describe("a break they asked for", () => {
     await db.update(testers).set({ reviewQueuedAt: zonedTime("2026-12-15", "09:00", TZ) }).where(eq(testers.id, tester.id));
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
     expect((await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!.reviewQueuedAt).not.toBeNull();
   });
@@ -187,7 +187,7 @@ describe("rhythm with no step on the day", () => {
   it("no rhythm_needs row means no run", async () => {
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
   });
 });
@@ -201,7 +201,7 @@ describe("step plus wake-up", () => {
 
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
   });
 
@@ -221,7 +221,7 @@ describe("step plus wake-up", () => {
 
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0); // met via pointer
   });
 });
@@ -239,7 +239,7 @@ describe("run that fixes the need", () => {
       },
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
 
     const alerts = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
@@ -260,7 +260,7 @@ describe("lock held during review", () => {
     }));
 
     // Tick 1: lock held → skipped, need NOT marked reviewed
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1);
     const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewRanAt).toBeNull();
@@ -271,7 +271,7 @@ describe("lock held during review", () => {
     expect(alerts.filter((a) => a.body?.includes("still unmet"))).toHaveLength(0);
 
     // Tick 2: still skipped (lock still held)
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(2); // tried again
   });
 });
@@ -303,7 +303,7 @@ describe("weekly 3x rhythm", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-15", "10:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0); // step 1 met, steps 2+3 not due yet
 
     // On Dec 17 at 10:00: step 2 is unmet → one run
@@ -312,7 +312,7 @@ describe("weekly 3x rhythm", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-17", "10:00", TZ),
     }));
-    await d17.tick();
+await d17.tick(); await d17.waitForPlanner();
     expect(calls).toBe(1); // step 2 unmet
   });
 });
@@ -342,7 +342,7 @@ describe("silence need lifecycle", () => {
       },
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1);
 
     // Refresh: wake-up exists → need met → reviewedFor cleared
@@ -362,7 +362,7 @@ describe("silence need lifecycle", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-18", "12:00", TZ),
     }));
-    await d2.tick();
+await d2.tick(); await d2.waitForPlanner();
     expect(calls).toBe(1); // fires again, no manual reset needed
   });
 });
@@ -397,7 +397,7 @@ describe("silence: two commitments", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1); // commitment 2 has no wake-up
   });
 });
@@ -425,11 +425,11 @@ describe("milestone rule dispatch", () => {
     expect(calls).toBe(0);
 
     const d17 = makeTick("2026-12-17");
-    for (let i = 0; i < 3; i++) await d17.tick();
+for (let i = 0; i < 3; i++) await d17.tick(); await d17.waitForPlanner();
     expect(calls).toBe(1);
 
     const d20 = makeTick("2026-12-20");
-    for (let i = 0; i < 3; i++) await d20.tick();
+for (let i = 0; i < 3; i++) await d20.tick(); await d20.waitForPlanner();
     expect(calls).toBe(1);
 
     const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
@@ -503,7 +503,7 @@ describe("silence alert key per milestone", () => {
       runPlanner: async () => "ran",
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
-    await d1.tick();
+await d1.tick(); await d1.waitForPlanner();
 
     const alerts1 = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
@@ -527,7 +527,7 @@ describe("silence alert key per milestone", () => {
       runPlanner: async () => "ran",
       now: () => zonedTime("2026-12-22", "12:00", TZ),
     }));
-    await d2.tick();
+await d2.tick(); await d2.waitForPlanner();
 
     const alerts2 = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
@@ -549,7 +549,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
-    await d1.tick();
+await d1.tick(); await d1.waitForPlanner();
     expect(calls).toBe(1);
 
     // Need should have 1 attempt, not exhausted
@@ -558,7 +558,7 @@ describe("failed run retries", () => {
 
     // Tick again immediately — should NOT retry (cooldown)
     calls = 0;
-    await d1.tick();
+await d1.tick(); await d1.waitForPlanner();
     expect(calls).toBe(0);
 
     // Attempt 2: 20 min later, fails
@@ -567,7 +567,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "19:20", TZ),
     }));
-    await d2.tick();
+await d2.tick(); await d2.waitForPlanner();
     expect(calls).toBe(1);
     [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewAttempts).toBe(2);
@@ -578,7 +578,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "19:40", TZ),
     }));
-    await d3.tick();
+await d3.tick(); await d3.waitForPlanner();
     expect(calls).toBe(1);
     [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewAttempts).toBe(3);
@@ -594,7 +594,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "20:00", TZ),
     }));
-    await d4.tick();
+await d4.tick(); await d4.waitForPlanner();
     expect(calls).toBe(0);
   });
 
@@ -605,7 +605,7 @@ describe("failed run retries", () => {
       runPlanner: async () => "ran",
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
 
     const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewAttempts).toBe(3); // MAX, burned immediately
