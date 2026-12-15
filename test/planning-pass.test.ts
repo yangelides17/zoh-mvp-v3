@@ -670,7 +670,7 @@ describe("e2e: pre-milestone rules fire on the right days", () => {
     // Close the commitment → scoped rules should be stopped
     const { closeEntry } = await import("../src/memory/store.js");
     const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
-    await closeEntry(db, ce!, "done", NOW);
+    await closeEntry(db, ce!, "done", NOW, undefined, undefined, { allowAccountability: true });
 
     const after = await db.select().from(rules)
       .where(and(eq(rules.testerId, tester.id), eq(rules.scope, commitmentEntry.id), eq(rules.active, true)));

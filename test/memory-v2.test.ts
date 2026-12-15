@@ -1277,27 +1277,29 @@ describe("v2 forget", () => {
     await ensureRequiredPages(db, tester, at);
     const longTopic = "a".repeat(500);
     const budget: LookupBudget = { lookups: 0, searches: 0 };
+    // #465: checker is required; script it to return empty identification and SAFE for checks
+    const checker = new FakeClaudeModel("SAFE");
+    checker.script('{"entries":[],"pages":[],"summaries":[]}');
     const result = await runMemoryTool(db, tester, "forget", {
       note: longTopic,
-    }, { at, budget, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
+    }, { at, budget, sourceMessageId: msgId, checker });
 
+    // #465 F3: nothing found is still ok (the topic is noted for future avoidance)
     expect(result.ok).toBe(true);
   });
 
   it("root page can't be deleted via forget", async () => {
     const { root } = await ensureRequiredPages(db, tester, at);
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    // Try to forget the root page — it should fail at the v1 level (not a person/subject)
-    // and the v2 deletePage also rejects it
+    // #465: checker is required; script it to return empty identification and SAFE for checks
+    const checker = new FakeClaudeModel("SAFE");
+    checker.script('{"entries":[],"pages":[],"summaries":[]}');
     const result = await runMemoryTool(db, tester, "forget", {
       pages: [pageRef(root.id)],
       note: "root",
-    }, { at, budget, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
+    }, { at, budget, sourceMessageId: msgId, checker });
 
-    // The v1 forget will fail on this ref (not found in v1) and the v2 deletePage rejects root
-    // But the note still gets recorded, so it returns ok
-    // Actually, the v1 path skips if not found and moves to v2 path, which rejects root deletion
-    // but doesn't return an error — it just continues. The forget still succeeds with just the note.
+    // deletePage rejects root (protected kind) but the forget still returns ok
     expect(result.ok).toBe(true);
     // Root page should still exist
     const pages = await getPages(db, tester.id);

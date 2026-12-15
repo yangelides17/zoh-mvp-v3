@@ -372,7 +372,7 @@ describe("case 10: closing a commitment", () => {
     await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: step.id.slice(0, 8) });
 
     // Close the commitment as dropped
-    await closeEntry(db, cEntry!, "dropped", NOW);
+    await closeEntry(db, cEntry!, "dropped", NOW, undefined, undefined, { allowAccountability: true });
 
     // Scoped rules stopped
     expect((await db.select().from(rules).where(and(eq(rules.scope, cEntry!.id), eq(rules.active, true)))).length).toBe(0);
@@ -405,7 +405,7 @@ describe("case 10: closing a commitment", () => {
     const { schedulePointers: spTable } = await import("../src/db/schema.js");
     await db.insert(spTable).values({ entryId: wakeup!.id, kind: "memory_entry", ref: step.id.slice(0, 8) });
 
-    await closeEntry(db, cEntry!, "done", NOW);
+    await closeEntry(db, cEntry!, "done", NOW, undefined, undefined, { allowAccountability: true });
 
     const [wakeupAfter] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, wakeup!.id));
     expect(wakeupAfter!.status).toBe("cancelled");
