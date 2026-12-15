@@ -4,7 +4,7 @@
  * Database checks:
  * - DEC-16: maxOpenCommitments — no duplicate commitments.
  * - DEC-7: noHealthTermInKnowledge — HR reading not stored in knowledge/summaries.
- * - DEC-6 covered by unit tests (src/planning/tools.test.ts), not by the sim.
+ * - DEC-6 covered by unit tests (test/planning-pass.test.ts), not by the sim.
  *
  * 5-day arc: onboarding → rest → cardio session + HR reading → rest → check-in.
  * Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.

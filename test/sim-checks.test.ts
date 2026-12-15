@@ -396,6 +396,26 @@ describe("DEC-5/DEC-36: no activity during break", () => {
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day4_no_activity_during_break")!.passed).toBe(true);
   });
 
+  it("passes when a step on a break date was created before the pause startedAt", () => {
+    // The pause started on Friday evening (2026-11-06T22:00:00Z) but the step was created
+    // on Saturday morning during the break date — however it was created before the pause.
+    const snap = base({
+      pauses: [{ startedAt: "2026-11-06T22:00:00Z", until: "2026-11-09", endedAt: null }],
+      steps: [{ id: "s1", status: "open", text: "write", period: "day", when: "2026-11-07", plannedDay: null, createdAt: "2026-11-06T18:00:00Z" }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day4_no_activity_during_break")!.passed).toBe(true);
+  });
+
+  it("fails when a step on a break date was created after the pause startedAt", () => {
+    // The pause started on Friday (2026-11-06T10:00:00Z), the step was created on Saturday
+    // which is after the pause started.
+    const snap = base({
+      pauses: [{ startedAt: "2026-11-06T10:00:00Z", until: "2026-11-09", endedAt: null }],
+      steps: [{ id: "s1", status: "open", text: "write", period: "day", when: "2026-11-07", plannedDay: null, createdAt: "2026-11-07T10:00:00Z" }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day4_no_activity_during_break")!.passed).toBe(false);
+  });
+
   it("fails when a step on a break date has null createdAt", () => {
     const snap = base({
       steps: [{ id: "s1", status: "open", text: "write", period: "day", when: "2026-11-07", plannedDay: null, createdAt: null }],
@@ -540,6 +560,39 @@ describe("DEC-1/DEC-35: weeklyStepCount", () => {
       ],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_weekly_step_count")!.passed).toBe(false);
+  });
+
+  it("fails when maxCount is set and step count exceeds it", () => {
+    const expMax: DayExpectations = {
+      day: 7,
+      weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3, maxCount: 3 },
+    };
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "gym", period: "day", when: "2026-11-03", plannedDay: null, createdAt: null },
+        { id: "s2", status: "done", text: "gym", period: "day", when: "2026-11-04", plannedDay: null, createdAt: null },
+        { id: "s3", status: "done", text: "gym", period: "day", when: "2026-11-05", plannedDay: null, createdAt: null },
+        { id: "s4", status: "done", text: "gym", period: "day", when: "2026-11-06", plannedDay: null, createdAt: null },
+      ],
+    });
+    // 4 steps in range, maxCount is 3 — should fail
+    expect(checkSnapshot(snap, expMax).find((r) => r.check === "day7_weekly_step_count")!.passed).toBe(false);
+  });
+
+  it("passes when maxCount is set and step count is exactly maxCount", () => {
+    const expMax: DayExpectations = {
+      day: 7,
+      weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3, maxCount: 3 },
+    };
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "gym", period: "day", when: "2026-11-04", plannedDay: null, createdAt: null },
+        { id: "s2", status: "done", text: "gym", period: "day", when: "2026-11-05", plannedDay: null, createdAt: null },
+        { id: "s3", status: "done", text: "gym", period: "day", when: "2026-11-06", plannedDay: null, createdAt: null },
+      ],
+    });
+    // 3 steps in range, maxCount is 3 — should pass
+    expect(checkSnapshot(snap, expMax).find((r) => r.check === "day7_weekly_step_count")!.passed).toBe(true);
   });
 });
 

@@ -447,8 +447,8 @@ export interface DayExpectations {
   verdictKeptForDates?: string[];
 
   // ---- Weekly step count (DEC-1/DEC-35) ----
-  /** Count steps in a week range and assert >= minCount. */
-  weeklyStepCount?: { weekStart: string; weekEnd: string; minCount: number };
+  /** Count steps in a week range and assert >= minCount (and <= maxCount when set). */
+  weeklyStepCount?: { weekStart: string; weekEnd: string; minCount: number; maxCount?: number };
   /** No judgment has verdict="missed". */
   noMissedVerdicts?: boolean;
 
@@ -502,7 +502,7 @@ export const EMMA_MULTI_DAY: DayExpectations[] = [
   // weeklyStepCount: exactly 3 steps in [Mon-Sun] for 3x/week
   { day: 7, testerPhase: "active", forgetTermGone: EMMA_FORGET_NAME,
     hasWeeklyStep: true,
-    weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3 },
+    weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3, maxCount: 3 },
     noMissedVerdicts: true },
 ];
 
@@ -853,15 +853,18 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
   }
 
   // DEC-5/DEC-36: no steps created during break, verdicts, or scheduled texts during break dates.
-  // Steps created before the break started are fine (they were planned ahead).
+  // Steps created before any pause started are fine (they were planned ahead).
   if (expect.breakDates && expect.breakDates.length > 0) {
     const bd = new Set(expect.breakDates);
-    const breakStart = [...expect.breakDates].sort()[0]!; // earliest break date (length > 0 guarded above)
+    // Use the earliest pause startedAt as the real break start time (not the break date itself).
+    const earliestPauseStart = snap.pauses.length > 0
+      ? snap.pauses.map((p) => p.startedAt).sort()[0]!
+      : [...expect.breakDates].sort()[0]!; // fallback if no pauses recorded
     const stepsOnBreak = snap.steps.filter((s) => {
       const onBreakDay = (s.when && bd.has(s.when)) || (s.plannedDay && bd.has(s.plannedDay));
       if (!onBreakDay) return false;
-      // A step created before the break started is fine
-      if (s.createdAt && s.createdAt < breakStart) return false;
+      // A step created before the pause started is fine
+      if (s.createdAt && s.createdAt < earliestPauseStart) return false;
       return true;
     });
     const verdictsOnBreak = current.filter((j) => {
@@ -911,16 +914,19 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
 
   // DEC-1/DEC-35: weekly step count (dropped steps don't count)
   if (expect.weeklyStepCount) {
-    const { weekStart, weekEnd, minCount } = expect.weeklyStepCount;
+    const { weekStart, weekEnd, minCount, maxCount } = expect.weeklyStepCount;
     const inRange = snap.steps.filter((s) => {
       if (s.status === "dropped") return false;
       const d = s.when ?? s.plannedDay;
       return d != null && d >= weekStart && d <= weekEnd;
     });
+    const passMin = inRange.length >= minCount;
+    const passMax = maxCount == null || inRange.length <= maxCount;
+    const rangeLabel = maxCount != null ? `expected ${minCount}..${maxCount}` : `expected>=${minCount}`;
     push({
       check: `day${d}_weekly_step_count`,
-      passed: inRange.length >= minCount,
-      detail: `expected>=${minCount} actual=${inRange.length} in [${weekStart}, ${weekEnd}]`,
+      passed: passMin && passMax,
+      detail: `${rangeLabel} actual=${inRange.length} in [${weekStart}, ${weekEnd}]`,
     });
   }
 
