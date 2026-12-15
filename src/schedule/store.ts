@@ -267,10 +267,10 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
     })
     .returning();
 
-  // Insert pointers (already validated and normalized above)
+  // Insert pointers (already validated and normalized above). #465 F28: refs go through pointerRef.
   if (normalizedPointers?.length) {
     for (const p of normalizedPointers) {
-      await db.insert(schedulePointers).values({ entryId: entry!.id, kind: p.kind, ref: p.ref });
+      await db.insert(schedulePointers).values({ entryId: entry!.id, kind: p.kind, ref: pointerRef(p.ref) });
     }
   }
 
@@ -627,6 +627,21 @@ export async function activeRules(db: Db, testerId: string) {
 /** All rules for a tester (including inactive). */
 export async function allRules(db: Db, testerId: string) {
   return db.select().from(rules).where(eq(rules.testerId, testerId));
+}
+
+// ---- #465 F28/G10: one link format ----
+
+/**
+ * The canonical pointer ref for a UUID: its first 8 hex characters.
+ * Every writer must use this; the database check (migration G10) rejects anything else.
+ */
+export function pointerRef(uuid: string): string {
+  return uuid.replace(/^[emp]:/, "").slice(0, 8).toLowerCase();
+}
+
+/** Compare a pointer ref to a UUID (either direction: ref to full, or full to ref). */
+export function pointerMatches(ref: string, uuid: string): boolean {
+  return pointerRef(uuid) === pointerRef(ref);
 }
 
 export { MAX_PENDING, NEAR_ENTRY_MS, DEFAULT_TOO_LATE_MS, logEvent };

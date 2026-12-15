@@ -414,6 +414,13 @@
       "when": 1797362349629,
       "tag": "0058_unique_pestilence",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797367352337,
+      "tag": "0059_organic_bastion",
+      "breakpoints": true
     }
   ]
 }

@@ -801,13 +801,15 @@ async function migratePointers(
       if (ptr.kind === "plan") {
         const newId = planToCommitment.get(ptr.ref) ?? planToRhythm.get(ptr.ref);
         if (newId) {
-          await db.update(schedulePointers).set({ kind: "memory_entry", ref: `e:${newId.slice(0, 8)}` }).where(eq(schedulePointers.id, ptr.id));
+          // #465 F28: use the canonical 8-char ref (no e: prefix).
+          await db.update(schedulePointers).set({ kind: "memory_entry", ref: newId.slice(0, 8) }).where(eq(schedulePointers.id, ptr.id));
           rewritten = true;
         } else { broken = true; }
       } else if (ptr.kind === "goal") {
         const pageId = goalSlugToPage.get(ptr.ref);
         if (pageId) {
-          await db.update(schedulePointers).set({ kind: "memory_page", ref: `p:${pageId.slice(0, 8)}` }).where(eq(schedulePointers.id, ptr.id));
+          // #465 F28: use the canonical 8-char ref (no p: prefix).
+          await db.update(schedulePointers).set({ kind: "memory_page", ref: pageId.slice(0, 8) }).where(eq(schedulePointers.id, ptr.id));
           rewritten = true;
         } else { broken = true; }
       }

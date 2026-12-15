@@ -22,7 +22,7 @@ import {
   testers,
   type Tester,
 } from "../db/schema.js";
-import { cancelEntry, stopRule } from "./store.js";
+import { cancelEntry, pointerRef, stopRule } from "./store.js";
 
 /**
  * Cancel pending entries whose pointers reference the forgotten items.
@@ -157,7 +157,8 @@ export async function onReplace(db: Db, testerId: string, oldEntryId: string, ne
     const pointers = await db.select().from(schedulePointers).where(and(eq(schedulePointers.entryId, entry.id), eq(schedulePointers.kind, "memory_entry")));
     for (const p of pointers) {
       if (oldEntryId.startsWith(p.ref) || p.ref.startsWith(oldEntryId.slice(0, 8))) {
-        await db.update(schedulePointers).set({ ref: newEntryId }).where(eq(schedulePointers.id, p.id));
+        // #465 F28: use the canonical 8-char ref.
+        await db.update(schedulePointers).set({ ref: pointerRef(newEntryId) }).where(eq(schedulePointers.id, p.id));
       }
     }
   }
