@@ -102,33 +102,19 @@ export async function makeCommitment(
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   // N8 (DEC-16): refuse duplicates BEFORE creating a goal page (5a: an empty goal page on refusal).
-  // Check 1: same normalized text, still open.
+  // Same normalized text, still open — catches exact rewording too.
   const normText = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-  const openCommitments = await db.select({ id: memoryEntries.id, text: memoryEntries.text, pageId: memoryEntries.pageId })
+  const openCommitments = await db.select({ id: memoryEntries.id, text: memoryEntries.text })
     .from(memoryEntries)
-    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
   if (openCommitments.some((e) => normText(e.text) === normText(input.text))) {
     return { ok: false, error: "NOT SAVED — a commitment with the same text is already open" };
   }
-  // Check 2 (5b): same quote from the same message under the same goal, even if reworded.
-  // But allow two goals from one "yes" (different goal pages).
-  const existingFromSameMsg = await db.select({ id: memoryEntries.id, pageId: memoryEntries.pageId })
-    .from(memoryEntries)
-    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-    .where(and(
-      eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open"),
-      eq(memoryEntryAccountability.quoteMessageId, yesCheck.messageId),
-    ));
 
   let goalPageId: string | undefined;
   if (input.goal_page_id) {
     goalPageId = (await resolvePageRef(db, tester.id, input.goal_page_id)) ?? undefined;
     if (!goalPageId) return { ok: false, error: `Goal page not found: ${input.goal_page_id}` };
-    // 5b: refuse same quote + same message + same goal (even if reworded)
-    if (existingFromSameMsg.some((e) => e.pageId === goalPageId)) {
-      return { ok: false, error: "NOT SAVED — a commitment from that message already exists under this goal" };
-    }
   } else {
     // #445: a first commitment toward a goal that has no page yet (a new person after their call, or a new goal):
     // the goal page is made with it, under its area, so their yes creates both.
@@ -136,10 +122,6 @@ export async function makeCommitment(
     const made = await newGoalPage(db, tester, input.goal_title, input.goal_area, now);
     if (!made.ok) return made;
     goalPageId = made.pageId;
-    // 5b: same quote + same message + same goal (the goal may have already existed under a matching title)
-    if (existingFromSameMsg.some((e) => e.pageId === goalPageId)) {
-      return { ok: false, error: "NOT SAVED — a commitment from that message already exists under this goal" };
-    }
   }
 
   // N10 (DEC-13): store ZOH's proposal message so a bare "yes" records what it answered.

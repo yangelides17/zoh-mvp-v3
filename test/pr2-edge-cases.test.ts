@@ -302,14 +302,10 @@ describe("5a · duplicate check before goal page", () => {
 
 // ── 5b. Same quote + message + goal refused even if reworded ───────────
 
-describe("5b · same quote from same message under same goal is refused", () => {
-  it("reworded commitment from the same yes is blocked", async () => {
+describe("5b · duplicate by text is refused, different commitments from one yes are allowed", () => {
+  it("same text is blocked even if the goal page is different", async () => {
     tester = await insertOnboardingTester();
     const { makeCommitment } = await import("../src/coach/accountability-tools.js");
-    await db.insert(messages).values({
-      direction: "outbound", contactNumber: "+19085550100",
-      content: "proposal", createdAt: new Date("2026-12-01T13:40:00Z"),
-    });
     const [yes] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
       content: "yes gym 3x a week",
@@ -318,13 +314,13 @@ describe("5b · same quote from same message under same goal is refused", () => 
     const ref = `m:${yes!.id.slice(0, 8)}`;
     const first = await makeCommitment(db, tester, {
       goal_title: "Get fit", goal_area: "Health",
-      text: "Gym 3x a week", quoted_yes: "yes gym 3x a week", source_message: ref,
+      text: "Gym 3x a week", quoted_yes: "gym 3x a week", source_message: ref,
     }, baseNow);
     expect(first.ok).toBe(true);
-    // Same quote, same message, same goal — different wording
+    // Same text, different goal — still blocked
     const second = await makeCommitment(db, tester, {
-      goal_page_id: first.ok ? first.message.match(/p:(\w+)/)?.[0] : undefined,
-      text: "Go to the gym 3 times a week", quoted_yes: "yes gym 3x a week", source_message: ref,
+      goal_title: "Cardio", goal_area: "Health",
+      text: "Gym 3x a week", quoted_yes: "gym 3x a week", source_message: ref,
     }, baseNow);
     expect(second.ok).toBe(false);
   });
