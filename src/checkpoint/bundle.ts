@@ -50,6 +50,10 @@ function refPreservingId(oldId: string): string {
 const TEXT_ARRAY_COLUMNS = new Set([
   "memory_pages.other_names",
   "memory_daily.source_message_ids",
+  "memory_entry_accountability.serves_commitments",
+  "memory_entry_accountability.verdict_log_ids",
+  "rhythm_needs.expected_work_times",
+  "rhythm_needs.met_by",
 ]);
 
 /** All jsonb columns — string values round-tripped through JSON need an explicit ::jsonb cast. */
