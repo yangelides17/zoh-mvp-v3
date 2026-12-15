@@ -7,23 +7,12 @@
  * NOT meant to be run yet — the onboarding-day failures (no commitment created)
  * block everything downstream. This script is written now so it's ready when
  * the PR2 fixes (F1, S1, F2) land.
- *
- * The arc:
- *   Day 1: Onboarding call + first gym session (should create commitment + rhythm)
- *   Day 2: Rest day — nightly pass runs at 3am, writes daily summary + person notes
- *   Day 3: Gym day — step designed, proof photo, verdict
- *   Day 4: Miss — planned gym but boss drops a deadline, goes silent, misses
- *   Day 5: Morning after the miss — texts excuse, then goes to gym (extra effort)
- *   Day 6: Rest day — sends unrelated brunch photo, light chat
- *   Day 7: Gym day (morning for first time) + weekly step + forget request
- *
- * Database-state checks after each day, not wording.
  */
 
 import { parseArgs } from "node:util";
 import { loadEvalEnv, missingKeyMessage } from "../cli.js";
 import { runSimulation, type SimResult } from "./engine.js";
-import { snapshotDb, runOnboardingDayChecks, runMultiDayChecks, type DbSnapshot, type CheckResult } from "./checks.js";
+import { EMMA_MULTI_DAY, type DbSnapshot } from "./checks.js";
 import { EMMA_PROFILE, EMMA_STYLE, EMMA_ARC, EMMA_CALL_TRANSCRIPT, EMMA_BOX } from "./emma.js";
 import type { SimOptions } from "./engine.js";
 
@@ -55,10 +44,8 @@ async function main() {
   }
 
   console.log(`G6 multi-day: 7-day simulation, budget $${budget}`);
-  console.log("Arc: onboarding → night → gym → miss → recover → rest → weekly+forget\n");
+  console.log("Arc: onboarding → night → gym(+ex mention) → miss → recover → rest → weekly+forget\n");
 
-  // The 7-day arc is built into Emma's persona (EMMA_ARC).
-  // The engine runs day by day; the persona model decides actions based on the arc.
   const opts: SimOptions = {
     persona: { name: "Emma", profile: EMMA_PROFILE, style: EMMA_STYLE, arc: EMMA_ARC },
     callTranscript: EMMA_CALL_TRANSCRIPT,
@@ -67,6 +54,7 @@ async function main() {
     budget,
     personaModel: parsed.values.model,
     verbose: true,
+    dayExpectations: EMMA_MULTI_DAY,
   };
 
   let result: SimResult | undefined;
@@ -104,13 +92,23 @@ async function main() {
     console.log(`  Logs: ${s.logs.length}`);
     console.log(`  Judgments: ${s.judgments.length}`);
     for (const j of s.judgments) {
-      console.log(`    [${j.status}] ${j.text.slice(0, 80)}`);
+      console.log(`    [${j.status}] verdict=${j.verdict ?? "null"} ${j.text.slice(0, 60)}`);
     }
     console.log(`  Goal pages: ${s.goalPages.map((g) => g.title).join(", ") || "NONE"}`);
+    console.log(`  Person notes: ${s.personNotes.length}`);
     console.log(`  Messages: ${s.outboundCount} out, ${s.inboundCount} in`);
     console.log(`  Planner runs: ${s.plannerRuns.length} (${s.plannerRuns.map((p) => p.status).join(", ")})`);
     if (s.backgroundErrors.length > 0) {
       console.log(`  Background errors: ${s.backgroundErrors.join("; ")}`);
+    }
+
+    // Tool calls
+    if (s.toolCalls.length > 0) {
+      console.log(`  Tool calls (${s.toolCalls.length}):`);
+      for (const tc of s.toolCalls) {
+        const status = tc.error ? `ERROR: ${tc.error.slice(0, 120)}` : `OK: ${(tc.result ?? "").slice(0, 80)}`;
+        console.log(`    ${tc.name}(${tc.input.slice(0, 100)}) → ${status}`);
+      }
     }
 
     // Per-day check summaries
@@ -123,16 +121,6 @@ async function main() {
         console.log(`    [FAIL] ${c.check}: ${c.detail ?? ""}`);
       }
     }
-
-    // Expected outcomes (what should be true when the fixes land)
-    console.log("\nExpected outcomes (checked when fixes land):");
-    console.log("  Day 1: commitment + rhythm created, tester active");
-    console.log("  Day 2: nightly pass wrote person notes + daily summary");
-    console.log("  Day 3: step designed, log from proof photo, kept verdict");
-    console.log("  Day 4: step designed, no log, missed judgment (basis: 'no word')");
-    console.log("  Day 5: late report changes day 4 verdict, new step + log");
-    console.log("  Day 6: no step (rest day), nightly pass ran");
-    console.log("  Day 7: weekly step, forget request processed, weekly recap");
 
     console.log(`\nDays completed: ${result.daysCompleted}`);
     console.log(`Total cost: $${result.totalCost.toFixed(4)}`);

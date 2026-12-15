@@ -1,6 +1,7 @@
 /**
  * G6 onboarding-day runner: runs the onboarding day (day 1) three times
- * and reports the end-of-day database state for each run.
+ * and reports the end-of-day database state for each run, including every
+ * coach tool call with its input and error.
  *
  * Usage: npx tsx eval/sim/onboarding-day.ts [--runs <n>] [--budget <n>]
  *
@@ -11,7 +12,7 @@
 import { parseArgs } from "node:util";
 import { loadEvalEnv, missingKeyMessage } from "../cli.js";
 import { runSimulation, type SimResult } from "./engine.js";
-import type { DbSnapshot, CheckResult } from "./checks.js";
+import { ONBOARDING_DAY, type DbSnapshot, type CheckResult, type ToolCall } from "./checks.js";
 import { EMMA_PROFILE, EMMA_STYLE, EMMA_ARC, EMMA_CALL_TRANSCRIPT, EMMA_BOX } from "./emma.js";
 import type { SimOptions } from "./engine.js";
 
@@ -70,6 +71,7 @@ async function main() {
       budget: budgetPerRun,
       personaModel: parsed.values.model,
       verbose: true,
+      dayExpectations: [ONBOARDING_DAY],
     };
 
     let result: SimResult | undefined;
@@ -116,12 +118,27 @@ async function main() {
     console.log(`  Steps: ${s.steps.length}`);
     console.log(`  Logs: ${s.logs.length}`);
     console.log(`  Judgments: ${s.judgments.length}`);
+    for (const j of s.judgments) {
+      console.log(`    [${j.status}] verdict=${j.verdict ?? "null"} ${j.text.slice(0, 60)}`);
+    }
     console.log(`  Goal pages: ${s.goalPages.map((g) => g.title).join(", ") || "NONE"}`);
+    console.log(`  Person notes: ${s.personNotes.length}`);
     console.log(`  Call notes: ${s.callNotes ? "yes" : "NO"}`);
     console.log(`  Messages: ${s.outboundCount} out, ${s.inboundCount} in`);
     console.log(`  Planner runs: ${s.plannerRuns.map((p) => p.status).join(", ") || "none"}`);
     if (s.backgroundErrors.length > 0) {
       console.log(`  Background errors: ${s.backgroundErrors.join("; ")}`);
+    }
+
+    // Tool calls — every call with input and error
+    if (s.toolCalls.length > 0) {
+      console.log(`  Tool calls (${s.toolCalls.length}):`);
+      for (const tc of s.toolCalls) {
+        const status = tc.error ? `ERROR: ${tc.error.slice(0, 120)}` : `OK: ${(tc.result ?? "").slice(0, 80)}`;
+        console.log(`    ${tc.name}(${tc.input.slice(0, 100)}) → ${status}`);
+      }
+    } else {
+      console.log(`  Tool calls: none`);
     }
 
     // Checks
@@ -168,11 +185,13 @@ function emptySnapshot(error?: string): DbSnapshot {
     logs: [],
     judgments: [],
     goalPages: [],
+    personNotes: [],
     callNotes: false,
     outboundCount: 0,
     inboundCount: 0,
     plannerRuns: [],
     backgroundErrors: error ? [error] : [],
+    toolCalls: [],
   };
 }
 

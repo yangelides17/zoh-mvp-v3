@@ -14,11 +14,13 @@ import {
   guardFetch,
   type EvalApp,
 } from "../harness.js";
+import { evalMediaFetcher } from "../media.js";
+import type { MediaFetcher } from "../../src/media/storage.js";
 import { evalApiKey, loadEvalEnv } from "../cli.js";
 import { generateImage } from "./images.js";
 import { createPersona, type Persona, type PersonaAction, type PersonaProfile, type PersonaTurn } from "./persona.js";
 import { simulateCall } from "./call.js";
-import { runDayChecks, snapshotDb, type DbSnapshot } from "./checks.js";
+import { runDayChecks, snapshotDb, type DbSnapshot, type DayExpectations, type ToolCall, ONBOARDING_DAY } from "./checks.js";
 import { writeTranscript, type DaySummary, type TranscriptEntry } from "./transcript.js";
 import * as schema from "../../src/db/schema.js";
 import { guessTimeZone } from "../../src/testers/area-codes.js";
@@ -49,6 +51,8 @@ export interface SimOptions {
   personaModel?: string;
   /** Print verbose logs. */
   verbose?: boolean;
+  /** Per-day expectations for the checks. If not provided, day 1 uses ONBOARDING_DAY. */
+  dayExpectations?: DayExpectations[];
 }
 
 export interface SimResult {
@@ -59,6 +63,28 @@ export interface SimResult {
   /** Final DB snapshot taken before the app closes — the full picture for the report. */
   finalSnapshot: DbSnapshot;
 }
+
+// ---- Sim media store: serves generated images by URL ----
+
+/** In-memory store for sim-generated images so the eval media fetcher can serve them. */
+const _simMedia = new Map<string, { bytes: Uint8Array; contentType: string }>();
+
+/** Register a generated image so the sim fetcher can serve it. */
+function registerSimMedia(url: string, bytes: Buffer, contentType: string): void {
+  _simMedia.set(url, { bytes: new Uint8Array(bytes), contentType });
+}
+
+/** Clear all registered sim media (between runs). */
+function clearSimMedia(): void {
+  _simMedia.clear();
+}
+
+/** Media fetcher that checks the sim store first, then falls back to the eval fixtures. */
+const simMediaFetcher: MediaFetcher = async (url) => {
+  const stored = _simMedia.get(url);
+  if (stored) return stored;
+  return evalMediaFetcher(url);
+};
 
 // ---- Engine ----
 
@@ -78,10 +104,19 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
   try {
     resetWatermark();
+    clearSimMedia();
+
     // Start at 9am on day 1
     const clock = new EvalClock(zonedDate(SIM_START_DATE, "09:00", timeZone));
     const config = evalConfig(process.env, phone);
-    const app = await startEvalApp({ config, phone, clock, memory: true });
+    const app = await startEvalApp({
+      config,
+      phone,
+      clock,
+      memory: true,
+      realWakeUp: true,
+      fetchMedia: simMediaFetcher,
+    });
 
     // Seed rule defaults
     const { syncRuleDefaults } = await import("../../src/schedule/seed.js");
@@ -109,17 +144,21 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     const daySummaries: DaySummary[] = [];
     let totalCost = 0;
     let daysCompleted = 0;
+    let stoppedEarly = false;
 
     // ---- Day loop ----
     for (let day = 1; day <= endDay; day++) {
       if (totalCost >= budget) {
         log(opts, `Budget reached ($${totalCost.toFixed(2)} >= $${budget}). Stopping.`);
+        stoppedEarly = true;
         break;
       }
 
       const dayDate = addDays(SIM_START_DATE, day - 1);
+      const nextDayDate = addDays(SIM_START_DATE, day);
       const dayStartTime = zonedDate(dayDate, "00:00", timeZone);
-      const dayEndTime = zonedDate(addDays(dayDate, 1), "00:00", timeZone);
+      // The day runs through the NEXT day's 3am nightly pass
+      const dayEndTime = zonedDate(nextDayDate, "03:10", timeZone);
       const entries: TranscriptEntry[] = [];
 
       log(opts, `\n=== Day ${day} (${dayDate}) ===`);
@@ -168,7 +207,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       // ---- Event loop for the rest of the day ----
       let silentUntil: Date | undefined;
 
-      // Advance in 10-minute steps from current clock to end of day
+      // Advance in 10-minute steps from current clock to end of day (through 3am next day)
       while (clock.now() < dayEndTime && totalCost < budget) {
         // Calculate next 10-minute boundary
         const nowMs = clock.now().getTime();
@@ -265,8 +304,9 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         totalCost = meter.dollars;
       }
 
-      // End of day checks
-      const checks = await runDayChecks(app, dayStartTime, dayEndTime, timeZone);
+      // End of day checks with the right expectations for this day
+      const expect = opts.dayExpectations?.find((e) => e.day === day) ?? (day === 1 ? ONBOARDING_DAY : { day });
+      const checks = await runDayChecks(app, expect);
       totalCost = meter.dollars;
 
       daySummaries.push({
@@ -300,6 +340,20 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
     await app.close();
 
+    // Fail if stopped early or hit budget
+    if (stoppedEarly) {
+      throw new Error(`Simulation stopped early: budget reached after ${daysCompleted} of ${endDay} days ($${totalCost.toFixed(2)} >= $${budget})`);
+    }
+    if (daysCompleted < endDay) {
+      throw new Error(`Simulation incomplete: only ${daysCompleted} of ${endDay} days completed`);
+    }
+    // Fail if any day has zero checks (something is misconfigured)
+    for (const ds of daySummaries) {
+      if (ds.checks.length === 0) {
+        throw new Error(`Day ${ds.day} produced zero checks — expectations are misconfigured`);
+      }
+    }
+
     return {
       transcript: transcriptPath,
       totalCost,
@@ -309,6 +363,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     };
   } finally {
     restoreFetch();
+    clearSimMedia();
   }
 }
 
@@ -356,14 +411,10 @@ async function executeAction(
 
     case "send_photo": {
       const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
-      // Create a media URL the eval fetcher can serve
+      // Register in the sim media store so the pipeline can fetch it
       const mediaUrl = `https://eval.media/photo/sim-${Date.now()}.jpg`;
-      // Store the image in the eval's fetcher by patching the global fetch
-      // Actually, the sim's photos go through the pipeline differently:
-      // We need to inject them like the eval does, but with real image bytes.
-      // For the sim, we'll send via webhook with a data URL that the fetcher handles.
+      registerSimMedia(mediaUrl, imgBuf, "image/jpeg");
 
-      // The simplest path: write the image to a temp location and use the eval media pipeline
       const caption = action.text ?? "";
       entries.push({
         time: formatLocalTime(app.clock.now(), timeZone),
@@ -372,12 +423,8 @@ async function executeAction(
         imageData: imgBuf.toString("base64"),
       });
 
-      // Send through webhook with the photo
       const handle = `sim-photo-d${day}-${Date.now()}`;
-      // For the sim, we bypass the media fetcher and inject the image directly
-      // by sending a text with the description (the coach reads the image description)
-      const photoText = caption || "here's my workout";
-      await textZoh(app, photoText, handle, mediaUrl);
+      await textZoh(app, caption, handle, mediaUrl);
       await app.built.queue.idle();
       app.clock.advance(2_000);
 

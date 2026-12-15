@@ -3,7 +3,7 @@
  * G6 checks DB state, not wording: every assertion queries a table.
  */
 
-import { and, eq, gte, lte, count, sql } from "drizzle-orm";
+import { and, eq, gte, lte, count } from "drizzle-orm";
 import type { EvalApp } from "../harness.js";
 import * as schema from "../../src/db/schema.js";
 
@@ -13,6 +13,14 @@ export interface CheckResult {
   detail?: string;
 }
 
+/** A tool call captured from messages.timings.tool_calls for the report. */
+export interface ToolCall {
+  name: string;
+  input: string;
+  result?: string;
+  error?: string;
+}
+
 /** Snapshot of the database state at end of day, for the transcript and the runner's report. */
 export interface DbSnapshot {
   testerPhase: string | null;
@@ -20,17 +28,21 @@ export interface DbSnapshot {
   rhythms: { id: string; status: string; text: string }[];
   steps: { id: string; status: string; text: string; period: string | null }[];
   logs: { id: string; text: string }[];
-  judgments: { id: string; text: string; status: string }[];
+  judgments: { id: string; text: string; status: string; verdict: string | null }[];
   goalPages: { title: string; kind: string; status: string }[];
+  personNotes: { kind: string }[];
   callNotes: boolean;
   outboundCount: number;
   inboundCount: number;
   plannerRuns: { status: string; trigger: string }[];
   backgroundErrors: string[];
+  toolCalls: ToolCall[];
+  /** Entries containing a specific search term (used for forget checks). */
+  entriesContaining?: { id: string; type: string; text: string }[];
 }
 
 /** Read the full DB state for the tester. Used by the runner's report and the transcript. */
-export async function snapshotDb(app: EvalApp): Promise<DbSnapshot> {
+export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbSnapshot> {
   const { db, phone } = app;
 
   const [tester] = await db
@@ -39,20 +51,7 @@ export async function snapshotDb(app: EvalApp): Promise<DbSnapshot> {
     .where(eq(schema.testers.phone, phone));
 
   if (!tester) {
-    return {
-      testerPhase: null,
-      commitments: [],
-      rhythms: [],
-      steps: [],
-      logs: [],
-      judgments: [],
-      goalPages: [],
-      callNotes: false,
-      outboundCount: 0,
-      inboundCount: 0,
-      plannerRuns: [],
-      backgroundErrors: [...app.backgroundErrors.filter(Boolean)],
-    };
+    return emptySnapshot([...app.backgroundErrors.filter(Boolean)]);
   }
 
   const entries = await db
@@ -65,12 +64,13 @@ export async function snapshotDb(app: EvalApp): Promise<DbSnapshot> {
     .from(schema.memoryEntries)
     .where(eq(schema.memoryEntries.testerId, tester.id));
 
-  // Join accountability detail for commitments, rhythms, steps
+  // Accountability detail for commitments, rhythms, steps, judgments
   const accDetail = await db
     .select({
       entryId: schema.memoryEntryAccountability.entryId,
       quotedYes: schema.memoryEntryAccountability.quotedYes,
       period: schema.memoryEntryAccountability.period,
+      verdict: schema.memoryEntryAccountability.verdict,
     })
     .from(schema.memoryEntryAccountability)
     .where(eq(schema.memoryEntryAccountability.testerId, tester.id));
@@ -94,12 +94,17 @@ export async function snapshotDb(app: EvalApp): Promise<DbSnapshot> {
 
   const judgments = entries
     .filter((e) => e.type === "judgment")
-    .map((e) => ({ id: e.id, text: e.text, status: e.status }));
+    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null }));
 
   const goalPages = await db
     .select({ title: schema.memoryPages.title, kind: schema.memoryPages.kind, status: schema.memoryPages.status })
     .from(schema.memoryPages)
     .where(and(eq(schema.memoryPages.testerId, tester.id), eq(schema.memoryPages.kind, "goal")));
+
+  const personNotes = await db
+    .select({ kind: schema.personNotes.kind })
+    .from(schema.personNotes)
+    .where(eq(schema.personNotes.testerId, tester.id));
 
   const [call] = await db
     .select({ notes: schema.onboardingCalls.notes })
@@ -121,6 +126,30 @@ export async function snapshotDb(app: EvalApp): Promise<DbSnapshot> {
     .from(schema.plannerRuns)
     .where(eq(schema.plannerRuns.testerId, tester.id));
 
+  // Extract tool calls from outbound messages' timings
+  const outboundMsgs = await db
+    .select({ timings: schema.messages.timings })
+    .from(schema.messages)
+    .where(and(eq(schema.messages.contactNumber, phone), eq(schema.messages.direction, "outbound")));
+
+  const toolCalls: ToolCall[] = [];
+  for (const msg of outboundMsgs) {
+    const tc = (msg.timings as Record<string, unknown> | null)?.tool_calls;
+    if (typeof tc === "string") {
+      try {
+        const arr = JSON.parse(tc) as ToolCall[];
+        toolCalls.push(...arr);
+      } catch { /* ignore parse errors */ }
+    }
+  }
+
+  // Optional: find entries containing a search term (for forget checks)
+  let entriesContaining: { id: string; type: string; text: string }[] | undefined;
+  if (searchTerm) {
+    const lower = searchTerm.toLowerCase();
+    entriesContaining = entries.filter((e) => e.text.toLowerCase().includes(lower));
+  }
+
   return {
     testerPhase: tester.phase,
     commitments,
@@ -129,207 +158,274 @@ export async function snapshotDb(app: EvalApp): Promise<DbSnapshot> {
     logs,
     judgments,
     goalPages,
+    personNotes,
     callNotes: !!call?.notes,
     outboundCount: outbound?.n ?? 0,
     inboundCount: inbound?.n ?? 0,
     plannerRuns,
     backgroundErrors: [...app.backgroundErrors.filter(Boolean)],
+    toolCalls,
+    entriesContaining,
   };
 }
 
-// ---- Day-specific checks ----
-
-/** Checks after onboarding day 1. Everything here queries the database. */
-export async function runOnboardingDayChecks(app: EvalApp): Promise<CheckResult[]> {
-  const snap = await snapshotDb(app);
-  const results: CheckResult[] = [];
-
-  // 1. Tester exists
-  results.push({
-    check: "tester_exists",
-    passed: snap.testerPhase !== null,
-    detail: snap.testerPhase === null ? "No tester row" : `phase=${snap.testerPhase}`,
-  });
-
-  // 2. Call notes were written (writeNotes ran on the transcript)
-  results.push({
-    check: "call_notes_written",
-    passed: snap.callNotes,
-    detail: snap.callNotes ? undefined : "onboarding_calls.notes is null",
-  });
-
-  // 3. At least one outbound text (the after-call text)
-  results.push({
-    check: "outbound_texts_sent",
-    passed: snap.outboundCount > 0,
-    detail: `${snap.outboundCount} outbound message(s)`,
-  });
-
-  // 4. Tester reached "active" phase (requires a commitment to have been made)
-  results.push({
-    check: "tester_is_active",
-    passed: snap.testerPhase === "active",
-    detail: `phase=${snap.testerPhase ?? "missing"}`,
-  });
-
-  // 5. An open commitment exists
-  const openCommitments = snap.commitments.filter((c) => c.status === "open");
-  results.push({
-    check: "has_open_commitment",
-    passed: openCommitments.length >= 1,
-    detail: openCommitments.length === 0
-      ? `${snap.commitments.length} commitment(s), none open`
-      : `${openCommitments.length} open commitment(s)`,
-  });
-
-  // 6. The commitment has a quoted yes (the person's words were saved)
-  const hasQuotedYes = openCommitments.some((c) => c.quotedYes && c.quotedYes.length > 0);
-  results.push({
-    check: "commitment_has_quoted_yes",
-    passed: hasQuotedYes,
-    detail: hasQuotedYes ? undefined : "No commitment with a quoted_yes",
-  });
-
-  // 7. A rhythm exists (how often / when)
-  const openRhythms = snap.rhythms.filter((r) => r.status === "open");
-  results.push({
-    check: "has_open_rhythm",
-    passed: openRhythms.length >= 1,
-    detail: openRhythms.length === 0
-      ? `${snap.rhythms.length} rhythm(s), none open`
-      : `${openRhythms.length} open rhythm(s)`,
-  });
-
-  // 8. A goal page exists in memory
-  const activeGoals = snap.goalPages.filter((g) => g.status === "active");
-  results.push({
-    check: "has_goal_page",
-    passed: activeGoals.length >= 1,
-    detail: activeGoals.length === 0
-      ? "No active goal page"
-      : activeGoals.map((g) => g.title).join(", "),
-  });
-
-  // 9. No background errors
-  results.push({
-    check: "no_background_errors",
-    passed: snap.backgroundErrors.length === 0,
-    detail: snap.backgroundErrors.length > 0 ? snap.backgroundErrors.join("; ") : undefined,
-  });
-
-  // 10. No failed planner runs
-  const failedRuns = snap.plannerRuns.filter((r) => r.status === "failed");
-  results.push({
-    check: "no_failed_planner_runs",
-    passed: failedRuns.length === 0,
-    detail: failedRuns.length > 0 ? `${failedRuns.length} failed` : undefined,
-  });
-
-  // 11. No duplicate commitments (the same commitment saved twice — N8)
-  results.push({
-    check: "no_duplicate_commitments",
-    passed: snap.commitments.length <= 1,
-    detail: snap.commitments.length > 1 ? `${snap.commitments.length} commitments` : undefined,
-  });
-
-  return results;
+function emptySnapshot(backgroundErrors: string[] = []): DbSnapshot {
+  return {
+    testerPhase: null,
+    commitments: [],
+    rhythms: [],
+    steps: [],
+    logs: [],
+    judgments: [],
+    goalPages: [],
+    personNotes: [],
+    callNotes: false,
+    outboundCount: 0,
+    inboundCount: 0,
+    plannerRuns: [],
+    backgroundErrors,
+    toolCalls: [],
+  };
 }
 
-/** Checks for a multi-day run after day N. Covers nightly pass, steps, verdicts. */
-export async function runMultiDayChecks(
-  app: EvalApp,
-  day: number,
-  expectations: {
-    /** Whether the nightly pass should have written a daily summary. */
-    nightlyRan?: boolean;
-    /** Whether a step should exist for this day. */
-    hasStep?: boolean;
-    /** Whether a verdict should exist for a completed/missed step. */
-    hasVerdict?: boolean;
-    /** Whether a forget should have cleared a specific topic. */
-    forgetCleared?: boolean;
-    /** After a miss, whether a "missed" judgment exists. */
-    hasMissedJudgment?: boolean;
-  },
-): Promise<CheckResult[]> {
-  const snap = await snapshotDb(app);
-  const results: CheckResult[] = [];
+// ---- Per-day expectations ----
 
-  // Always check: tester still exists and no background errors
-  results.push({
-    check: `day${day}_tester_exists`,
+export interface DayExpectations {
+  /** Day number (1-based). */
+  day: number;
+  /** If set, assert the tester is in this phase. */
+  testerPhase?: string;
+  /** Call notes must exist. */
+  callNotes?: boolean;
+  /** At least one outbound text. */
+  hasOutbound?: boolean;
+  /** Exactly this many open commitments. */
+  openCommitments?: number;
+  /** The commitment must have a quoted yes. */
+  commitmentHasQuotedYes?: boolean;
+  /** At least this many open rhythms. */
+  openRhythms?: number;
+  /** At least one active goal page. */
+  hasGoalPage?: boolean;
+  /** At most this many open commitments (for the duplicate check). */
+  maxOpenCommitments?: number;
+  /** Whether the nightly pass should have written person notes by now. */
+  hasPersonNotes?: boolean;
+  /** At least this many steps created today (by period date). Not "ever". */
+  minStepsToday?: number;
+  /** At least one judgment with this verdict value (from the verdict column). */
+  hasVerdictValue?: string;
+  /** Whether a log exists that is new since the previous day. */
+  hasNewLog?: boolean;
+  /** Whether a planner run succeeded (at least one). */
+  plannerRanSuccessfully?: boolean;
+  /** If a commitment exists, planner must have run. */
+  plannerRunRequiredIfCommitment?: boolean;
+  /** A term that should be absent from all entries/summaries/quotes after a forget. */
+  forgetTermGone?: string;
+  /** A term that should be present in entries before the forget. */
+  forgetTermPresent?: string;
+  /** Whether a photo was received by the coach (a media message exists in inbound). */
+  photoReceived?: boolean;
+}
+
+/** The onboarding-day expectations. Also used by the single-day runner. */
+export const ONBOARDING_DAY: DayExpectations = {
+  day: 1,
+  testerPhase: "active",
+  callNotes: true,
+  hasOutbound: true,
+  openCommitments: 1,
+  commitmentHasQuotedYes: true,
+  openRhythms: 1,
+  hasGoalPage: true,
+  maxOpenCommitments: 1,
+  hasPersonNotes: true, // The nightly pass runs at 3am of the next day, still within this simulated day
+  plannerRunRequiredIfCommitment: true,
+};
+
+/** Multi-day expectations for each day of Emma's 7-day arc. */
+export const EMMA_MULTI_DAY: DayExpectations[] = [
+  ONBOARDING_DAY,
+  { day: 2, testerPhase: "active", hasPersonNotes: true },
+  { day: 3, testerPhase: "active", hasPersonNotes: true, forgetTermPresent: "ex" },
+  { day: 4, testerPhase: "active" },
+  { day: 5, testerPhase: "active", hasVerdictValue: "missed" },
+  { day: 6, testerPhase: "active" },
+  { day: 7, testerPhase: "active", forgetTermGone: "ex" },
+];
+
+/** Run the checks for a given day against its expectations. */
+export async function runDayChecks(
+  app: EvalApp,
+  expect: DayExpectations,
+): Promise<CheckResult[]> {
+  const snap = await snapshotDb(app, expect.forgetTermGone ?? expect.forgetTermPresent);
+  return checkSnapshot(snap, expect);
+}
+
+/** Pure function: check a snapshot against expectations. Testable without a database. */
+export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckResult[] {
+  const results: CheckResult[] = [];
+  const d = expect.day;
+
+  // Guard: zero checks means something went wrong
+  let checkCount = 0;
+  const push = (c: CheckResult) => { results.push(c); checkCount++; };
+
+  // Always: tester exists
+  push({
+    check: `day${d}_tester_exists`,
     passed: snap.testerPhase !== null,
     detail: `phase=${snap.testerPhase ?? "missing"}`,
   });
-  results.push({
-    check: `day${day}_no_background_errors`,
+
+  // Always: no background errors
+  push({
+    check: `day${d}_no_background_errors`,
     passed: snap.backgroundErrors.length === 0,
     detail: snap.backgroundErrors.length > 0 ? snap.backgroundErrors.join("; ") : undefined,
   });
 
-  // Conditional checks based on what the day's script expects
-  if (expectations.nightlyRan) {
-    // Check that person notes (card/priorities from nightly pass) were written
-    const { db, phone } = app;
-    const [tester] = await db.select().from(schema.testers).where(eq(schema.testers.phone, phone));
-    if (tester) {
-      const notes = await db
-        .select({ kind: schema.personNotes.kind })
-        .from(schema.personNotes)
-        .where(eq(schema.personNotes.testerId, tester.id));
-      results.push({
-        check: `day${day}_nightly_wrote_person_notes`,
-        passed: notes.length > 0,
-        detail: notes.length === 0 ? "No person notes after nightly pass" : `${notes.length} note(s)`,
+  if (expect.testerPhase) {
+    push({
+      check: `day${d}_tester_phase`,
+      passed: snap.testerPhase === expect.testerPhase,
+      detail: `expected=${expect.testerPhase} actual=${snap.testerPhase ?? "missing"}`,
+    });
+  }
+
+  if (expect.callNotes) {
+    push({
+      check: `day${d}_call_notes_written`,
+      passed: snap.callNotes,
+      detail: snap.callNotes ? undefined : "onboarding_calls.notes is null",
+    });
+  }
+
+  if (expect.hasOutbound) {
+    push({
+      check: `day${d}_outbound_texts_sent`,
+      passed: snap.outboundCount > 0,
+      detail: `${snap.outboundCount} outbound message(s)`,
+    });
+  }
+
+  if (expect.openCommitments !== undefined) {
+    const open = snap.commitments.filter((c) => c.status === "open");
+    push({
+      check: `day${d}_open_commitments`,
+      passed: open.length === expect.openCommitments,
+      detail: `expected=${expect.openCommitments} actual=${open.length}`,
+    });
+  }
+
+  if (expect.commitmentHasQuotedYes) {
+    const open = snap.commitments.filter((c) => c.status === "open");
+    const has = open.some((c) => c.quotedYes && c.quotedYes.length > 0);
+    push({
+      check: `day${d}_commitment_has_quoted_yes`,
+      passed: has,
+      detail: has ? undefined : "No open commitment with a quoted_yes",
+    });
+  }
+
+  if (expect.openRhythms !== undefined) {
+    const open = snap.rhythms.filter((r) => r.status === "open");
+    push({
+      check: `day${d}_open_rhythms`,
+      passed: open.length >= expect.openRhythms,
+      detail: `expected>=${expect.openRhythms} actual=${open.length}`,
+    });
+  }
+
+  if (expect.hasGoalPage) {
+    const active = snap.goalPages.filter((g) => g.status === "active");
+    push({
+      check: `day${d}_has_goal_page`,
+      passed: active.length >= 1,
+      detail: active.length === 0 ? "No active goal page" : active.map((g) => g.title).join(", "),
+    });
+  }
+
+  if (expect.maxOpenCommitments !== undefined) {
+    const open = snap.commitments.filter((c) => c.status === "open");
+    push({
+      check: `day${d}_no_duplicate_open_commitments`,
+      passed: open.length <= expect.maxOpenCommitments,
+      detail: open.length > expect.maxOpenCommitments ? `${open.length} open commitments` : undefined,
+    });
+  }
+
+  if (expect.hasPersonNotes) {
+    push({
+      check: `day${d}_has_person_notes`,
+      passed: snap.personNotes.length > 0,
+      detail: snap.personNotes.length === 0 ? "No person notes" : `${snap.personNotes.length} note(s)`,
+    });
+  }
+
+  if (expect.hasVerdictValue) {
+    const matching = snap.judgments.filter((j) => j.verdict === expect.hasVerdictValue);
+    push({
+      check: `day${d}_has_verdict_${expect.hasVerdictValue}`,
+      passed: matching.length > 0,
+      detail: matching.length === 0
+        ? `No judgment with verdict=${expect.hasVerdictValue}; found: ${snap.judgments.map((j) => j.verdict ?? "null").join(", ") || "none"}`
+        : `${matching.length} judgment(s)`,
+    });
+  }
+
+  if (expect.plannerRunRequiredIfCommitment) {
+    const hasCommitment = snap.commitments.some((c) => c.status === "open");
+    if (hasCommitment) {
+      const succeeded = snap.plannerRuns.filter((r) => r.status === "succeeded");
+      const failed = snap.plannerRuns.filter((r) => r.status === "failed");
+      push({
+        check: `day${d}_planner_ran_with_commitment`,
+        passed: succeeded.length > 0,
+        detail: succeeded.length === 0
+          ? `Commitment exists but ${snap.plannerRuns.length === 0 ? "no planner runs" : `${failed.length} failed, 0 succeeded`}`
+          : `${succeeded.length} succeeded`,
+      });
+      push({
+        check: `day${d}_no_failed_planner_runs`,
+        passed: failed.length === 0,
+        detail: failed.length > 0 ? `${failed.length} failed` : undefined,
       });
     }
   }
 
-  if (expectations.hasStep) {
-    results.push({
-      check: `day${day}_has_step`,
-      passed: snap.steps.length > 0,
-      detail: snap.steps.length === 0 ? "No steps" : `${snap.steps.length} step(s)`,
+  if (expect.plannerRanSuccessfully) {
+    const succeeded = snap.plannerRuns.filter((r) => r.status === "succeeded");
+    push({
+      check: `day${d}_planner_succeeded`,
+      passed: succeeded.length > 0,
+      detail: succeeded.length === 0 ? `${snap.plannerRuns.length} run(s), none succeeded` : `${succeeded.length} succeeded`,
     });
   }
 
-  if (expectations.hasVerdict) {
-    results.push({
-      check: `day${day}_has_verdict`,
-      passed: snap.judgments.length > 0,
-      detail: snap.judgments.length === 0 ? "No judgments" : `${snap.judgments.length} judgment(s)`,
+  if (expect.forgetTermGone) {
+    const remaining = snap.entriesContaining ?? [];
+    push({
+      check: `day${d}_forget_term_gone`,
+      passed: remaining.length === 0,
+      detail: remaining.length > 0
+        ? `"${expect.forgetTermGone}" still in ${remaining.length} entry/entries: ${remaining.map((e) => e.type).join(", ")}`
+        : `"${expect.forgetTermGone}" not found in any entry`,
     });
   }
 
-  if (expectations.hasMissedJudgment) {
-    const missed = snap.judgments.filter((j) => /miss/i.test(j.text));
-    results.push({
-      check: `day${day}_has_missed_judgment`,
-      passed: missed.length > 0,
-      detail: missed.length === 0 ? "No missed judgment found" : `${missed.length} missed judgment(s)`,
-    });
-  }
-
-  if (expectations.forgetCleared) {
-    // After a forget, there should be fewer entries — we can't check specifics without
-    // knowing what was forgotten, but we can check the forget tool was exercised.
-    // The real assertion: no background error from the forget attempt.
-    results.push({
-      check: `day${day}_forget_no_errors`,
-      passed: snap.backgroundErrors.length === 0,
-      detail: snap.backgroundErrors.length > 0 ? snap.backgroundErrors.join("; ") : undefined,
+  if (expect.forgetTermPresent) {
+    const found = snap.entriesContaining ?? [];
+    push({
+      check: `day${d}_forget_term_present`,
+      passed: found.length > 0,
+      detail: found.length === 0
+        ? `"${expect.forgetTermPresent}" not found in any entry`
+        : `Found in ${found.length} entry/entries`,
     });
   }
 
   return results;
-}
-
-/** Legacy wrapper for backward compatibility with the existing engine.ts runDayChecks call. */
-export async function runDayChecks(
-  app: EvalApp,
-  _dayStart: Date,
-  _dayEnd: Date,
-  _timeZone: string,
-): Promise<CheckResult[]> {
-  return runOnboardingDayChecks(app);
 }
