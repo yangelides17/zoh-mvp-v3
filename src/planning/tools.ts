@@ -53,6 +53,7 @@ export const JUDGE_TOOLS: Anthropic.Tool[] = [
       rhythm_quote: str("The exact words of the rhythm the verdict relies on, copied from its text"),
       source_message: str("The m: ref of the person's message the verdict relies on (for excused)"),
       constraint_break_notes: str("If kept but a constraint was broken, note it here"),
+      missed_basis: str("For missed only: 'said_no' (they reported not doing it) or 'no_word' (no report at all)"),
     }, ["step_id", "verdict", "reason"]),
   },
 ];
@@ -276,6 +277,8 @@ export async function executeJudgeTool(
       constraintBreakNotes: input.constraint_break_notes,
       sourceMessageId: sourceMessage?.id,
       judgedBy: "planning_pass",
+      missedBasis: input.verdict === "missed" ? (input.missed_basis ?? "no_word") : undefined,
+      judgeEvidence: input.verdict === "missed" ? input.reason : undefined,
     }, now);
     // #445: the founders hear of a streak milestone or a second miss in a row.
     await alertOnJudgment(db, tester.id, stepId, tester.timeZone, now);

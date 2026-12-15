@@ -236,10 +236,16 @@ describe("N19: one log proves one step only", () => {
       judgedBy: "planning_pass",
     }, NOW_MONDAY);
 
-    // Re-judging the same step with the same log should succeed
+    // Re-judging the same step with a new log (new evidence) and the original log should succeed
+    const log2 = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "log",
+      text: "Actually only partial", when: "2026-12-03", sourceMessageId: committed.yes.id,
+    }, NOW_MONDAY);
+    await addAccountabilityDetail(db, log2.id, tester.id, { stepId: step.id });
+
     await expect(writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "partly_kept", verdictReason: "Only partial", verdictLogIds: [log.id],
+      verdict: "partly_kept", verdictReason: "Only partial", verdictLogIds: [log.id, log2.id],
       judgedBy: "planning_pass",
     }, NOW_MONDAY)).resolves.toBeDefined();
   });
