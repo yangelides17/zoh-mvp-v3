@@ -14,7 +14,11 @@ import {
   memoryEntries, memoryEntryAccountability,
   messages, plans, testers, type Tester,
 } from "../src/db/schema.js";
-import { insertMilestone, getMilestonesForCommitment, replaceMilestone, setRoute } from "../src/memory/milestone-tools.js";
+import { insertMilestone, getMilestonesForCommitment, replaceMilestone, setRoute, closeMilestone } from "../src/memory/milestone-tools.js";
+import { accountabilityBlock } from "../src/coach/accountability-context.js";
+import { addEntry, addAccountabilityDetail } from "../src/memory/store.js";
+import { runTool, type ToolResult } from "../src/coach/tools.js";
+import type { CoachState } from "../src/coach/state.js";
 
 let db: Db;
 let tester: Tester;
@@ -217,5 +221,239 @@ describe("G12 · set_route sets five milestones in one call (N28, PR7)", () => {
     // Only open milestones appear (Gamma was dropped)
     const openMs = ms.filter((m) => m.entry.status === "open");
     expect(openMs.map((m) => m.entry.text)).toEqual(["Alpha updated", "Beta", "Delta (new)"]);
+  });
+});
+
+// ── F8/DEC-22/DEC-33: coach gets milestone tools ──────────────────────
+
+describe("F8 · coach milestone tools through runTool (PR7)", () => {
+  it("set_route via runTool requires a quoted yes and returns NOT SAVED on failure", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    // Build a minimal CoachState
+    const state = {
+      tester,
+      today: "2026-12-01",
+      committed: true,
+    } as CoachState;
+
+    // No matching quote in any recent message → NOT SAVED
+    const result = await runTool(db, state, "set_route", {
+      commitment_id: committed.commitment.id.slice(0, 8),
+      quoted_yes: "this exact phrase is nowhere",
+      seen_version: 0,
+      milestones: [{ text: "M1" }],
+    }, baseNow);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/^NOT SAVED/);
+    }
+  });
+
+  it("close_milestone via runTool requires a log entry", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+
+    await insertMilestone(db, {
+      testerId: tester.id, commitmentId: cid, text: "Chapter 1",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id, seenVersion: 0,
+    });
+
+    // Create a log
+    const log = await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "log",
+      text: "Finished chapter 1", when: "2026-12-01",
+      sourceMessageId: committed.yes.id,
+    }, baseNow);
+    await addAccountabilityDetail(db, log.id, tester.id, {
+      logMilestoneId: (await getMilestonesForCommitment(db, cid))[0]!.entry.id,
+    });
+
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+    const result = await runTool(db, state, "close_milestone", {
+      commitment_id: cid.slice(0, 8),
+      milestone_label: "M1",
+      log_entry_id: log.id.slice(0, 8),
+      seen_version: 1,
+    }, baseNow);
+    expect(result.ok).toBe(true);
+
+    const after = await getMilestonesForCommitment(db, cid);
+    // M1 should be done (filtered out of open list)
+    expect(after.filter((m) => m.entry.status === "open")).toHaveLength(0);
+  });
+});
+
+// ── F24: a new current milestone counts stall from when it became current ──
+
+describe("G12 · stall counts from when the milestone became current (F24, PR7)", () => {
+  it("closing M1 today means M2 isn't stalled on that same day", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+
+    // Insert two milestones
+    await insertMilestone(db, {
+      testerId: tester.id, commitmentId: cid, text: "M1 target",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id,
+      date: { by: "2026-12-01" }, seenVersion: 0,
+    });
+    await insertMilestone(db, {
+      testerId: tester.id, commitmentId: cid, text: "M2 target",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id,
+      date: { by: "2027-01-15" }, seenVersion: 1,
+    });
+
+    // Close M1 by directly marking it done with closedOn = "2026-12-01"
+    // (closeMilestone uses new Date() internally, so we set it directly for boundary control)
+    const milestones = await getMilestonesForCommitment(db, cid);
+    const m1Id = milestones[0]!.entry.id;
+    await db.update(memoryEntries).set({ status: "done", updatedAt: baseNow }).where(eq(memoryEntries.id, m1Id));
+    const { updateAccountabilityDetail } = await import("../src/memory/store.js");
+    await updateAccountabilityDetail(db, m1Id, { closedOn: "2026-12-01", orderKey: null });
+
+    // M2 is now current; check stall signal — should NOT be stalled (became current today)
+    const { checkStallSignal } = await import("../src/memory/views.js");
+    const stall = await checkStallSignal(db, cid, "2026-12-01", "America/New_York");
+    expect(stall).toBeNull();
+
+    // Even 13 days later, still not stalled (threshold is 14)
+    const stall13 = await checkStallSignal(db, cid, "2026-12-14", "America/New_York");
+    expect(stall13).toBeNull();
+
+    // After 14 days with no log → stalled
+    const stall14 = await checkStallSignal(db, cid, "2026-12-15", "America/New_York");
+    expect(stall14).not.toBeNull();
+    expect(stall14!.daysSinceProgress).toBe(14);
+  });
+});
+
+// ── F25: threshold goals use best/latest, not sum ───────────────────
+
+describe("G12 · threshold goals use best value (F25, PR7)", () => {
+  it("higher-is-better uses the max, not the sum", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+
+    // Insert a threshold milestone: bench 225 lbs
+    await insertMilestone(db, {
+      testerId: tester.id, commitmentId: cid, text: "Bench 225",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id,
+      measure: { type: "threshold", label: "lbs", amount: 225, direction: "higher" },
+      date: { by: "2027-03-01" }, seenVersion: 0,
+    });
+
+    const milestones = await getMilestonesForCommitment(db, cid);
+    const msId = milestones[0]!.entry.id;
+
+    // Log three bench sessions: 185, 195, 205
+    for (const val of ["185", "195", "205"]) {
+      const log = await addEntry(db, {
+        pageId: committed.goal.id, testerId: tester.id, type: "log",
+        text: `Benched ${val} lbs`, when: "2026-12-01", sourceMessageId: committed.yes.id,
+      }, baseNow);
+      await addAccountabilityDetail(db, log.id, tester.id, {
+        logMilestoneId: msId, amountLabel: "lbs", amountValue: val,
+      });
+    }
+
+    const { computeRouteFacts } = await import("../src/planning/risk.js");
+    const facts = await computeRouteFacts(db, tester.id, "2026-12-01");
+    expect(facts).toHaveLength(1);
+    // Should be 205 (best), not 585 (sum)
+    expect(facts[0]!.amountDone).toBe(205);
+    expect(facts[0]!.amountTarget).toBe(225);
+  });
+
+  it("lower-is-better uses the min, not the sum", async () => {
+    const committed = await seedCommitment(db, tester2, baseNow);
+    const cid = committed.commitment.id;
+
+    // Insert a threshold milestone: 5K under 25 minutes
+    await insertMilestone(db, {
+      testerId: tester2.id, commitmentId: cid, text: "5K under 25 min",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id,
+      measure: { type: "threshold", label: "minutes", amount: 25, direction: "lower" },
+      date: { by: "2027-03-01" }, seenVersion: 0,
+    });
+
+    const milestones = await getMilestonesForCommitment(db, cid);
+    const msId = milestones[0]!.entry.id;
+
+    // Log three runs: 32, 29, 27
+    for (const val of ["32", "29", "27"]) {
+      const log = await addEntry(db, {
+        pageId: committed.goal.id, testerId: tester2.id, type: "log",
+        text: `Ran 5K in ${val} min`, when: "2026-12-01", sourceMessageId: committed.yes.id,
+      }, baseNow);
+      await addAccountabilityDetail(db, log.id, tester2.id, {
+        logMilestoneId: msId, amountLabel: "minutes", amountValue: val,
+      });
+    }
+
+    const { computeRouteFacts } = await import("../src/planning/risk.js");
+    const facts = await computeRouteFacts(db, tester2.id, "2026-12-01");
+    expect(facts).toHaveLength(1);
+    // Should be 27 (best = lowest), not 88 (sum)
+    expect(facts[0]!.amountDone).toBe(27);
+  });
+});
+
+// ── F23: route at risk flag reaches the coach ───────────────────────
+
+describe("F23 · route-at-risk flag in coach prompt (PR7)", () => {
+  it("set the flag; the coach's prompt shows it", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+
+    // Set the risk flag
+    await db.update(memoryEntryAccountability)
+      .set({ riskSince: "2026-11-25", riskReason: "pace is half what's needed" })
+      .where(eq(memoryEntryAccountability.entryId, cid));
+
+    const block = await accountabilityBlock(db, tester, baseNow);
+    expect(block).toContain("ROUTE AT RISK");
+    expect(block).toContain("pace is half what's needed");
+  });
+});
+
+// ── N27/DEC-20: route version visible in the coach's data block ────────
+
+describe("N27 · route_version shown in accountability block (PR7)", () => {
+  it("the data block includes route_version for each commitment", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+
+    // Set a route to bump the version
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 0, milestones: [{ text: "First" }],
+    });
+
+    const block = await accountabilityBlock(db, tester, baseNow);
+    expect(block).toContain("route_version: 1");
+  });
+});
+
+// ── F22: milestone rules shown with rule_id in planner portrait ────────
+
+describe("F22 · milestone rules in planner needs (PR7)", () => {
+  it("the portrait includes rule_id for milestone rules due today", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+
+    // Insert a milestone with a by-date 3 days from now
+    await insertMilestone(db, {
+      testerId: tester.id, commitmentId: cid, text: "Chapter 1 done",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id,
+      date: { by: "2026-12-04" }, seenVersion: 0,
+    });
+
+    // createPreMilestoneRules is called by insertMilestone when it's the first one,
+    // so the -3 day rule fires on 2026-12-01 (by_date - 3 = 2026-12-01)
+    const { buildPlanningPortrait } = await import("../src/planning/portrait.js");
+    const result = await buildPlanningPortrait(db, tester, new Date("2026-12-01T14:00:00Z"));
+    // The portrait should include the milestone rule with its id
+    expect(result.text).toContain("rule_id");
+    expect(result.text).toContain("Milestone rules due today");
   });
 });

@@ -263,6 +263,7 @@ export async function buildPlanningPortrait(
   const { activeRules } = await import("../schedule/store.js");
   const allRules = await activeRules(db, tester.id);
   const msRules = allRules.filter((r) => (r as { windowType?: string }).windowType === "relative_milestone");
+  // F22: include rule_id so the planner can pass it to add_wakeup
   const dueRules: string[] = [];
   for (const rule of msRules) {
     const scope = (rule as { scope?: string }).scope;
@@ -270,11 +271,11 @@ export async function buildPlanningPortrait(
     if (!scope || offset == null) continue;
     if (await milestoneRuleFiresOn(db, scope, offset, date)) {
       const fireDate = await resolveMilestoneRuleDate(db, scope, offset);
-      dueRules.push(`"${rule.title}": ${rule.guidance} (fires today, milestone date ${fireDate ?? "?"})`);
+      dueRules.push(`[rule_id ${rule.id}] "${rule.title}": ${rule.guidance} (fires today, milestone date ${fireDate ?? "?"})`);
     }
   }
   if (dueRules.length > 0) {
-    sections.push("\n## Milestone rules due today\nMeet each with an add_wakeup carrying its rule_id.");
+    sections.push("\n## Milestone rules due today\nMeet each with an add_wakeup carrying its rule_id and need_date (today's date).");
     for (const r of dueRules) sections.push(`- ${r}`);
   }
 

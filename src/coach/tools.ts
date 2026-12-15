@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { recordRecapInConversation } from "./week.js";
 import { noteWithHead, recapHead, reflectionHead, takeawayHead } from "./today.js";
 import { z } from "zod";
@@ -125,6 +125,37 @@ const schemas = {
   }).strict(),
   accept_goal_proposal: z.object({ proposal_id: text(40) }).strict(),
   decline_goal_proposal: z.object({ proposal_id: text(40) }).strict(),
+  // #465 F8, DEC-21, DEC-22, DEC-33: milestone tools for the coach
+  set_route: z.object({
+    commitment_id: text(40),
+    quoted_yes: text(500),
+    source_message: text(40).optional(),
+    seen_version: z.number().int().nonnegative(),
+    milestones: z.array(z.object({
+      label: text(10).optional(),
+      text: text(500),
+      measure_type: z.enum(["total", "threshold"]).optional(),
+      measure_label: text(80).optional(),
+      measure_amount: z.number().optional(),
+      measure_direction: z.enum(["higher", "lower"]).optional(),
+      by: text(10).optional(),
+      from: text(10).optional(),
+      to: text(10).optional(),
+      is_final: z.boolean().optional(),
+    })).min(1),
+  }).strict(),
+  close_milestone: z.object({
+    commitment_id: text(40),
+    milestone_label: text(10),
+    log_entry_id: text(40),
+    seen_version: z.number().int().nonnegative(),
+  }).strict(),
+  drop_milestone: z.object({
+    commitment_id: text(40),
+    milestone_label: text(10),
+    reason: text(300),
+    seen_version: z.number().int().nonnegative(),
+  }).strict(),
 };
 
 export type ToolName = keyof typeof schemas;
@@ -267,6 +298,10 @@ export const TOOL_DEFINITIONS: Anthropic.Tool[] = [
   { name: "judge_step", description: "Judge a step: kept, partly_kept, missed, or excused. Kept and partly_kept need a log, and excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message), because a verdict has to rest on what they agreed or sent.", input_schema: { type: "object", properties: { step: { type: "string", description: "e: ref" }, verdict: { type: "string", enum: ["kept", "partly_kept", "missed", "excused"] }, reason: { type: "string" }, log_ids: { type: "array", items: { type: "string" } }, rhythm_quote: { type: "string", description: "The rhythm's own words the verdict relies on, copied exactly so code can check them" }, constraint_break_notes: { type: "string" }, source_message: { type: "string", description: "m: ref" } }, required: ["step", "verdict", "reason"] } },
   { name: "accept_goal_proposal", description: "Accept a goal proposal from the planning pass. Create the goal page and commitment next.", input_schema: { type: "object", properties: { proposal_id: { type: "string" } }, required: ["proposal_id"] } },
   { name: "decline_goal_proposal", description: "Decline a goal proposal — the signal didn't warrant a goal.", input_schema: { type: "object", properties: { proposal_id: { type: "string" } }, required: ["proposal_id"] } },
+  // #465 F8, DEC-21, DEC-22, DEC-33: milestone tools
+  { name: "set_route", description: "Set the entire milestone route for a commitment in one call. Each milestone is new (no label) or existing (label like M1). Existing milestones not in the list are dropped. Needs a quoted yes for any change — code verifies it appears in a recent message.", input_schema: { type: "object", properties: { commitment_id: { type: "string", description: "e: ref" }, quoted_yes: { type: "string", description: "Their exact words agreeing to the route change" }, source_message: { type: "string", description: "m: ref — optional, code finds it" }, seen_version: { type: "integer", description: "The route_version shown in the data block" }, milestones: { type: "array", description: "The full route in order", items: { type: "object", properties: { label: { type: "string", description: "M1, M2… to keep an existing milestone" }, text: { type: "string" }, measure_type: { type: "string", enum: ["total", "threshold"] }, measure_label: { type: "string" }, measure_amount: { type: "number" }, measure_direction: { type: "string", enum: ["higher", "lower"] }, by: { type: "string", description: "YYYY-MM-DD" }, from: { type: "string" }, to: { type: "string" }, is_final: { type: "boolean" } }, required: ["text"] } } }, required: ["commitment_id", "quoted_yes", "seen_version", "milestones"] } },
+  { name: "close_milestone", description: "Mark a milestone as reached by citing the log that proves it. The log must already exist (use add_log first).", input_schema: { type: "object", properties: { commitment_id: { type: "string", description: "e: ref" }, milestone_label: { type: "string", description: "M1, M2…" }, log_entry_id: { type: "string", description: "e: ref of the log" }, seen_version: { type: "integer" } }, required: ["commitment_id", "milestone_label", "log_entry_id", "seen_version"] } },
+  { name: "drop_milestone", description: "Drop a milestone with a reason (kept as history).", input_schema: { type: "object", properties: { commitment_id: { type: "string", description: "e: ref" }, milestone_label: { type: "string" }, reason: { type: "string" }, seen_version: { type: "integer" } }, required: ["commitment_id", "milestone_label", "reason", "seen_version"] } },
 ];
 
 export type ToolResult = { ok: true; message: string; tester: Tester; optedOut?: boolean } | { ok: false; error: string };
@@ -704,7 +739,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
     case "add_log":
     case "judge_step":
     case "accept_goal_proposal":
-    case "decline_goal_proposal": {
+    case "decline_goal_proposal":
+    case "set_route":
+    case "close_milestone":
+    case "drop_milestone": {
       const tools = await import("./accountability-tools.js");
       let result: { ok: true; message: string } | { ok: false; error: string };
       switch (name as ToolName) {
@@ -718,6 +756,84 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         case "judge_step": result = await tools.judgeStep(db, tester, ctx?.checker, input as z.infer<typeof schemas.judge_step>, at); break;
         case "accept_goal_proposal": result = await tools.acceptGoalProposal(db, tester, input as z.infer<typeof schemas.accept_goal_proposal>, at); break;
         case "decline_goal_proposal": result = await tools.declineGoalProposal(db, tester, input as z.infer<typeof schemas.decline_goal_proposal>, at); break;
+        case "set_route": {
+          const inp = input as z.infer<typeof schemas.set_route>;
+          const { setRoute } = await import("../memory/milestone-tools.js");
+          const { findQuotedYes, verifyQuotedYes } = await import("../planning/verify.js");
+          const yesCheck = inp.source_message
+            ? await verifyQuotedYes(db, tester, inp.quoted_yes, inp.source_message, at)
+            : await findQuotedYes(db, tester, inp.quoted_yes, at);
+          if (!yesCheck.ok) { result = { ok: false, error: yesCheck.error }; break; }
+          const resolveRef = async (ref: string) => {
+            const rows = await db.select({ id: (await import("../db/schema.js")).memoryEntries.id }).from((await import("../db/schema.js")).memoryEntries)
+              .where(eq((await import("../db/schema.js")).memoryEntries.id, ref.replace(/^e:/, "").slice(0, 36))).limit(1);
+            return rows[0]?.id;
+          };
+          const commitmentId = await resolveRef(inp.commitment_id);
+          if (!commitmentId) { result = { ok: false, error: `Commitment not found: ${inp.commitment_id}` }; break; }
+          // Find the goal page from the commitment
+          const { memoryEntries: meTable } = await import("../db/schema.js");
+          const [cEntry] = await db.select({ pageId: meTable.pageId }).from(meTable).where(eq(meTable.id, commitmentId)).limit(1);
+          if (!cEntry) { result = { ok: false, error: "Commitment entry not found" }; break; }
+          const milestones = inp.milestones.map((m) => ({
+            label: m.label,
+            text: m.text,
+            measure: m.measure_type ? { type: m.measure_type, label: m.measure_label ?? "", amount: m.measure_amount ?? 0, direction: m.measure_direction } as import("../memory/milestone-tools.js").MeasureInput : undefined,
+            date: (m.by || m.from || m.to) ? { by: m.by, from: m.from, to: m.to } : undefined,
+            isFinal: m.is_final,
+          }));
+          const sr = await setRoute(db, {
+            commitmentId, goalPageId: cEntry.pageId, testerId: tester.id,
+            milestones, seenVersion: inp.seen_version, sourceMessageId: yesCheck.messageId,
+            scheduleHook: ctx?.scheduleHook,
+          });
+          result = sr.ok
+            ? { ok: true, message: `Route set: ${sr.milestones.length} milestones. ${sr.milestones.map((m) => `${m.label}: ${m.entry.text}`).join("; ")}` }
+            : { ok: false, error: sr.error };
+          break;
+        }
+        case "close_milestone": {
+          const inp = input as z.infer<typeof schemas.close_milestone>;
+          const { closeMilestone } = await import("../memory/milestone-tools.js");
+          const resolveRef2 = async (ref: string) => {
+            const { memoryEntries: me } = await import("../db/schema.js");
+            const prefix = ref.replace(/^e:/, "").slice(0, 8).toLowerCase();
+            const rows = await db.select({ id: me.id }).from(me)
+              .where(and(eq(me.testerId, tester.id), sql`${me.id}::text LIKE ${prefix + "%"}` )).limit(1);
+            return rows[0]?.id;
+          };
+          const cId = await resolveRef2(inp.commitment_id);
+          if (!cId) { result = { ok: false, error: `Commitment not found: ${inp.commitment_id}` }; break; }
+          const logId = await resolveRef2(inp.log_entry_id);
+          if (!logId) { result = { ok: false, error: `Log not found: ${inp.log_entry_id}` }; break; }
+          // DEC-22: verify the log entry actually exists and is a log
+          const { memoryEntries: meT } = await import("../db/schema.js");
+          const [logEntry] = await db.select({ type: meT.type }).from(meT).where(eq(meT.id, logId)).limit(1);
+          if (!logEntry || logEntry.type !== "log") { result = { ok: false, error: "NOT SAVED — the cited entry is not a log" }; break; }
+          const cm = await closeMilestone(db, { commitmentId: cId, milestoneLabel: inp.milestone_label, logEntryId: logId, seenVersion: inp.seen_version, scheduleHook: ctx?.scheduleHook });
+          result = cm.ok
+            ? { ok: true, message: `Milestone ${inp.milestone_label} reached.` }
+            : { ok: false, error: cm.error };
+          break;
+        }
+        case "drop_milestone": {
+          const inp = input as z.infer<typeof schemas.drop_milestone>;
+          const { dropMilestone } = await import("../memory/milestone-tools.js");
+          const resolveRef3 = async (ref: string) => {
+            const { memoryEntries: me } = await import("../db/schema.js");
+            const prefix = ref.replace(/^e:/, "").slice(0, 8).toLowerCase();
+            const rows = await db.select({ id: me.id }).from(me)
+              .where(and(eq(me.testerId, tester.id), sql`${me.id}::text LIKE ${prefix + "%"}` )).limit(1);
+            return rows[0]?.id;
+          };
+          const cId2 = await resolveRef3(inp.commitment_id);
+          if (!cId2) { result = { ok: false, error: `Commitment not found: ${inp.commitment_id}` }; break; }
+          const dm = await dropMilestone(db, { commitmentId: cId2, milestoneLabel: inp.milestone_label, reason: inp.reason, seenVersion: inp.seen_version, scheduleHook: ctx?.scheduleHook });
+          result = dm.ok
+            ? { ok: true, message: `Milestone ${inp.milestone_label} dropped: ${inp.reason}` }
+            : { ok: false, error: dm.error };
+          break;
+        }
         default: return { ok: false, error: `Unknown accountability tool: ${name}` };
       }
       // #465: every refusal from accountability tools starts with NOT SAVED, in one place.

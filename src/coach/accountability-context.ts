@@ -131,7 +131,9 @@ function formatGoalFull(gv: GoalPageView, date: string): string {
   if (gv.summaryLines.progress) lines.push(`Progress: ${gv.summaryLines.progress}`);
 
   for (const cv of gv.commitments) {
-    lines.push(`\n**${cv.label}** [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status}`);
+    // N27/DEC-20: show route_version so the milestone tools can pass it back
+    const rv = cv.detail.routeVersion ?? 0;
+    lines.push(`\n**${cv.label}** [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status} (route_version: ${rv})`);
     // #445: a migrated commitment with no yes on record; change_commitment's new version carries the fresh one.
     if (cv.detail.needsConfirmation && live(cv.entry)) lines.push("  ⚠ No quoted yes: get a fresh agreement and use change_commitment.");
     if (cv.routeAtRisk) {

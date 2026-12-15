@@ -56,10 +56,12 @@ export async function computeRouteFacts(
       if (ms.detail.measureType && ms.detail.measureAmount) {
         amountTarget = parseFloat(ms.detail.measureAmount);
         amountLabel = ms.detail.measureLabel;
+        const isThreshold = ms.detail.measureType === "threshold";
+        const lowerIsBetter = ms.detail.measureDirection === "lower";
 
-        // Sum logs toward this milestone
+        // Fetch logs toward this milestone
         const logs = await db
-          .select({ val: memoryEntryAccountability.amountValue })
+          .select({ val: memoryEntryAccountability.amountValue, when: memoryEntries.when })
           .from(memoryEntries)
           .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
           .where(
@@ -69,23 +71,32 @@ export async function computeRouteFacts(
               eq(memoryEntryAccountability.amountLabel, ms.detail.measureLabel!),
             ),
           );
-        amountDone = logs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
+
+        if (isThreshold) {
+          // F25: threshold — use the best value (best = closest to target direction)
+          const values = logs.map((l) => parseFloat(l.val ?? "0"));
+          if (values.length > 0) {
+            amountDone = lowerIsBetter ? Math.min(...values) : Math.max(...values);
+          } else {
+            amountDone = 0;
+          }
+        } else {
+          // total — sum all logs
+          amountDone = logs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
+        }
 
         // 7-day pace
         const weekAgo = addDays(asOfDate, -7);
-        const recentLogs = await db
-          .select({ val: memoryEntryAccountability.amountValue })
-          .from(memoryEntries)
-          .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-          .where(
-            and(
-              eq(memoryEntries.type, "log"),
-              eq(memoryEntryAccountability.logMilestoneId, ms.entry.id),
-              eq(memoryEntryAccountability.amountLabel, ms.detail.measureLabel!),
-              gte(memoryEntries.when, weekAgo),
-            ),
-          );
-        recentPace7d = recentLogs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
+        const recentLogs = logs.filter((l) => (l.when ?? "") >= weekAgo);
+        if (isThreshold) {
+          // F25: threshold — best recent value
+          const recentValues = recentLogs.map((l) => parseFloat(l.val ?? "0"));
+          recentPace7d = recentValues.length > 0
+            ? (lowerIsBetter ? Math.min(...recentValues) : Math.max(...recentValues))
+            : 0;
+        } else {
+          recentPace7d = recentLogs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
+        }
       }
 
       let daysLeft: number | null = null;
