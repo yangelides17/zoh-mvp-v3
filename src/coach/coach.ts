@@ -588,18 +588,25 @@ export function createCoach(opts: CoachOptions): Replier {
       const gaps = onGaps ? newGaps() : undefined;
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment }, gaps);
       const memory = usesMemory(tester) ? await memoryBlock(db, tester, now, { gaps }) : await planningNotesBlock(db, tester, gaps);
-      const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
+      // #465 S1: the after-call text needs enough rounds to call make_commitment + make_rhythm + write,
+      // because the unified yes rule says to save a specific agreement right away.
+      const isAfterCall = moment === "after_call";
+      const rounds = tester.phase === "active" || isAfterCall ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
-      const lookups = moment !== "after_call" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
+      const lookups = !isAfterCall && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
       // #434: and raises the team's next steps as a reply does, recording each one it raises.
       const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done"] : START_TEXT_TOOLS;
+      // #465 S1: the after-call text gets the full tool set (make_commitment, make_rhythm) so it can
+      // save the agreement from the notes right away, then write the text in the same turn.
+      const afterCallTools = isAfterCall ? toolsFor(tester) : [];
       // #434: a review of approved words only sends or skips: nothing else to save, look up or move.
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
         : [
             ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
+            ...afterCallTools,
             ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
             ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
             ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
