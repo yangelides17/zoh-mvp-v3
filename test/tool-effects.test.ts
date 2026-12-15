@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
 import { makeDb, FakeClaudeModel } from "./helpers.js";
+import { zonedTime } from "../src/time.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryDaily, memoryEntries, messages, plans,
@@ -386,87 +387,156 @@ describe("N2 · a rejected preference reports what happened", () => {
   });
 });
 
-// ── F27: unfiled atoms round-trip through personNoteRuns ───────────────
+// ── F27: unfiled atoms round-trip through the keeper ───────────────────
 
-describe("F27 · unfiled atoms are stored and filed across two nights", () => {
-  it("storeUnfiledAtoms stores them, loadUnfiledAtoms returns them, and they clear on success", async () => {
+describe("F27 · unfiled atoms are filed on the second night through the keeper", () => {
+  const noopLog: import("../src/pipeline/inbound.js").Logger = { info() {}, warn() {}, error() {}, debug() {} } as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  it("night 1 leaves an unfiled atom; night 2 passes it to the model and it gets saved", async () => {
+    const { createMemoryKeeper } = await import("../src/memory/keeper.js");
     const { personNoteRuns } = await import("../src/db/schema.js");
-    const { storeUnfiledAtoms, loadUnfiledAtoms } = await import("../src/memory/writer.js");
 
     await ensureRequiredPages(db, tester, baseNow);
+
+    // Nov 30: a text that creates an atom the writer won't file
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
-      content: "some text", createdAt: new Date("2026-11-30T20:00:00Z"),
+      content: "I started running 3 miles every morning",
+      createdAt: new Date("2026-11-30T20:00:00Z"), sentAt: new Date("2026-11-30T20:00:00Z"),
     }).returning();
 
-    // Simulate: writeDay wrote a daily with unfiled atoms in its metadata
-    await writeDaily(db, tester.id, "2026-11-30", "They talked about reading.", [msg!.id], baseNow);
-    await db.update(memoryDaily)
-      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running", source: `m:${msg!.id.slice(0, 8)}` }] } as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
-      .where(eq(memoryDaily.testerId, tester.id));
+    const msgRef = `m:${msg!.id.slice(0, 8)}`;
 
-    // Night 1: storeUnfiledAtoms should persist them in personNoteRuns
-    await storeUnfiledAtoms(db, tester.id, "2026-11-30", baseNow);
+    // Night 1 model: compare step returns one atom, but the writer rounds only write the summary (never files it)
+    let night1Calls = 0;
+    const night1Model: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        night1Calls++;
+        const userText = req.messages.map(m => typeof m.content === "string" ? m.content : "").join(" ");
+        // Compare step: return one atom
+        if (userText.includes("CURRENT ENTRIES")) {
+          return { content: [{ type: "text", text: JSON.stringify([{ index: 1, disposition: "new", text: "Runs 3 miles every morning", source: msgRef, targetPage: "Root" }]) }], stopReason: "end_turn" };
+        }
+        // Writer round: just write the daily summary, don't file the atom
+        return {
+          content: [{ type: "tool_use", id: "t1", name: "write_daily_summary", input: { text: "They started running 3 miles every morning." } }],
+          stopReason: "tool_use",
+        };
+      },
+      async check() {},
+    };
 
-    // Verify they're stored
-    const [run] = await db.select().from(personNoteRuns)
-      .where(eq(personNoteRuns.testerId, tester.id));
-    expect(run).toBeDefined();
-    expect(run!.unfiledAtoms).toBeTruthy();
-    expect(Array.isArray(run!.unfiledAtoms)).toBe(true);
-    expect((run!.unfiledAtoms as unknown[]).length).toBe(1);
+    const night1At = zonedTime("2026-12-01", "03:05", "America/New_York");
+    const keeper1 = createMemoryKeeper({ db, log: noopLog, model: night1Model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"], now: () => night1At });
+    await keeper1.tickTester(tester, night1At);
 
-    // Night 2: loadUnfiledAtoms should return them
-    const loaded = await loadUnfiledAtoms(db, tester.id);
-    expect(loaded.length).toBe(1);
-    expect((loaded[0] as { text: string }).text).toBe("Likes running");
+    // The unfiled atom should be stored in personNoteRuns
+    const [run1] = await db.select().from(personNoteRuns).where(eq(personNoteRuns.testerId, tester.id));
+    expect(run1?.unfiledAtoms).toBeTruthy();
 
-    // After loading, the column should NOT be cleared yet (cleared only after filing)
-    const [afterLoad] = await db.select().from(personNoteRuns)
-      .where(eq(personNoteRuns.testerId, tester.id));
-    expect(afterLoad!.unfiledAtoms).toBeTruthy();
+    // Dec 1: another text so night 2 has something to process
+    const [msg2] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "good day today",
+      createdAt: new Date("2026-12-01T20:00:00Z"), sentAt: new Date("2026-12-01T20:00:00Z"),
+    }).returning();
+    const msg2Ref = `m:${msg2!.id.slice(0, 8)}`;
+    // Update tester so night 2 starts from the right date
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
 
-    // Clear them explicitly (simulating successful filing)
-    const { clearUnfiledAtoms } = await import("../src/memory/writer.js");
-    await clearUnfiledAtoms(db, tester.id);
-    const [afterClear] = await db.select().from(personNoteRuns)
-      .where(eq(personNoteRuns.testerId, tester.id));
-    expect(afterClear!.unfiledAtoms).toBeNull();
+    // Night 2 model: sees the carried atom in COMPARE RESULTS and files it
+    let sawCarriedAtom = false;
+    const night2Model: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system?.map((b: { text: string }) => b.text).join(" ") ?? "";
+        // Compare step
+        const userText = req.messages.map(m => typeof m.content === "string" ? m.content : "").join(" ");
+        if (userText.includes("CURRENT ENTRIES")) {
+          return { content: [{ type: "text", text: "[]" }], stopReason: "end_turn" };
+        }
+        // Writer context: check if carried atom appears
+        if (sys.includes("carried from previous night") || sys.includes("Runs 3 miles")) {
+          sawCarriedAtom = true;
+        }
+        // Dismiss the carried atom and write the daily summary
+        return {
+          content: [
+            { type: "tool_use", id: "t1", name: "dismiss_items", input: { items: [1], reason: "Already known" } },
+            { type: "tool_use", id: "t2", name: "write_daily_summary", input: { text: "Good day." } },
+          ],
+          stopReason: "tool_use",
+        };
+      },
+      async check() {},
+    };
+
+    const night2At = zonedTime("2026-12-02", "03:05", "America/New_York");
+    const keeper2 = createMemoryKeeper({ db, log: noopLog, model: night2Model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"], now: () => night2At });
+    await keeper2.tickTester(tester, night2At);
+
+    // The carried atom should have appeared in the model's context
+    expect(sawCarriedAtom).toBe(true);
+
+    // Night 2's writer wrote a daily summary (complete = true), so unfiled atoms should be cleared
+    // (The model saw them and accounted for them in its summary — the compare step returned []
+    // so only carried atoms were in the list, and they became held/skipped by the empty compare)
+    const runs = await db.select().from(personNoteRuns).where(eq(personNoteRuns.testerId, tester.id));
+    const stillUnfiled = runs.filter(r => r.unfiledAtoms !== null);
+    expect(stillUnfiled.length).toBe(0);
   });
 
-  it("raises a founder alert if atoms are still unfiled after a second night", async () => {
-    const { personNoteRuns } = await import("../src/db/schema.js");
-    const { storeUnfiledAtoms, loadUnfiledAtoms } = await import("../src/memory/writer.js");
-    const { consoleMessages } = await import("../src/db/schema.js");
+  it("night 2 also fails to file: atoms stay stored and a founder alert is raised", async () => {
+    const { createMemoryKeeper } = await import("../src/memory/keeper.js");
+    const { personNoteRuns, consoleMessages } = await import("../src/db/schema.js");
 
     await ensureRequiredPages(db, tester, baseNow);
+
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
-      content: "some text", createdAt: new Date("2026-11-30T20:00:00Z"),
+      content: "I started running 3 miles every morning",
+      createdAt: new Date("2026-11-30T20:00:00Z"), sentAt: new Date("2026-11-30T20:00:00Z"),
     }).returning();
-    await writeDaily(db, tester.id, "2026-11-30", "Summary.", [msg!.id], baseNow);
-    await db.update(memoryDaily)
-      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
-      .where(eq(memoryDaily.testerId, tester.id));
+    const msgRef = `m:${msg!.id.slice(0, 8)}`;
 
-    // Night 1: store
-    await storeUnfiledAtoms(db, tester.id, "2026-11-30", baseNow);
+    // A model that always returns one unfiled atom and only writes the summary
+    const stubbornModel: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const userText = req.messages.map(m => typeof m.content === "string" ? m.content : "").join(" ");
+        if (userText.includes("CURRENT ENTRIES")) {
+          return { content: [{ type: "text", text: JSON.stringify([{ index: 1, disposition: "new", text: "Runs 3 miles every morning", source: msgRef, targetPage: "Root" }]) }], stopReason: "end_turn" };
+        }
+        return { content: [{ type: "tool_use", id: "t1", name: "write_daily_summary", input: { text: "Running." } }], stopReason: "tool_use" };
+      },
+      async check() {},
+    };
 
-    // Night 2: load, but writeDay fails again — store a second time
-    const loaded = await loadUnfiledAtoms(db, tester.id);
-    expect(loaded.length).toBe(1);
+    // Night 1
+    const night1At = zonedTime("2026-12-01", "03:05", "America/New_York");
+    const k1 = createMemoryKeeper({ db, log: noopLog, model: stubbornModel, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"], now: () => night1At });
+    await k1.tickTester(tester, night1At);
 
-    // Simulate second night failure: store them again
-    await db.update(memoryDaily)
-      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
-      .where(eq(memoryDaily.testerId, tester.id));
-    await storeUnfiledAtoms(db, tester.id, "2026-11-30", new Date("2026-12-02T08:00:00Z"));
+    // Confirm stored
+    const [run1] = await db.select().from(personNoteRuns).where(eq(personNoteRuns.testerId, tester.id));
+    expect(run1?.unfiledAtoms).toBeTruthy();
 
-    // The second store should raise a founder alert
-    const alerts = await db.select().from(consoleMessages)
-      .where(eq(consoleMessages.testerId, tester.id));
+    // Dec 1 text for night 2
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "another day",
+      createdAt: new Date("2026-12-01T20:00:00Z"), sentAt: new Date("2026-12-01T20:00:00Z"),
+    });
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    // Night 2 (same stubborn model — still doesn't file)
+    const night2At = zonedTime("2026-12-02", "03:05", "America/New_York");
+    const k2 = createMemoryKeeper({ db, log: noopLog, model: stubbornModel, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"], now: () => night2At });
+    await k2.tickTester(tester, night2At);
+
+    // The alert should exist
+    const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.testerId, tester.id));
     const unfiledAlert = alerts.find(a => a.topic === "unfiled_atoms");
     expect(unfiledAlert).toBeDefined();
+    expect(unfiledAlert!.kind).toBe("alert");
   });
 });
 

@@ -1509,6 +1509,26 @@ export async function writeDay(
     }
   }
 
+  // #465 F27: add previous unfiled atoms to tonight's list so the writer sees and files them
+  if (previousUnfiled?.length) {
+    const maxIdx = atoms.length > 0 ? Math.max(...atoms.map(a => a.index)) : 0;
+    const startIndex = maxIdx + 1;
+    for (let i = 0; i < previousUnfiled.length; i++) {
+      const prev = previousUnfiled[i] as Partial<Atom>;
+      atoms.push({
+        index: startIndex + i,
+        disposition: prev.disposition ?? "new",
+        text: prev.text ?? "",
+        source: prev.source ?? "unfiled",
+        targetPage: prev.targetPage,
+        existingRef: prev.existingRef,
+        citedText: prev.citedText,
+        note: `(carried from previous night) ${prev.note ?? ""}`.trim(),
+      });
+    }
+    log?.info({ contact: maskNumber(tester.phone), date, carried: previousUnfiled.length }, "Added previous unfiled atoms to tonight's list");
+  }
+
   // #421: pre-account held and skipped atoms
   const preAccounted = new Set<number>();
   for (const atom of atoms) {
@@ -1575,7 +1595,7 @@ export async function writeDay(
 
   // #421: store atoms and counts in the daily row's metadata
   // #465 F27: also store unfiled atoms so the next night can pick them up
-  const unfiledAtoms = ctx.atoms.filter((_, i) => !ctx.accountedItems.has(i) && !ctx.dismissedItems.has(i));
+  const unfiledAtoms = ctx.atoms.filter(a => !ctx.accountedItems.has(a.index) && !ctx.dismissedItems.has(a.index));
   if (ctx.atoms.length > 0) {
     const atomRecords = ctx.atoms.map((a) => ({
       index: a.index, disposition: a.disposition, text: a.text, source: a.source,
