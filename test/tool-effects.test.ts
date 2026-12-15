@@ -247,13 +247,64 @@ describe("N5 · a max_tokens cut-off saves nothing", () => {
     // The result should say it's not fully forgotten
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.message.toLowerCase()).toMatch(/not fully|partial|daily summar/);
+      expect(result.message.toLowerCase()).toMatch(/not fully|daily summar/);
+      // The claim should NOT promise a retry that doesn't exist
+      expect(result.message.toLowerCase()).not.toMatch(/retried tonight/);
     }
 
-    // The topic should still be queued as a forget topic (for the nightly pass)
+    // The topic should still be queued as a forget topic
     const { getForgetTopics } = await import("../src/memory/store.js");
     const topics = await getForgetTopics(db, tester.id);
     expect(topics.some(t => t.includes("divorce"))).toBe(true);
+  });
+});
+
+// ── N3 3e path: cut-off rewrite through forgotten message IDs ──────────
+
+describe("N3 · the 3e rewrite path reports a cut-off rewrite", () => {
+  it("forget via direct entry ref: a cut-off summary rewrite is reported as not fully forgotten", async () => {
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "my divorce was awful", createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    // Create a fact entry that cites this message
+    const { root } = await ensureRequiredPages(db, tester, baseNow);
+    const fact = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Going through a divorce", sourceMessageId: msg!.id,
+    }, baseNow);
+
+    // Create a daily summary that also uses this message ID
+    await writeDaily(db, tester.id, "2026-11-30", "Alex mentioned the divorce and reading.", [msg!.id], baseNow);
+
+    // Checker: identification returns nothing (direct refs only), rewrite truncates
+    const truncChecker: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system.map((b) => b.text).join(" ");
+        if (sys.includes("Identify memory items")) {
+          return { content: [{ type: "text", text: '{"entries":[],"pages":[],"summaries":[]}' }], stopReason: "end_turn" };
+        }
+        if (sys.includes("Rewrite the summary")) {
+          return { content: [{ type: "text", text: "Alex mentioned" }], stopReason: "max_tokens" };
+        }
+        return { content: [{ type: "text", text: "SAFE" }], stopReason: "end_turn" };
+      },
+      async check() {},
+    };
+
+    const ref = `e:${fact.id.slice(0, 8)}`;
+    const result = await runMemoryTool(db, tester, "forget", { facts: [ref] }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg!.id, checker: truncChecker,
+    });
+
+    // The fact is deleted but the daily summary still has "divorce"
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      // Must report that the summary wasn't fully rewritten
+      expect(result.message.toLowerCase()).toMatch(/not fully|daily summar/);
+    }
   });
 });
 

@@ -579,8 +579,8 @@ ${memTree}`;
               tools: [], toolChoice: "none",
               maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
-            // #465 N5: a max_tokens stop means the rewrite was cut off — keep the original.
-            if (rwResp.stopReason === "max_tokens") continue;
+            // #465 N3: a max_tokens stop means the rewrite was cut off — record the failure.
+            if (rwResp.stopReason === "max_tokens") { failedRewrites.push(daily.date); continue; }
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
             const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);
@@ -628,9 +628,9 @@ ${memTree}`;
       if (removed.length === 0 && !forgottenMsgIds.length && !forgottenPageIds.length && !forgottenEntryIds.length && failedRewrites.length === 0) {
         return { ok: true, message: `Nothing found to forget${forgetNote ? ` about "${forgetNote}"` : ""}. It may not be in memory, or try different wording.`, tester };
       }
-      // #465 N3: when daily summary rewrites failed, report not fully forgotten; the topic stays queued for the nightly pass
+      // #465 N3: when daily summary rewrites failed, report not fully forgotten
       const partial = failedRewrites.length > 0
-        ? ` Not fully forgotten: daily summaries on ${failedRewrites.join(", ")} still mention it and will be retried tonight.`
+        ? ` Not fully forgotten: daily summaries on ${failedRewrites.join(", ")} still mention it. The topic is noted so it won't appear in new entries.`
         : "";
       return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.${partial}`, tester, memoryChanged: true };
     }

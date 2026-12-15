@@ -398,24 +398,8 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
     }
   });
 
-  it("a second forget call with confirm: true ends the commitment", async () => {
-    const committed = await seedCommitment(db, tester, baseNow);
-    const ref = `e:${committed.commitment.id.slice(0, 8)}`;
-
-    const checker = new FakeClaudeModel("SAFE");
-    const budget: LookupBudget = { lookups: 0, searches: 0 };
-
-    // Direct ref to the commitment entry, with everything: false
-    // This tries to forget the commitment entry directly
-    const result = await runMemoryTool(db, tester, "forget", { facts: [ref], note: "confirmed: end the commitment" }, {
-      at: baseNow, budget, sourceMessageId: committed.yes.id, checker,
-    });
-
-    // After confirmation (direct ref to the commitment entry), it should proceed
-    // The commitment is an accountability entry — G9 prevents generic deletion,
-    // but the forget flow uses deleteEntryWithHistory which bypasses the store guards
-    expect(result.ok).toBe(true);
-  });
+  // The confirmation flow (second call with the person's own words) is built in
+  // items 3 and 4, after session A merges. See #465 F12.
 });
 
 // ── G2: F12 — forgetting a fact doesn't end a commitment ──────────────

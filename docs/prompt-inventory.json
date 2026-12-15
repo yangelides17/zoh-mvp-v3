@@ -3225,7 +3225,7 @@
    "change": "new"
   },
   {
-   "text": "Not fully forgotten: daily summaries on ${failedRewrites.join(\", \")} still mention it and will be retried tonight.",
+   "text": "Not fully forgotten: daily summaries on ${failedRewrites.join(\", \")} still mention it. The topic is noted so it won't appear in new entries.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > partial",
    "kind": "tool result",
