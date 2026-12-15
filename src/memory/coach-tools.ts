@@ -483,22 +483,24 @@ ${memTree}`;
         }
 
         // ── Phase 2: Accountability (before any destruction) ──────────
-        // #465 F12 (DEC-18, DEC-19): end commitments/rhythms ONLY when the
-        // commitment's own entry is explicitly being forgotten. A fact or log
-        // that shares the same source message does NOT end the commitment.
-        // "Forgetting a log never ends a commitment" (DEC-19).
+        // #465 F12 (DEC-18): if the forget would end a commitment or rhythm,
+        // stop and ask the person first. Don't delete anything yet.
         {
-          const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
-          // Only the message IDs of commitment/rhythm entries themselves (not facts/logs/etc.)
           const { getAccountabilityDetail } = await import("./store.js");
-          const commitmentMsgIds: string[] = [];
+          const wouldEnd: { entryId: string; text: string; type: string }[] = [];
           for (const eid of forgottenEntryIds) {
             const detail = await getAccountabilityDetail(db, eid);
-            if (detail?.quoteMessageId) commitmentMsgIds.push(detail.quoteMessageId);
+            if (!detail?.quoteMessageId) continue;
+            // This entry is a commitment or rhythm with a quoted yes — forgetting it would end it
+            const [entry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, eid));
+            if (entry && (entry.status === "open" || entry.status === "paused")) {
+              wouldEnd.push({ entryId: eid, text: entry.text, type: entry.type });
+            }
           }
-          if (commitmentMsgIds.length) {
-            const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, commitmentMsgIds, at);
-            if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+          if (wouldEnd.length > 0) {
+            // Return what would end, so the coach can ask the person before proceeding
+            const list = wouldEnd.map(w => `${w.type}: "${w.text}"`).join("; ");
+            return { ok: true, message: `This would end ${wouldEnd.length === 1 ? "a" : wouldEnd.length} commitment${wouldEnd.length > 1 ? "s" : ""} or rhythm${wouldEnd.length > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.`, tester };
           }
         }
 

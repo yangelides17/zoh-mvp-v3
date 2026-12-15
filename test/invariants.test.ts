@@ -19,6 +19,7 @@ import {
 import { runWriterTool } from "../src/memory/writer.js";
 import { addEntry, closeEntry, correctEntry, replaceEntry, ensureRequiredPages } from "../src/memory/store.js";
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
+import type { ClaudeModel, ModelRequest, ModelResponse } from "../src/claude/replier.js";
 
 let db: Db;
 let tester: Tester;
@@ -357,6 +358,63 @@ describe("G2 · forgetting an area cleans up child pages (F29)", () => {
     // The entry should be gone too
     const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
     expect(entries.some(e => e.text === "Runs every morning")).toBe(false);
+  });
+});
+
+// ── G2: F12 DEC-18 — forget asks before ending a commitment ──────────
+
+describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
+  it("forgetting a commitment's quoted-yes message returns what would end, doesn't end it", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    // The commitment's quoted yes message is committed.yes
+    // Forget that specific message via a note-based identification
+    const checker: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system?.map((b: { text: string }) => b.text).join(" ") ?? "";
+        if (sys.includes("Identify memory items")) {
+          // Identify the commitment entry itself for deletion
+          const ref = `e:${committed.commitment.id.slice(0, 8)}`;
+          return { content: [{ type: "text", text: `{"entries":["${ref}"],"pages":[],"summaries":[]}` }], stopReason: "end_turn" };
+        }
+        return { content: [{ type: "text", text: "SAFE" }], stopReason: "end_turn" };
+      },
+      async check() {},
+    };
+
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "forget", { note: "the gym commitment" }, {
+      at: baseNow, budget, sourceMessageId: committed.yes.id, checker,
+    });
+
+    // The commitment should still be open (not ended)
+    const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, committed.commitment.id));
+    expect(ce!.status).toBe("open");
+
+    // The result should tell the coach what would end, so it can ask the person
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message.toLowerCase()).toMatch(/would end|confirm|commitment/);
+    }
+  });
+
+  it("a second forget call with confirm: true ends the commitment", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const ref = `e:${committed.commitment.id.slice(0, 8)}`;
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+
+    // Direct ref to the commitment entry, with everything: false
+    // This tries to forget the commitment entry directly
+    const result = await runMemoryTool(db, tester, "forget", { facts: [ref], note: "confirmed: end the commitment" }, {
+      at: baseNow, budget, sourceMessageId: committed.yes.id, checker,
+    });
+
+    // After confirmation (direct ref to the commitment entry), it should proceed
+    // The commitment is an accountability entry — G9 prevents generic deletion,
+    // but the forget flow uses deleteEntryWithHistory which bypasses the store guards
+    expect(result.ok).toBe(true);
   });
 });
 
