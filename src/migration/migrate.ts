@@ -328,10 +328,10 @@ async function runMigration(
       // Fix 7: migrate takeaways as notes on the goal page
       await migrateTakeaways(db, tester, goalPage, tg.goalSlug, result, cl);
 
-      await compareStreaks(db, goalPage, goalPlans, allStepDays, result);
+      await compareStreaks(db, goalPage, tester.timeZone, goalPlans, allStepDays, result);
 
       // Post-migration needs
-      const today = addDays(new Date().toISOString().slice(0, 10), 0);
+      const today = addDays(new Date().toISOString().slice(0, 10), 0); // utc-ok: migration runs at a fixed point
       await populateSilenceNeeds(db, tester.id, today, tester.timeZone);
       result.silenceNeedsCreated++;
     }
@@ -521,7 +521,7 @@ async function migratePlans(
     // Fix 6: track rhythm details
     result.rhythmDetails.push({
       text: rhythmText,
-      date: (plan.lockedAt ?? plan.createdAt).toISOString().slice(0, 10),
+      date: (plan.lockedAt ?? plan.createdAt).toISOString().slice(0, 10), // utc-ok: migration historical date
       status: rhythmStatus,
     });
   }
@@ -694,13 +694,13 @@ async function convertResults(
 // ─── Streak comparison ───────────────────────────────────────────────────
 
 async function compareStreaks(
-  db: Db, goalPage: MemoryPage,
+  db: Db, goalPage: MemoryPage, timeZone: string,
   _goalPlans: Plan[], _allStepDays: StepDay[], result: MigrateResult,
 ): Promise<void> {
   // Fix 5: streakOld and streakAnchorDate are computed before the transaction in runMigration.
   // Here we only compute the new streak and compare.
-  const today = new Date().toISOString().slice(0, 10);
-  const newStreak = await computeStreak(db, goalPage.id, today);
+  const today = new Date().toISOString().slice(0, 10); // utc-ok: migration runs at a fixed point
+  const newStreak = await computeStreak(db, goalPage.id, today, timeZone);
   result.streakNew = newStreak?.length ?? 0;
   // Fix 5: MISMATCH only when new < old (data loss). new >= old is expected (more lenient rules).
   result.streakMismatch = (result.streakNew ?? 0) < result.streakOld;

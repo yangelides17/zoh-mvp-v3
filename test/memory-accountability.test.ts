@@ -486,7 +486,7 @@ describe("views and summaries", () => {
     await addStepWithVerdict("2026-12-04", "excused");
     await addStepWithVerdict("2026-12-05", "kept");
 
-    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10");
+    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York");
     expect(adherence).not.toBeNull();
     expect(adherence).toMatch(/3 of 5 kept/);
     expect(adherence).toMatch(/1 excused/);
@@ -515,7 +515,7 @@ describe("views and summaries", () => {
     // No logs → stall signal should fire after 14 days
     // Use a date far enough in the future from the actual test execution time
     const futureDate = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const stall = await checkStallSignal(db, commitmentEntry.id, futureDate);
+    const stall = await checkStallSignal(db, commitmentEntry.id, futureDate, "America/New_York");
     expect(stall).not.toBeNull();
     expect(stall!.daysSinceProgress).toBeGreaterThanOrEqual(14);
   });
@@ -528,7 +528,7 @@ describe("views and summaries", () => {
     await addStepWithVerdict("2026-12-05", "excused");
     await addStepWithVerdict("2026-12-06", "kept");
 
-    const streak = await computeStreak(db, goalPage.id, "2026-12-10");
+    const streak = await computeStreak(db, goalPage.id, "2026-12-10", "America/New_York");
     expect(streak).toBeTruthy();
     expect(streak!.length).toBe(3); // kept, excused, kept after the miss
     expect(streak!.excused).toBe(1);
@@ -541,7 +541,7 @@ describe("views and summaries", () => {
       afterLabel: null, beforeLabel: null, text: "Target", seenVersion: 0,
     });
 
-    const view = await goalPageView(db, goalPage.id, "coach", "2026-12-10");
+    const view = await goalPageView(db, goalPage.id, "coach", "2026-12-10", "America/New_York");
     expect(view.page.id).toBe(goalPage.id);
     expect(view.commitments).toHaveLength(1);
     expect(view.commitments[0]!.label).toBe("C1");
@@ -886,7 +886,7 @@ describe("paused commitments and rhythms", () => {
     // After resume: kept
     await addStepWithVerdictGlobal(db, goalPage, tester, inboundMsg, "2026-12-06", "kept", NOW, rhythmEntry.id);
 
-    const streak = await computeStreak(db, goalPage.id, "2026-12-10");
+    const streak = await computeStreak(db, goalPage.id, "2026-12-10", "America/New_York");
     // All 3 are kept, no break — streak is 3
     expect(streak).toBeTruthy();
     expect(streak!.length).toBe(3);

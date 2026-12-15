@@ -124,6 +124,10 @@ export const testers = pgTable(
     memoryThrough: date("memory_through", { mode: "string" }),
     /** #334: set when a schedule hook queues a planner review; cleared when the dispatcher runs it after 2 min. */
     reviewQueuedAt: timestamp("review_queued_at", { withTimezone: true }),
+    /** #465 F9: how many times the queued review has been attempted without success. */
+    reviewRetries: integer("review_retries"),
+    /** #465 F9: when the last review attempt ran (for backoff calculation). */
+    reviewLastAttemptAt: timestamp("review_last_attempt_at", { withTimezone: true }),
     /** #366: whether the planner may add texts of its own beyond their rules; they can turn those off. */
     plannerExtras: boolean("planner_extras").notNull().default(true),
     /** #345: consent note for production export ("agreed on onboarding call, Dec 2026"). Null = no export allowed. */
@@ -965,6 +969,9 @@ export const JUDGED_BY = ["coach", "planning_pass", "migration"] as const;
 export type JudgedBy = (typeof JUDGED_BY)[number];
 export type Verdict = (typeof VERDICTS)[number];
 export const STREAK_CHOICES = ["carry", "restart"] as const;
+/** #465 N25: how a missed verdict was reached. */
+export const MISSED_BASES = ["said_no", "no_word"] as const;
+export type MissedBasis = (typeof MISSED_BASES)[number];
 export type StreakChoice = (typeof STREAK_CHOICES)[number];
 
 /**
@@ -987,6 +994,8 @@ export const memoryEntryAccountability = pgTable(
     quotedYes: text("quoted_yes"),
     /** The message the quote came from. */
     quoteMessageId: uuid("quote_message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** #465 N10: the message ZOH sent proposing the commitment (before the yes). */
+    proposalMessageId: uuid("proposal_message_id").references(() => messages.id, { onDelete: "set null" }),
     /** #445: true when the migration couldn't find a verified yes; the coach gets a fresh one in conversation. */
     needsConfirmation: boolean("needs_confirmation"),
     /** ended_reason: done | dropped | forgotten. Null while active/paused. */
@@ -1039,6 +1048,8 @@ export const memoryEntryAccountability = pgTable(
     milestoneId: uuid("milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** Or the to-do it fulfils. */
     todoId: uuid("todo_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** #465 N20: the planned day within a weekly period (local date), set by the planner and movable. */
+    plannedDay: date("planned_day", { mode: "string" }),
 
     // ── Log fields ──
     /** Labelled amount: "2 modules", "5k time 26:10". */
@@ -1069,6 +1080,10 @@ export const memoryEntryAccountability = pgTable(
     constraintBreakNotes: text("constraint_break_notes"),
     /** Who made this judgment: "coach" (on proof/report) or "planning_pass" (period-end). */
     judgedBy: text("judged_by", { enum: JUDGED_BY }),
+    /** #465 N25: how the missed verdict was reached: "said_no" (they reported not doing it) or "no_word" (no report). */
+    missedBasis: text("missed_basis", { enum: MISSED_BASES }),
+    /** #465 N25: what code showed the judge (the evidence text, distinct from the judge's narrative in verdictReason). */
+    judgeEvidence: text("judge_evidence"),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1573,7 +1588,8 @@ export const plannerBriefs = pgTable(
   (t) => [index("planner_briefs_tester_at_idx").on(t.testerId, t.at)],
 );
 
-export const PLANNER_RUN_STATUSES = ["started", "succeeded", "failed"] as const;
+/** #465 F20: "partial" added — designed something but judge failed, or not every step was judged. */
+export const PLANNER_RUN_STATUSES = ["started", "succeeded", "failed", "partial"] as const;
 export type PlannerRunStatus = (typeof PLANNER_RUN_STATUSES)[number];
 
 /** #268: each planner run attempt, including failures. The dedup counts these, not briefs. */
@@ -1645,6 +1661,8 @@ export const personNoteRuns = pgTable(
     durationMs: integer("duration_ms"),
     costUsd: text("cost_usd"),
     error: text("error"),
+    /** #465 F27: atoms the writer didn't get to in this run, carried to the next night's pass. */
+    unfiledAtoms: jsonb("unfiled_atoms"),
   },
   (t) => [index("person_note_runs_tester_date_idx").on(t.testerId, t.date)],
 );

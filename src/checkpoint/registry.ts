@@ -179,6 +179,8 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "schedule_needs", column: "declined" }, // text, not jsonb, but in case
   // #442: goal_proposals.refs contains ref prefixes (m:abc12345), not full IDs
   { table: "goal_proposals", column: "refs" },
+  // #465 F27: atoms the writer didn't file, stored as disposition records with no IDs.
+  { table: "person_note_runs", column: "unfiled_atoms" },
 ];
 
 /**

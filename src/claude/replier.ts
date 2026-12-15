@@ -240,6 +240,8 @@ export interface ModelRequest {
   toolChoice?: "auto" | "none";
   /** #308: this call's effort, in place of the model's default. */
   effort?: Effort;
+  /** #465 N5: override the model's default max_tokens for this call (e.g. checker calls that need more room). */
+  maxTokens?: number;
   /** Cuts the call off (#16: the draft was interrupted). */
   signal?: AbortSignal;
   /** #162: told when a web search or page read starts (the call streams, so it's the moment it happens). */
@@ -327,7 +329,7 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
       const stream = client.messages.stream(
         {
           model: opts.model,
-          max_tokens: opts.maxTokens,
+          max_tokens: req.maxTokens ?? opts.maxTokens,
           system: req.system,
           messages: req.messages,
           ...(withTools ? { tools: req.tools } : {}),

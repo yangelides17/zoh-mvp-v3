@@ -890,3 +890,5 @@ describe("#305 leftovers", () => {
     expect(await recapGiven(db, tester, "2026-12-06")).toBeDefined();
   });
 });
+
+// G11 shared isolation tool (planner doesn't block dispatch) moves to round 2.

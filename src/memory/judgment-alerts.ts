@@ -12,7 +12,7 @@ import type { Db } from "../db/client.js";
 import { memoryEntries, memoryEntryAccountability, memoryPages } from "../db/schema.js";
 import { computeStreak } from "./views.js";
 
-export async function alertOnJudgment(db: Db, testerId: string, stepId: string, at: Date): Promise<void> {
+export async function alertOnJudgment(db: Db, testerId: string, stepId: string, timeZone: string, at: Date): Promise<void> {
   const [step] = await db
     .select({ date: memoryEntries.when, pageId: memoryEntries.pageId, commitmentId: memoryEntryAccountability.commitmentId })
     .from(memoryEntries)
@@ -42,7 +42,7 @@ export async function alertOnJudgment(db: Db, testerId: string, stepId: string, 
     }
     return;
   }
-  const streak = await computeStreak(db, step.pageId, step.date);
+  const streak = await computeStreak(db, step.pageId, step.date, timeZone);
   if (!streak || !(MILESTONES as readonly number[]).includes(streak.length)) return;
   const [page] = await db.select({ title: memoryPages.title }).from(memoryPages).where(eq(memoryPages.id, step.pageId));
   await raiseAlert(db, { testerId, topic: "milestone", key: `milestone:${step.pageId}:${streak.length}:${step.date}`, body: `${streak.length} in a row on ${page?.title ?? "their goal"}`, at });

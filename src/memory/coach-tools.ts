@@ -1,6 +1,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+
+/** #465 N5: forget-identification and summary rewrites need room beyond the checker's default 256. */
+const CHECKER_EXTENDED_MAX_TOKENS = 2048;
 import type { Db } from "../db/client.js";
 import { clearCoaching, markOverridden } from "../coaching/coaching.js";
 import { memoryEntries, memoryForgotten, type Message, type Tester } from "../db/schema.js";
@@ -405,7 +408,16 @@ ${memTree}`;
               system: [{ type: "text", text: "Identify memory items about a topic to forget. Return JSON only." }],
               messages: [{ role: "user", content: identifyPrompt }],
               tools: [], toolChoice: "none",
+              maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
+            // #465 N5: a max_tokens stop means the answer was cut off — treat it as a failure, never a result.
+            if (response.stopReason === "max_tokens") {
+              if (attempt === 1) {
+                console.error("Forget identification cut off after retry", { testerId: tester.id, topic: topicText });
+                return { ok: false, error: "Could not identify what to forget — please try again." };
+              }
+              continue;
+            }
             const text = response.content.find((b) => b.type === "text")?.text ?? "{}";
             const jsonStr = text.replace(/^```json?\s*/m, "").replace(/\s*```\s*$/m, "").trim();
             try {
@@ -500,7 +512,10 @@ ${memTree}`;
               system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
               messages: [{ role: "user", content: `Rewrite removing any mention of "${topicText}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
               tools: [], toolChoice: "none",
+              maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
+            // #465 N5: a max_tokens stop means the rewrite was cut off — keep the original.
+            if (rwResp.stopReason === "max_tokens") continue;
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
             const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker!, rewritten, fTopics);
@@ -519,7 +534,10 @@ ${memTree}`;
               system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
               messages: [{ role: "user", content: `Rewrite removing any mention of "${topic}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
               tools: [], toolChoice: "none",
+              maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
+            // #465 N5: a max_tokens stop means the rewrite was cut off — keep the original.
+            if (rwResp.stopReason === "max_tokens") continue;
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
             const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);

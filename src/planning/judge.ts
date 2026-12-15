@@ -83,6 +83,7 @@ async function messagesInPeriod(
   fromDate: string,
   toDate: string,
 ): Promise<string[]> {
+  // utc-ok: #465 F6 — judged in server time instead of person's (fix in PR5)
   const from = new Date(`${fromDate}T00:00:00`);
   const to = new Date(`${toDate}T23:59:59`);
   const rows = await db

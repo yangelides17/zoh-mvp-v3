@@ -39,6 +39,7 @@ try {
   // #261 follow-up #6: raise a founder alert for every tester so it's visible in the console
   try {
     const rows = await db.select({ id: testers.id }).from(testers).limit(10);
+    // utc-ok: server-side daily dedup key
     const key = `rule_seed_failed:${new Date().toISOString().slice(0, 10)}`;
     const body = `Rule defaults failed to sync: ${ruleSeedError}; the planner is off`;
     for (const row of rows) {

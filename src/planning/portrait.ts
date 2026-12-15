@@ -19,7 +19,7 @@ import {
 import { goalPageView, computeStreak, getActiveGoalPages, type GoalPageView, type CommitmentView } from "../memory/views.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { notesSections } from "../memory/person.js";
-import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
+import { addDays, localClock, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { ruleNeeds, ruleNeedsSection } from "./rule-needs.js";
 import { localDate } from "../coach/state.js";
 import { computeRouteFacts, type RouteFacts } from "./risk.js";
@@ -131,13 +131,13 @@ export async function buildPlanningPortrait(
   const streakTexts = new Map<string, string>();
 
   for (const gp of goalPages) {
-    const gv = await goalPageView(db, gp.id, "planning_pass", date);
+    const gv = await goalPageView(db, gp.id, "planning_pass", date, tester.timeZone);
     goalViews.push(gv);
 
     // Compute streaks per commitment
     for (const cv of gv.commitments) {
       if (cv.entry.status !== "open") continue;
-      const streak = await computeStreak(db, gv.page.id, date);
+      const streak = await computeStreak(db, gv.page.id, date, tester.timeZone);
       if (streak && streak.length > 0) {
         const parts = [`streak ${streak.length}`];
         if (streak.partlyKept) parts.push(`${streak.partlyKept} partly`);
@@ -186,8 +186,9 @@ export async function buildPlanningPortrait(
   // Schedule: next 3 days
   const scheduleDates: string[] = [];
   for (let i = 0; i < 3; i++) scheduleDates.push(addDays(date, i));
-  const schedFrom = new Date(`${scheduleDates[0]}T00:00:00`);
-  const schedTo = new Date(`${scheduleDates[2]}T23:59:59`);
+  // #465 N6: use the person's time zone, not server-local parsing.
+  const schedFrom = zonedTime(scheduleDates[0]!, "00:00", tester.timeZone);
+  const schedTo = zonedTime(scheduleDates[2]!, "23:59", tester.timeZone);
   const upcoming = await db
     .select()
     .from(scheduleEntries)

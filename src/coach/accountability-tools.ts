@@ -495,7 +495,7 @@ export async function judgeStep(
   }
 
   // #445: the founders hear of a streak milestone or a second miss in a row.
-  await alertOnJudgment(db, tester.id, stepId, now);
+  await alertOnJudgment(db, tester.id, stepId, tester.timeZone, now);
   return { ok: true, message: `Judgment: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}` };
 }
 

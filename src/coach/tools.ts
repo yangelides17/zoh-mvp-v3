@@ -793,6 +793,7 @@ export async function scheduleList(db: Db, tester: Tester, opts: { forFounders?:
     const rule = e.ruleId ? byId.get(e.ruleId) : undefined;
     const what = opts.forFounders ? (rule ? `${rule.title}: ${e.purpose}` : e.purpose) : e.testerAsked ? e.purpose : plannedLabel(e, rule?.title ?? null);
     const whose = teamsOwn(e) ? (opts.forFounders ? " | from the team" : " | from the team: not yours to change") : e.testerAsked ? " | they asked" : "";
+    // utc-ok: display alongside localClock (the date labels a schedule row, not a person-facing day)
     lines.push(`- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${what}${whose}`);
   }
   for (const r of ruleRows) {

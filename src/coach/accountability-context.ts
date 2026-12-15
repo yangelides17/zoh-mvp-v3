@@ -45,7 +45,7 @@ export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Pr
     const views: { gv: GoalPageView; priority: { hasDueSteps: boolean; nearestMilestoneDate: string | null; latestActivity: Date } }[] = [];
 
     for (const gp of goalPages) {
-      const gv = await goalPageView(db, gp.id, "coach", date);
+      const gv = await goalPageView(db, gp.id, "coach", date, tz);
       const hasDueSteps = gv.steps.some((s) => s.entry.status === "open" && (s.entry.when ?? "") <= date);
       const milestoneDates = gv.commitments
         .flatMap((c) => c.milestones.filter((m) => m.entry.status === "open" && m.detail.byDate).map((m) => m.detail.byDate!))

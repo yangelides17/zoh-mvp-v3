@@ -190,7 +190,7 @@ export async function weekNumbers(db: Db, tester: Tester, sunday: string): Promi
   const to = addDays(sunday, -1);
   const judged = await judgedSteps(db, tester.id, from, to);
   const pages = await getActiveGoalPages(db, tester.id, to, 10);
-  const streaks = await Promise.all(pages.map(async (p) => (await computeStreak(db, p.id, to))?.length ?? 0));
+  const streaks = await Promise.all(pages.map(async (p) => (await computeStreak(db, p.id, to, tester.timeZone))?.length ?? 0));
   const lessons = await db
     .select({ text: memoryEntries.text })
     .from(memoryEntries)

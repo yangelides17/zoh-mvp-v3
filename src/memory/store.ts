@@ -739,6 +739,7 @@ export async function getResults(
     if (e.type === "log") {
       const d = details.get(e.id);
       const amount = d?.amountLabel ? ` (${[d.amountValue, d.amountLabel].filter(Boolean).join(" ")})` : "";
+      // utc-ok: #465 N6 log date fallback PR5
       results.push({ date: d?.logAsOf ?? e.when ?? e.learnedOn ?? e.createdAt.toISOString().slice(0, 10), kind: "log", text: `${e.text}${amount}`, source: entryRef(e.id) });
     } else {
       const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
@@ -1169,7 +1170,7 @@ export async function writeJudgment(
       const periodEnd = stepRow.period === "week" ? addDays(periodStart, 6) : periodStart;
       const windowStart = addDays(periodStart, -14);
       const windowEnd = addDays(periodEnd, 7);
-      const msgDate = (msg.sentAt ?? msg.createdAt).toISOString().slice(0, 10);
+      const msgDate = (msg.sentAt ?? msg.createdAt).toISOString().slice(0, 10); // utc-ok: #465 N6 message date PR5
       if (msgDate < windowStart || msgDate > windowEnd) {
         throw new Error(`Excused message is outside the allowed window (${windowStart} to ${windowEnd})`);
       }

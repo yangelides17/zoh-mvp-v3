@@ -90,7 +90,7 @@ export async function buildStepNeighbourhood(
   if (goalPage) {
     const { goalPageView } = await import("../memory/views.js");
     const date = localDate(new Date(), tester.timeZone);
-    const gv = await goalPageView(db, goalPage.id, "coach", date);
+    const gv = await goalPageView(db, goalPage.id, "coach", date, tester.timeZone);
     lines.push(`\nGoal [${pageRef(goalPage.id)}]: ${gv.page.title} — ${gv.page.status}`);
     if (gv.page.about) lines.push(`About: ${gv.page.about}`);
     if (gv.summaryLines.adherence) lines.push(`Adherence: ${gv.summaryLines.adherence}`);

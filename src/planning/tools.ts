@@ -28,6 +28,7 @@ import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule
 import { entryRef, pageRef } from "../memory/store.js";
 import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
 import { parseLocalDateTime } from "../time.js";
+import { localDate } from "../coach/state.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -247,7 +248,7 @@ export async function executeJudgeTool(
       judgedBy: "planning_pass",
     }, now);
     // #445: the founders hear of a streak milestone or a second miss in a row.
-    await alertOnJudgment(db, tester.id, stepId, now);
+    await alertOnJudgment(db, tester.id, stepId, tester.timeZone, now);
     return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
   } catch (err) {
     return `Judgment refused: ${err instanceof Error ? err.message : String(err)}`;
@@ -391,7 +392,8 @@ export async function executeDesignerTool(
     case "flag_route_at_risk": {
       const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
       if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
-      const today = now.toISOString().slice(0, 10);
+      // #465 N6: use the person's local date, not UTC.
+      const today = localDate(now, tester.timeZone);
       await db
         .update(memoryEntryAccountability)
         .set({ riskSince: today, riskReason: input.reason })
