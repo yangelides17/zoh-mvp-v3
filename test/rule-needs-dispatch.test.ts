@@ -66,6 +66,7 @@ async function day(times: string[], model: FakeClaudeModel, o: { theyReplyAt?: s
       },
     });
     await d.tickTester(await fresh(), at(t));
+    await d.waitForPlanner();
   }
   return { sent, passes };
 }
@@ -279,7 +280,7 @@ describe("a migrated tester and a new one", () => {
     // And the dispatcher treats them alike: the unplanned kickoff gets each of them one run.
     const runs: string[] = [];
     const d = createDispatcher({ db, log, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => at("09:05"), wakeUp: echoWakeUp, runPlanner: async (who) => { runs.push(who.id); return "ran"; } });
-    for (const t of [old, tester]) for (let i = 0; i < 2; i++) await d.tickTester(await fresh(t), at("09:05"));
+    for (const t of [old, tester]) for (let i = 0; i < 2; i++) { await d.tickTester(await fresh(t), at("09:05")); await d.waitForPlanner(); }
     expect(ruleRuns).toBe(2);
     expect(new Set(runs)).toEqual(new Set([old.id, tester.id]));
     // Nothing left to send for either: no entries were planned by the stand-in.
