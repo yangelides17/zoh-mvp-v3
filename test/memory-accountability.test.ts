@@ -799,7 +799,8 @@ describe("quoted-yes refusals", () => {
   });
 
   it("refuses when message is too old", async () => {
-    const oldDate = new Date(NOW.getTime() - 8 * 24 * 60 * 60 * 1000); // 8 days ago
+    // 3 days ago: within contextStartedAt but over 48h (the verify window).
+    const oldDate = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000);
     const [oldMsg] = (await db.insert(messages).values({
       direction: "inbound", contactNumber: tester.phone, content: "I agree", createdAt: oldDate,
     }).returning()) as [Message];

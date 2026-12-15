@@ -43,8 +43,9 @@ afterEach(async () => {
 
 const cookie = () => `${SESSION_COOKIE}=${encodeURIComponent(encodeSession(newSession(now, "Yanni"), SECRET))}`;
 
-/** A tester who has had the call: confirmed at 18:00 with recording 1 read, a few texts, and (unless not) the plan locked. */
-async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
+/** A tester who has had the call: confirmed at 18:00 with recording 1 read, a few texts, and (unless not) the plan locked.
+ *  #465 N12: withCommitment seeds an open commitment, needed for makeCard. */
+async function afterCall(opts: { locked?: boolean; withCommitment?: boolean } = {}): Promise<Tester> {
   const confirmed = zonedTime("2026-11-10", "18:00", TZ);
   const [tester] = await t.db
     .insert(testers)
@@ -60,7 +61,7 @@ async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
     { contactNumber: ME, direction: "inbound", content: "honestly texting you is fun", createdAt: zonedTime("2026-11-10", "18:20", TZ) },
   ]);
   // #465 N12: makeCard now requires an open commitment.
-  await seedCommitment(t.db, tester!, zonedTime("2026-11-10", "18:30", TZ));
+  if (opts.withCommitment !== false) await seedCommitment(t.db, tester!, zonedTime("2026-11-10", "18:30", TZ));
   return tester!;
 }
 
@@ -181,7 +182,7 @@ describe("after the call", () => {
   });
 
   it("approving completes onboarding: the panel goes away, the call moves to the Artifacts tab, and nothing is filed yet", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     // A photo sent after the call: newest first, so it comes before the call (#324 follow-up: no pinning).
     const photoAt = async (time: string) =>
       (await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", mediaUrl: "https://cdn.example/cube.jpg", mediaKey: "media/cube.jpg", mediaContentType: "image/jpeg", createdAt: zonedTime("2026-11-10", time, TZ) }).returning())[0]!;
@@ -224,7 +225,7 @@ describe("after the call", () => {
 describe("filing the call into memory overnight", () => {
   /** Approves a card (as given) with recording 2 in, and returns the root page's ref the writer files to. */
   async function approved(card = CARD): Promise<{ tester: Tester; root: string; ref: string }> {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     await t.db.update(onboardingCalls).set({ rec2Key: "console/rec2", rec2Status: "ready", rec2Transcript: REC2, card, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
     const { root } = await ensureRequiredPages(t.db, tester, now);
     return { tester, root: pageRef(root.id), ref: callRef((await call()).id) };
@@ -236,7 +237,7 @@ describe("filing the call into memory overnight", () => {
   const firstLines = (w: FakeClaudeModel) => w.requests.filter((r) => r.messages.length === 1).map((r) => String(r.messages[0]!.content).split("\n")[0]);
 
   it("files nothing from the call before the card is approved", async () => {
-    await afterCall();
+    await afterCall({ withCommitment: false });
     await t.db.update(onboardingCalls).set({ card: CARD }).where(eq(onboardingCalls.id, (await call()).id));
     const writer = new FakeClaudeModel("Done");
     now = zonedTime("2026-11-12", "03:30", TZ);
@@ -311,7 +312,7 @@ describe("filing the call into memory overnight", () => {
   });
 
   it("the founders' edits: an edited line is what's filed, a deleted line leaves memory alone, and Not true deletes it from memory", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     // From their texts: a fact the founders mark Not true, and one they just leave off the card.
     const [text] = await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", content: "I work nights and I have a dog", createdAt: now }).returning();
     const { root: rootPage } = await ensureRequiredPages(t.db, tester, now);

@@ -265,8 +265,7 @@
       },
       "required": [
         "text",
-        "quoted_yes",
-        "source_message"
+        "quoted_yes"
       ]
     }
   },
@@ -334,8 +333,7 @@
         "goal_page_id",
         "text",
         "serves_commitments",
-        "quoted_yes",
-        "source_message"
+        "quoted_yes"
       ]
     }
   },
