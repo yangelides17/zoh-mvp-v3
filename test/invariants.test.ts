@@ -5,18 +5,20 @@
  * G9 · The store guards its own kinds.
  * Generic create, replace, correct and close refuse accountability kinds.
  *
- * Part of #465. Shared G2, G9 tools (looping over every tool × kind through
- * real code) are not built yet and move to round 2.
+ * Part of #465.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
-import { makeDb, seedCommitment, FakeClaudeModel } from "./helpers.js";
+import { makeDb, seedCommitment, seedStep, FakeClaudeModel } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
+  ACCOUNTABILITY_ENTRY_TYPES,
   memoryEntries, memoryEntryAccountability,
-  messages, plans, testers, type Tester,
+  messages, plans, testers, type MemoryEntryType, type Tester,
 } from "../src/db/schema.js";
 import { runWriterTool } from "../src/memory/writer.js";
+import { addEntry, closeEntry, correctEntry, replaceEntry, ensureRequiredPages } from "../src/memory/store.js";
+import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 
 let db: Db;
 let tester: Tester;
@@ -45,45 +47,205 @@ async function insertTester(): Promise<Tester> {
   return t!;
 }
 
+/** Build a writer tool context for testing. Returns ctx and a valid m: ref for sources. */
+async function writerCtx(committed: Awaited<ReturnType<typeof seedCommitment>>) {
+  const [msg] = await db.insert(messages).values({
+    direction: "inbound", contactNumber: "+19085550100",
+    content: "day text", createdAt: new Date("2026-12-01T12:00:00Z"),
+  }).returning();
+  const msgRef = `m:${msg!.id.slice(0, 8)}`;
+  const ctx = {
+    db, tester, date: "2026-12-01", at: baseNow,
+    openedPages: new Set([committed.goal.id]),
+    createdPages: new Set<string>(),
+    wroteDaily: false,
+    dayMessageIds: new Set([msg!.id]),
+    checker: new FakeClaudeModel("SAFE"),
+    forgetTopics: [] as string[],
+    atoms: [] as any[], // eslint-disable-line @typescript-eslint/no-explicit-any
+    accountedItems: new Set<number>(),
+    dismissedItems: new Set<number>(),
+    designRunIds: new Set<string>(),
+    fileIndex: new Map<string, { messageId?: string; callId?: string }>(),
+    mediaOnlyMessageIds: new Set<string>(),
+  };
+  return { ctx, msgRef };
+}
+
 beforeEach(async () => {
   ({ db } = await makeDb());
   tester = await insertTester();
 });
 
-// ── G9: F7 — writer close_entry on a commitment ────────────────────────
+// ── G9: every generic writer tool × every accountability kind ──────────
 
-describe("G9 · close_entry through the writer refuses a commitment (F7, PR3)", () => {
-  it.fails("the writer cannot close a commitment without a quoted yes", async () => {
-    // F7: the nightly writer can close a commitment with no yes.
-    // Today close_entry succeeds because store-level closeEntry includes
-    // "commitment" in closableTypes with no accountability guard.
-    const committed = await seedCommitment(db, tester, baseNow);
-    const [msg] = await db.insert(messages).values({
-      direction: "inbound", contactNumber: "+19085550100",
-      content: "day text", createdAt: new Date("2026-12-01T12:00:00Z"),
-    }).returning();
+const ACCOUNTABILITY_KINDS = [...ACCOUNTABILITY_ENTRY_TYPES] as MemoryEntryType[];
 
-    const checker = new FakeClaudeModel("SAFE");
-    const ctx = {
-      db, tester, date: "2026-12-01", at: baseNow,
-      openedPages: new Set([committed.goal.id]),
-      createdPages: new Set<string>(),
-      wroteDaily: false,
-      dayMessageIds: new Set([msg!.id]),
-      checker,
-      forgetTopics: [] as string[],
-      atoms: [] as any[],
-      accountedItems: new Set<number>(),
-      dismissedItems: new Set<number>(),
-      designRunIds: new Set<string>(),
-      fileIndex: new Map<string, { messageId?: string; callId?: string }>(),
-      mediaOnlyMessageIds: new Set<string>(),
-    };
+describe("G9 · the store refuses accountability kinds from generic tools", () => {
 
-    const ref = `e:${committed.commitment.id.slice(0, 8)}`;
-    const result = await runWriterTool(ctx as any, "close_entry", { entry: ref, status: "dropped" });
+  // ── close_entry ──────────────────────────────────────────────────────
+  describe("close_entry through the writer", () => {
+    for (const kind of ACCOUNTABILITY_KINDS) {
+      it(`refuses ${kind}`, async () => {
+        const committed = await seedCommitment(db, tester, baseNow);
+        // For step, seed one; for other kinds, use the committed entries directly
+        let entryId: string;
+        if (kind === "step") {
+          const step = await seedStep(db, tester, committed, "2026-12-01");
+          entryId = step.id;
+        } else if (kind === "commitment") {
+          entryId = committed.commitment.id;
+        } else if (kind === "rhythm") {
+          entryId = committed.rhythm.id;
+        } else {
+          // log and judgment: create a log entry
+          const log = await addEntry(db, {
+            pageId: committed.goal.id, testerId: tester.id, type: kind as MemoryEntryType,
+            text: `Test ${kind}`, sourceMessageId: committed.yes.id, when: "2026-12-01",
+          }, baseNow);
+          entryId = log.id;
+        }
 
-    // After the fix: the writer's close_entry refuses accountability entries.
-    expect(result.ok).toBe(false);
+        const { ctx } = await writerCtx(committed);
+        const ref = `e:${entryId.slice(0, 8)}`;
+        const result = await runWriterTool(ctx as any, "close_entry", { entry: ref, status: "dropped" }); // eslint-disable-line @typescript-eslint/no-explicit-any
+
+        expect(result.ok).toBe(false);
+        expect((result as { error: string }).error).toMatch(/accountability/i);
+      });
+    }
+  });
+
+  // ── correct_entry ────────────────────────────────────────────────────
+  describe("correct_entry through the writer", () => {
+    for (const kind of ACCOUNTABILITY_KINDS) {
+      it(`refuses ${kind}`, async () => {
+        const committed = await seedCommitment(db, tester, baseNow);
+        let entryId: string;
+        if (kind === "step") {
+          const step = await seedStep(db, tester, committed, "2026-12-01");
+          entryId = step.id;
+        } else if (kind === "commitment") {
+          entryId = committed.commitment.id;
+        } else if (kind === "rhythm") {
+          entryId = committed.rhythm.id;
+        } else {
+          const entry = await addEntry(db, {
+            pageId: committed.goal.id, testerId: tester.id, type: kind as MemoryEntryType,
+            text: `Test ${kind}`, sourceMessageId: committed.yes.id, when: "2026-12-01",
+          }, baseNow);
+          entryId = entry.id;
+        }
+
+        const { ctx } = await writerCtx(committed);
+        const ref = `e:${entryId.slice(0, 8)}`;
+        const result = await runWriterTool(ctx as any, "correct_entry", { entry: ref, text: "changed" }); // eslint-disable-line @typescript-eslint/no-explicit-any
+
+        expect(result.ok).toBe(false);
+        expect((result as { error: string }).error).toMatch(/accountability/i);
+      });
+    }
+  });
+
+  // ── replace_entry ────────────────────────────────────────────────────
+  describe("replace_entry through the writer", () => {
+    for (const kind of ACCOUNTABILITY_KINDS) {
+      it(`refuses ${kind}`, async () => {
+        const committed = await seedCommitment(db, tester, baseNow);
+        let entryId: string;
+        if (kind === "step") {
+          const step = await seedStep(db, tester, committed, "2026-12-01");
+          entryId = step.id;
+        } else if (kind === "commitment") {
+          entryId = committed.commitment.id;
+        } else if (kind === "rhythm") {
+          entryId = committed.rhythm.id;
+        } else {
+          const entry = await addEntry(db, {
+            pageId: committed.goal.id, testerId: tester.id, type: kind as MemoryEntryType,
+            text: `Test ${kind}`, sourceMessageId: committed.yes.id, when: "2026-12-01",
+          }, baseNow);
+          entryId = entry.id;
+        }
+
+        const { ctx, msgRef } = await writerCtx(committed);
+        const ref = `e:${entryId.slice(0, 8)}`;
+        const result = await runWriterTool(ctx as any, "replace_entry", { entry: ref, text: "changed", source: msgRef }); // eslint-disable-line @typescript-eslint/no-explicit-any
+
+        expect(result.ok).toBe(false);
+        expect((result as { error: string }).error).toMatch(/accountability/i);
+      });
+    }
+  });
+
+  // ── close_item through the coach refuses accountability kinds ────────
+  describe("close_item through the coach", () => {
+    for (const kind of ACCOUNTABILITY_KINDS.filter(k => k !== "milestone")) {
+      it(`refuses ${kind}`, async () => {
+        const committed = await seedCommitment(db, tester, baseNow);
+        let entryId: string;
+        if (kind === "step") {
+          const step = await seedStep(db, tester, committed, "2026-12-01");
+          entryId = step.id;
+        } else if (kind === "commitment") {
+          entryId = committed.commitment.id;
+        } else if (kind === "rhythm") {
+          entryId = committed.rhythm.id;
+        } else {
+          const entry = await addEntry(db, {
+            pageId: committed.goal.id, testerId: tester.id, type: kind as MemoryEntryType,
+            text: `Test ${kind}`, sourceMessageId: committed.yes.id, when: "2026-12-01",
+          }, baseNow);
+          entryId = entry.id;
+        }
+
+        const ref = `e:${entryId.slice(0, 8)}`;
+        const checker = new FakeClaudeModel("SAFE");
+        const budget: LookupBudget = { lookups: 0, searches: 0 };
+        const result = await runMemoryTool(db, tester, "close_item", { ref, status: "done" }, {
+          at: baseNow, budget, checker,
+        });
+
+        expect(result.ok).toBe(false);
+      });
+    }
+
+    // N30 (later round): close_item on milestones should also be refused, but isn't yet.
+    it.fails("refuses milestone (N30, later round)", async () => {
+      const committed = await seedCommitment(db, tester, baseNow);
+      const milestone = await addEntry(db, {
+        pageId: committed.goal.id, testerId: tester.id, type: "milestone",
+        text: "Finish book 1", sourceMessageId: committed.yes.id, when: "2027-01-01",
+      }, baseNow);
+      const ref = `e:${milestone.id.slice(0, 8)}`;
+      const checker = new FakeClaudeModel("SAFE");
+      const budget: LookupBudget = { lookups: 0, searches: 0 };
+      const result = await runMemoryTool(db, tester, "close_item", { ref, status: "done" }, {
+        at: baseNow, budget, checker,
+      });
+      expect(result.ok).toBe(false);
+    });
+  });
+
+  // ── store-level closeEntry ───────────────────────────────────────────
+  describe("store-level closeEntry", () => {
+    for (const kind of ACCOUNTABILITY_KINDS) {
+      it(`refuses ${kind} without allowAccountability`, async () => {
+        const committed = await seedCommitment(db, tester, baseNow);
+        let entry;
+        if (kind === "commitment") entry = committed.commitment;
+        else if (kind === "rhythm") entry = committed.rhythm;
+        else if (kind === "step") {
+          entry = await seedStep(db, tester, committed, "2026-12-01");
+        } else {
+          entry = await addEntry(db, {
+            pageId: committed.goal.id, testerId: tester.id, type: kind as MemoryEntryType,
+            text: `Test ${kind}`, sourceMessageId: committed.yes.id, when: "2026-12-01",
+          }, baseNow);
+        }
+        const result = await closeEntry(db, entry, "dropped", baseNow);
+        expect(result.ok).toBe(false);
+      });
+    }
   });
 });

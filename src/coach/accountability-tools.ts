@@ -168,7 +168,7 @@ export async function changeCommitment(
     const entry = await replaceEntry(tx, oldEntry, {
       pageId: oldEntry.pageId, testerId: tester.id, type: "commitment",
       text: input.text, sourceMessageId: yesCheck.messageId,
-    }, now, undefined, scheduleHook);
+    }, now, undefined, scheduleHook, { allowAccountability: true });
     await addAccountabilityDetail(tx, entry.id, tester.id, {
       quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
       routeVersion: oldDetail?.routeVersion ?? 0,
@@ -254,7 +254,7 @@ export async function changeRhythm(
     const entry = await replaceEntry(tx, oldEntry, {
       pageId: oldEntry.pageId, testerId: tester.id, type: "rhythm",
       text: input.text, sourceMessageId: yesCheck.messageId,
-    }, now, undefined, scheduleHook);
+    }, now, undefined, scheduleHook, { allowAccountability: true });
     await addAccountabilityDetail(tx, entry.id, tester.id, {
       servesCommitments: commitmentIds,
       quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
@@ -567,7 +567,7 @@ export async function endForgottenCommitmentsAndRhythms(
       const [entry] = await db.select().from(memoryEntries).where(eqOp(memoryEntries.id, entryId)).limit(1);
       if (entry) {
         const { closeEntry } = await import("../memory/store.js");
-        await closeEntry(db, entry, "dropped", now);
+        await closeEntry(db, entry, "dropped", now, undefined, undefined, { allowAccountability: true });
       }
       await db.update(memoryEntryAccountability).set({ endedReason: "forgotten" }).where(eqOp(memoryEntryAccountability.entryId, entryId));
 

@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryPage, type Message, type Tester } from "../db/schema.js";
+import { ACCOUNTABILITY_ENTRY_TYPES, KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryEntryType, type MemoryPage, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -574,6 +574,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.correct_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #465 G9: accountability kinds need their own tools
+      if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType)) return { ok: false, error: `Cannot correct an accountability entry (${entry.type}) through a generic tool.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       // #443: tiered sensitive check on correct — same tiers as add_entry and replace_entry
       const newText = input.text ?? entry.text;
@@ -597,6 +599,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.replace_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #465 G9: accountability kinds need their own tools
+      if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType)) return { ok: false, error: `Cannot replace an accountability entry (${entry.type}) through a generic tool.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const src = await validateSource(ctx, input.source);
       if (!src.ok) return { ok: false, error: src.error };
@@ -654,6 +658,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.close_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #465 G9: accountability kinds need their own tools
+      if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType)) return { ok: false, error: `Cannot close an accountability entry (${entry.type}) through a generic tool.` };
       // #420 fix: read-before-write enforcement
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const result = await closeEntry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
