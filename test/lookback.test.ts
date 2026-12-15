@@ -362,7 +362,7 @@ describe("the state block on Sunday", () => {
     // they stand vs. the destination.
     expect(WEEK_LOOKBACK).toContain("days done with the block's exact numbers");
     expect(WEEK_LOOKBACK).toContain("A lesson counts as learned once they've applied it; one they've only explained is starting to click.");
-    expect(WEEK_LOOKBACK).toContain("Where they stand against their destination, if they have one");
+    expect(WEEK_LOOKBACK).toContain("Where they stand against their milestone or goal, if they have one");
     const lookback = await block(at(SUN2, "18:00"), "lookback");
     expect(lookback).toContain("WEEK LOOK-BACK, Mon 2026-11-02 to today. Recap: in this text.");
     expect(lookback).toContain("This text carries (not sent yet):\n- the week's recap (WEEK LOOK-BACK below; the app records it)");

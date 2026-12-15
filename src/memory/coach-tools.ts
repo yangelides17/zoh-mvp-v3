@@ -87,7 +87,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "save_preference",
     description:
-      'Save how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because the check mark depends on it.',
+      'Save how they want to be coached (style, nudging, proof, timing: "no emojis", "chill out", "voice notes instead of photos") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because a kept step depends on it.',
     input_schema: {
       type: "object",
       properties: {

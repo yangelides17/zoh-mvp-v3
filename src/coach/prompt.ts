@@ -35,12 +35,8 @@ export const PROMPT_BUDGET_CHARS = {
   brief: 1100,
   core: 15_200,
   onboarding: 3700,
-  // #282: waiting for the onboarding call (its own prompt), and ZOH joining partway through the call. #314 PR 3: both
-  // rewritten as goals, the call's without its feedback and 1-to-10 lines.
+  // #282: waiting for the onboarding call (its own prompt). #465: onboardingCall and firstStep deleted (N7, D5).
   callWaiting: 1200,
-  onboardingCall: 1200,
-  // #314: the first-step text's own goal (it no longer reads the Nudges section or the wake-up's rules).
-  firstStep: 300,
   examples: 800,
   /** The voice page without its rule sections. #211: +150 for why ZOH reflects (Proof). #314 PR 2: the new core (-3,900). PR 3: the moments' voice sections rewritten. */
   voice: 19_500,
@@ -49,15 +45,8 @@ export const PROMPT_BUDGET_CHARS = {
   // examples (Yanni, Dec 5); plan agreement and plan changes carry the judgment PR 1 handed over (revisions before the
   // yes, quiet hours, switching goals, new goals and team-approved next steps). Proof is a voice section (see voice).
   reflection: 3000,
-  nextStep: 500,
-  todaysStep: 1400,
-  plan: 1700,
-  planChange: 1700,
+  // #465: nextStep, todaysStep, plan, planChange, planner deleted (D1–D4, X5).
   weekLookback: 1200,
-  // #261: the planner's rules, read by the planner agent (not the reply coach).
-  // Follow-ups #1 (timing), #2 (preference→rule), #7 (silence): +700.
-  // #314: the code's copy (what the planner actually read) moved here unchanged in place of the stale page one (+1100).
-  planner: 3800,
   // Every text ZOH starts reads "Every text you start" and its own goal; the scheduled ones are also their rules'
   // default guidance, which the planner reads.
   wakeup: 950,
@@ -150,7 +139,8 @@ function coreFor(voice: string): string {
  */
 export const PARTS = [
   // #443: firstStep, plan, planChange, todaysStep, nextStep retired — the new system uses accountability tools.
-  "onboardingCall", "afterCall", "slip", "proof", "reflection", "weekLookback",
+  // #465: onboardingCall deleted (N7: no longer loads since #463, named retired tools).
+  "afterCall", "slip", "proof", "reflection", "weekLookback",
   // #314 PR 3: a text ZOH starts reads "Every text you start" (startText adds it) and its own goal, one part each.
   "wakeup", "kickoff", "checkin", "followup", "restDay", "lookbackText", "teamText", "reminder", "planned", "stall",
 ] as const;
@@ -158,8 +148,7 @@ export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
-  onboardingCall: { heading: "Onboarding call", rule: "onboardingCall" },
-  afterCall: { rule: "afterCall" },
+  afterCall: { heading: "Onboarding call", rule: "afterCall" },
   slip: { heading: "When they start to slip" },
   proof: { heading: "Proof" },
   reflection: { rule: "reflection" },
@@ -229,7 +218,8 @@ export function partsFor(s: CoachState, reach: Reach = {}): Part[] {
       if (now.includes("When they start to slip")) parts.add("slip");
     }
     if (now.includes("Sunday look-back")) parts.add("weekLookback");
-    if (s.onboardingCall) parts.add("onboardingCall").add("proof");
+    // #465 (N7): onboardingCall section deleted; keep proof loading for active-phase people on a call.
+    if (s.onboardingCall) parts.add("proof");
     if (parts.has("proof")) parts.add("reflection");
     if (parts.has("lookbackText")) parts.add("weekLookback");
   }
