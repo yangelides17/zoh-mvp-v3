@@ -60,7 +60,7 @@ const READ = new RegExp(`\\.from\\((${OLD_TABLES.join("|")})\\)`);
 
 /** Files that still read old tables during the transition. Each entry is work owed. */
 const READS_STILL_TO_REMOVE: Record<string, number> = {
-  // Console files (N14: these move to commitments, steps, logs and verdicts)
+  // N14 (not done): these move to commitments, steps, logs and verdicts
   "src/console/metrics.ts": 6,
   "src/console/data.ts": 5,
   "src/console/artifacts-view.ts": 1,
@@ -69,15 +69,10 @@ const READS_STILL_TO_REMOVE: Record<string, number> = {
   "src/testers/goals.ts": 3,
 };
 
-/** Files exempt from the read ban: infrastructure, planning (session C), and files that only delete. */
+/** Files exempt from the read ban: infrastructure and files that only delete. */
 const READ_EXEMPT = [
   ...EXEMPT, "src/db/", "src/testers/testers.ts", "src/memory/coach-tools.ts",
   "src/wiring.ts", "src/onboarding/", "src/synthetic/",
-  // Planning and schedule still read the old tables (session C moves them)
-  "src/planning/", "src/schedule/", "src/tracker/", "src/coach/today.ts",
-  "src/coach/week.ts", "src/coach/state.ts", "src/coach/accountability-context.ts",
-  // Pauses and person notes serve the planner; their migration is part of session C
-  "src/testers/pauses.ts", "src/memory/person.ts",
 ];
 
 describe("old plan table reads are listed and can only shrink (#465 N14)", () => {
