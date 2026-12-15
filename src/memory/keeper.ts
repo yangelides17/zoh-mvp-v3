@@ -166,6 +166,12 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     const written: string[] = [];
     if (!deps.model || !deps.checker) return written;
     const ctx = { contact: maskNumber(tester.phone) };
+    // #465 F27: check for unfiled atoms from the previous night's run
+    const { loadUnfiledAtoms } = await import("./writer.js");
+    const prevUnfiled = await loadUnfiledAtoms(deps.db, tester.id);
+    if (prevUnfiled.length > 0) {
+      deps.log.info({ ...ctx, unfiled: prevUnfiled.length }, "Loaded unfiled atoms from previous night");
+    }
     let failed = false;
     for (const date of daysDue(tester, now)) {
       try {
