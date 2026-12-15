@@ -638,7 +638,8 @@ async function convertResults(
 
   for (const r of results) {
     if (goalPage.status !== "dropped" && (r.value || r.unit)) {
-      await db.update(memoryEntries).set({ type: "log", updatedAt: now }).where(eq(memoryEntries.id, r.id));
+      // result→log: log requires status open|done|dropped; result was "current". Set "done" (historical).
+      await db.update(memoryEntries).set({ type: "log", status: "done", updatedAt: now }).where(eq(memoryEntries.id, r.id));
       await addAccountabilityDetail(db, r.id, tester.id, {
         amountLabel: r.unit ?? undefined, amountValue: r.value ?? undefined,
         logMilestoneId: milestone?.id,

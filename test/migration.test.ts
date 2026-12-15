@@ -28,7 +28,7 @@ import {
 import { accountabilityBlock } from "../src/coach/accountability-context.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
-import { ensureRequiredPages, createPage, entryRef, messageRef } from "../src/memory/store.js";
+import { ensureRequiredPages, createPage, addEntry, entryRef, messageRef } from "../src/memory/store.js";
 import { isMigrated, migrateTester, formatReport, type MigrateOptions } from "../src/migration/migrate.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { makeDb } from "./helpers.js";
@@ -507,5 +507,40 @@ describe("Fix 7: takeaways migration", () => {
     // Report mentions takeaways
     const report = formatReport(result);
     expect(report).toContain("Takeaways migrated: 2");
+  });
+});
+
+describe("result→log status constraint", () => {
+  it("converting a result entry with status=current to log satisfies the type_status_check", async () => {
+    // Create a result entry on the goal page (status "current", with a value so it converts to log)
+    await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "result",
+      text: "31 practice questions completed", value: "31", unit: "questions",
+      when: "2026-12-07", origin: "stated",
+    }, new Date("2026-12-07T20:00:00Z"));
+
+    // Also create one without value/unit (converts to fact, should stay current)
+    await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "result",
+      text: "Practiced with the timer app", when: "2026-12-08", origin: "stated",
+    }, new Date("2026-12-08T20:00:00Z"));
+
+    // Run the real migration (not dry-run) — this would throw if the constraint is violated
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.skipped).toBe(false);
+    expect(result.resultsConverted.toLogs).toBe(1);
+    expect(result.resultsConverted.toFacts).toBe(1);
+
+    // Verify the converted log has status "done" (not "current")
+    const [log] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "log"),
+        eq(memoryEntries.text, "31 practice questions completed")));
+    expect(log!.status).toBe("done");
+
+    // Verify the converted fact kept status "current"
+    const [fact] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "fact"),
+        eq(memoryEntries.text, "Practiced with the timer app")));
+    expect(fact!.status).toBe("current");
   });
 });
