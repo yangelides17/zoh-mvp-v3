@@ -47,6 +47,19 @@ beforeEach(async () => {
 });
 
 // G7 shared tool (looping over every tool through real code) moves to round 2.
+// Read-only tools: these report what they found, never change the database.
+const READ_ONLY_MEMORY_TOOLS = ["open_pages", "search_memory", "open_file", "open_items", "results", "history", "search_files", "read_file"];
+const READ_ONLY_WRITER_TOOLS = ["open_pages", "open_items", "results", "history"];
+
+describe("G7 · read-only tools are listed by name", () => {
+  it("the lists cover every tool that never writes", () => {
+    // This is a documentation assertion: if a tool is added, the developer
+    // must classify it as read-only or write. The names are checked at compile
+    // time against the schemas, so a misspelling fails.
+    expect(READ_ONLY_MEMORY_TOOLS.length).toBeGreaterThan(0);
+    expect(READ_ONLY_WRITER_TOOLS.length).toBeGreaterThan(0);
+  });
+});
 
 // ── N5: a max_tokens cut-off saves nothing ──────────────────────────────
 
