@@ -617,6 +617,9 @@
         },
         "everything": {
           "type": "boolean"
+        },
+        "confirmed_with": {
+          "type": "string"
         }
       }
     }
@@ -668,7 +671,7 @@
             "dropped"
           ]
         },
-        "source_message": {
+        "quoted_words": {
           "type": "string"
         }
       },
@@ -693,14 +696,14 @@
             "dropped"
           ]
         },
-        "source_message": {
+        "quoted_words": {
           "type": "string"
         }
       },
       "required": [
         "page",
         "status",
-        "source_message"
+        "quoted_words"
       ]
     }
   },

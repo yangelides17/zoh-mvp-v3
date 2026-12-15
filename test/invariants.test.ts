@@ -253,21 +253,20 @@ describe("G9 · the store refuses accountability kinds from generic tools", () =
 
 // ── G2: close_item ends a commitment with the person's source message ──
 
-describe("G2 · close_item ends a commitment with the person's source message", () => {
-  it("close_item ends a commitment when source_message is provided", async () => {
+describe("G2 · close_item ends a commitment with the person's quoted_words", () => {
+  it("close_item ends a commitment when quoted_words match a recent message", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
 
     // The person texts "I want to stop this commitment"
-    const [confirmMsg] = await db.insert(messages).values({
+    await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
       content: "I want to stop this commitment", createdAt: new Date("2026-12-01T14:00:00Z"),
-    }).returning();
-    const msgRef = `m:${confirmMsg!.id.slice(0, 8)}`;
+    });
 
     const ref = `e:${committed.commitment.id.slice(0, 8)}`;
     const checker = new FakeClaudeModel("SAFE");
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const result = await runMemoryTool(db, tester, "close_item", { ref, status: "dropped", source_message: msgRef }, {
+    const result = await runMemoryTool(db, tester, "close_item", { ref, status: "dropped", quoted_words: "I want to stop this commitment" }, {
       at: new Date("2026-12-01T14:01:00Z"), budget, checker,
     });
 
@@ -276,7 +275,7 @@ describe("G2 · close_item ends a commitment with the person's source message", 
     expect(ce!.status).toBe("dropped");
   });
 
-  it("close_item without source_message refuses a commitment", async () => {
+  it("close_item without quoted_words refuses a commitment", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
 
     const ref = `e:${committed.commitment.id.slice(0, 8)}`;
@@ -443,6 +442,16 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
   it("a second forget with the person's confirmation ends the commitment", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
 
+    // ZOH's outbound message with tool_calls showing a previous forget that got "would end"
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100",
+      content: "That would end your gym commitment. Go ahead?",
+      timings: { tool_calls: JSON.stringify([{
+        name: "forget", input: "{}", error: 'This would end a commitment: commitment: "Go to the gym". Confirm with them before proceeding.',
+      }]) },
+      createdAt: new Date("2026-12-01T14:04:00Z"),
+    });
+
     // The person texts "yes end it" after ZOH warns about ending
     const [confirmMsg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
@@ -462,13 +471,13 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
     };
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    // The second forget includes the person's confirmation words as the note
+    // The second forget includes confirmed_with on the tool input (not on ctx)
     const result = await runMemoryTool(db, tester, "forget", {
       note: "the gym commitment",
       facts: [`e:${committed.commitment.id.slice(0, 8)}`],
+      confirmed_with: "yes end it",
     }, {
       at: new Date("2026-12-01T14:06:00Z"), budget, sourceMessageId: confirmMsg!.id, checker,
-      confirmationNote: "yes end it",
     });
 
     // The result should succeed (the forget went through with the commitment ended)
@@ -483,8 +492,22 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
   it("a 'no' changes nothing: the commitment stays open", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
 
-    // The person texts "no keep it" — these words don't match any recent inbound
-    // (Note: findQuotedYes won't find words the person never said)
+    // ZOH asked first
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100",
+      content: "That would end your gym commitment. Go ahead?",
+      timings: { tool_calls: JSON.stringify([{
+        name: "forget", input: "{}", error: 'This would end a commitment: commitment: "Go to the gym". Confirm with them before proceeding.',
+      }]) },
+      createdAt: new Date("2026-12-01T13:59:00Z"),
+    });
+
+    // The person texts "no keep it" — but findQuotedYes won't find "words they never said"
+    const [noMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "no keep it", createdAt: baseNow,
+    }).returning();
+
     const checker: ClaudeModel = {
       async create(req: ModelRequest): Promise<ModelResponse> {
         const sys = req.system?.map((b: { text: string }) => b.text).join(" ") ?? "";
@@ -498,13 +521,13 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
     };
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    // Try to forget with a note containing words the person didn't say
+    // Try to forget with confirmed_with containing words the person didn't say
     const result = await runMemoryTool(db, tester, "forget", {
       note: "the gym commitment",
       facts: [`e:${committed.commitment.id.slice(0, 8)}`],
+      confirmed_with: "words they never said",
     }, {
-      at: baseNow, budget, sourceMessageId: committed.yes.id, checker,
-      confirmationNote: "words they never said",
+      at: baseNow, budget, sourceMessageId: noMsg!.id, checker,
     });
 
     // The commitment should still be open (the confirmation failed)

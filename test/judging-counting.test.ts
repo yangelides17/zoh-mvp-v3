@@ -580,14 +580,13 @@ describe("case 5: a goal ends", () => {
     // The goal stays active — the coach must ask the person and use close_goal.
     expect((await reloadPage(goalPage)).status).toBe("active");
 
-    // close_goal needs an inbound message from the person
-    const zoh = await say("Goal done?", NOW, "outbound");
-    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(zoh.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
+    // close_goal needs quoted_words matching a recent inbound message
+    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", quoted_words: "words they never said" }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(outboundResult.ok).toBe(false);
     expect((await reloadPage(goalPage)).status).toBe("active");
 
-    const theirs = await say("Yes, I passed — the goal is done!");
-    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(theirs.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
+    await say("Yes, I passed — the goal is done!");
+    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", quoted_words: "I passed" }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect((await reloadPage(goalPage)).status).toBe("done");
   });
@@ -600,8 +599,8 @@ describe("case 5: a goal ends", () => {
     const passing = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "note", text: "Section 3's practice set is the hardest", sourceMessageId: yesMsg.id }, NOW);
     expect((await close(c, "done")).ok).toBe(true);
     // The person confirms the goal is done.
-    const done = await say("That's it, I passed the exam!");
-    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(done.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") })).ok).toBe(true);
+    await say("That's it, I passed the exam!");
+    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", quoted_words: "I passed the exam" }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") })).ok).toBe(true);
     await db.update(memoryPages).set({ placementCheckedAt: NOW }).where(eq(memoryPages.id, goalPage.id));
 
     const model = new FakeClaudeModel("Nothing else to move.").script(

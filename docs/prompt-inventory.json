@@ -2839,12 +2839,18 @@
    "rule": false
   },
   {
-   "text": "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". Confirm in one line and never bring it up again.",
+   "text": "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". When this would end a commitment or rhythm, the tool returns ok:false with what would end. Ask the person first, then call again with confirmed_with set to their confirming words. Confirm in one line and never bring it up again.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > forget > description",
    "kind": "tool description",
-   "change": "new",
-   "reason": "see it was forgotten on purpose and never file it again"
+   "change": "new"
+  },
+  {
+   "text": "The person's words confirming the forget after ZOH asked about ending a commitment/rhythm. Only set after a previous forget call returned 'would end' and the person confirmed.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "MEMORY_TOOL_DEFINITIONS > forget > description",
+   "kind": "tool description",
+   "change": "new"
   },
   {
    "text": "Add a reminder or follow-up they asked for (a real date). Close it with close_item when it's done or off. type: 'todo' (a task they want to do) or 'followup' (something to bring up later). date: YYYY-MM-DD when it's due; proposes a date if they don't give one. page: p: ref of the page it belongs to (default: root).",
@@ -2871,28 +2877,25 @@
    "reason": "use it when they're waiting on someone"
   },
   {
-   "text": "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment or rhythm that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'. For commitments and rhythms, source_message is required, because ending what they agreed to needs their word.",
+   "text": "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment or rhythm that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'. For commitments and rhythms, quoted_words is required: quote the person's own words saying it's done or they want to stop, because ending what they agreed to needs their word.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
-   "change": "new",
-   "reason": "ending what they agreed to needs their word"
+   "change": "new"
   },
   {
-   "text": "m: ref of the person's message saying it's done or they want to stop, because ending what they agreed to needs their word",
+   "text": "The person's own words saying it's done or they want to stop. Required for commitments and rhythms.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_item > description",
    "kind": "tool description",
-   "change": "new",
-   "reason": "ending what they agreed to needs their word"
+   "change": "new"
   },
   {
-   "text": "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Needs their message saying so. The goal leaves the coach's daily view and gets a nightly closing review.",
+   "text": "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Quote their words confirming it. The goal leaves the coach's daily view and gets a nightly closing review.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_goal > description",
    "kind": "tool description",
-   "change": "new",
-   "rule": false
+   "change": "new"
   },
   {
    "text": "p: ref of the goal page",
@@ -2903,12 +2906,11 @@
    "rule": false
   },
   {
-   "text": "m: ref of the person's message confirming it",
+   "text": "The person's own words confirming the goal is done or they want to stop",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > close_goal > description",
    "kind": "tool description",
-   "change": "new",
-   "rule": false
+   "change": "new"
   },
   {
    "text": "All open items (todos, events, follow-ups, milestones) grouped: overdue, today, this week, and undated. A quick check before designing a step or replying about what's pending.",
@@ -3151,6 +3153,27 @@
    "change": "new"
   },
   {
+   "text": "would end",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "would end",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "ZOH must ask about ending a commitment before you can confirm.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
    "text": "This would end ${wouldEnd.length === 1 ? \"a\" : wouldEnd.length} commitment${wouldEnd.length > 1 ? \"s\" : \"\"} or rhythm${wouldEnd.length > 1 ? \"s\" : \"\"}: ${list}. Confirm with them before proceeding.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
@@ -3347,7 +3370,7 @@
    "change": "new"
   },
   {
-   "text": "Closing a ${entry.type} requires source_message: the person's message confirming it.",
+   "text": "Closing a ${entry.type} requires quoted_words: the person's own words saying it's done or they want to stop.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
    "kind": "tool error",
@@ -3383,20 +3406,6 @@
   },
   {
    "text": "Goal is already ${goalPage.status}.",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
-   "change": "new"
-  },
-  {
-   "text": "Message not found: ${source_message}",
-   "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > error",
-   "kind": "tool error",
-   "change": "new"
-  },
-  {
-   "text": "That message is from ZOH, not from them.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > error",
    "kind": "tool error",
