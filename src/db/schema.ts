@@ -1534,6 +1534,8 @@ export const silenceNeeds = pgTable(
     lastReviewAt: timestamp("last_review_at", { withTimezone: true }),
     /** How many dispatcher review attempts (0 = none, 3 = exhausted). */
     reviewAttempts: integer("review_attempts").notNull().default(0),
+    /** #465 F17: the key the attempts were counted for. Reset only when it changes. */
+    attemptedForKey: text("attempted_for_key"),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

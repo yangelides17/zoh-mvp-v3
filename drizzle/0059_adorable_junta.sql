@@ -1,1 +1,2 @@
+ALTER TABLE "silence_needs" ADD COLUMN "attempted_for_key" text;--> statement-breakpoint
 ALTER TABLE "schedule_pointers" ADD CONSTRAINT "schedule_pointers_ref_format" CHECK ("schedule_pointers"."ref" !~ '^[a-z]:');

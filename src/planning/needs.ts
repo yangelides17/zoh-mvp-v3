@@ -200,12 +200,12 @@ export async function unmetSilenceNeeds(
   db: Db, testerId: string, asOfDate: string, now: Date, timeZone: string,
 ): Promise<{ commitmentId: string; id: string }[]> {
   const cooldownCutoff = new Date(now.getTime() - REVIEW_RETRY_MS);
-  // #465 F17: don't filter by reviewAttempts here — a changed key resets them in the loop.
   const rows = await db.select({
     commitmentId: silenceNeeds.commitmentId, id: silenceNeeds.id,
     reviewedFor: silenceNeeds.reviewedFor,
     reviewAttempts: silenceNeeds.reviewAttempts,
     lastReviewAt: silenceNeeds.lastReviewAt,
+    attemptedForKey: silenceNeeds.attemptedForKey,
   }).from(silenceNeeds).where(and(
     eq(silenceNeeds.testerId, testerId),
     isNull(silenceNeeds.declinedReason),
@@ -213,17 +213,19 @@ export async function unmetSilenceNeeds(
 
   const result: { commitmentId: string; id: string }[] = [];
   for (const r of rows) {
-    // Eligible when reviewedFor differs from the current key
     const key = await silenceKey(db, r.commitmentId, asOfDate);
+    // Already successfully reviewed for this key
     if (r.reviewedFor === key) continue;
-    // #465 F17: a changed key means new activity (a new milestone, a new week). Reset attempts so
-    // the check works again instead of staying exhausted from a prior round. If the key hasn't
-    // changed and attempts are exhausted, this commitment was already tried enough.
-    if (r.reviewAttempts >= MAX_REVIEW_ATTEMPTS) {
-      await db.update(silenceNeeds).set({ reviewAttempts: 0, lastReviewAt: null }).where(eq(silenceNeeds.id, r.id));
+    // #465 F17: reset attempts only when the key actually changed from what was last attempted.
+    // Without this, a failing planner runs every 15 minutes forever (96 runs in 24h).
+    if (r.attemptedForKey !== key) {
+      // Key changed: reset attempts
+      await db.update(silenceNeeds).set({ reviewAttempts: 0, lastReviewAt: null, attemptedForKey: key }).where(eq(silenceNeeds.id, r.id));
       r.reviewAttempts = 0;
       r.lastReviewAt = null;
     }
+    // Exhausted for this key: skip
+    if (r.reviewAttempts >= MAX_REVIEW_ATTEMPTS) continue;
     // Cooldown: skip if attempted recently
     if (r.lastReviewAt && r.lastReviewAt > cooldownCutoff) continue;
     if (await isSilenceUnmet(db, testerId, r.commitmentId, asOfDate, timeZone)) {

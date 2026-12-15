@@ -1,5 +1,5 @@
 {
-  "id": "610ea9bf-40a4-4c9c-99f2-60eb65b3e0c6",
+  "id": "5454bd33-a89f-4075-a7d2-9d454944f74f",
   "prevId": "70b882bb-e7d5-4747-94eb-e36212850790",
   "version": "7",
   "dialect": "postgresql",
@@ -6019,6 +6019,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "attempted_for_key": {
+          "name": "attempted_for_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "checked_at": {
           "name": "checked_at",

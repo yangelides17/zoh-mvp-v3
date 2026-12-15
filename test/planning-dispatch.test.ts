@@ -643,4 +643,22 @@ describe("#465 F17: two silences, two checks", () => {
     const [reset] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.id, need!.id));
     expect(reset!.reviewAttempts).toBe(0);
   });
+
+  it("24h of failures with nothing new gives 3 runs (not 96)", async () => {
+    const { unmetSilenceNeeds, markSilenceNeedFailed, REVIEW_RETRY_MS } = await import("../src/planning/needs.js");
+    await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
+
+    let attempts = 0;
+    // Simulate 24 hours in 15-minute intervals (96 intervals)
+    for (let min = 0; min < 24 * 60; min += 15) {
+      const now = new Date(new Date("2026-12-15T12:00:00Z").getTime() + min * 60_000);
+      const unmet = await unmetSilenceNeeds(db, tester.id, "2026-12-15", now, TZ);
+      if (unmet.length > 0) {
+        attempts++;
+        await markSilenceNeedFailed(db, unmet[0]!.id, now);
+      }
+    }
+    // Should be exactly MAX_REVIEW_ATTEMPTS (3), not 96.
+    expect(attempts).toBe(3);
+  });
 });

@@ -287,8 +287,10 @@ async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Dat
     outcome = "failed";
   }
   if (outcome === "ran" || outcome === undefined) {
-    // Success (or void from callers that don't return an outcome): clear the flag and retries.
-    await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null }).where(eq(testers.id, tester.id));
+    // Success: clear the flag and retries. #465 F9: only if reviewQueuedAt hasn't changed
+    // (a new review queued during the run should not be lost).
+    await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null })
+      .where(and(eq(testers.id, tester.id), eq(testers.reviewQueuedAt, tester.reviewQueuedAt!)));
   } else if (outcome === "skipped_lock") {
     // Lock held: retry next tick (don't count as a failure).
   } else if (outcome === "skipped_break") {
