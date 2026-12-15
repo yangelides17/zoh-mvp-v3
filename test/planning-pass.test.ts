@@ -773,6 +773,40 @@ describe("tiered privacy checks", () => {
   });
 });
 
+// ─── #465 N26: judge must judge every ended step ──────────────────────
+
+describe("#465 N26: partial judge makes the run fail", () => {
+  it("judging 1 of 2 ended steps is a partial run", async () => {
+    await setupGoalStructure();
+
+    // Create two ended steps (yesterday)
+    const step1 = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Study ch 1", when: "2026-12-14" }, NOW);
+    await addAccountabilityDetail(db, step1.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+    const step2 = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Study ch 2", when: "2026-12-14" }, NOW);
+    await addAccountabilityDetail(db, step2.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+
+    // The judge only judges one of the two
+    const model = new FakeClaudeModel().script(
+      { tools: [
+        { name: "write_judgment", input: { step_id: eref(step1.id), verdict: "missed", reason: "No logs" } },
+      ]},
+      "Done judging.",
+      // Designer: add step for today + brief
+      { tools: [
+        { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Study today", period: "day", period_date: "2026-12-15", rhythm_version_id: eref(rhythmEntry.id) } },
+        { name: "write_brief", input: { brief: "Catching up.", refs: {} } },
+      ]},
+      "Done.",
+    );
+
+    const result = await runPlanningPass(makeDeps(model), tester, NOW);
+    expect(result.judge.partial).toBe(true);
+    expect(result.judge.stepsJudged).toBe(1);
+    expect(result.judge.stepsExpected).toBe(2);
+    expect(result.outcome).toBe("failed");
+  });
+});
+
 // ─── #465 N18: design_step is idempotent ──────────────────────────────
 
 describe("#465 N18: design_step called twice, one step", () => {

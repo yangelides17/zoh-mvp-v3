@@ -72,19 +72,19 @@ export async function runPlanningPass(
   // (coming back queues a review run). #465 F9: returns its own outcome, not skipped_lock.
   if (await activePause(db, tester.id)) {
     log.info({ ...ctx, event: "planning.on_break", trigger }, "Planning pass skipped: they're on a break");
-    return { outcome: "skipped_break", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { outcome: "skipped_break", judge: { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   // Per-tester in-memory lock (same as the old planner guard)
   if (!acquireLock(tester.id)) {
     log.info({ ...ctx, event: "planning.lock_held" }, "Planning pass already running, skipping");
-    return { outcome: "skipped_lock", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { outcome: "skipped_lock", judge: { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   const runId = await recordRunStart(db, tester.id, trigger, now);
   log.info({ ...ctx, event: "planning.start", trigger, runId }, "Planning pass started");
 
-  let judge: JudgeResult = { stepsJudged: 0, rounds: 0, costUsd: 0 };
+  let judge: JudgeResult = { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 };
   let designer: DesignerResult = { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 };
   let failed = false;
 
@@ -103,6 +103,12 @@ export async function runPlanningPass(
       try {
         judge = await runJudge(db, tester, model, checker, now, runId, log);
         log.info({ ...ctx, event: "planning.judge", stepsJudged: judge.stepsJudged, rounds: judge.rounds }, "Judge phase complete");
+        // #465 N26: a partial judge (not all ended steps judged) makes the run failed so it retries.
+        if (judge.partial) {
+          const date = serviceDate(now, tester);
+          await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `judge_partial:${tester.id}:${date}`, body: `The judge only judged ${judge.stepsJudged} of ${judge.stepsExpected} ended steps for ${maskNumber(tester.phone)} on ${date}`, at: now });
+          failed = true;
+        }
       } catch (err) {
         log.error({ ...ctx, err, event: "planning.judge.error" }, "Judge phase failed");
         const date = serviceDate(now, tester);

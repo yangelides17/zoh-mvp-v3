@@ -145,6 +145,9 @@ function buildJudgePrompt(
 
 export interface JudgeResult {
   stepsJudged: number;
+  stepsExpected: number;
+  /** #465 N26: true when some ended steps have no verdict after the judge finished. */
+  partial: boolean;
   rounds: number;
   costUsd: number;
 }
@@ -172,7 +175,7 @@ export async function runJudge(
       log.info({ event: "planning.judge.on_break", step: entryRef(s.entry.id), date: lastDay }, "Step ended inside a break: closed with no verdict");
     } else endedSteps.push(s);
   }
-  if (endedSteps.length === 0) return { stepsJudged: 0, rounds: 0, costUsd: 0 };
+  if (endedSteps.length === 0) return { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 };
 
   // Build context for each step
   const stepContexts = await Promise.all(
@@ -243,5 +246,10 @@ export async function runJudge(
     claudeMessages.push({ role: "user", content: toolResults });
   }
 
-  return { stepsJudged, rounds, costUsd: totalCost };
+  // #465 N26: check that every ended step now has a verdict. If not, the run is partial.
+  const partial = stepsJudged < endedSteps.length;
+  if (partial) {
+    log.warn({ stepsJudged, stepsExpected: endedSteps.length }, "Judge finished without judging every ended step");
+  }
+  return { stepsJudged, stepsExpected: endedSteps.length, partial, rounds, costUsd: totalCost };
 }
