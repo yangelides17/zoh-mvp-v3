@@ -64,6 +64,7 @@ function designerInstructions(): string {
     "- Route at risk is YOUR decision, not code's. The portrait gives you the numbers.",
     "- Stall signal: 14 days without progress on the current milestone — flag it if unaddressed.",
     "- Nothing that changes what someone agreed to happens without their quoted yes.",
+    "- Every active rhythm needs a step or a decline_rhythm_need for today. A run that leaves one uncovered fails. Weekly rhythms: one step for the week covers all seven days.",
     "- When in doubt, do less. Plan the texts most likely to get an honest reply, and little else.",
     // #465: four rules from simulated onboardings.
     "- The newest texts win over older notes: when what they said recently contradicts an older memory or note, go with what they said.",

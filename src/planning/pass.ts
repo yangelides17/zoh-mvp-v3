@@ -113,7 +113,8 @@ export async function runPlanningPass(
         log.error({ ...ctx, err, event: "planning.judge.error" }, "Judge phase failed");
         const date = serviceDate(now, tester);
         await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `judge_failed:${tester.id}:${date}`, body: `The judge failed for ${maskNumber(tester.phone)} on ${date}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500), at: now });
-        // Continue to designer even if judge fails — record as partial later
+        // #465 F20: a judge that throws makes the run failed. Continue to designer so steps are still planned.
+        failed = true;
       }
     }
 
@@ -176,13 +177,18 @@ export async function runPlanningPass(
 
 /**
  * #465 F20 (DEC-36): active rhythms that have no step or recorded decline for the current period.
- * A rhythm that already has a step for the current period (from a prior run or this one) is covered.
+ *
+ * "Covered" means:
+ * - A non-dropped step for this rhythm (via rhythmVersionId) whose period includes today:
+ *   daily step with when = today, or weekly step with when = this Monday (covers Mon–Sun).
+ *   Done/closed steps count. Only dropped ones don't.
+ * - Or a declined rhythm_need for this rhythm and date.
  */
 async function uncoveredRhythms(
   db: Db, testerId: string, date: string,
 ): Promise<{ id: string; text: string }[]> {
   const { memoryEntries: me, memoryEntryAccountability: mea, rhythmNeeds: rn } = await import("../db/schema.js");
-  const { and: andOp, eq: eqOp, inArray, isNotNull } = await import("drizzle-orm");
+  const { and: andOp, eq: eqOp, ne: neOp, inArray, isNotNull, sql: sqlTag } = await import("drizzle-orm");
 
   // Active rhythms for this tester
   const rhythms = await db.select({ id: me.id, text: me.text })
@@ -195,21 +201,24 @@ async function uncoveredRhythms(
     const [detail] = await db.select({ serves: mea.servesCommitments })
       .from(mea).where(eqOp(mea.entryId, r.id)).limit(1);
     if (!detail?.serves?.length) continue;
-    // Check if any served commitment is still open
     const openCommitments = await db.select({ id: me.id }).from(me)
       .where(andOp(inArray(me.id, detail.serves), eqOp(me.status, "open")));
     if (openCommitments.length === 0) continue;
 
-    // A step for this period? (open step whose commitment matches and period_date matches)
+    // A step for this rhythm whose period includes today? Match by rhythmVersionId (not only commitment).
+    // Daily: when = today. Weekly: when (Monday) <= today AND when + 6 >= today.
+    // Non-dropped: open, done, or any status except "dropped".
     const [step] = await db.select({ id: me.id })
       .from(me)
       .innerJoin(mea, eqOp(me.id, mea.entryId))
       .where(andOp(
         eqOp(me.testerId, testerId),
         eqOp(me.type, "step"),
-        eqOp(me.status, "open"),
-        eqOp(me.when, date),
-        inArray(mea.commitmentId, detail.serves),
+        neOp(me.status, "dropped"),
+        eqOp(mea.rhythmVersionId, r.id),
+        // Period includes today: daily when = date, weekly when <= date AND when+6 >= date
+        sqlTag`(${mea.period} = 'day' AND ${me.when} = ${date})
+            OR (${mea.period} = 'week' AND ${me.when} <= ${date} AND ${me.when}::date + 6 >= ${date}::date)`,
       ))
       .limit(1);
     if (step) continue;

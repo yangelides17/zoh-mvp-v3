@@ -474,7 +474,22 @@ describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => 
     },
   );
 
-  it("changeEntry succeeds on a claimed entry (the dispatcher moves it)", async () => {
+  it("changeEntry refuses a claimed entry without allowClaimed", async () => {
+    const [entry] = await db.insert(scheduleEntries).values({
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner",
+      status: "claimed",
+      createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    const result = await changeEntry(db, {
+      entryId: entry!.id, purpose: "Changed", reason: "test", by: "planner", now: baseNow,
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("changeEntry succeeds on a claimed entry with allowClaimed (dispatcher move)", async () => {
     const [entry] = await db.insert(scheduleEntries).values({
       testerId,
       dueAt: new Date(baseNow.getTime() + 60_000),
@@ -485,7 +500,7 @@ describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => 
     }).returning();
     const result = await changeEntry(db, {
       entryId: entry!.id, status: "pending", dueAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
-      reason: "move", by: "wakeup", now: baseNow,
+      reason: "move", by: "wakeup", now: baseNow, allowClaimed: true,
     });
     expect(result).toEqual({ ok: true });
   });

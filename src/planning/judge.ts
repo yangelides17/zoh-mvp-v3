@@ -246,10 +246,21 @@ export async function runJudge(
     claudeMessages.push({ role: "user", content: toolResults });
   }
 
-  // #465 N26: check that every ended step now has a verdict. If not, the run is partial.
-  const partial = stepsJudged < endedSteps.length;
+  // #465 N26: count ended steps that now have a judgment in the DB (via judgmentStepId on a
+  // judgment entry), not just the number of write_judgment calls that returned "Judgment written".
+  const judgedIds = endedSteps.map((s) => s.entry.id);
+  const withVerdict = await db.select({ stepId: memoryEntryAccountability.judgmentStepId })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.type, "judgment"),
+      eq(memoryEntries.status, "current"),
+      sql`${memoryEntryAccountability.judgmentStepId} IN (${sql.join(judgedIds.map((id) => sql`${id}`), sql`, `)})`,
+    ));
+  const judgedInDb = new Set(withVerdict.map((r) => r.stepId)).size;
+  const partial = judgedInDb < endedSteps.length;
   if (partial) {
-    log.warn({ stepsJudged, stepsExpected: endedSteps.length }, "Judge finished without judging every ended step");
+    log.warn({ judgedInDb, stepsExpected: endedSteps.length }, "Judge finished without judging every ended step");
   }
-  return { stepsJudged, stepsExpected: endedSteps.length, partial, rounds, costUsd: totalCost };
+  return { stepsJudged: judgedInDb, stepsExpected: endedSteps.length, partial, rounds, costUsd: totalCost };
 }

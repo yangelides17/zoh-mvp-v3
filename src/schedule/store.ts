@@ -305,16 +305,14 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   return { entry: entry!, warnings };
 }
 
-/** Change an entry. #465 N4: refuses anything that's already sent, cancelled, etc. Pending and claimed are OK. */
-export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok: true } | StoreError> {
+/**
+ * Change a pending entry. #465 N4/DEC-25: the status check is in the UPDATE WHERE itself,
+ * so a race can't change a sent entry. `allowClaimed` is for the dispatcher's internal move
+ * (claimed → pending at a new time); external callers never set it.
+ */
+export async function changeEntry(db: Db, input: ChangeEntryInput & { allowClaimed?: boolean }): Promise<{ ok: true } | StoreError> {
   if (!input.reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
-  }
-  // #465 N4: only pending or claimed entries can be changed (claimed: the dispatcher moves an entry
-  // back to pending at its new time).
-  const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId));
-  if (!current || (current.status !== "pending" && current.status !== "claimed")) {
-    return { ok: false, error: `Only a pending entry can be changed (this one is ${current?.status ?? "not found"})` };
   }
   // #465 N4: a move gets the same time checks as a new text
   if (input.dueAt !== undefined) {
@@ -323,10 +321,6 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
     }
     if (input.dueAt.getTime() - input.now.getTime() > MAX_DAYS_AHEAD_MS) {
       return { ok: false, error: `due_at must be within 14 days` };
-    }
-    const tooLateAt = input.tooLateAt ?? (await db.select({ t: scheduleEntries.tooLateAt }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId)))[0]?.t;
-    if (tooLateAt && tooLateAt.getTime() < input.dueAt.getTime()) {
-      return { ok: false, error: `too_late_at must be after due_at` };
     }
   }
 
@@ -341,7 +335,17 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
   // #261 follow-up #11: link to a need without cancelling
   if (input.ruleId !== undefined) set.ruleId = input.ruleId;
 
-  await db.update(scheduleEntries).set(set).where(eq(scheduleEntries.id, input.entryId));
+  // #465 N4/DEC-25: status check in the UPDATE WHERE, not a pre-read.
+  const allowedStatuses = input.allowClaimed
+    ? [sql`'pending'`, sql`'claimed'`]
+    : [sql`'pending'`];
+  const updated = await db.update(scheduleEntries).set(set)
+    .where(and(eq(scheduleEntries.id, input.entryId), sql`${scheduleEntries.status} IN (${sql.join(allowedStatuses, sql`, `)})`))
+    .returning({ id: scheduleEntries.id });
+  if (updated.length === 0) {
+    const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId));
+    return { ok: false, error: `Only a pending entry can be changed (this one is ${current?.status ?? "not found"})` };
+  }
   await logEvent(db, { entryId: input.entryId, at: input.now, kind: "changed", by: input.by, note: input.reason });
 
   // Auto-mark the need met when rule_id and need_date are provided

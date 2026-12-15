@@ -310,8 +310,8 @@ describe("judge failure", () => {
     // The nightly pass runs the judge, which throws → alert raised, designer still runs.
     const { runPlanningPass: rpp } = await import("../src/planning/pass.js");
     const result = await rpp({ db, model: broken, checker: new FakeClaudeModel("SAFE"), log, trigger: "nightly" }, await fresh(), at("03:00"));
-    // The judge failed but the pass continued (outcome is "ran" because the designer ran and covered the rhythm).
-    expect(result.outcome).toBe("ran");
+    // #465 F20: a judge that throws makes the run "failed", even though the designer still runs.
+    expect(result.outcome).toBe("failed");
 
     const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "planning_error"));
     expect(alerts).toHaveLength(1);
