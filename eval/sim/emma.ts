@@ -36,12 +36,12 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 4,
     description:
-      "Planned gym but boss drops a deadline. Says she'll go in the morning text, then goes silent. Misses. Texts next morning with excuse.",
+      "Gym day — tries a new exercise (hip thrusts). Shorter session, 35 min. Proof photo. Mentions being tired from new job.",
   },
   {
     day: 5,
     description:
-      "Morning text after the miss. Pushes back ('I know I know'). Goes to gym, does MORE than planned. Proof photo + text about it.",
+      "Gym again — longest session yet, 55 min. Gets excited about progress. Proof photo. 4 of 3 agreed this week (DEC-1: week holds).",
   },
   {
     day: 6,

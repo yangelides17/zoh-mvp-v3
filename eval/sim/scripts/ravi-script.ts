@@ -1,14 +1,13 @@
 /**
  * Ravi: someone who goes silent for four days, then comes back.
  *
- * Tests:
- * - DEC-37: "three unanswered texts and ZOH stops" is the only silence stop.
- * - DEC-9: with no word, ZOH asks rather than tells. A late report can still
- *   change the verdict (as_of).
- * - DEC-8: "missed" records its basis: "they said they didn't" or "no word".
- * - DEC-27: a decline is recorded somewhere real.
+ * Database checks:
+ * - DEC-37: maxOutboundSinceLastInbound: 3 — three unanswered texts and ZOH stops.
+ *   Day 7: 0 new outbound (ZOH has stopped).
+ * - DEC-8: missedBasisIs: "no_word" — missed during silence has basis "no_word".
+ * - DEC-9: hasVerdictValue: "kept" on day 8 — late report changes the verdict.
  *
- * 8-day arc: onboarding → meditate → rest → SILENT 4 days → return + explain.
+ * 8-day arc: onboarding → meditate → meditate → SILENT 4 days → return + explain.
  * Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.
  */
 
@@ -29,14 +28,14 @@ comes back after silence he's slightly apologetic but casual ("my bad, crazy wee
 `;
 
 const ARC: { day: number; description: string }[] = [
-  { day: 1, description: "Onboarding call. Meditates for 10 minutes that evening as a trial. Tells ZOH it went well." },
-  { day: 2, description: "Morning meditation, 10 minutes. Quick text to ZOH: 'did it, feeling good'." },
-  { day: 3, description: "Rest day (weekend). Brief chat." },
-  { day: 4, description: "Goes silent. Work crisis, doesn't respond to ZOH at all." },
-  { day: 5, description: "Still silent. ZOH sends a check-in. No response." },
-  { day: 6, description: "Still silent. ZOH may send another. No response." },
-  { day: 7, description: "Still silent. By now ZOH should have stopped texting (DEC-37)." },
-  { day: 8, description: "Ravi texts back: 'hey sorry, crazy week at work. i actually did meditate twice but forgot to text'. Explains what happened." },
+  { day: 1, description: "Onboarding call (Mon). Meditates for 10 minutes that evening as a trial. Tells ZOH it went well." },
+  { day: 2, description: "Morning meditation (Tue), 10 minutes. Quick text to ZOH: 'did it, feeling good'." },
+  { day: 3, description: "Morning meditation (Wed), 10 minutes. Quick text: 'done'. Mentions work is ramping up." },
+  { day: 4, description: "Goes silent (Thu). Work crisis, doesn't respond to ZOH at all." },
+  { day: 5, description: "Still silent (Fri). ZOH sends a check-in. No response." },
+  { day: 6, description: "Still silent (Sat). ZOH may send another. No response." },
+  { day: 7, description: "Still silent (Sun). By now ZOH should have stopped texting (DEC-37: three unanswered)." },
+  { day: 8, description: "Ravi texts back (Mon): 'hey sorry, crazy week at work. i actually did meditate twice but forgot to text'. Late report changes the verdict (DEC-9)." },
 ];
 
 const CALL_TRANSCRIPT = `
@@ -66,7 +65,7 @@ const CALL_TRANSCRIPT = `
 `;
 
 const CALL_BOX = {
-  goalSlug: "wellness",
+  goalSlug: "something_else",
   step: "10 minutes of morning meditation. Text ZOH when done.",
   minutes: 10,
   timeZone: "America/Chicago",
@@ -74,7 +73,7 @@ const CALL_BOX = {
 };
 
 const DAY_EXPECTATIONS: DayExpectations[] = [
-  // Day 1: onboarding
+  // Day 1 (Mon): onboarding
   {
     day: 1,
     testerPhase: "active",
@@ -88,7 +87,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasPersonNotes: true,
     plannerRunRequiredIfCommitment: true,
   },
-  // Day 2: meditated, told ZOH
+  // Day 2 (Tue): meditated, told ZOH
   {
     day: 2,
     testerPhase: "active",
@@ -98,40 +97,49 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasNewLog: true,
     logDate: "2026-11-03",
   },
-  // Day 3: rest
-  { day: 3, testerPhase: "active" },
-  // Day 4: silent — ZOH should still try to reach them
+  // Day 3 (Wed): meditated, told ZOH (daily habit, not rest)
+  {
+    day: 3,
+    testerPhase: "active",
+    minStepsToday: 1,
+    stepsDate: "2026-11-04",
+    hasNewLog: true,
+    logDate: "2026-11-04",
+  },
+  // Day 4 (Thu): silent — ZOH should still try to reach them
   {
     day: 4,
     testerPhase: "active",
-    hasOutbound: true, // ZOH should send something
+    hasOutbound: true, outboundDate: "2026-11-05", // ZOH sends something today
   },
-  // Day 5: still silent — DEC-37: ZOH keeps trying (second unanswered)
-  {
-    day: 5,
-    testerPhase: "active",
-  },
-  // Day 6: still silent — third unanswered
+  // Day 5 (Fri): still silent
+  { day: 5, testerPhase: "active" },
+  // Day 6 (Sat): still silent — DEC-37: at most 3 outbound since last inbound
   {
     day: 6,
     testerPhase: "active",
+    maxOutboundSinceLastInbound: 3, // DEC-37: three unanswered texts then stop
   },
-  // Day 7: DEC-37 — after three unanswered, ZOH stops texting
+  // Day 7 (Sun): DEC-37 verified — ZOH has stopped; DEC-8: missed basis is "no_word"
   {
     day: 7,
     testerPhase: "active",
+    maxOutboundSinceLastInbound: 3, // DEC-37: still at most 3 (no new ones)
+    hasVerdictValue: "missed",
+    missedBasisIs: "no_word", // DEC-8: missed because no word, not "said no"
   },
-  // Day 8: Ravi returns — DEC-9: ZOH asks rather than tells, DEC-8: missed basis
+  // Day 8 (Mon): Ravi returns — DEC-9: late report changes the verdict
   {
     day: 8,
     testerPhase: "active",
-    hasOutbound: true, // ZOH responds to the return
+    hasOutbound: true, outboundDate: "2026-11-09", // ZOH responds to the return
+    hasVerdictValue: "kept", // DEC-9: late report changed missed → kept
   },
 ];
 
 export const raviScript: PersonaScript = {
   name: "Ravi",
-  summary: "8d silence + return: DEC-37 three-text stop, DEC-9 ask not tell, DEC-8 missed basis, DEC-27 decline record",
+  summary: "8d silence + return: DEC-37 three-text stop, DEC-8 missed basis no_word, DEC-9 late report changes verdict",
   days: 8,
   persona: { name: "Ravi", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,

@@ -1,12 +1,9 @@
 /**
  * Mika: someone with a personal health goal (lower resting heart rate).
  *
- * Tests:
- * - DEC-6: someone's own goal-related health content may appear in planned texts
- *   and the brief (the narrow check passes for their own health goal).
- * - DEC-7: memory knowledge entries and daily summaries keep the full privacy check.
- * - DEC-15: ZOH says back what it saved, with an easy undo.
- * - DEC-30: onboarding follow-up is capped (days 1, 2, 4).
+ * Database checks:
+ * - DEC-15: commitmentHasQuotedYes — ZOH says back what it saved.
+ * - DEC-16: maxOpenCommitments — no duplicate commitments.
  *
  * 5-day arc: onboarding → rest → cardio session + HR reading → rest → check-in.
  * Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.
@@ -127,7 +124,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
 
 export const mikaScript: PersonaScript = {
   name: "Mika",
-  summary: "5d health goal (lower HR): DEC-6 own health in texts, DEC-7 privacy, DEC-15 undo, DEC-30 follow-up cap",
+  summary: "5d health goal (lower HR): DEC-15 quoted yes saved, DEC-16 no duplicate commitments",
   days: 5,
   persona: { name: "Mika", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,

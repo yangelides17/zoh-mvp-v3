@@ -1,16 +1,14 @@
 /**
  * Noor: someone with a dated goal and several milestones along the way.
  *
- * Tests:
- * - DEC-33: milestones are live and the coach gets the milestone tools.
- * - DEC-22: route changes need a quoted yes; reaching a milestone needs a log.
- * - DEC-4: agreeing mid-week prorates the first week (at least 1).
- * - DEC-1: a weekly streak counts weeks, not steps.
- * - DEC-14: a specific statement counts as the yes within that exchange.
+ * Database checks:
+ * - DEC-33: minMilestones: 4, milestonesOrdered — milestones exist in order.
+ * - DEC-22: noMilestoneClosedWithoutLog — reaching a milestone needs a log.
+ *   commitmentHasQuotedYes — route changes need a quoted yes.
  *
- * 7-day arc: onboarding (Tue) → first run → long run milestone → rest →
+ * 7-day arc: onboarding (Tue) → first run → long run → rest →
  *   distance PR → route update → weekly recap.
- * Sim starts 2026-11-03 (Tue — mid-week for DEC-4).
+ * Sim starts 2026-11-03 (Tue — mid-week).
  * Day N = 2026-11-02 + N.
  */
 
@@ -81,23 +79,29 @@ const CALL_BOX = {
 };
 
 const DAY_EXPECTATIONS: DayExpectations[] = [
-  // Day 1 (Tue): onboarding — DEC-4: mid-week start, first week prorated
-  // DEC-14: specific statement as the yes
+  // Day 1 (Tue): onboarding
   {
     day: 1,
     testerPhase: "active",
     callNotes: true,
     hasOutbound: true,
     openCommitments: 1,
-    commitmentHasQuotedYes: true,
+    commitmentHasQuotedYes: true, // DEC-22: route has a quoted yes
     openRhythms: 1,
     hasGoalPage: true,
     maxOpenCommitments: 1,
     hasPersonNotes: true,
     plannerRunRequiredIfCommitment: true,
   },
-  // Day 2 (Wed): rest day, discusses milestones — DEC-33: milestones should be live
-  { day: 2, testerPhase: "active", hasPersonNotes: true },
+  // Day 2 (Wed): rest day, discusses milestones — DEC-33: milestones exist in order
+  {
+    day: 2,
+    testerPhase: "active",
+    hasPersonNotes: true,
+    minMilestones: 4, // DEC-33: 5mi, 8mi, 10mi, 13.1mi
+    milestonesOrdered: true, // DEC-33: sorted by orderKey
+    noMilestoneClosedWithoutLog: true, // DEC-22: none reached without a log (none closed yet)
+  },
   // Day 3 (Thu): run day, proof
   {
     day: 3,
@@ -111,7 +115,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
   },
   // Day 4 (Fri): rest
   { day: 4, testerPhase: "active" },
-  // Day 5 (Sat): long run, distance PR — DEC-22: reaching a milestone needs a log
+  // Day 5 (Sat): long run, distance PR
   {
     day: 5,
     testerPhase: "active",
@@ -121,22 +125,22 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-07",
     photoReceived: true,
     photoDate: "2026-11-07",
+    noMilestoneClosedWithoutLog: true, // DEC-22: if milestone reached, it has a log
   },
-  // Day 6 (Sun): easy run, discusses route change — DEC-22: route changes need a quoted yes
+  // Day 6 (Sun): easy run
   {
     day: 6,
     testerPhase: "active",
     minStepsToday: 1,
     stepsDate: "2026-11-08",
   },
-  // Day 7 (Mon): rest, weekly recap — DEC-1: streak counts weeks
-  // DEC-4: this partial first week is prorated
+  // Day 7 (Mon): rest, weekly recap
   { day: 7, testerPhase: "active", hasPersonNotes: true },
 ];
 
 export const noorScript: PersonaScript = {
   name: "Noor",
-  summary: "7d half-marathon milestones: DEC-33 milestones live, DEC-22 route yes + log, DEC-4 mid-week prorate, DEC-1 weekly streak",
+  summary: "7d half-marathon milestones: DEC-33 milestones in order, DEC-22 no milestone without log + quoted yes",
   days: 7,
   persona: { name: "Noor", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,

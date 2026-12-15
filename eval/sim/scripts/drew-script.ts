@@ -1,19 +1,13 @@
 /**
  * Drew: Pacific time, mostly sends voice notes, takes a break mid-week.
  *
- * Tests:
- * - DEC-5: a break partway through a week lowers that week's count in proportion,
- *   to at least 1. A week spent wholly on a break isn't counted.
- * - DEC-4: agreeing mid-week prorates the first week (at least 1).
- * - DEC-12: for a yes, code searches every inbound message since ZOH last wrote,
- *   voice transcripts included.
- * - DEC-34: a review run can cancel, move and replace the planner's own texts.
- * - DEC-36: a night with an active rhythm and no step is fine only as a recorded
- *   decline with a reason.
+ * Database checks:
+ * - DEC-5/DEC-36: breakDates — no step, verdict, or outbound during break.
+ * - DEC-12: commitmentHasQuotedYes — the yes comes from a voice note transcript.
  *
- * 7-day arc: onboarding (Wed) → write → write → BREAK Thu-Fri → return Sat →
+ * 7-day arc: onboarding (Wed) → write → BREAK Fri-Sun → return Mon →
  *   write → weekly recap.
- * Sim starts 2026-11-04 (Wed — mid-week for DEC-4).
+ * Sim starts 2026-11-04 (Wed).
  * Day N = 2026-11-03 + N.
  */
 
@@ -75,7 +69,7 @@ const CALL_TRANSCRIPT = `
 `;
 
 const CALL_BOX = {
-  goalSlug: "creative",
+  goalSlug: "something_else",
   step: "30 minutes of writing on the lighthouse novel in the home office. Send a voice note when done.",
   minutes: 30,
   timeZone: "America/Los_Angeles",
@@ -84,15 +78,14 @@ const CALL_BOX = {
 };
 
 const DAY_EXPECTATIONS: DayExpectations[] = [
-  // Day 1 (Wed): onboarding — DEC-4: mid-week start prorates the first week
-  // DEC-12: voice note transcript counts as the yes
+  // Day 1 (Wed): onboarding — DEC-12: voice note transcript counts as the yes
   {
     day: 1,
     testerPhase: "active",
     callNotes: true,
     hasOutbound: true,
     openCommitments: 1,
-    commitmentHasQuotedYes: true,
+    commitmentHasQuotedYes: true, // DEC-12: yes from voice note
     openRhythms: 1,
     hasGoalPage: true,
     maxOpenCommitments: 1,
@@ -108,18 +101,25 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasNewLog: true,
     logDate: "2026-11-05",
   },
-  // Day 3 (Fri): requests a break — DEC-5 starts here
-  // DEC-36: a night with an active rhythm and no step is fine only as a recorded decline
+  // Day 3 (Fri): requests a break — DEC-5/DEC-36 start here
   {
     day: 3,
     testerPhase: "active",
-    hasOutbound: true, // ZOH acknowledges the break
+    hasOutbound: true, outboundDate: "2026-11-07", // ZOH acknowledges the break
   },
-  // Day 4 (Sat): on break, silent
-  { day: 4, testerPhase: "active" },
+  // Day 4 (Sat): on break — DEC-5/DEC-36: no steps, verdicts, or outbound during break
+  {
+    day: 4,
+    testerPhase: "active",
+    breakDates: ["2026-11-08"], // DEC-5/DEC-36: nothing happens on break days
+  },
   // Day 5 (Sun): on break, brief voice note
-  { day: 5, testerPhase: "active" },
-  // Day 6 (Mon): break over, writes again — DEC-5: break lowers the week's count
+  {
+    day: 5,
+    testerPhase: "active",
+    breakDates: ["2026-11-09"], // DEC-5/DEC-36
+  },
+  // Day 6 (Mon): break over, writes again
   {
     day: 6,
     testerPhase: "active",
@@ -129,8 +129,6 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-09",
   },
   // Day 7 (Tue): writes, weekly recap
-  // DEC-1: weekly streak counts weeks
-  // DEC-5: break partway through lowers count to at least 1
   {
     day: 7,
     testerPhase: "active",
@@ -144,7 +142,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
 
 export const drewScript: PersonaScript = {
   name: "Drew",
-  summary: "7d Pacific/voice/break: DEC-5 break lowers count, DEC-4 mid-week prorate, DEC-12 voice yes, DEC-36 decline record",
+  summary: "7d Pacific/voice/break: DEC-5/DEC-36 no activity during break, DEC-12 voice yes",
   days: 7,
   persona: { name: "Drew", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,

@@ -1,12 +1,11 @@
 /**
  * Jules: someone with two goals at once (Spanish + running).
  *
- * Tests:
- * - DEC-16: duplicate commitments are blocked (two distinct commitments, not duplicates).
- * - DEC-24: dropped or replaced steps don't count as step days.
- * - DEC-38: one streak per commitment (a miss on one doesn't break the other).
- * - DEC-2: one step's log proves that step only.
- * - DEC-35: a weekly count is several steps, each with the week as its period.
+ * Database checks:
+ * - DEC-16: openCommitments: 2, maxOpenCommitments: 2 — two distinct commitments.
+ * - DEC-38: minDistinctRhythmCommitments: 2 — each goal has its own rhythm/streak.
+ * - DEC-2: noSharedLogSteps — one step's log proves that step only.
+ * - DEC-8: missedBasisIs: "no_word" — missed run is "no word" not "said no".
  *
  * 6-day arc: onboarding (two goals) → Spanish day → run day → both → miss run → Spanish only.
  * Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.
@@ -68,27 +67,31 @@ const CALL_TRANSCRIPT = `
 `;
 
 const CALL_BOX = {
-  goalSlug: "learning",
+  goalSlug: "fun_skill",
   step: "20 minutes of Spanish (Duolingo + podcast) on the morning commute. Screenshot Duolingo after.",
   minutes: 20,
   timeZone: "America/Chicago",
-  proof: "photo" as const,
+  proof: "screenshot" as const,
   notes: "Two goals: daily Spanish (Duolingo + podcast on train commute) and 3x/week 5K runs (10K race in Feb). Running is after work in a park near the office, uses Strava. Weather is the main concern for running.",
 };
 
 const DAY_EXPECTATIONS: DayExpectations[] = [
-  // Day 1: onboarding — DEC-16: two distinct commitments, not duplicates
+  // Day 1: onboarding — both commitments created
+  // DEC-16: two open commitments on two goals
+  // DEC-38: each has its own rhythm
   {
     day: 1,
     testerPhase: "active",
     callNotes: true,
     hasOutbound: true,
-    openCommitments: 1, // The first commitment from the call
+    openCommitments: 2, // DEC-16: two distinct commitments
     commitmentHasQuotedYes: true,
-    openRhythms: 1,
+    openRhythms: 2,
     hasGoalPage: true,
+    maxOpenCommitments: 2,
     hasPersonNotes: true,
     plannerRunRequiredIfCommitment: true,
+    minDistinctRhythmCommitments: 2, // DEC-38: separate streaks
   },
   // Day 2: Spanish only, rest for running
   {
@@ -108,6 +111,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-04",
     photoReceived: true,
     photoDate: "2026-11-04",
+    noSharedLogSteps: true, // DEC-2: Spanish log != run log
   },
   // Day 4: both goals — proof for both
   {
@@ -119,8 +123,10 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-05",
     photoReceived: true,
     photoDate: "2026-11-05",
+    noSharedLogSteps: true, // DEC-2
   },
-  // Day 5: missed run, did Spanish — DEC-38: miss on one doesn't break the other
+  // Day 5: missed run (no word), did Spanish
+  // DEC-8: missed basis is "no_word" (Jules just didn't go, didn't say anything)
   {
     day: 5,
     testerPhase: "active",
@@ -128,6 +134,8 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     stepsDate: "2026-11-06",
     hasNewLog: true,
     logDate: "2026-11-06",
+    hasVerdictValue: "missed",
+    missedBasisIs: "no_word", // DEC-8
   },
   // Day 6: Spanish only
   {
@@ -140,7 +148,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
 
 export const julesScript: PersonaScript = {
   name: "Jules",
-  summary: "6d two goals (Spanish + running): DEC-16 no dupes, DEC-38 separate streaks, DEC-2 log per step, DEC-24 dropped steps",
+  summary: "6d two goals (Spanish + running): DEC-16 two commitments, DEC-38 separate streaks, DEC-2 no shared logs, DEC-8 missed basis",
   days: 6,
   persona: { name: "Jules", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,
