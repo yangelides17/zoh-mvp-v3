@@ -2,11 +2,22 @@
  * G6 multi-day script: a 7-day simulation covering a night (nightly pass),
  * a weekly step, a forget request, and a miss.
  *
- * Usage: npx tsx eval/sim/multi-day.ts [--budget <n>] [--model <m>]
+ * Usage: npx tsx eval/sim/multi-day.ts --force [--budget <n>] [--model <m>]
  *
- * NOT meant to be run yet — the onboarding-day failures (no commitment created)
- * block everything downstream. This script is written now so it's ready when
- * the PR2 fixes (F1, S1, F2) land.
+ * Refuses to run without --force. The onboarding-day failures (no commitment
+ * created) block everything downstream, and the checks below have known gaps.
+ *
+ * ## Known gaps — fix before running
+ *
+ * 1. minStepsToday checks `when` against the day's date, but weekly steps are
+ *    dated by their week, not the individual day. It needs `planned_day` from
+ *    the rhythm_needs table once that column exists.
+ * 2. photoReceived counts inbound media from every day, not just that day.
+ *    It needs a date-scoped query on messages.sentAt.
+ * 3. The missed verdict (day 5) isn't tied to day 4's step. And stepId on
+ *    judgments reads memoryEntryAccountability.stepId, which is the step
+ *    field on rhythms/steps — judgments use a separate judgmentStepId column.
+ * 4. No check for a weekly step (period = "week"). Day 7 should assert one.
  */
 
 import { parseArgs } from "node:util";
@@ -24,14 +35,22 @@ async function main() {
     options: {
       budget: { type: "string" },
       model: { type: "string" },
+      force: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
 
   if (parsed.values.help) {
-    console.log("Usage: npx tsx eval/sim/multi-day.ts [--budget <n>] [--model <m>]");
+    console.log("Usage: npx tsx eval/sim/multi-day.ts --force [--budget <n>] [--model <m>]");
     console.log("  Runs a 7-day simulation covering night, weekly step, forget, miss.");
+    console.log("  --force is required (see known gaps at the top of this file).");
     process.exit(0);
+  }
+
+  if (!parsed.values.force) {
+    console.error("Refused: the multi-day checks have known gaps (see the top of eval/sim/multi-day.ts).");
+    console.error("Pass --force to run anyway.");
+    process.exit(1);
   }
 
   const budget = Number(parsed.values.budget ?? BUDGET);
