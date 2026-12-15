@@ -18,7 +18,7 @@ const DELETES_THAT_STAY: Record<string, string[]> = {
   "src/testers/testers.ts": ["planInputs", "testerGoals", "maintenanceCheckins", "stepDays", "takeaways", "plans", "stepDesigns"],
   // Any forget clears the old step-design log, which quotes their texts.
   "src/schedule/hooks.ts": ["stepDesigns"],
-  // #465 N13: forget everything clears all old tables.
+  // #465 N13: forget everything clears old tables (pauses stays: only its reason text is cleared).
   "src/memory/coach-tools.ts": ["planInputs", "testerGoals", "maintenanceCheckins", "stepDays", "takeaways", "plans", "stepDesigns"],
 };
 

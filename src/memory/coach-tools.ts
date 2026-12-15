@@ -341,7 +341,8 @@ export async function runMemoryTool(
         await db.delete(maintenanceCheckins).where(eq(maintenanceCheckins.testerId, tester.id));
         await db.delete(stepDays).where(eq(stepDays.testerId, tester.id));
         await db.delete(takeaways).where(eq(takeaways.testerId, tester.id));
-        await db.delete(pauses).where(eq(pauses.testerId, tester.id));
+        // pauses is live (an active break stops texts): keep the break, clear only the reason text
+        await db.update(pauses).set({ reason: null }).where(eq(pauses.testerId, tester.id));
         await db.delete(stepDesigns).where(eq(stepDesigns.testerId, tester.id));
         await db.delete(plans).where(eq(plans.testerId, tester.id));
         // #410: styleNotes no longer written (Coaching entries are the single source).

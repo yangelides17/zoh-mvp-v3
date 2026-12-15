@@ -284,6 +284,34 @@ describe("G2 · forget everything clears old plan tables (N13)", () => {
     expect((await db.select().from(stepDays).where(eq(stepDays.testerId, tester.id))).length).toBe(0);
     expect((await db.select().from(takeaways).where(eq(takeaways.testerId, tester.id))).length).toBe(0);
   });
+
+  it("an active break survives forget-everything with its reason cleared", async () => {
+    const { pauses: pausesTable } = await import("../src/db/schema.js");
+
+    // Create an active break (no endedAt)
+    await db.insert(pausesTable).values({
+      testerId: tester.id, startedAt: new Date("2026-11-28T12:00:00Z"),
+      reason: "My dad is in the hospital",
+    });
+
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "forget everything", createdAt: new Date("2026-12-01T12:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "forget", { everything: true }, {
+      at: baseNow, budget, sourceMessageId: msg!.id, checker,
+    });
+
+    // The pause row must still exist (the break is still active)
+    const rows = await db.select().from(pausesTable).where(eq(pausesTable.testerId, tester.id));
+    expect(rows.length).toBe(1);
+    // But the reason (personal detail) must be cleared
+    expect(rows[0]!.reason).toBeNull();
+  });
 });
 
 // ── G2: F29 — forgetting an area collects child pages ─────────────────
