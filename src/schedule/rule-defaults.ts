@@ -116,13 +116,13 @@ export const RULE_DEFAULTS: RuleDefaultDef[] = [
   {
     key: "onboarding_followup",
     title: "Onboarding follow-up",
-    guidance: `Onboarding phase: pick up where you left off, toward finishing onboarding or locking the plan. One nudge after a quiet day.`,
+    guidance: `Onboarding phase: they haven't confirmed their commitment yet. Pick up where you left off: remind them what was agreed, and nudge them toward saying yes so their plan starts.`,
     days: "every_day",
     window: { from: "wake", to: "day_end" },
-    required: false,
+    required: true,
     phase: "onboarding",
     windowType: "clock",
     daySemantics: null,
-    version: 2,
+    version: 3,
   },
 ];

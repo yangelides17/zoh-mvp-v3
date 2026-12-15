@@ -826,59 +826,63 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
 // ---- Required needs check ----
 
 async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
-  if (!deps.runPlanner || tester.phase !== "active" || tester.stoppedAt) return;
+  if (!deps.runPlanner || tester.stoppedAt) return;
+  // Skip phases that have no rules at all; onboarding has the onboarding_followup rule.
+  if (tester.phase !== "active" && tester.phase !== "onboarding") return;
   // #445: on a break they asked for, nothing is owed: no steps, no texts, so no needs to chase.
   if (await activePause(deps.db, tester.id)) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
   const tz = tester.timeZone;
 
-  // #442: accountability needs — rhythm needs and silence needs.
-  // "ran" burns the single attempt. "failed" retries up to MAX_REVIEW_ATTEMPTS, 15 min apart.
-  // "skipped_lock" retries on next tick (nothing marked).
-  // After the run, re-check the need and alert only if still unmet.
-  const { unmetRhythmNeeds, unmetSilenceNeeds, markRhythmNeedReviewed, markRhythmNeedFailed, markSilenceNeedReviewed, markSilenceNeedFailed, silenceKey, isRhythmNeedMet, isSilenceUnmet } = await import("../planning/needs.js");
+  // #442: accountability needs — rhythm needs and silence needs (active phase only; onboarding testers have no commitments).
+  if (tester.phase === "active") {
+    // "ran" burns the single attempt. "failed" retries up to MAX_REVIEW_ATTEMPTS, 15 min apart.
+    // "skipped_lock" retries on next tick (nothing marked).
+    // After the run, re-check the need and alert only if still unmet.
+    const { unmetRhythmNeeds, unmetSilenceNeeds, markRhythmNeedReviewed, markRhythmNeedFailed, markSilenceNeedReviewed, markSilenceNeedFailed, silenceKey, isRhythmNeedMet, isSilenceUnmet } = await import("../planning/needs.js");
 
-  const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
-  for (const need of unmetRhythm) {
-    deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
-    let outcome: "ran" | "skipped_lock" | "failed" | void;
-    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
-    if (outcome === "ran") {
-      await markRhythmNeedReviewed(deps.db, need.id, now);
-      // Re-derive directly (not through the filtered query, which excludes exhausted needs)
-      if (!(await isRhythmNeedMet(deps.db, tester.id, need.stepId))) {
-        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after planning pass`, at: now });
+    const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
+    for (const need of unmetRhythm) {
+      deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
+      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
+      if (outcome === "ran") {
+        await markRhythmNeedReviewed(deps.db, need.id, now);
+        // Re-derive directly (not through the filtered query, which excludes exhausted needs)
+        if (!(await isRhythmNeedMet(deps.db, tester.id, need.stepId))) {
+          await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after planning pass`, at: now });
+        }
+      } else if (outcome === "failed") {
+        const exhausted = await markRhythmNeedFailed(deps.db, need.id, now);
+        if (exhausted) {
+          await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after 3 attempts`, at: now });
+        }
       }
-    } else if (outcome === "failed") {
-      const exhausted = await markRhythmNeedFailed(deps.db, need.id, now);
-      if (exhausted) {
-        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after 3 attempts`, at: now });
-      }
+      // "skipped_lock" → retries on next tick (nothing marked)
+      break;
     }
-    // "skipped_lock" → retries on next tick (nothing marked)
-    break;
-  }
 
-  const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, now, tz);
-  for (const need of unmetSilence) {
-    deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
-    let outcome: "ran" | "skipped_lock" | "failed" | void;
-    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
-    const sKey = await silenceKey(deps.db, need.commitmentId, date);
-    if (outcome === "ran") {
-      await markSilenceNeedReviewed(deps.db, need.id, need.commitmentId, date);
-      // Re-derive directly
-      if (await isSilenceUnmet(deps.db, tester.id, need.commitmentId, date, tz)) {
-        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after planning pass`, at: now });
+    const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, now, tz);
+    for (const need of unmetSilence) {
+      deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
+      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
+      const sKey = await silenceKey(deps.db, need.commitmentId, date);
+      if (outcome === "ran") {
+        await markSilenceNeedReviewed(deps.db, need.id, need.commitmentId, date);
+        // Re-derive directly
+        if (await isSilenceUnmet(deps.db, tester.id, need.commitmentId, date, tz)) {
+          await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after planning pass`, at: now });
+        }
+      } else if (outcome === "failed") {
+        const exhausted = await markSilenceNeedFailed(deps.db, need.id, now);
+        if (exhausted) {
+          await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after 3 attempts`, at: now });
+        }
       }
-    } else if (outcome === "failed") {
-      const exhausted = await markSilenceNeedFailed(deps.db, need.id, now);
-      if (exhausted) {
-        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after 3 attempts`, at: now });
-      }
+      break;
     }
-    break;
   }
 
   // #445: required rules (the kickoff, or the one text around the step they've kept). A required need whose window
