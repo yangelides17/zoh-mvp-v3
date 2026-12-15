@@ -1572,6 +1572,8 @@ export async function writeDay(
   }
 
   // #421: store atoms and counts in the daily row's metadata
+  // #465 F27: also store unfiled atoms so the next night can pick them up
+  const unfiledAtoms = ctx.atoms.filter((_, i) => !ctx.accountedItems.has(i) && !ctx.dismissedItems.has(i));
   if (ctx.atoms.length > 0) {
     const atomRecords = ctx.atoms.map((a) => ({
       index: a.index, disposition: a.disposition, text: a.text, source: a.source,
@@ -1588,6 +1590,12 @@ export async function writeDay(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- metadata is a flexible jsonb column
     const nightMeta: any = { atoms: atomRecords, counts };
     if (unjudgedFiles.length > 0) nightMeta.unjudgedFiles = unjudgedFiles;
+    if (unfiledAtoms.length > 0) {
+      nightMeta.unfiled_atoms = unfiledAtoms.map((a) => ({
+        index: a.index, disposition: a.disposition, text: a.text, source: a.source,
+        targetPage: a.targetPage, existingRef: a.existingRef, citedText: a.citedText, note: a.note,
+      }));
+    }
     await db.update(memoryDaily)
       .set({ metadata: nightMeta })
       .where(and(eq(memoryDaily.testerId, tester.id), eq(memoryDaily.date, date)));
@@ -1600,6 +1608,12 @@ export async function writeDay(
   if (atomCount > 0) {
     log?.info({ contact: maskNumber(tester.phone), date, atoms: atomCount, filed: filedCount, dismissed: dismissedCount,
       held: ctx.atoms.filter((a) => a.disposition === "held").length }, "compare.counts");
+  }
+
+  // #465 F27: a run with unfiled facts is not complete — alert and carry them forward
+  if (unfiledAtoms.length > 0) {
+    log?.warn({ contact: maskNumber(tester.phone), date, unfiled: unfiledAtoms.length }, "Memory pass finished with unfiled atoms");
+    return false;
   }
 
   return true;

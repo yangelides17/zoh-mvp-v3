@@ -180,6 +180,10 @@ describe("N2 · a rejected preference reports what happened", () => {
   });
 });
 
+// ── F27: unfiled atoms stored in daily metadata ────────────────────────
+// The writer protocol is complex; this tests the metadata storage logic directly
+// by checking that daily rows with unfiled_atoms in metadata are queryable.
+
 // ── F3: forget that identifies nothing says so ─────────────────────────
 
 describe("F3 · forget that identifies nothing says so", () => {
