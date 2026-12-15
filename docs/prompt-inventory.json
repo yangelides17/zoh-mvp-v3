@@ -2172,6 +2172,20 @@
    "change": "new"
   },
   {
+   "text": "${founder} asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > asked",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > asked",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > result > why)"
+  },
+  {
    "text": "due_at is required for create_reminder.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
@@ -2183,20 +2197,6 @@
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
-   "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > result > why",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > result > reason",
-   "kind": "tool result",
    "change": "new"
   },
   {
@@ -2235,13 +2235,6 @@
    "change": "new"
   },
   {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > ruleResult > reason",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
    "text": "rule: ${title}",
    "file": "src/coach/tools.ts",
    "where": "runTool > why",
@@ -2263,49 +2256,7 @@
    "change": "new"
   },
   {
-   "text": "| from the team: not yours to change",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > whose",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "| they asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > whose",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${what}${whose}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "- rule ${r.key ?? r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"on\" : \"off\"}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "- rule ${EXTRAS} | texts the planner adds on its own, beyond these | ${tester.plannerExtras ? \"on\" : \"off\"}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "Planned texts, then repeating texts:",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "tester asked a change",
+   "text": "${asked} a change",
    "file": "src/coach/tools.ts",
    "where": "runTool > changeResult > reason",
    "kind": "tool result",
@@ -2326,7 +2277,7 @@
    "change": "new"
   },
   {
-   "text": "tester asked a change",
+   "text": "${asked} a change",
    "file": "src/coach/tools.ts",
    "where": "runTool > rChange > reason",
    "kind": "tool result",
@@ -2384,13 +2335,6 @@
   {
    "text": "tester asked",
    "file": "src/coach/tools.ts",
-   "where": "runTool > cancelResult",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
    "change": "moved from src/coach/tools.ts (runTool > result > why)"
@@ -2431,13 +2375,6 @@
    "change": "new"
   },
   {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > stopResult",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
    "text": "The ${other} is now their one text around the step: it can't be turned off while this one is off; when it goes is theirs to choose.",
    "file": "src/coach/tools.ts",
    "where": "runTool > last",
@@ -2473,13 +2410,6 @@
    "change": "new"
   },
   {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > startResult",
-   "kind": "tool result",
-   "change": "moved from src/coach/tools.ts (runTool > result > why)"
-  },
-  {
    "text": "Nothing goes from it today; it starts on its next day.",
    "file": "src/coach/tools.ts",
    "where": "runTool > today",
@@ -2492,13 +2422,6 @@
    "where": "runTool > added > why",
    "kind": "tool result",
    "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > added > reason",
-   "kind": "tool result",
-   "change": "moved from src/coach/tools.ts (runTool > result > why)"
   },
   {
    "text": "Today's goes at ${localClock(dueAt, tester.timeZone)}.",
@@ -2569,6 +2492,62 @@
    "where": "NO_RULE",
    "kind": "tool error",
    "change": "new"
+  },
+  {
+   "text": "${rule.title}: ${e.purpose}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > what",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "| from the team",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > whose",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "| from the team: not yours to change",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > whose",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > whose)"
+  },
+  {
+   "text": "| they asked",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > whose",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > whose)"
+  },
+  {
+   "text": "- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${what}${whose}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
+  },
+  {
+   "text": "- rule ${r.key ?? r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"on\" : \"off\"}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
+  },
+  {
+   "text": "- rule ${EXTRAS} | texts the planner adds on its own, beyond these | ${tester.plannerExtras ? \"on\" : \"off\"}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
+  },
+  {
+   "text": "Planned texts, then repeating texts:",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
   },
   {
    "text": "That text is from the team: it isn't yours to change or cancel.",
@@ -6040,52 +6019,53 @@
    "reason": "so they look forward to it instead of bracing for it"
   },
   {
-   "text": "A great step day: they know exactly what to do, want to do it, and do it. Each step day has its own step, chosen from how the last ones went, so it fits where they are now. The step designer designs new ones (design_step), because the step is ZOH's biggest call; you present it, hold to it and help them do it.",
+   "text": "Each day has its own step, designed by the planning pass from their rhythm and how the last ones went. Present it, hold to it, help them do it.",
    "file": "docs/coach-voice.md",
    "where": "Today's step (rules: todaysStep)",
    "kind": "rule",
-   "change": "new",
-   "reason": "the step is ZOH's biggest call"
+   "rule": false
   },
   {
-   "text": "- Present a design as your idea, starting from what they just said: what helps them do it and want to today, the rest if they ask, because a text that reads like a form gets skimmed. A question from the designer gets the same care: woven in, with a word on why you ask.",
+   "text": "- Present the step starting from what they just said, because a text that reads like a form gets skimmed.",
    "file": "docs/coach-voice.md",
    "where": "Today's step (rules: todaysStep)",
    "kind": "rule",
-   "change": "new",
-   "reason": "because a text that reads like a form gets skimmed"
+   "reason": "a text that reads like a form gets skimmed"
   },
   {
-   "text": "- Make it complete as you give it: what, when, how long, where when it matters, and how they'll show it, so they never have to guess.",
+   "text": "- Make it complete: what, when, how long, where when it matters, and how they'll show it, so they never have to guess.",
    "file": "docs/coach-voice.md",
    "where": "Today's step (rules: todaysStep)",
    "kind": "rule",
-   "change": "new",
    "reason": "so they never have to guess"
   },
   {
-   "text": "- When or how much is logistics, changed at once. A different step, or a reason that changes the picture (an injury, \"I hate this\"), goes back to design_step with their words, because what they do deserves the same thought as the first time.",
+   "text": "- When or how much is logistics, changed at once. A different activity or a reason that changes the picture goes back through the planning pass, because what they do deserves the same thought as the first time.",
    "file": "docs/coach-voice.md",
    "where": "Today's step (rules: todaysStep)",
    "kind": "rule",
-   "change": "new",
    "reason": "what they do deserves the same thought as the first time"
   },
   {
-   "text": "- Teaching is part of the step: what this person needs today, given once where it's most useful, with real answers to their questions, looked up first when that helps (\"Grounded teaching\").",
+   "text": "- Teaching is part of the step: what this person needs today, given once where it's most useful, looked up first when that helps.",
    "file": "docs/coach-voice.md",
    "where": "Today's step (rules: todaysStep)",
    "kind": "rule",
-   "change": "new",
-   "reason": "An expert answer beats a generic one"
+   "rule": false
   },
   {
    "text": "- Once they've said yes, it's settled: say it once and let it rest, because repeating what's settled reads like you weren't listening.",
    "file": "docs/coach-voice.md",
    "where": "Today's step (rules: todaysStep)",
    "kind": "rule",
-   "change": "new",
    "reason": "repeating what's settled reads like you weren't listening"
+  },
+  {
+   "text": "- When you agree on a specific step for a day, save it as a to-do (add_item, type \"todo\", with the date and their commitment), so the planning pass folds it into that day's step. Never say a step is set without saving it, because the planning pass designs from what's saved, not from what was said.",
+   "file": "docs/coach-voice.md",
+   "where": "Today's step (rules: todaysStep)",
+   "kind": "rule",
+   "reason": "the planning pass designs from what's saved, not from what was said"
   },
   {
    "text": "## When they start to slip",

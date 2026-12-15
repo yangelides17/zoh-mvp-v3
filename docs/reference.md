@@ -93,28 +93,17 @@ anything here (a new service or variable, a reversed decision, a new outside lim
 ## Decisions to carry forward (beyond `docs/coach-voice.md`)
 - Room to think (#308, Dec 2): every coach and console-chat call allows 16,000 output tokens (a ceiling the model
   can't see; 2,000 cut off the hardest calls mid-thought). Effort by moment (`effortFor`, `src/coach/effort.ts`), read
-  from the state: high for the planning phase, an onboarding call, deciding the next step (today's step done, its
-  reflection closed, the next one not agreed) and the Sunday week talk (after the recap, and the 6 pm recap text);
+  from the state: high for an onboarding call and the Sunday week talk (after the recap, and the 6 pm recap text);
   medium for everything else, onboarding and an open reflection included (kept fast). Console chat stays medium.
   Each reply's timings carry `claude_effort` and `claude_stop` per call. #312/#313/#314 keep it in step.
 - Onboarding calls (#282, #283, Nov 30): every new number starts in the `call` stage (a front desk: questions about
   ZOH and the call, no coaching, nothing ZOH starts; founders get an alert). A founder confirms the goal and first
   step on the tester's Onboarding tab (Dec 1: its own tab, first and opened by default, gone once the summary card
   is approved), with or without recording 1 read: that locks a first plan (day 1 = the
-  step), and ZOH texts it. Until the tester locks their plan by text, ZOH starts no text at all (the hold; founders
-  follow up by hand). #300 (Dec 1): if they agreed but it didn't lock, a founder presses "They've agreed: lock the
-  plan" on the Onboarding tab (the schedule runs from then, the hold lifts, no plan review); during the call ZOH's
-  state calls it the plan they started on, not a locked plan. Each text keeps the tools its reply called, a refused
-  one with why (`timings.tools`). Text onboarding stays in the code, unused for new numbers; eval cases with no seed
-  still start there (`startsOn`). #370 (Dec 6) reverses #312 PR B's "never on an onboarding call, where the founder
-  sets it": the Confirm's plan is a placeholder (every day at the minute of confirming), so until a plan is shown ZOH
-  and the designer read its days and time as not chosen, and the step designer builds the real plan on the call once
-  the first step's reflection lands, with the next step as its first day; one yes (theirs, or a founder's lock) locks
-  the plan and agrees the step, for the plan's first day after the call's.
-- The step designer can ask (#370, Dec 6): in place of a design it may return one question with its why (status
-  `asked` in `step_designs`); ZOH asks it and their answer goes back with the conversation on the next `design_step`,
-  with nothing stored between the two. Questions don't count toward the day's six designs; three a day at most, and
-  none overnight, after which it designs on its best guesses.
+  step). ZOH texts a summary and asks for the person's yes to start. That yes goes through `make_commitment`,
+  which creates the goal page, commitment, rhythm and first steps, lifts the hold, and moves them to active.
+  Each text keeps the tools its reply called, a refused one with why (`timings.tools`). Text onboarding stays
+  in the code, unused for new numbers; eval cases with no seed still start there (`startsOn`).
 - After the call (#284, Nov 30): recording 2 (also transcribed by Gemini, so it goes to Google too) and a summary
   card a founder edits and approves; approving completes onboarding and touches nothing for the tester. That night's
   memory pass files the call in one pass: all transcript pieces and the approved card go to the writer together,
@@ -154,20 +143,10 @@ anything here (a new service or variable, a reversed decision, a new outside lim
 - How a tester proves each day's step is **not** fixed per goal: the plan suggests it, using what
   onboarding learned about how they already track it.
 - Quiet hours: ZOH never starts a text between 10 pm and 9 am (changeable on request) but always
-  replies. Default quiet hours stretch each day to fit that day's step (#48, `quietOn` in
-  `src/nudges/schedule.ts`): a night step moves the start to `QUIET_AFTER_FOLLOWUP_MS` after its
-  follow-up, a morning step moves the end to its heads-up; a moved time or temporary plan only for its
-  own days, and that day ends (and a miss is counted) at the stretched start. Hours the tester chose
-  (`quiet_hours_chosen`) never stretch: the coach asks once per step time (`quiet_hours_asked_for`).
-  The follow-up goes 5 minutes after the step should be finished (#71, `FOLLOWUP_AFTER_MS`: that
-  day's start + its length, or 60 minutes when unknown), at most once, and not if they've already
-  checked in. After 3 days of silence ZOH stops automatic texts and the founders decide. One exception
-  (#78): the Sunday look-back goes 1 hour after a late Sunday step should be finished (#71), even inside
-  quiet hours. Otherwise it goes at 6 pm Sunday, once a week (the `lookback` nudge row, also written when
-  the recap happens in conversation), after 3 closed step days, and never while on the slip ladder.
-  At the 3-unanswered cap (a silent Sunday) there's no fourth text: the row is `owed` (#110) and
-  Monday's morning text (kickoff, after-miss or rest day), or their first reply, gives the recap, then
-  marks the row `skipped`; a held recap, a missed evening or a slip-ladder Monday never carries it.
+  replies. Default quiet hours stretch each day to fit that day's step (`quietOn` in `src/tracker/quiet.ts`):
+  a night step moves the start past its follow-up, a morning step moves the end to its heads-up; chosen
+  quiet hours (`quiet_hours_chosen`) never stretch. After 3 days of silence ZOH stops automatic texts and the
+  founders decide. The Sunday look-back goes at 6 pm Sunday, once a week.
 - Nothing is texted or emailed to the founders: flags (declined goals, goal switches, proof gaming,
   went quiet) and each locked plan version to review are saved as console alerts, one per event
   (`raiseAlert`), which the founder console (#10) shows. Since #12 alerts also cover a stop, a
@@ -193,6 +172,18 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   by default (switchable on the card). ZOH asks once and listens for 7 days (a dodge too: never asked again, but a
   later answer counts). Answers, dodges and no answer after 24 hours go to Alerts (not Needs you), counted on the
   badge; nothing after a stop. Only questions alert, not every reply.
+- Text everyone (#435, Yanni, Dec 13): `/console/blast` sends one word-for-word text, with up to 5 files, to every
+  active tester (done onboarding, not stopped, texted in the last 3 days) or to the people named (who skip "active",
+  never stop or number ownership). A blast is a `blasts` row plus one founder schedule entry per person
+  (`created_by_ref` "blast:<id>"), so quiet hours, stop and breaks hold it like any founder text. Its files are stored
+  once under `console/blast/<id>/` (a tester's delete leaves them), read once, and uploaded to Sendblue once at send;
+  an upload that fails stops the blast before anyone is texted. A text carries one file, so further files follow as
+  their own texts. Failures show as a line under the blast, never as per-tester alerts.
+- **Reversed (#435, Yanni, Dec 13): the founders' texts pass the 3-unanswered cap.** The console spec's rule 1 (#10)
+  held the founders' exact texts at 3 unanswered. Now the cap and the went-quiet pause count and hold only texts ZOH
+  starts on its own; a founder's text (word for word, one ZOH writes at their ask, a blast) neither counts nor is
+  held. Stop, quiet hours (unless "send now"), an asked-for break and the onboarding call still hold it. Its card
+  shows "hasn't answered the last N texts".
 - Founders' files (#168, Yanni, Nov 18): attached in the console chat (+ or a drop, one file, at most 100 MB), kept in
   the bucket under `console/<tester id>/`, read once before the console coach answers (videos by Gemini, documents as
   text, images by Claude). A file goes only as a word-for-word text (never riding a reply or the morning text): ZOH
@@ -235,41 +226,23 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   version's needs review. Weekly summaries are written Sunday from 8 am Eastern, once per tester
   with a locked plan. The texting coach only ever sees approved or changed suggestions
   (`suggestionsForCoach`); a founder's own suggestion is saved as approved by them.
-- Goals (#9): `tester_goals` holds every goal with its role (focus or dropped; `maintenance` rows and
-  `maintenance_checkins` from before #357 stay in the database, ignored); `testers.goal_slug` stays the focus. Each goal has its own streak from its own step days: a plan
-  version's `change_kind` says deepen or other (streak goes on) or upgrade (a new streak starts).
-- Today's step (#76, Oct 30, reversing part of #9): each step day has its own step, picked by the
-  coach and saved on that day's `step_days` row (`set_today_step`, also callable while a nudge is
-  written); no plan version or founder review. Plans gain an optional `destination`; the plan's step
-  is day 1's. The coach can no longer send a harder step to the founders: only a new focus.
-  Each saved step has a `step_kind` (#88): first (day 1), same, easier or harder than the step
-  before; Metrics' "Progressed" counts harder days (untagged older days aren't counted).
+- Goals (#420): a tester's goals are goal pages in memory, each with commitments, rhythms, milestones and steps.
+  `tester_goals` and `plans` are read-only (kept for the migration CLI and checkpoint compatibility; dropped
+  in a follow-up). Streaks recompute from judgments (`computeStreak` in `src/memory/views.ts`). The planning
+  pass designs each day's steps from the rhythm; verdicts are written by the judge and the coach.
 - Conversation judged by the coach, not by holds (#157, Nov 14, from a measured experiment): how ZOH asks and when it
   moves on comes from principles with their reasons and tagged example exchanges in the voice page, and the per-reply
   state states facts, never orders. Code keeps only hard rules (a yes counts only for a step they've seen, a deepen or
   upgrade is saved only after it's shown and agreed, the reflection's safety net). The #131 soft hold and an outside
   "reviewer" call were tried and removed: on the same eval suite they did no better and the rule-heavy version did worse.
   Details on #157 and #196.
-- Reflect before the next step (#211, Nov 18; partly reverses #157's "no code holds"): with judgment alone ZOH kept
-  proposing tomorrow in the reply to the first real answer (eval and live). Reflection and the next step are now two
-  moments. A **moment can stay closed until ZOH records a fact that opens it, with code guarding the minimum**: while
-  today's reflection is open, the next step's section (`nextStep`) isn't loaded, the sheet hides "Next step day", and
-  saving tomorrow's step or Sunday's recap is refused. ZOH opens it with `save_reflection` `landed` (what it now
-  understands) or `exit` (their words wanting to wrap up); not before one follow-up on a real answer was answered
-  (timestamps on `step_days`, so a redone reply can't skip it). It also closes after 30 minutes of their silence
-  (`REFLECTION_QUIET_MINUTES`), on any text ZOH starts, at the day's end, on a thin talk and at the safety net; texts ZOH
-  starts are never held. The same pattern fits other moments later (onboarding into the plan, the turn to the week).
-- Next steps (#9): the coach's idea for a new focus and a tester's request for a new goal on top are saved as
-  `suggestions` waiting for the founders and never reach the tester until approved; a deepen or
-  upgrade the tester asks for is made once they've seen the new version and said yes (#157, Nov 14;
-  was "right away"), and recorded too. An approved deepen or upgrade
-  rides on the next step-day kickoff (or a reply); a new focus is raised in a reply and replaces the
-  goal: the old focus is dropped, its streak frozen (#357, Dec 6: maintenance goals, their check-ins
-  and the goal cap were removed). Alerts cover milestones (focus only), a second miss, 2 quiet days,
-  new-goal requests and the coach being unsure.
-- Plans start right away and get founder review in the background; if we'd change something, the
-  coach texts "I'd suggest a couple of changes — yes or no?". Moving someone to a harder goal waits
-  for our OK.
+- Reflect before the next step (#211, Nov 18; partly reverses #157's "no code holds"): reflection and the next step
+  are two moments. While today's reflection is open, the week's recap is refused. ZOH lands it with `save_reflection`
+  (saved as a note on the goal page, keyed per step so two steps on one day each keep their reflection). It also
+  closes after 30 minutes of their silence (`REFLECTION_QUIET_MINUTES`), on any text ZOH starts, at the day's end;
+  texts ZOH starts are never held.
+- Goal proposals (#442): the planning pass can propose a goal from repeated signals across conversations.
+  Founder alerts cover streak milestones (from judgments), a second consecutive miss, and 2 quiet days.
 - Eval: $1 per issue on the branch, up to $3 for a group, plus $4.50 for the release's full run (Nov 14, #197; was
   $0.50 / $1.50), targeted runs (`--case`) by default, full runs only with Yanni's OK; graded against the checks Yanni
   approves in each spec, judged reasonably. A change is judged by comparing its cases, one run each (Nov 15, Yanni,
@@ -324,23 +297,23 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   switch read the notes too, and the planner's portrait starts with them. Cost is one Sonnet call (plus one
   per rejected round) and a Haiku check per line, recorded per run in `person_note_runs.cost_usd` with its
   `duration_ms` (no alert).
-- Step designer (#312 PR A, `src/coach/designer.ts`, table `step_designs`): the next step is decided in its own
-  call, not by the reply. A reply calls `design_step` after a reflection lands (`next_step`), at the end of the
-  Sunday week talk (`week`) and when they ask for a different step (`step_change`; when or how much stays the
-  reply's call); the 3 am pass designs a step day's kickoff step when none is set (order: file the day → the
-  call → person notes → the overnight design → the planner; once per day, not day 1, not for testers the
-  planner counts as inactive). Model and effort: `STEP_DESIGNER_MODEL` (default `claude-sonnet-5-5`) and
-  `STEP_DESIGNER_EFFORT` (default `high`); the reply drops from high to medium effort on those moments. It reads
-  the voice page plus its own rule section (`stepDesigner`, never loaded in replies), the memory block with 28
-  days of steps, the sheet, recent texts and its last two weeks of designs with what became of each. Room: 8
-  memory searches and 12 lookups, 10 web searches, 10 pages, 4 videos, 12 calls; research stops at 4 minutes and
-  one last call (1 minute) must return a design, so never past 5. No holding text (Yanni, Dec 4): the typing bubble
-  is shown again every 15 s while it runs. A redraft or retry of a reply not yet sent reuses the same design (10
-  minutes at most); once a reply has shown it, asking again designs afresh; scheduled texts wait
-  while a reply is being written. At most 6 designs per tester-day; failure, the cap or the time limit gives the
-  plan's usual step (or today's again) and a console alert. The next step day's first step can't be saved
-  without a design (or a failed try). Each run is logged with its cost, time, lookups and the step ZOH saved,
-  shown under the text it answered in the console; a reset and any forget delete a tester's designs.
+- Planning pass (#442, `src/planning/pass.ts`, `src/planning/designer.ts`, `src/planning/judge.ts`): the nightly
+  pass for each active tester, in order: judge ended-period steps (verdicts written via `write_judgment`), design
+  upcoming steps (via `design_step`, which creates rhythm needs and the step entry), plan wake-up texts from each
+  rule (via `add_wakeup` with `rule_id` and `need_date`), write the situation brief, and flag risks. A review run
+  (triggered by `make_commitment`, `change_commitment`, `make_rhythm` or the dispatcher) skips the judge. The
+  dispatcher's required-rule check runs the pass once per required rule per day when nothing is planned for it; a
+  failure or empty pass raises a founder alert. The designer reads its own section of the voice page
+  (`stepDesigner`), the planning portrait (commitments, rhythms, milestones, adherence, the schedule, rule needs),
+  and the memory block. Steps are memory entries with accountability detail; the planning pass populates
+  `rhythm_needs` (expected work times) and `silence_needs` (every active commitment needs an upcoming wake-up).
+- Texting rules (`src/schedule/rule-defaults.ts`, `src/schedule/needs.ts`): each tester's rules (kickoff,
+  check-in, follow-up, rest day, the Sunday recap, any custom) carry `windowType` (clock, relative_rhythm,
+  relative_milestone) and `daySemantics` (rhythm_applies, rhythm_doesnt, weekdays). `needsForDays` resolves
+  each rule against the step schedule from `rhythm_needs.expected_work_times`: step-relative windows anchor to
+  the step's time, the kickoff to the earliest step, and checkin/followup expand to one need per step on
+  multi-step days. A day step with no expected time is still a step day (the kickoff fires, wake → day_end);
+  a week step makes every day of its period a step day.
 - Instructions by moment (#200): after onboarding, a reply reads a core (cached on its own, the same for
   every reply in a phase) plus only the parts its moment can use (`partsFor`), cached as a second block;
   a part is left out only when it can't apply in that reply, and a tool call can add one partway through
@@ -454,6 +427,11 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   upload endpoint, documented at "Maximum file size: 100 MB" (https://docs.sendblue.com/api-v2/media/); whether
   text plus file arrives as one message or two bubbles, and whether an SMS tester's file ever reports delivered,
   are to be checked live.
+  Sending speed (#435, from Sendblue's docs, Dec 13): about 10 sends a second (100 requests per 10 seconds per
+  account); a send over a limit is declined, not queued. Outbound-first plans also cap "new contacts" (no
+  conversation in 30 days) at 15 an hour and 50 a day per line; whether that applies to our AI Agent plan is
+  unconfirmed. A blast sends one person after another from the dispatcher's tick, well under these.
+  https://docs.sendblue.com/limits/
 - **Sendblue opt-out:** Sendblue keeps its own opt-out list (STOP, QUIT, END, REVOKE, OPT OUT,
   CANCEL, UNSUBSCRIBE; START opts back in) and refuses every send to a number on it, the stop
   confirmation included. When a stopped tester texts us again, the app calls

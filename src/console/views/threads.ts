@@ -21,7 +21,13 @@ export interface ThreadContext {
   to?: string;
   zone?: string;
   quiet?: boolean;
+  /** #435: texts sent since their last reply. A founder's text still goes; its card says so, so it's a choice. */
+  unanswered?: number;
 }
+
+/** #435: on a founder's own text that's still to go: how many texts they haven't answered. */
+const unansweredTag = (ctx: ThreadContext, show: boolean): string =>
+  tag(show && !!ctx.unanswered && `hasn't answered the last ${ctx.unanswered === 1 ? "text" : `${ctx.unanswered} texts`}`, true);
 
 /**
  * #168: where something the founders sent stands: queued → going out now → sent → delivered (Sendblue's report on the
@@ -46,6 +52,7 @@ const DRAFT_TITLES: Record<string, string> = {
   cancel: "Cancel",
   take_back: "Take back",
   mark_alert: "Alert",
+  change_schedule: "Schedule change",
 };
 
 /**
@@ -127,6 +134,7 @@ function lineHtml(m: ConsoleMessage, ctx: ThreadContext, delivery?: string | nul
           m.exact && entry?.exactText ? lockTag(!entry.adjustable, editable ? `${base}/edit` : undefined) : "",
           tag(m.mediaName && `📎 ${m.mediaName}`),
           tag(m.sendNow && "even in quiet hours"),
+          unansweredTag(ctx, own && status === "pending"),
         ],
         status: label[0]!.toUpperCase() + label.slice(1),
         warn: label === "queued" || label === "didn't send",
@@ -192,6 +200,7 @@ function lineHtml(m: ConsoleMessage, ctx: ThreadContext, delivery?: string | nul
             : tag(writer),
           fields.approved ? lockTag(fields.locked, open ? `${base}/edit` : undefined) : "",
           tag(typeof input.file === "string" && input.file !== "none" && "📎 file"),
+          unansweredTag(ctx, open && goes.own),
           m.draftAction === "plan_request" && input.question
             ? open
               ? switchTag({ name: "on", value: String(!alertOn), to: `${base}/answer-alert`, label: `Alert me when they answer: ${alertOn ? "on" : "off"}`, title: "Switch the alert for their answer" })

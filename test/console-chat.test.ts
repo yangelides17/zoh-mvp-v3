@@ -246,7 +246,7 @@ describe("console chat route", () => {
 
 describe("console coach capabilities", () => {
   it("is a list of capabilities, each drafted for a founder to confirm (#155)", () => {
-    expect(Object.keys(CAPABILITIES)).toEqual(["save_note", "add_guidance", "plan_request", "send_text", "suggest_next_step", "propose_plan_change", "decide_suggestion", "cancel", "take_back", "mark_alert"]);
+    expect(Object.keys(CAPABILITIES)).toEqual(["save_note", "add_guidance", "plan_request", "send_text", "suggest_next_step", "propose_plan_change", "decide_suggestion", "cancel", "take_back", "mark_alert", "change_schedule"]);
   });
 
   it("suggest_next_step files the founder's next step as approved by them, shown in the chat as a card (#63)", async () => {
@@ -506,9 +506,10 @@ describe("send exactly this, through the dispatcher", () => {
     expect(sentTexts()).toEqual([]);
   });
 
-  it(`never goes past ${MAX_UNANSWERED} unanswered texts from ZOH; goes once they reply`, async () => {
+  // #435 reversed #10's rule 1: the cap holds only texts ZOH starts on its own, never the founders' words.
+  it(`still goes past ${MAX_UNANSWERED} unanswered texts from ZOH`, async () => {
     const tester = await seed();
-    // 3 sent entries (hit the cap). Using schedule_entries, not nudges.
+    // 3 sent entries (ZOH's own cap is hit). Using schedule_entries, not nudges.
     for (let i = 0; i < 3; i++) {
       await t.db.insert(scheduleEntries).values({
         testerId: tester.id,
@@ -521,10 +522,6 @@ describe("send exactly this, through the dispatcher", () => {
     }
     await exact(tester, "Fourth");
     await scheduler.tick(at(TUE, "12:01"));
-    expect(sentTexts()).toEqual([]);
-    await say(tester, "inbound", at(TUE, "12:05"), "sorry, busy day");
-    await say(tester, "outbound", at(TUE, "12:06"), "No worries");
-    await scheduler.tick(at(TUE, "12:10"));
     expect(sentTexts()).toEqual(["Fourth"]);
   });
 

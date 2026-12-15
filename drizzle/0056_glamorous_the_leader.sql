@@ -39,9 +39,15 @@ CREATE TABLE "silence_needs" (
 );
 --> statement-breakpoint
 ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_type_status_check";--> statement-breakpoint
+ALTER TABLE "memory_entries" DROP CONSTRAINT "memory_entries_origin_check";--> statement-breakpoint
+ALTER TABLE "memory_entry_accountability" ADD COLUMN "needs_confirmation" boolean;--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_since" date;--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "risk_reason" text;--> statement-breakpoint
+ALTER TABLE "memory_entry_accountability" ADD COLUMN "over_delivery" boolean;--> statement-breakpoint
+ALTER TABLE "memory_entry_accountability" ADD COLUMN "rhythm_quote" text;--> statement-breakpoint
 ALTER TABLE "memory_entry_accountability" ADD COLUMN "judged_by" text;--> statement-breakpoint
+ALTER TABLE "memory_pages" ADD COLUMN "placement_checked_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "memory_pages" ADD COLUMN "closing_reviewed_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "window_type" text DEFAULT 'clock' NOT NULL;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "day_semantics" text;--> statement-breakpoint
 ALTER TABLE "rule_defaults" ADD COLUMN "offset_days" integer;--> statement-breakpoint
@@ -67,4 +73,5 @@ ALTER TABLE "rules" ADD CONSTRAINT "rules_scope_memory_entries_id_fk" FOREIGN KE
 CREATE INDEX "rules_scope_idx" ON "rules" USING btree ("scope");--> statement-breakpoint
 ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_type_status_check" CHECK (("memory_entries"."type" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and "memory_entries"."status" in ('current', 'expired'))
           or ("memory_entries"."type" in ('commitment', 'rhythm') and "memory_entries"."status" in ('open', 'done', 'dropped', 'paused', 'expired'))
-          or ("memory_entries"."type" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and "memory_entries"."status" in ('open', 'done', 'dropped')));
+          or ("memory_entries"."type" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and "memory_entries"."status" in ('open', 'done', 'dropped')));--> statement-breakpoint
+ALTER TABLE "memory_entries" ADD CONSTRAINT "memory_entries_origin_check" CHECK ("memory_entries"."origin" in ('stated', 'inferred', 'migrated'));

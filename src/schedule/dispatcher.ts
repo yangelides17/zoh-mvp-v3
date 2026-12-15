@@ -27,6 +27,7 @@ import { activePause } from "../testers/pauses.js";
 import { callHold } from "../onboarding/call.js";
 import { insertOutbound } from "../db/messages.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
+import { blastFiles, blastOf } from "../console/blast.js";
 import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { markRaised, raisedAt, unraise, waitingToRaise } from "../console/suggestions.js";
 import { updateTester } from "../testers/testers.js";
@@ -231,8 +232,12 @@ async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Dat
 
 // ---- Send checks ----
 
-/** All guardrails from the nudge loop, same order. */
-export async function sendChecks(db: Db, tester: Tester, now: Date): Promise<SendCheck> {
+/**
+ * All guardrails from the nudge loop, same order. #435: the unanswered cap and the went-quiet pause are about texts
+ * ZOH starts on its own, so a text someone asked for skips them: the founders' (`founder`: both), or the tester's
+ * own request (`asked`: the cap).
+ */
+export async function sendChecks(db: Db, tester: Tester, now: Date, opts: { founder?: boolean; asked?: boolean } = {}): Promise<SendCheck> {
   // Phase "call": waiting for onboarding call.
   if (tester.phase === "call") return { blocked: true, reason: "waiting for onboarding call" };
 
@@ -247,15 +252,17 @@ export async function sendChecks(db: Db, tester: Tester, now: Date): Promise<Sen
   if (pause) return { blocked: true, reason: "paused" };
 
   // Went-quiet pause (autoTextsPausedAt).
-  if (tester.autoTextsPausedAt) return { blocked: true, reason: "paused" };
+  if (tester.autoTextsPausedAt && !opts.founder) return { blocked: true, reason: "paused" };
 
   // Quiet hours.
   const clock = await withDaySteps(db, tester, now);
   if (quietNow(now, clock)) return { blocked: true, reason: "quiet hours" };
 
   // Unanswered cap (3).
-  const unanswered = await unansweredCount(db, tester, now);
-  if (unanswered >= MAX_UNANSWERED) return { blocked: true, reason: `${MAX_UNANSWERED} texts unanswered` };
+  if (!opts.founder && !opts.asked) {
+    const unanswered = await unansweredCount(db, tester, now);
+    if (unanswered >= MAX_UNANSWERED) return { blocked: true, reason: `${MAX_UNANSWERED} texts unanswered` };
+  }
 
   // Reply in progress (2 min).
   const lastIn = await lastInboundAt(db, tester);
@@ -266,9 +273,9 @@ export async function sendChecks(db: Db, tester: Tester, now: Date): Promise<Sen
   return { blocked: false };
 }
 
-/** Per-entry overrides: tester_asked skips the unanswered cap; sendNow skips quiet hours. */
+/** Per-entry overrides: a founder's or tester-asked text skips the checks above meant for ZOH's own; sendNow skips quiet hours. */
 export async function sendChecksForEntry(db: Db, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SendCheck> {
-  const base = await sendChecks(db, tester, now);
+  const base = await sendChecks(db, tester, now, { founder: entry.createdBy === "founder", asked: entry.testerAsked });
   if (!base.blocked) {
     // Mid-conversation (10 min): a founder's "ZOH texts about…" or ask-now waits for the chat to settle.
     // Word-for-word texts go as soon as the reply-in-progress check clears, as before.
@@ -283,22 +290,6 @@ export async function sendChecksForEntry(db: Db, tester: Tester, entry: Schedule
   }
   // sendNow (founder exact text "send now"): skips quiet hours only.
   if (entry.sendNow && base.reason === "quiet hours") return { blocked: false };
-  // tester_asked skips the unanswered cap only.
-  if (entry.testerAsked && base.reason.includes("unanswered")) {
-    // Re-check without the cap.
-    if (tester.phase === "call") return { blocked: true, reason: "waiting for onboarding call" };
-    if (await callHold(db, tester.id)) return { blocked: true, reason: "onboarding call under way" };
-    if (tester.stoppedAt) return { blocked: true, reason: "stopped" };
-    if (await activePause(db, tester.id)) return { blocked: true, reason: "paused" };
-    if (tester.autoTextsPausedAt) return { blocked: true, reason: "paused" };
-    const clock = await withDaySteps(db, tester, now);
-    if (quietNow(now, clock)) return { blocked: true, reason: "quiet hours" };
-    const lastIn = await lastInboundAt(db, tester);
-    if (lastIn && now.getTime() - lastIn.getTime() < REPLY_IN_PROGRESS_MS) {
-      return { blocked: true, reason: "reply in progress" };
-    }
-    return { blocked: false };
-  }
   return base;
 }
 
@@ -441,7 +432,8 @@ async function deliver(
 async function failEntries(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], reason: string, alert: string, now: Date): Promise<void> {
   for (const entry of entries) {
     await markFailed(deps.db, entry.id, reason, now, deps.log);
-    await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
+    // #435: a blast's failures show under the blast, not as an alert on every tester.
+    if (!blastOf(entry.createdByRef)) await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
     // Cancel the linked request so the console shows the failure, and why.
     if (entry.createdBy === "founder" || entry.testerAsked) await cancelLinkedRequest(deps.db, tester.id, entry, reason, now);
   }
@@ -514,18 +506,43 @@ async function sendExact(
   };
   // #407: a founder's file goes up to Sendblue now and out with the text. One that can't go stops the text too:
   // its words may promise the file.
-  let file: SentFile | undefined;
+  let files: SentFile[];
   try {
-    file = await fileFor(deps, tester, entry, now);
+    files = await filesFor(deps, tester, entry, now);
   } catch (err) {
     await failEntries(deps, tester, [entry], `its file couldn't be sent: ${errorText(err)}`, "A scheduled text didn't send", now);
     return;
   }
+  const [file, ...more] = files;
   const note = reviewed?.outcome ?? (file ? "exact text sent with its file" : "exact text sent");
   const result = await deliver(deps, tester, [entry], reviewed?.text ?? entry.exactText, { outcome: reviewed?.outcome ?? null, by: reviewed ? "wakeup" : "dispatcher", note, timings }, now, file);
   if (!result.ok) {
     await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now);
     return;
+  }
+  // #435: a text carries one file, so a blast's other files follow as texts of their own, in the order attached.
+  for (const next of more) {
+    try {
+      const sent = await deps.sendblue.sendMessage({ number: tester.phone, mediaUrl: next.url });
+      await insertOutbound(db, {
+        contactNumber: tester.phone,
+        lineNumber: deps.lineNumber ?? null,
+        content: null,
+        mediaUrl: next.url,
+        mediaKey: next.key,
+        mediaContentType: next.contentType,
+        description: next.account,
+        sendblueHandle: sent.messageHandle ?? null,
+        status: sent.status ?? null,
+        inReplyTo: null,
+        sentAt: now,
+        createdAt: onTesterClock(tester, now),
+        raw: sent.raw as object,
+      });
+    } catch (err) {
+      await failEntries(deps, tester, [entry], `the text went, but "${next.name}" didn't: ${errorText(err)}`, "A scheduled text didn't send", now);
+      return;
+    }
   }
   log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Exact text sent");
 }
@@ -541,18 +558,29 @@ interface SentFile {
   key: string;
   contentType: string;
   account: string | null;
+  name: string;
 }
 
-/** #407: the file on the request behind a word-for-word text, put on Sendblue's media host. Throws when it can't be. */
-async function fileFor(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SentFile | undefined> {
+/**
+ * The files that go with a word-for-word text. #407: the one on the request behind it, put on Sendblue's media host
+ * now. #435: a blast's, which went up once when the blast was sent. Throws when one can't go.
+ */
+async function filesFor(deps: DispatcherDeps, tester: Tester, entry: ScheduleEntry, now: Date): Promise<SentFile[]> {
+  const blast = blastOf(entry.createdByRef);
+  if (blast) {
+    return (await blastFiles(deps.db, blast)).map((f) => {
+      if (!f.url) throw new Error(`"${f.name}" was never uploaded`);
+      return { url: f.url, key: f.key, contentType: f.contentType, account: f.account, name: f.name };
+    });
+  }
   const request = await findLinkedRequest(deps.db, tester.id, entry, now);
-  if (!request?.mediaKey) return undefined;
+  if (!request?.mediaKey) return [];
   const object = await deps.media?.get(request.mediaKey);
   if (!object) throw new Error("the file isn't in storage");
   const contentType = request.mediaContentType ?? object.contentType;
   const url = await deps.sendblue!.uploadFile({ bytes: object.bytes, contentType, name: request.mediaName ?? "file" });
   await deps.db.update(consoleMessages).set({ sendblueMediaUrl: url }).where(eq(consoleMessages.id, request.id));
-  return { url, key: request.mediaKey, contentType, account: request.mediaAccount };
+  return [{ url, key: request.mediaKey, contentType, account: request.mediaAccount, name: request.mediaName ?? "file" }];
 }
 
 // ---- Send with wake-up ----
@@ -691,7 +719,7 @@ async function markMissedEntries(db: Db, testerId: string, now: Date, log: Logge
     await db.update(scheduleEntries).set({ status: "missed", outcome: reason, updatedAt: now }).where(eq(scheduleEntries.id, entry.id));
     await logEvent(db, entry.id, now, "missed", "dispatcher", reason);
     // Founder alerts on misses: only for founder and tester_asked entries.
-    if (entry.createdBy === "founder" || entry.testerAsked) {
+    if ((entry.createdBy === "founder" || entry.testerAsked) && !blastOf(entry.createdByRef)) {
       await alertFailure(db, entry.testerId, `A scheduled text was missed: ${entry.purpose.slice(0, 100)} (${reason})`, now);
       await cancelLinkedRequest(db, entry.testerId, entry, `too late (${reason})`, now);
     }
@@ -769,7 +797,7 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
   const daysSilent = Math.floor((now.getTime() - lastIn.getTime()) / (24 * 60 * 60_000));
   if (daysSilent < WENT_QUIET_DAYS) return false;
 
-  // Were texts sent during the silence?
+  // Were texts of ZOH's own sent during the silence? (#435: the founders' aren't what the pause is for.)
   const [sentDuring] = await db
     .select({ n: count() })
     .from(scheduleEntries)
@@ -777,6 +805,7 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
       and(
         eq(scheduleEntries.testerId, tester.id),
         eq(scheduleEntries.status, "sent"),
+        ne(scheduleEntries.createdBy, "founder"),
         gte(scheduleEntries.updatedAt, lastIn),
       ),
     );
@@ -903,7 +932,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
 
 // ---- Helpers ----
 
-/** Texts ZOH sent since the tester's last reply (unanswered count). */
+/** Texts ZOH started on its own since the tester's last reply (the unanswered count); the founders' don't count (#435). */
 async function unansweredCount(db: Db, tester: Tester, now: Date): Promise<number> {
   const sentTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt})`;
   const delivered = sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`;
@@ -921,6 +950,7 @@ async function unansweredCount(db: Db, tester: Tester, now: Date): Promise<numbe
       and(
         eq(scheduleEntries.testerId, tester.id),
         eq(scheduleEntries.status, "sent"),
+        ne(scheduleEntries.createdBy, "founder"),
         gte(scheduleEntries.updatedAt, since),
       ),
     );
@@ -951,8 +981,8 @@ async function findLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry,
     const [row] = await db.select().from(consoleMessages).where(and(eq(consoleMessages.id, requestId), eq(consoleMessages.testerId, testerId))).limit(1);
     return row;
   }
-  // Exact text match: word-for-word entries queued before they carried the ref.
-  if (entry.exactText) {
+  // Exact text match: word-for-word entries queued before they carried the ref (a blast's has no request).
+  if (entry.exactText && !blastOf(entry.createdByRef)) {
     const pending = await pendingExact(db, testerId, new Date(now.getTime() + 60_000));
     return pending.find((r) => r.body === entry.exactText);
   }

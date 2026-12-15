@@ -58,10 +58,18 @@ const LABEL_CHARS = 40;
 const TEAM_LABEL = "a text from the team";
 const DAY_MS = 86_400_000;
 
+/** #433: marks a text a founder added to the schedule from the console: no request behind it, and the tester's to change. */
+export const CONSOLE_SCHEDULE_REF = "schedule:console";
+
+/** A text from the team that isn't the tester's to move or cancel: a founder's request or approved words, never one added to their schedule (#433). */
+export function teamsOwn(entry: Pick<ScheduleEntry, "createdBy" | "createdByRef">): boolean {
+  return entry.createdBy === "founder" && entry.createdByRef !== CONSOLE_SCHEDULE_REF;
+}
+
 /** The label: the rule's title, the team's, or the purpose's head up to its colon. */
-export function plannedLabel(entry: Pick<ScheduleEntry, "createdBy" | "purpose">, ruleTitle: string | null): string {
+export function plannedLabel(entry: Pick<ScheduleEntry, "createdBy" | "createdByRef" | "purpose">, ruleTitle: string | null): string {
   if (ruleTitle) return ruleTitle.replace(/_/g, " ");
-  if (entry.createdBy === "founder") return TEAM_LABEL;
+  if (teamsOwn(entry)) return TEAM_LABEL;
   const head = entry.purpose.split(":")[0]!.trim();
   return head.length > LABEL_CHARS ? `${head.slice(0, LABEL_CHARS - 1).trimEnd()}…` : head;
 }

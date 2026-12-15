@@ -83,6 +83,18 @@ export async function seedStep(
   return step;
 }
 
+/** #445: a week-period step covering the 7 days from `weekStart` (a Monday). */
+export async function seedWeekStep(
+  db: Db, tester: Pick<schema.Tester, "id">, c: Committed, weekStart: string, times: string[] = [], text = "3 runs this week",
+): Promise<schema.MemoryEntry> {
+  const { addAccountabilityDetail, addEntry } = await import("../src/memory/store.js");
+  const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+  const step = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "step", text, when: weekStart, sourceMessageId: c.yes.id }, c.yes.createdAt);
+  await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c.commitment.id, period: "week", rhythmVersionId: c.rhythm.id });
+  await upsertRhythmNeed(db, tester.id, step.id, c.rhythm.id, c.commitment.id, weekStart, "week", times);
+  return step;
+}
+
 /** #445: what a tester with a running plan has now: their commitment, and a step a day from `first` for `days` days, expected at `time`. */
 export async function seedCommittedDays(db: Db, tester: Pick<schema.Tester, "id" | "phone">, yesAt: Date, first: string, days: number, time: string, text?: string): Promise<Committed> {
   const { addDays } = await import("../src/time.js");
@@ -236,7 +248,7 @@ export async function makeDb(): Promise<{ db: Db; client: PGlite }> {
   })();
   const handle = await shared;
   // Goals are seed data from the migration, so they stay.
-  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules, checkpoints, memory_entry_accountability, blocked_numbers CASCADE");
+  await handle.client.exec("TRUNCATE messages, testers, onboarding_calls, plan_inputs, flags, plans, step_days, nudges, schedule_entries, schedule_events, schedule_links, schedule_needs, schedule_pointers, planner_briefs, planner_runs, memory_changes, rule_defaults, rules, checkpoints, memory_entry_accountability, blocked_numbers, blasts CASCADE");
   return handle;
 }
 

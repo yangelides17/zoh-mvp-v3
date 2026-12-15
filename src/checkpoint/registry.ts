@@ -90,8 +90,8 @@ export const PHONE_KEYED_TABLES = new Map<
 /** Shared/reference tables: never copied, references matched by key on the target. */
 export const SHARED_TABLES = new Set(["goals", "rule_defaults"]);
 
-/** Never copied into a bundle: the checkpoints table itself, and the app's own blocked list (#432). */
-export const META_TABLES = new Set(["checkpoints", "blocked_numbers"]);
+/** Never copied into a bundle: the checkpoints table itself, the app's own blocked list (#432) and its blasts (#435). */
+export const META_TABLES = new Set(["checkpoints", "blocked_numbers", "blasts"]);
 
 // ---- Phone columns ----
 
@@ -157,6 +157,9 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "plans", column: "days" },
   { table: "suggestions", column: "plan_changes" },
   { table: "console_messages", column: "draft_input" },
+  // #435: a blast is never copied into a bundle (META_TABLES); its files and names hold no ids.
+  { table: "blasts", column: "files" },
+  { table: "blasts", column: "not_queued" },
   { table: "onboarding_calls", column: "suggested" },
   { table: "onboarding_calls", column: "box" },
   { table: "onboarding_calls", column: "touched" },

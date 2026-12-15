@@ -1,9 +1,81 @@
 {
-  "id": "19d2d648-3a7d-45d5-96eb-70cebae9d9b2",
+  "id": "3f358855-066d-4a75-b6dc-ad70f9710906",
   "prevId": "3497d04e-976b-483f-88e1-86776903e571",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.blasts": {
+      "name": "blasts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "author": {
+          "name": "author",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'draft'"
+        },
+        "files": {
+          "name": "files",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "named": {
+          "name": "named",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "not_queued": {
+          "name": "not_queued",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.blocked_numbers": {
       "name": "blocked_numbers",
       "schema": "",
@@ -1088,109 +1160,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.goal_proposals": {
-      "name": "goal_proposals",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "tester_id": {
-          "name": "tester_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "signal": {
-          "name": "signal",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "refs": {
-          "name": "refs",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'proposed'"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "goal_proposals_tester_idx": {
-          "name": "goal_proposals_tester_idx",
-          "columns": [
-            {
-              "expression": "tester_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "goal_proposals_status_idx": {
-          "name": "goal_proposals_status_idx",
-          "columns": [
-            {
-              "expression": "tester_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "goal_proposals_tester_id_testers_id_fk": {
-          "name": "goal_proposals_tester_id_testers_id_fk",
-          "tableFrom": "goal_proposals",
-          "tableTo": "testers",
-          "columnsFrom": [
-            "tester_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.goals": {
       "name": "goals",
       "schema": "",
@@ -1970,7 +1939,7 @@
         },
         "memory_entries_type_status_check": {
           "name": "memory_entries_type_status_check",
-          "value": "(\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and \"memory_entries\".\"status\" in ('current', 'expired'))\n          or (\"memory_entries\".\"type\" in ('commitment', 'rhythm') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped', 'paused', 'expired'))\n          or (\"memory_entries\".\"type\" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped'))"
+          "value": "(\"memory_entries\".\"type\" in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and \"memory_entries\".\"status\" in ('current', 'expired'))\n          or (\"memory_entries\".\"type\" in ('commitment', 'rhythm') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped', 'paused'))\n          or (\"memory_entries\".\"type\" in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and \"memory_entries\".\"status\" in ('open', 'done', 'dropped'))"
         },
         "memory_entries_when_check": {
           "name": "memory_entries_when_check",
@@ -2023,18 +1992,6 @@
           "primaryKey": false,
           "notNull": false,
           "default": 0
-        },
-        "risk_since": {
-          "name": "risk_since",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "risk_reason": {
-          "name": "risk_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "commitment_id": {
           "name": "commitment_id",
@@ -2224,12 +2181,6 @@
         },
         "constraint_break_notes": {
           "name": "constraint_break_notes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "judged_by": {
-          "name": "judged_by",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -4673,198 +4624,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.rhythm_needs": {
-      "name": "rhythm_needs",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "rhythm_id": {
-          "name": "rhythm_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "commitment_id": {
-          "name": "commitment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tester_id": {
-          "name": "tester_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "period": {
-          "name": "period",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "period_date": {
-          "name": "period_date",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "step_id": {
-          "name": "step_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "expected_work_times": {
-          "name": "expected_work_times",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "met_by": {
-          "name": "met_by",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "declined_reason": {
-          "name": "declined_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "review_ran_at": {
-          "name": "review_ran_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "review_attempts": {
-          "name": "review_attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "rhythm_needs_tester_date_idx": {
-          "name": "rhythm_needs_tester_date_idx",
-          "columns": [
-            {
-              "expression": "tester_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "period_date",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "rhythm_needs_commitment_idx": {
-          "name": "rhythm_needs_commitment_idx",
-          "columns": [
-            {
-              "expression": "commitment_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "rhythm_needs_rhythm_id_memory_entries_id_fk": {
-          "name": "rhythm_needs_rhythm_id_memory_entries_id_fk",
-          "tableFrom": "rhythm_needs",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "rhythm_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "rhythm_needs_commitment_id_memory_entries_id_fk": {
-          "name": "rhythm_needs_commitment_id_memory_entries_id_fk",
-          "tableFrom": "rhythm_needs",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "commitment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "rhythm_needs_tester_id_testers_id_fk": {
-          "name": "rhythm_needs_tester_id_testers_id_fk",
-          "tableFrom": "rhythm_needs",
-          "tableTo": "testers",
-          "columnsFrom": [
-            "tester_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "rhythm_needs_step_id_memory_entries_id_fk": {
-          "name": "rhythm_needs_step_id_memory_entries_id_fk",
-          "tableFrom": "rhythm_needs",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "step_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "rhythm_needs_step_unique": {
-          "name": "rhythm_needs_step_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "step_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.rule_defaults": {
       "name": "rule_defaults",
       "schema": "",
@@ -4912,25 +4671,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'active'"
-        },
-        "window_type": {
-          "name": "window_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'clock'"
-        },
-        "day_semantics": {
-          "name": "day_semantics",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "offset_days": {
-          "name": "offset_days",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
         },
         "version": {
           "name": "version",
@@ -5041,31 +4781,6 @@
           "notNull": true,
           "default": "'active'"
         },
-        "window_type": {
-          "name": "window_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'clock'"
-        },
-        "day_semantics": {
-          "name": "day_semantics",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "scope": {
-          "name": "scope",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "offset_days": {
-          "name": "offset_days",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "active": {
           "name": "active",
           "type": "boolean",
@@ -5118,21 +4833,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "rules_scope_idx": {
-          "name": "rules_scope_idx",
-          "columns": [
-            {
-              "expression": "scope",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -5168,19 +4868,6 @@
           "tableTo": "messages",
           "columnsFrom": [
             "source_message_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "rules_scope_memory_entries_id_fk": {
-          "name": "rules_scope_memory_entries_id_fk",
-          "tableFrom": "rules",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "scope"
           ],
           "columnsTo": [
             "id"
@@ -5803,159 +5490,6 @@
           "value": "\"schedule_pointers\".\"kind\" in ('memory_entry', 'memory_page', 'message', 'plan', 'goal')"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.silence_needs": {
-      "name": "silence_needs",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "commitment_id": {
-          "name": "commitment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tester_id": {
-          "name": "tester_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "milestone_id": {
-          "name": "milestone_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "next_wakeup_entry_id": {
-          "name": "next_wakeup_entry_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "declined_reason": {
-          "name": "declined_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reviewed_for": {
-          "name": "reviewed_for",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_review_at": {
-          "name": "last_review_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "review_attempts": {
-          "name": "review_attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "checked_at": {
-          "name": "checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "silence_needs_tester_idx": {
-          "name": "silence_needs_tester_idx",
-          "columns": [
-            {
-              "expression": "tester_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "silence_needs_commitment_id_memory_entries_id_fk": {
-          "name": "silence_needs_commitment_id_memory_entries_id_fk",
-          "tableFrom": "silence_needs",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "commitment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "silence_needs_tester_id_testers_id_fk": {
-          "name": "silence_needs_tester_id_testers_id_fk",
-          "tableFrom": "silence_needs",
-          "tableTo": "testers",
-          "columnsFrom": [
-            "tester_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "silence_needs_milestone_id_memory_entries_id_fk": {
-          "name": "silence_needs_milestone_id_memory_entries_id_fk",
-          "tableFrom": "silence_needs",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "milestone_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "silence_needs_next_wakeup_entry_id_schedule_entries_id_fk": {
-          "name": "silence_needs_next_wakeup_entry_id_schedule_entries_id_fk",
-          "tableFrom": "silence_needs",
-          "tableTo": "schedule_entries",
-          "columnsFrom": [
-            "next_wakeup_entry_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "silence_needs_commitment_unique": {
-          "name": "silence_needs_commitment_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "commitment_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.step_days": {
