@@ -62,10 +62,8 @@ describe("G1 · active reply contract", () => {
 // ── F2: the after-call text must include the actual call notes ──────────
 
 describe("G1 · after-call text includes call notes (F2, PR2)", () => {
-  it.fails("the after-call prompt contains the call notes body, not just the heading", async () => {
-    // F2: the after-call text is written without the call notes.
-    // usesMemory returns false for phase !== "active", so the memory block
-    // containing the notes is never loaded.
+  it("the after-call prompt contains the call notes body, not just the heading", async () => {
+    // F2: fixed in #465 PR2 — planningNotesBlock now loads call notes during onboarding.
     const [t] = await db.insert(testers).values({
       phone: "+19085550199",
       name: "Kira",
