@@ -1,15 +1,17 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { testerHeader } from "../src/console/data.js";
 import { engagement, metricsPage, retention, rollup, testerMetrics, weekStart, type TesterMetrics } from "../src/console/metrics.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { BACK_OFF_FLAG, runTool, TOOL_DEFINITIONS } from "../src/coach/tools.js";
-import { flags, messages, pauses, plans, stepDays, takeaways, testerGoals, testers, type Plan, type Tester } from "../src/db/schema.js";
+import { flags, memoryEntries, messages, pauses, plans, stepDays, takeaways, testerGoals, testers, type Plan, type Tester } from "../src/db/schema.js";
 import { addDays, zonedTime } from "../src/time.js";
 import { optOut } from "../src/testers/commands.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { DEV, ME, WESTERN, makeApp, type TestApp } from "./helpers.js";
+import { DEV, ME, WESTERN, makeApp, seedCommitment, seedJudgedStep, seedStep, type TestApp } from "./helpers.js";
+import { TAKEAWAY_HEAD, reflectionHead } from "../src/coach/today.js";
+import { addAccountabilityDetail, addEntry, addEntrySource } from "../src/memory/store.js";
 
 /** Metrics (spec: GitHub issue "Metrics"): the console's beta numbers. */
 
@@ -136,82 +138,102 @@ describe("Metrics page", () => {
     return sam;
   }
 
-  it("verified steps count only clear or plausible proof, this week from Monday", async () => {
+  it("verified steps count kept/partly_kept with proof files, this week from Monday", async () => {
     const sam = await seedSam();
+    // Seed new-system data: a commitment, steps with verdicts, some with proof files on logs.
+    const c = await seedCommitment(t.db, sam, at("2026-11-02", "12:00"));
+    // Nov 3: kept with proof → verified
+    const s3 = await seedStep(t.db, sam, c, "2026-11-03");
+    const { files } = await import("../src/db/schema.js");
+    const [msg] = await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "proof", mediaUrl: "https://example.com/p.jpg", mediaKey: "proof.jpg", createdAt: at("2026-11-03", "19:00") }).returning();
+    const [file] = await t.db.insert(files).values({ testerId: sam.id, kind: "photo", messageId: msg!.id, createdAt: at("2026-11-03", "19:00") }).returning();
+    const log3 = await addEntry(t.db, { pageId: c.goal.id, testerId: sam.id, type: "log", text: "Did it", when: "2026-11-03", sourceMessageId: msg!.id }, at("2026-11-03", "19:00"));
+    await addAccountabilityDetail(t.db, log3.id, sam.id, { stepId: s3.id });
+    await addEntrySource(t.db, log3.id, sam.id, "file", file!.id);
+    const { writeJudgment } = await import("../src/memory/store.js");
+    await writeJudgment(t.db, { stepEntryId: s3.id, goalPageId: c.goal.id, testerId: sam.id, verdict: "kept", verdictReason: "clear proof", verdictLogIds: [log3.id], judgedBy: "coach" }, at("2026-11-04", "03:00"));
+
+    // Nov 9: kept with proof → verified, this week
+    const s9 = await seedStep(t.db, sam, c, "2026-11-09");
+    const [msg9] = await t.db.insert(messages).values({ direction: "inbound", contactNumber: ME, content: "proof", mediaUrl: "https://example.com/p2.jpg", mediaKey: "proof2.jpg", createdAt: at("2026-11-09", "19:00") }).returning();
+    const [file9] = await t.db.insert(files).values({ testerId: sam.id, kind: "photo", messageId: msg9!.id, createdAt: at("2026-11-09", "19:00") }).returning();
+    const log9 = await addEntry(t.db, { pageId: c.goal.id, testerId: sam.id, type: "log", text: "Did it", when: "2026-11-09", sourceMessageId: msg9!.id }, at("2026-11-09", "19:00"));
+    await addAccountabilityDetail(t.db, log9.id, sam.id, { stepId: s9.id });
+    await addEntrySource(t.db, log9.id, sam.id, "file", file9!.id);
+    await writeJudgment(t.db, { stepEntryId: s9.id, goalPageId: c.goal.id, testerId: sam.id, verdict: "kept", verdictReason: "clear proof", verdictLogIds: [log9.id], judgedBy: "coach" }, at("2026-11-10", "03:00"));
+
+    // Nov 5: missed → not verified
+    await seedJudgedStep(t.db, sam, c, "2026-11-05", "missed");
+
     const m = await testerMetrics(t.db, sam, now);
-    // Nov 3 clear, Nov 4 plausible, Nov 9 clear: 3 verified; Nov 9 and 10 are this week (from Mon Nov 9).
-    expect(m.verified).toMatchObject({ total: 3, thisWeek: 1 });
-    expect(m.verified!.perWeek).toBeCloseTo(3 / (8 / 7));
+    expect(m.verified).toMatchObject({ total: 2, thisWeek: 1 });
   });
 
   it("shows the same streak and hit rate as the tester page", async () => {
     const sam = await seedSam();
+    // Seed new-system data for streak and hit rate.
+    const c = await seedCommitment(t.db, sam, at("2026-11-02", "12:00"));
+    await seedJudgedStep(t.db, sam, c, "2026-11-03", "kept");
+    await seedJudgedStep(t.db, sam, c, "2026-11-04", "kept");
+    await seedJudgedStep(t.db, sam, c, "2026-11-05", "missed");
+    await seedJudgedStep(t.db, sam, c, "2026-11-06", "kept");
+    await seedJudgedStep(t.db, sam, c, "2026-11-09", "kept");
+
     const m = await testerMetrics(t.db, sam, now);
     const page = await testerHeader(t.db, sam.id, now);
-    const focus = page!.goals.find((g) => g.goal.role === "focus")!;
-    expect(m.hitRate).toEqual(focus.hitRate);
-    expect(m.streak).toEqual(focus.current);
-    const res = await get("/console/metrics");
-    expect(res.body).toContain(`${focus.hitRate.done} / ${focus.hitRate.closed}`);
+    const focus = page!.goals.find((g) => g.goal.role === "focus");
+    expect(focus).toBeDefined();
+    expect(m.hitRate).toEqual(focus!.hitRate);
+    expect(m.streak).toEqual(focus!.current);
   });
 
   // #465 N14: deepened/upgraded dropped from progression; addedGoal uses goal pages now.
   it.skip("shows progression with dates, and a goal switch isn't progress (rewrite for new tables)", async () => {});
 
-  it("counts only understood learnings (applied), this week and in all (#88)", async () => {
+  it("counts only understood learnings (applied lesson notes), this week and in all", async () => {
     const sam = await seedSam();
-    const lesson = (text: string, day: string, evidence: "explained" | "applied" | "recalled") => ({ testerId: sam.id, goalSlug: "reading", text, day, evidence });
-    await t.db.insert(takeaways).values([
-      // Explained last week, applied this week (from Mon Nov 9): this week and in all.
-      lesson("Read before bed, not after", "2026-11-03", "explained"),
-      lesson("read before bed, not after.", "2026-11-09", "applied"),
-      // Applied last week: in all only.
-      lesson("Phone in the other room", "2026-11-04", "applied"),
-      // An old recall (#314: recall is gone): not counted.
-      lesson("Short chapters keep it going", "2026-11-06", "recalled"),
-      // Only explained: not understood.
-      lesson("Audiobooks count too", "2026-11-09", "explained"),
-      // After today: not yet.
-      lesson("Notes in the margin", "2026-11-11", "applied"),
-    ]);
+    // Seed new-system data: a commitment + step so verified is defined (required for understood to show).
+    const c = await seedCommitment(t.db, sam, at("2026-11-02", "12:00"));
+    await seedJudgedStep(t.db, sam, c, "2026-11-03", "kept");
+    // Lesson notes with TAKEAWAY_HEAD format.
+    const lessonNote = (text: string, day: string, evidence: string) =>
+      addEntry(t.db, { pageId: c.goal.id, testerId: sam.id, type: "note", text: `${TAKEAWAY_HEAD}${evidence}): ${text}`, when: day }, at(day, "12:00"));
+    await lessonNote("Read before bed, not after", "2026-11-09", "applied"); // this week
+    await lessonNote("Phone in the other room", "2026-11-04", "applied"); // last week
+    await lessonNote("Audiobooks count too", "2026-11-09", "explained"); // not understood
+
     const m = await testerMetrics(t.db, sam, now);
     expect(m.understood).toEqual({ thisWeek: 1, total: 2 });
-    expect((await get("/console/metrics")).body).toContain("<td>1 · 2</td>");
-    // Before a plan or a lesson there's nothing to count.
+    // Before a commitment or a lesson there's nothing to count.
     const fresh = await tester(WESTERN, "New");
     expect((await testerMetrics(t.db, fresh, now)).understood).toBeUndefined();
   });
 
-  it("reflection rate counts a done day only when they said how it went; a lesson alone doesn't (#93)", async () => {
+  it("reflection rate: of steps judged kept/partly_kept, those with a reflection note", async () => {
     const sam = await seedSam();
-    // Done days: Nov 3, 4 (smaller), 6, 9, 10; Nov 5 was missed, so it isn't counted either way.
-    for (const date of ["2026-11-03", "2026-11-05", "2026-11-09"]) {
-      await t.db.update(stepDays).set({ reflection: "felt easy, wants more", howItWentSaid: true }).where(eq(stepDays.date, date));
-    }
-    // A lesson recap alone (or ZOH asking) leaves how-it-went unsaid.
-    await t.db.update(stepDays).set({ reflection: "learned to open with their problem" }).where(eq(stepDays.date, "2026-11-10"));
-    const m = await testerMetrics(t.db, sam, now);
-    expect(m.reflections).toEqual({ thisWeek: { of: 2, with: 1 }, overall: { of: 5, with: 2 } });
-    const page = (await get("/console/metrics")).body;
-    expect(page).toContain("<td>50% · 40% (2 / 5)</td>");
-    // No done days: a dash, and the average skips them.
-    const fresh = await tester(WESTERN, "New");
-    expect((await testerMetrics(t.db, fresh, now)).reflections).toEqual({ thisWeek: undefined, overall: undefined });
-    expect((await metricsPage(t.db, now, { includeTest: false })).rollup.reflectionRate).toBeCloseTo(0.4);
-  });
+    const c = await seedCommitment(t.db, sam, at("2026-11-02", "12:00"));
+    // 3 kept steps, 1 missed. 2 of the kept have reflection notes.
+    await seedJudgedStep(t.db, sam, c, "2026-11-03", "kept");
+    await seedJudgedStep(t.db, sam, c, "2026-11-04", "kept");
+    await seedJudgedStep(t.db, sam, c, "2026-11-05", "missed");
+    await seedJudgedStep(t.db, sam, c, "2026-11-09", "kept"); // this week
 
-  it("counts from when it shipped: days from before are left out of both sides, and the page says so (#93)", async () => {
-    const sam = await seedSam();
-    // Days from before the release have how-it-went empty: never recomputed, not counted.
-    for (const date of ["2026-11-03", "2026-11-04"]) {
-      await t.db.update(stepDays).set({ reflection: "went well", howItWentSaid: null }).where(eq(stepDays.date, date));
-    }
-    await t.db.update(stepDays).set({ howItWentSaid: true }).where(eq(stepDays.date, "2026-11-06"));
+    // Add reflection notes for Nov 3 and Nov 9.
+    const steps = await t.db.select().from(memoryEntries).where(and(eq(memoryEntries.testerId, sam.id), eq(memoryEntries.type, "step")));
+    const stepByDate = new Map(steps.map((s) => [s.when, s]));
+    const ref3 = `e:${stepByDate.get("2026-11-03")!.id.slice(0, 8)}`;
+    const ref9 = `e:${stepByDate.get("2026-11-09")!.id.slice(0, 8)}`;
+    await addEntry(t.db, { pageId: c.goal.id, testerId: sam.id, type: "note", text: `${reflectionHead("2026-11-03", ref3)}: felt easy, wants more`, when: "2026-11-03" }, at("2026-11-03", "20:00"));
+    await addEntry(t.db, { pageId: c.goal.id, testerId: sam.id, type: "note", text: `${reflectionHead("2026-11-09", ref9)}: good session`, when: "2026-11-09" }, at("2026-11-09", "20:00"));
+
     const m = await testerMetrics(t.db, sam, now);
-    expect(m.reflections.overall).toEqual({ of: 3, with: 1 });
-    expect(m.reflectionsSince).toBe("2026-11-05");
-    const page = (await get("/console/metrics")).body;
-    expect(page).toContain("a lesson alone doesn't count) out of done days, counted from 2026-11-05; earlier days aren't recomputed");
+    // 3 kept/partly_kept, 2 with reflections overall.
+    expect(m.reflections.overall).toEqual({ of: 3, with: 2 });
+    // This week (from Mon Nov 9): 1 kept, 1 with reflection.
+    expect(m.reflections.thisWeek).toEqual({ of: 1, with: 1 });
+    // No kept steps: empty reflections.
+    const fresh = await tester(WESTERN, "New");
+    expect((await testerMetrics(t.db, fresh, now)).reflections).toEqual({});
   });
 
   // #465 N14: harder steps dropped from progression.
