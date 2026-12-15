@@ -361,6 +361,8 @@ export async function runMemoryTool(
       const forgottenPageIds: string[] = [];
       const forgottenEntryIds: string[] = [];
       let cascade: import("./forget-cascade.js").ForgetCascade = { commitmentIds: [], milestoneIds: [] };
+      // #465 N3: track failed summary rewrites so the return message can report partial success
+      const failedRewrites: string[] = [];
 
       {
         const {
@@ -553,8 +555,8 @@ ${memTree}`;
               tools: [], toolChoice: "none",
               maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
-            // #465 N5: a max_tokens stop means the rewrite was cut off — keep the original.
-            if (rwResp.stopReason === "max_tokens") continue;
+            // #465 N5+N3: a max_tokens stop means the rewrite was cut off — keep the original, record the failure.
+            if (rwResp.stopReason === "max_tokens") { failedRewrites.push(dateStr); continue; }
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
             const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker!, rewritten, fTopics);
@@ -621,10 +623,14 @@ ${memTree}`;
 
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
       // #465 F3: when nothing was actually found or removed, say so instead of a false "Forgotten"
-      if (removed.length === 0 && !forgottenMsgIds.length && !forgottenPageIds.length && !forgottenEntryIds.length) {
+      if (removed.length === 0 && !forgottenMsgIds.length && !forgottenPageIds.length && !forgottenEntryIds.length && failedRewrites.length === 0) {
         return { ok: true, message: `Nothing found to forget${forgetNote ? ` about "${forgetNote}"` : ""}. It may not be in memory, or try different wording.`, tester };
       }
-      return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };
+      // #465 N3: when daily summary rewrites failed, report not fully forgotten; the topic stays queued for the nightly pass
+      const partial = failedRewrites.length > 0
+        ? ` Not fully forgotten: daily summaries on ${failedRewrites.join(", ")} still mention it and will be retried tonight.`
+        : "";
+      return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.${partial}`, tester, memoryChanged: true };
     }
 
     case "add_item": {

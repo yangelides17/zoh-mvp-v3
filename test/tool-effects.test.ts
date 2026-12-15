@@ -118,9 +118,51 @@ describe("N5 · a max_tokens cut-off saves nothing", () => {
       checker: truncatingChecker,
     });
 
-    // After the fix: the daily summary should be unchanged (the truncated rewrite was rejected)
+    // The daily summary should be unchanged (the truncated rewrite was rejected)
     const [daily] = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(daily!.summary).toBe(originalSummary);
+  });
+
+  it("when a summary rewrite fails, the forget says not fully forgotten and keeps the topic queued", async () => {
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I want to forget about my divorce",
+      createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    const originalSummary = "Alex talked about their divorce and reading routine.";
+    await writeDaily(db, tester.id, "2026-11-30", originalSummary, [msg!.id], baseNow);
+
+    // Checker that identifies the daily, but the rewrite is truncated
+    const truncatingChecker: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system.map((b) => b.text).join(" ");
+        if (sys.includes("Identify memory items")) {
+          return { content: [{ type: "text", text: '{"entries":[],"pages":[],"summaries":["2026-11-30"]}' }], stopReason: "end_turn" };
+        }
+        if (sys.includes("Rewrite the summary")) {
+          return { content: [{ type: "text", text: "Alex talked about their read" }], stopReason: "max_tokens" };
+        }
+        return { content: [{ type: "text", text: "SAFE" }], stopReason: "end_turn" };
+      },
+      async check() {},
+    };
+
+    const result = await runMemoryTool(db, tester, "forget", { note: "my divorce" }, {
+      at: baseNow, budget, sourceMessageId: msg!.id, checker: truncatingChecker,
+    });
+
+    // The result should say it's not fully forgotten
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message.toLowerCase()).toMatch(/not fully|partial|daily summar/);
+    }
+
+    // The topic should still be queued as a forget topic (for the nightly pass)
+    const { getForgetTopics } = await import("../src/memory/store.js");
+    const topics = await getForgetTopics(db, tester.id);
+    expect(topics.some(t => t.includes("divorce"))).toBe(true);
   });
 });
 
