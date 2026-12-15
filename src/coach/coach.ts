@@ -63,7 +63,7 @@ export const COACH_HISTORY_CAP = 200;
 export const START_TEXT_ROUNDS = 3;
 /** The only tools a text ZOH starts may run: everything else waits for their reply. */
 /** #78: record_week_recap is a no-op in the 6 pm recap (its slot is the record), allowed so a stray call can't derail the text. */
-export const START_TEXT_TOOLS: readonly string[] = ["set_today_step", "record_week_recap"];
+export const START_TEXT_TOOLS: readonly string[] = ["record_week_recap"];
 /**
  * #314 PR 3: the memory lookups a text ZOH starts can use (Yanni, Dec 5: memory only, no web search or video), with
  * a reply's caps, through the same handler a reply uses. Not for the first-step text, which must go out as agreed.
@@ -594,7 +594,7 @@ export function createCoach(opts: CoachOptions): Replier {
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
       // #434: and raises the team's next steps as a reply does, recording each one it raises.
-      const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done", "record_next_step"] : START_TEXT_TOOLS;
+      const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done"] : START_TEXT_TOOLS;
       // #434: a review of approved words only sends or skips: nothing else to save, look up or move.
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]

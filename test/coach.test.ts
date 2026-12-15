@@ -478,7 +478,7 @@ describe("the voice page", () => {
     const pointers = [...voice.matchAll(/\("([^"]+)"\)|\b(?:in|see|as in|follow|with|and|names)\s"([^"]+)"/g)]
       .map((m) => (m[1] ?? m[2])!)
       .filter((q) => NAME.test(q));
-    expect(pointers).toContain("The next step");
+    // #465: "The next step" section and its pointer deleted (D4).
     expect(pointers.filter((q) => !names.has(q))).toEqual([]);
   });
 

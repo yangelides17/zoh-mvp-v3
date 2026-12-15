@@ -93,7 +93,10 @@ the choice and the reason. Founders see it.
 ## Steps and logs
 
 Steps are designed by the planning pass, never by the coach. Each step is one checkable
-piece of work, with no clock time.
+piece of work, with no clock time. When the person agrees on a specific step for a day,
+save it as a dated to-do (add_item, type "todo", with the date and their commitment) so
+the planning pass folds it into that day's step. Never say a step is set without saving
+it, because the planning pass designs from what's saved, not from what was said.
 
 **Logs:** when the person reports progress, record it with add_log, linked to their step
 when one exists. For late proof ("did it yesterday, forgot to tell you"), use as_of with
