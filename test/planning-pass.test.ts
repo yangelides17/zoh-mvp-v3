@@ -773,6 +773,80 @@ describe("tiered privacy checks", () => {
   });
 });
 
+// ─── #465 F10: planner cancel, move, replace tools ───────────────────
+
+describe("#465 F10: planner cancel/move/replace", () => {
+  it("cancel_wakeup cancels a planner entry", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    // Create a wakeup
+    const r1 = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-15T14:00", purpose: "test", why: "test", reason: "test",
+    });
+    expect(r1).toContain("Wake-up added:");
+    const entryId = r1.match(/Wake-up added: ([0-9a-f-]+)/)?.[1];
+    // Cancel it
+    const r2 = await executeDesignerTool(ctx, "cancel_wakeup", { entry_id: entryId, reason: "no longer needed" });
+    expect(r2).toContain("cancelled");
+  });
+
+  it("cancel_wakeup refuses a founder entry", async () => {
+    await setupGoalStructure();
+    const { scheduleEntries: se } = await import("../src/db/schema.js");
+    const { addEntry: add } = await import("../src/schedule/store.js");
+    const r = await add(db, { testerId: tester.id, dueAt: new Date(NOW.getTime() + 3600_000), purpose: "test", why: "test", createdBy: "founder", reason: "test", now: NOW });
+    const entryId = "entry" in r ? r.entry.id : "";
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const result = await executeDesignerTool(ctx, "cancel_wakeup", { entry_id: entryId, reason: "test" });
+    expect(result).toContain("created by founder");
+  });
+
+  it("replace_step replaces an open step with no log", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    // Create a step
+    const r1 = await executeDesignerTool(ctx, "design_step", {
+      commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id),
+      text: "Study ch 1", period: "day", period_date: "2026-12-15",
+      rhythm_version_id: eref(rhythmEntry.id),
+    });
+    expect(r1).toContain("Step designed:");
+    const stepRef = r1.match(/Step designed: (e:[0-9a-f]+)/)?.[1];
+    // Replace it
+    const r2 = await executeDesignerTool(ctx, "replace_step", { old_step_id: stepRef, text: "Study ch 2 instead", reason: "changed focus" });
+    expect(r2).toContain("Step replaced:");
+    // The old step should be dropped
+    const [old] = await db.select().from(memoryEntries).where(and(eq(memoryEntries.type, "step"), eq(memoryEntries.text, "Study ch 1")));
+    expect(old!.status).toBe("dropped");
+    // The new step should be open
+    const [fresh] = await db.select().from(memoryEntries).where(and(eq(memoryEntries.type, "step"), eq(memoryEntries.text, "Study ch 2 instead")));
+    expect(fresh!.status).toBe("open");
+  });
+
+  it("replace_step refuses when step has a verdict", async () => {
+    await setupGoalStructure();
+    const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Judged", when: "2026-12-15" }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", verdict: "kept", verdictReason: "did it" });
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const r = await executeDesignerTool(ctx, "replace_step", { old_step_id: eref(step.id), text: "New", reason: "test" });
+    expect(r).toContain("verdict");
+  });
+
+  it("replace_step refuses when period has ended", async () => {
+    await setupGoalStructure();
+    const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Past", when: "2026-12-14" }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day" });
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+    const r = await executeDesignerTool(ctx, "replace_step", { old_step_id: eref(step.id), text: "New", reason: "test" });
+    expect(r).toContain("ended");
+  });
+});
+
 // ─── #465 F31+G8: add_wakeup inside quiet hours is refused ───────────
 
 describe("#465 F31: add_wakeup inside quiet hours is refused", () => {

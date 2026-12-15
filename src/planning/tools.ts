@@ -23,7 +23,7 @@ import {
 import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findMessage, findPage, getForgetTopics } from "../memory/store.js";
 import { alertOnJudgment } from "../memory/judgment-alerts.js";
 import { writeBrief } from "../schedule/brief.js";
-import { addEntry as addScheduleEntry, declineNeed, type StoreError } from "../schedule/store.js";
+import { addEntry as addScheduleEntry, cancelEntry, changeEntry, declineNeed, type StoreError } from "../schedule/store.js";
 import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
 import { entryRef, pageRef } from "../memory/store.js";
 import { searchMemory, accountabilitySensitiveCheck } from "../memory/writer.js";
@@ -145,6 +145,33 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       signal: str("What you noticed repeating"),
       refs: { type: "object", description: "Message/entry refs showing the signal" },
     }, ["signal"]),
+  },
+  // #465 F10: planner can cancel, move, and replace its own items.
+  {
+    name: "cancel_wakeup",
+    description: "Cancel a pending schedule entry (by its UUID). Only the planner's own entries.",
+    input_schema: obj({
+      entry_id: str("The schedule entry UUID"),
+      reason: str("Why this text is no longer needed"),
+    }, ["entry_id", "reason"]),
+  },
+  {
+    name: "move_wakeup",
+    description: "Move a pending schedule entry to a new time.",
+    input_schema: obj({
+      entry_id: str("The schedule entry UUID"),
+      new_due_at: str("New tester-local time: YYYY-MM-DDTHH:MM"),
+      reason: str("Why the time is changing"),
+    }, ["entry_id", "new_due_at", "reason"]),
+  },
+  {
+    name: "replace_step",
+    description: "Replace an open step with a new one. Only when the step has no log, no verdict, and its period hasn't ended. The old step closes with no verdict.",
+    input_schema: obj({
+      old_step_id: str("The step entry ref to replace (e:xxxxxxxx)"),
+      text: str("The new step's action text"),
+      reason: str("Why the step is being replaced"),
+    }, ["old_step_id", "text", "reason"]),
   },
   // Discovery tools (read-only)
   {
@@ -476,6 +503,74 @@ export async function executeDesignerTool(
         refs: input.refs ?? {},
       });
       return `Goal proposed: ${input.signal}`;
+    }
+
+    // #465 F10: planner can cancel, move, and replace its own items.
+    case "cancel_wakeup": {
+      const { scheduleEntries: se } = await import("../db/schema.js");
+      const [entry] = await db.select().from(se).where(eq(se.id, input.entry_id)).limit(1);
+      if (!entry) return `Entry not found: ${input.entry_id}`;
+      if (entry.createdBy !== "planner") return `Only the planner's own entries can be cancelled (this one was created by ${entry.createdBy})`;
+      const result = await cancelEntry(db, input.entry_id, input.reason, "planner", now);
+      if (!result.ok) return `Failed: ${result.error}`;
+      return `Wake-up cancelled: ${input.entry_id}`;
+    }
+
+    case "move_wakeup": {
+      const newDue = parseLocalDateTime(input.new_due_at, tester.timeZone);
+      const { scheduleEntries: se } = await import("../db/schema.js");
+      const [entry] = await db.select().from(se).where(eq(se.id, input.entry_id)).limit(1);
+      if (!entry) return `Entry not found: ${input.entry_id}`;
+      if (entry.createdBy !== "planner") return `Only the planner's own entries can be moved (this one was created by ${entry.createdBy})`;
+      const shift = newDue.getTime() - entry.dueAt.getTime();
+      const result = await changeEntry(db, {
+        entryId: input.entry_id,
+        dueAt: newDue,
+        tooLateAt: new Date(entry.tooLateAt.getTime() + shift),
+        reason: input.reason,
+        by: "planner",
+        now,
+      });
+      if (!result.ok) return `Failed: ${result.error}`;
+      return `Wake-up moved to ${input.new_due_at}: ${input.entry_id}`;
+    }
+
+    case "replace_step": {
+      const oldStepId = await resolveEntryRef(db, tester.id, input.old_step_id);
+      if (!oldStepId) return `Step not found: ${input.old_step_id}`;
+      const [oldStep] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, oldStepId)).limit(1);
+      if (!oldStep || oldStep.type !== "step") return `Not a step: ${input.old_step_id}`;
+      if (oldStep.status !== "open") return `Step is not open (${oldStep.status}): can't replace`;
+      // DEC-23: no log, no verdict, unfinished period.
+      const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, oldStepId)).limit(1);
+      if (detail?.verdict) return `Step already has a verdict (${detail.verdict}): can't replace`;
+      // Check for logs
+      const { getAccountabilityDetail } = await import("../memory/store.js");
+      const logs = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "log"), eq(memoryEntryAccountability.stepId, oldStepId)))
+        .limit(1);
+      if (logs.length > 0) return `Step has a log: can't replace`;
+      // Check period hasn't ended
+      const today = localDate(now, tester.timeZone);
+      if (oldStep.when && oldStep.when < today) return `Step's period has ended (${oldStep.when} < ${today}): can't replace`;
+      // Close the old step with no verdict
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, oldStepId));
+      // Create the new step with the same commitment + period + date
+      if (!detail?.commitmentId || !oldStep.pageId) return `Step has no commitment: can't replace`;
+      const newStep = await addEntry(db, {
+        pageId: oldStep.pageId,
+        testerId: tester.id,
+        type: "step",
+        text: input.text,
+        when: oldStep.when,
+      }, now);
+      await addAccountabilityDetail(db, newStep.id, tester.id, {
+        commitmentId: detail.commitmentId,
+        period: detail.period,
+        rhythmVersionId: detail.rhythmVersionId ?? undefined,
+      });
+      return `Step replaced: ${entryRef(oldStepId)} → ${entryRef(newStep.id)} "${input.text}"`;
     }
 
     // Discovery tools
