@@ -112,13 +112,14 @@ export async function makeCommitment(
     return { ok: false, error: "NOT SAVED — a commitment with the same text is already open" };
   }
   // Check 2: same quote from the same message under the same goal (even if reworded).
-  // Two different goals from one yes are fine; the same goal from one yes twice is not.
+  // Different quotes from the same message are fine (two things agreed in one text).
   const sameQuoteMsg = await db.select({ id: memoryEntries.id, pageId: memoryEntries.pageId })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(and(
       eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open"),
       eq(memoryEntryAccountability.quoteMessageId, yesCheck.messageId),
+      eq(memoryEntryAccountability.quotedYes, input.quoted_yes),
     ));
 
   let goalPageId: string | undefined;

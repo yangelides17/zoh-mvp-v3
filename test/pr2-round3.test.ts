@@ -115,6 +115,22 @@ describe("2 · quote matching ignores punctuation, emoji, curly apostrophes", ()
     expect(result.ok).toBe(false);
   });
 
+  it("non-English letters are kept: Cyrillic and Greek", async () => {
+    const tester = await insertOnboardingTester();
+    const { findQuotedYes } = await import("../src/planning/verify.js");
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100", content: "proposal",
+      createdAt: new Date("2026-12-01T13:40:00Z"),
+    });
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "Да, я согласен",
+      createdAt: new Date("2026-12-01T13:50:00Z"),
+    });
+    const result = await findQuotedYes(db, tester, "Да", baseNow);
+    expect(result.ok).toBe(true);
+  });
+
   it("an empty quote is refused", async () => {
     const tester = await insertOnboardingTester();
     const { findQuotedYes } = await import("../src/planning/verify.js");
@@ -151,6 +167,29 @@ describe("3 · duplicate: same quote from same message under same goal", () => {
       text: "Go to the gym 3 times a week", quoted_yes: "gym 3x a week", source_message: ref,
     }, baseNow);
     expect(second.ok).toBe(false);
+  });
+
+  it("different quotes from the same message under the same goal both save", async () => {
+    const tester = await insertOnboardingTester();
+    const { makeCommitment } = await import("../src/coach/accountability-tools.js");
+    const [yes] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "yes gym 3x a week and also read every night",
+      createdAt: new Date("2026-12-01T13:50:00Z"),
+    }).returning();
+    const ref = `m:${yes!.id.slice(0, 8)}`;
+    const first = await makeCommitment(db, tester, {
+      goal_title: "Get fit", goal_area: "Health",
+      text: "Gym 3x a week", quoted_yes: "gym 3x a week", source_message: ref,
+    }, baseNow);
+    expect(first.ok).toBe(true);
+    const goalRef = first.ok ? first.message.match(/p:(\w+)/)?.[0] : undefined;
+    // Different quote, same message, same goal — should succeed
+    const second = await makeCommitment(db, tester, {
+      goal_page_id: goalRef,
+      text: "Read every night", quoted_yes: "read every night", source_message: ref,
+    }, baseNow);
+    expect(second.ok).toBe(true);
   });
 
   it("two goals from one yes both save", async () => {

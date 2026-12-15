@@ -47,7 +47,7 @@ function normalize(s: string): string {
     .replace(/[\u2018\u2019\u2032]/g, "'") // curly/prime → straight apostrophe
     .replace(/[\u201C\u201D]/g, '"')        // curly quotes → straight
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "") // strip emoji
-    .replace(/[^\w\s']/g, " ")             // strip punctuation (keep apostrophes and word chars)
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")    // strip punctuation (keep letters, numbers, apostrophes)
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
@@ -60,9 +60,10 @@ function normalize(s: string): string {
  */
 function containsWholeWords(haystack: string, needle: string): boolean {
   if (!needle) return false; // empty quote is always refused
-  // Escape regex special chars in the needle, then wrap in word boundaries.
+  // Escape regex special chars in the needle, then wrap in Unicode-aware word boundaries.
+  // \b doesn't work for non-Latin scripts, so we use lookaround with \p{L}\p{N} instead.
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(?:^|\\b)${escaped}(?:$|\\b)`, "i");
+  const re = new RegExp(`(?:^|(?<=[^\\p{L}\\p{N}]))${escaped}(?:$|(?=[^\\p{L}\\p{N}]))`, "iu");
   return re.test(haystack);
 }
 
