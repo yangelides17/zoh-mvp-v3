@@ -175,12 +175,18 @@ Their feedback: what they said about ZOH and about the onboarding itself (the ca
 The plan: the plan as agreed (the step, when, how long, which days, how they'll show it) and the next step.
 Only what they said or agreed to; the founders' own words are context, not facts about the person. Never invent. End with the line "${NOT_TRUE}" and nothing under it.`;
 
-/** #284: the card from both transcripts and every text since the first step. Replaces any card not yet approved. */
+/** #284: the card from both transcripts and every text since the first step. Replaces any card not yet approved.
+ *  #465 N12: gated on an open commitment, not planLockedAt (which confirmCall now sets immediately). */
 export async function makeCard(deps: Pick<RecordingDeps, "db" | "model" | "now">, testerId: string, at: Date): Promise<OnboardingCall | string> {
   const { db } = deps;
   const call = await getCall(db, testerId);
-  if (!call?.planLockedAt) return "The card comes once their plan is locked.";
+  if (!call?.confirmedAt) return "The card comes after a founder confirms the call.";
   if (call.cardApprovedAt) return "Already approved.";
+  // N12: the card requires an open commitment — the person must have said yes by text first.
+  const [commitment] = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, testerId), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")))
+    .limit(1);
+  if (!commitment) return "The card comes once they've committed by text.";
   const [tester] = await db.select().from(testers).where(eq(testers.id, testerId));
   const since = call.confirmedAt ?? call.createdAt;
   const texts = await db
@@ -238,12 +244,21 @@ export function callPieces(call: Pick<OnboardingCall, "transcript" | "rec2Transc
 /** #284: the founders approved the card and it isn't filed yet: the nightly pass's job. */
 export const toFile = (call: OnboardingCall | undefined): call is OnboardingCall => !!call?.cardApprovedAt && !call.filedAt;
 
+// <!-- people only -->Rewritten 2026-12-15 (#465 S3) · patches since: 0<!-- /people only -->
 export const NOTES_INSTRUCTIONS = `You read the transcript of the first part of an onboarding call between a founder of ZOH (a texting coach) and a new person. Speakers are labeled; the founder is the one asking about the person. ZOH joins by text right after this part and must never ask what was already covered, so keep every detail.
 
 Write JSON only, with these keys:
-notes: detailed call notes for the coach, in plain short lines grouped under these labels: Who they are; Their goal and why it matters to them; What's in the way; What they've tried; How they learn best; Limits (time, money, health, anything to work around); Their week (when they're free, routines); The first step agreed on the call (what, how long, how they'll show it); Anything else personal they shared. Their own words where they matter. Only what was said: write "not discussed" under a label nothing covers. Never invent.
+notes: detailed call notes for the coach, in plain short lines grouped under these labels: Who they are; Their goal and why it matters to them; What's in the way; What they've tried; How they learn best; Limits (time, money, health, anything to work around); Their week (when they're free, routines); Agreed on the call (see below); Anything else personal they shared. Their own words where they matter. Only what was said: write "not discussed" under a label nothing covers. Never invent.
+
+The "Agreed on the call" section is what ZOH's first text reads to know what was committed and what wasn't. It must have these parts, each on its own line, in their words when they said it, or "not settled" if it wasn't agreed:
+- What: the first step (what they'll do, fully defined)
+- How often: how many times a week or a day
+- When: the time of day or part of the day (morning, after work, evening)
+- How long: minutes per session
+- Proof: how they'll show they did it (${PROOF_METHODS.join(", ")})
+Unsettled things stay marked "not settled" so ZOH knows to ask.
+
 goalSlug: the one starter goal (from the list given) that fits what they want to work on, or omit if unclear.
-step: the first step agreed on the call, fully defined (what, how much), or omit if none was agreed.
 minutes: how long that step takes, as a number, or omit.
 timeZone: their IANA time zone if they said where they live (America/Chicago for Dallas), or omit.
 proof: how they'll show the step (one of: ${PROOF_METHODS.join(", ")}), or omit.
@@ -270,8 +285,10 @@ export async function writeNotes(model: ClaudeModel, transcript: string, goalRow
   const suggested: CallBox = {};
   const slug = str(raw.goalSlug);
   if (slug && goalRows.some((g) => g.slug === slug)) suggested.goalSlug = slug;
-  const step = str(raw.step);
-  if (step) suggested.step = step;
+  // S3: the step field is folded into the "Agreed on the call" section of the notes.
+  // Extract it from the notes' What line for the box suggestion.
+  const agreedWhat = extractAgreedField(notes, "What");
+  if (agreedWhat && agreedWhat !== "not settled") suggested.step = agreedWhat;
   const minutes = typeof raw.minutes === "number" ? Math.round(raw.minutes) : Number.parseInt(String(raw.minutes ?? ""), 10);
   if (Number.isFinite(minutes) && minutes > 0) suggested.minutes = minutes;
   const zone = str(raw.timeZone);
@@ -281,6 +298,15 @@ export async function writeNotes(model: ClaudeModel, transcript: string, goalRow
   const note = str(raw.note);
   if (note) suggested.notes = note;
   return { notes, suggested };
+}
+
+/** S3: extract a field from the "Agreed on the call" section of the notes (e.g. "What", "When", "How often").
+ *  Handles: "- What: ...", "- **What**: ...", "  - What: ...", "not settled yet". */
+export function extractAgreedField(notes: string, field: string): string | undefined {
+  // Match optional leading whitespace, optional "- ", optional bold "**", the field name, optional bold "**", colon, then the value.
+  const re = new RegExp(`^\\s*-?\\s*(?:\\*\\*)?${field}(?:\\*\\*)?:\\s*(.+)$`, "im");
+  const match = re.exec(notes);
+  return match?.[1]?.trim() || undefined;
 }
 
 function validZone(zone: string): boolean {

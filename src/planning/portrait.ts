@@ -13,6 +13,7 @@ import type { Db } from "../db/client.js";
 import {
   memoryEntries,
   memoryEntryAccountability,
+  onboardingCalls,
   scheduleEntries,
   type Tester,
 } from "../db/schema.js";
@@ -124,6 +125,14 @@ export async function buildPlanningPortrait(
 
   // Person card and priorities
   sections.push(...(await notesSections(db, tester)));
+
+  // N11: during onboarding, show the planner what was agreed on the call so it designs matching steps.
+  // The call notes include an "Agreed on the call" section with what, how often, when, proof.
+  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt })
+    .from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  if (call?.notes && !call.filedAt) {
+    sections.push(`FROM THEIR ONBOARDING CALL\n${call.notes}`);
+  }
 
   // Active goal pages
   const goalPages = await getActiveGoalPages(db, tester.id, date);
