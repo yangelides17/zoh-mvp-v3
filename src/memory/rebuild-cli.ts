@@ -32,6 +32,7 @@ import { renderMemory, writeDay } from "./writer.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
 import { deleteMemoryKeepAccountability } from "./store.js";
+import { rebuildDelete } from "./rebuild-delete.js";
 import { lockTester } from "./tester-lock.js";
 import { postRebuildCleanup } from "./rebuild-cleanup.js";
 
@@ -187,7 +188,7 @@ try {
   await new Promise((r) => setTimeout(r, 5000));
 
   // Delete memory rows (keeping forget topics, memory_forgotten and accountability)
-  await deleteMemoryKeepAccountability(db, tester.id);
+  await rebuildDelete(db, tester.id);
   console.log("Memory deleted (forget topics and accountability kept).");
 
   // Set up models

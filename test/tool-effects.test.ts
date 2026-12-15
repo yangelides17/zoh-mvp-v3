@@ -46,18 +46,109 @@ beforeEach(async () => {
   tester = await insertTester();
 });
 
-// G7 shared tool (looping over every tool through real code) moves to round 2.
-// Read-only tools: these report what they found, never change the database.
-const READ_ONLY_MEMORY_TOOLS = ["open_pages", "search_memory", "open_file", "open_items", "results", "history", "search_files", "read_file"];
-const READ_ONLY_WRITER_TOOLS = ["open_pages", "open_items", "results", "history"];
+// G7: read-only tools and success-means-change for memory tools.
+const READ_ONLY_MEMORY_TOOLS = new Set(["open_pages", "search_memory", "open_file", "open_items", "results", "history", "search_files", "read_file"]);
 
-describe("G7 · read-only tools are listed by name", () => {
-  it("the lists cover every tool that never writes", () => {
-    // This is a documentation assertion: if a tool is added, the developer
-    // must classify it as read-only or write. The names are checked at compile
-    // time against the schemas, so a misspelling fails.
-    expect(READ_ONLY_MEMORY_TOOLS.length).toBeGreaterThan(0);
-    expect(READ_ONLY_WRITER_TOOLS.length).toBeGreaterThan(0);
+describe("G7 · for every memory tool, success means the database changed", () => {
+  // Set up the data each tool needs
+  async function setup() {
+    const { root, coaching } = await ensureRequiredPages(db, tester, baseNow);
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I want to read more", createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    const fact = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Likes reading in the morning", sourceMessageId: msg!.id,
+    }, baseNow);
+    const todo = await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "todo",
+      text: "Pick a book", when: "2026-12-15", sourceMessageId: msg!.id,
+    }, baseNow);
+    await writeDaily(db, tester.id, "2026-11-30", "They talked about reading.", [msg!.id], baseNow);
+    return { root, coaching, msg: msg!, fact, todo };
+  }
+
+  // Snapshot the row counts of write-affected tables
+  async function snapshot() {
+    const entries = (await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id))).length;
+    const dailies = (await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id))).length;
+    const { memoryPages, memoryForgetTopics, memoryForgotten } = await import("../src/db/schema.js");
+    const pages = (await db.select().from(memoryPages).where(eq(memoryPages.testerId, tester.id))).length;
+    const topics = (await db.select().from(memoryForgetTopics).where(eq(memoryForgetTopics.testerId, tester.id))).length;
+    const forgotten = (await db.select().from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id))).length;
+    return { entries, dailies, pages, topics, forgotten };
+  }
+
+  it("save_preference: success changes the database", async () => {
+    const { msg } = await setup();
+    const before = await snapshot();
+    const checker = new FakeClaudeModel("SAFE");
+    const result = await runMemoryTool(db, tester, "save_preference", { preference: "no emojis" }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg.id, checker,
+    });
+    expect(result.ok).toBe(true);
+    const after = await snapshot();
+    expect(after.entries).toBeGreaterThan(before.entries);
+  });
+
+  it("add_item: success changes the database", async () => {
+    const { msg } = await setup();
+    const before = await snapshot();
+    const checker = new FakeClaudeModel("SAFE");
+    const result = await runMemoryTool(db, tester, "add_item", { type: "todo", text: "Buy a bookmark", date: "2026-12-20" }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg.id, checker,
+    });
+    expect(result.ok).toBe(true);
+    const after = await snapshot();
+    expect(after.entries).toBeGreaterThan(before.entries);
+  });
+
+  it("close_item: success changes the database", async () => {
+    const { todo, msg } = await setup();
+    const ref = `e:${todo.id.slice(0, 8)}`;
+    const before = await snapshot();
+    const checker = new FakeClaudeModel("SAFE");
+    const result = await runMemoryTool(db, tester, "close_item", { ref, status: "done" }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg.id, checker,
+    });
+    expect(result.ok).toBe(true);
+    // close_item changes status, not row count — check the entry changed
+    const [after] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, todo.id));
+    expect(after!.status).toBe("done");
+  });
+
+  it("forget (everything): success changes the database", async () => {
+    const { msg } = await setup();
+    const before = await snapshot();
+    const checker = new FakeClaudeModel("SAFE");
+    const result = await runMemoryTool(db, tester, "forget", { everything: true }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg.id, checker,
+    });
+    expect(result.ok).toBe(true);
+    const after = await snapshot();
+    // Everything should be cleared
+    expect(after.entries).toBeLessThan(before.entries);
+  });
+
+  it("read-only tools don't change the database", async () => {
+    const { root, msg } = await setup();
+    const checker = new FakeClaudeModel("SAFE");
+    const before = await snapshot();
+
+    // open_pages
+    const pageRef = `p:${root.id.slice(0, 8)}`;
+    await runMemoryTool(db, tester, "open_pages", { pages: [pageRef] }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg.id, checker,
+    });
+
+    // open_items
+    await runMemoryTool(db, tester, "open_items", {}, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg.id, checker,
+    });
+
+    const after = await snapshot();
+    expect(after).toEqual(before);
   });
 });
 

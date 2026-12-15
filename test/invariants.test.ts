@@ -499,9 +499,9 @@ describe("G2 · rebuild keeps accountability (F5)", () => {
 
     const before = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
 
-    // The rebuild CLI imports and calls this function
-    const { deleteMemoryKeepAccountability } = await import("../src/memory/store.js");
-    await deleteMemoryKeepAccountability(db, tester.id);
+    // The real rebuild command calls rebuildDelete, which calls deleteMemoryKeepAccountability
+    const { rebuildDelete } = await import("../src/memory/rebuild-delete.js");
+    await rebuildDelete(db, tester.id);
 
     const after = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
     const types = new Set(after.map(e => e.type));
