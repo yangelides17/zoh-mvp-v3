@@ -250,6 +250,38 @@ describe("F8 · coach milestone tools through runTool (PR7)", () => {
     }
   });
 
+  it("set_route via runTool succeeds with a valid quoted yes and 8-char ref", async () => {
+    // Insert an inbound message with the quote the coach will use
+    const [yesMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "yeah let's do three milestones", createdAt: baseNow,
+    }).returning();
+    // Insert an outbound message before it (so the inbound is "since ZOH last wrote")
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone,
+      content: "So here's what I'm thinking", createdAt: new Date(baseNow.getTime() - 1000),
+      sentAt: new Date(baseNow.getTime() - 1000),
+    });
+
+    const committed = await seedCommitment(db, tester, new Date(baseNow.getTime() - 60000));
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+
+    const result = await runTool(db, state, "set_route", {
+      commitment_id: committed.commitment.id.slice(0, 8),
+      quoted_yes: "let's do three milestones",
+      seen_version: 0,
+      milestones: [
+        { text: "Step 1" },
+        { text: "Step 2" },
+        { text: "Step 3", is_final: true },
+      ],
+    }, baseNow);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.message).toContain("Route set: 3 milestones");
+    }
+  });
+
   it("close_milestone via runTool requires a log entry", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
     const cid = committed.commitment.id;

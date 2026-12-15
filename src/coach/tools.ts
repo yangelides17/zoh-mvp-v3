@@ -764,9 +764,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             ? await verifyQuotedYes(db, tester, inp.quoted_yes, inp.source_message, at)
             : await findQuotedYes(db, tester, inp.quoted_yes, at);
           if (!yesCheck.ok) { result = { ok: false, error: yesCheck.error }; break; }
+          const { memoryEntries: meRef } = await import("../db/schema.js");
           const resolveRef = async (ref: string) => {
-            const rows = await db.select({ id: (await import("../db/schema.js")).memoryEntries.id }).from((await import("../db/schema.js")).memoryEntries)
-              .where(eq((await import("../db/schema.js")).memoryEntries.id, ref.replace(/^e:/, "").slice(0, 36))).limit(1);
+            const prefix = ref.replace(/^e:/, "").slice(0, 8).toLowerCase();
+            const rows = await db.select({ id: meRef.id }).from(meRef)
+              .where(and(eq(meRef.testerId, tester.id), sql`${meRef.id}::text LIKE ${prefix + "%"}`)).limit(1);
             return rows[0]?.id;
           };
           const commitmentId = await resolveRef(inp.commitment_id);
