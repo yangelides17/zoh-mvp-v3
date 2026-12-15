@@ -323,6 +323,14 @@ export async function changeEntry(db: Db, input: ChangeEntryInput & { allowClaim
       return { ok: false, error: `due_at must be within 14 days` };
     }
   }
+  // Check: too_late_at after due_at (uses existing value when only one changes)
+  if (input.dueAt !== undefined || input.tooLateAt !== undefined) {
+    const dueAt = input.dueAt ?? (await db.select({ d: scheduleEntries.dueAt }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId)))[0]?.d;
+    const tooLateAt = input.tooLateAt ?? (await db.select({ t: scheduleEntries.tooLateAt }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId)))[0]?.t;
+    if (dueAt && tooLateAt && tooLateAt.getTime() < dueAt.getTime()) {
+      return { ok: false, error: `too_late_at must be after due_at` };
+    }
+  }
 
   const set: Record<string, unknown> = { updatedAt: input.now };
   if (input.dueAt !== undefined) set.dueAt = input.dueAt;

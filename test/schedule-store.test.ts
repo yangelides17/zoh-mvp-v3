@@ -569,11 +569,40 @@ describe("#465 N16: dropped steps excluded, done steps included", () => {
     const c = await seedCommitment(db, t!, baseNow);
     const step = await seedStep(db, t!, c, "2026-12-01", ["09:00"]);
 
-    // Mark the step done (they did it)
     await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, step.id));
 
     const after = await loadStepSchedule(db, testerId, ["2026-12-01"]);
     expect(after["2026-12-01"]).toBeDefined();
+  });
+
+  it("another person's weekly step does not bleed into my schedule", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedWeekStep } = await import("./helpers.js");
+    // Person A (tester from beforeEach) has no steps
+    // Person B has a weekly step covering this week
+    const [personB] = await db.insert(testers).values({
+      phone: "+19085550200", timeZone: "America/New_York", timeZoneStatus: "confirmed",
+      consentAt: baseNow, contextStartedAt: baseNow,
+    }).returning();
+    await db.insert(messages).values({ direction: "inbound", contactNumber: "+19085550200", content: "hi", createdAt: baseNow });
+    const c = await seedCommitment(db, personB!, baseNow);
+    await seedWeekStep(db, personB!, c, "2026-11-25", ["09:00"]); // Mon Nov 25 covers Nov 25–Dec 1
+
+    // Person A should NOT see Person B's step
+    const schedule = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(schedule["2026-12-01"]).toBeUndefined();
+  });
+
+  it("a dropped weekly step does not make its days step days", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedWeekStep } = await import("./helpers.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const c = await seedCommitment(db, t!, baseNow);
+    const step = await seedWeekStep(db, t!, c, "2026-11-25", ["09:00"]);
+    await db.update(memoryEntries).set({ status: "dropped" }).where(eq(memoryEntries.id, step.id));
+
+    const schedule = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(schedule["2026-12-01"]).toBeUndefined();
   });
 });
 

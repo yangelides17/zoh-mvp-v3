@@ -213,7 +213,18 @@ export async function buildPlanningPortrait(
   }
 
   // #445: the texts their rules call for today and tomorrow, resolved against the steps' expected times.
-  sections.push(...ruleNeedsSection(await ruleNeeds(db, tester, [date, addDays(date, 1)], now), tz));
+  // #465 N1: filter out onboarding_followup on non-fire days so the designer doesn't plan it.
+  let needs = await ruleNeeds(db, tester, [date, addDays(date, 1)], now);
+  if (tester.phase === "onboarding") {
+    const { onboardingFollowupAllowed } = await import("../schedule/dispatcher.js");
+    const { rulesWithKeys } = await import("../schedule/store.js");
+    const keyed = await rulesWithKeys(db, tester.id);
+    const followupRuleId = keyed.find((r) => r.key === "onboarding_followup")?.id;
+    if (followupRuleId && !(await onboardingFollowupAllowed(db, tester, now))) {
+      needs = needs.filter((n) => n.ruleId !== followupRuleId);
+    }
+  }
+  sections.push(...ruleNeedsSection(needs, tz));
 
   // Goal proposals pending
   const { goalProposals } = await import("../db/schema.js");

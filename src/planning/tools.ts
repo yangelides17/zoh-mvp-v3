@@ -606,6 +606,7 @@ export async function executeDesignerTool(
           rhythmVersionId: detail.rhythmVersionId ?? undefined,
           milestoneId: detail.milestoneId ?? undefined,
           todoId: detail.todoId ?? undefined,
+          plannedDay: detail.plannedDay ?? undefined,
         });
         // Carry over rhythm need + expected times
         if (detail.rhythmVersionId && oldStep.when) {

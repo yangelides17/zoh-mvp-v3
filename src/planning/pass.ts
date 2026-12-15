@@ -218,8 +218,9 @@ async function uncoveredRhythms(
         neOp(me.status, "dropped"),
         eqOp(mea.rhythmVersionId, r.id),
         // Period includes today: daily when = date, weekly when <= date AND when+6 >= date
-        sqlTag`(${mea.period} = 'day' AND ${me.when} = ${date})
-            OR (${mea.period} = 'week' AND ${me.when} <= ${date} AND ${me.when}::date + 6 >= ${date}::date)`,
+        // #465: outer parens so the OR doesn't escape the AND.
+        sqlTag`((${mea.period} = 'day' AND ${me.when} = ${date})
+            OR (${mea.period} = 'week' AND ${me.when} <= ${date} AND ${me.when}::date + 6 >= ${date}::date))`,
       ))
       .limit(1);
     if (step) continue;

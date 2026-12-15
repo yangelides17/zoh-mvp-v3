@@ -62,8 +62,9 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
     isNull(rhythmNeeds.declinedReason),
     ne(memoryEntries.status, "dropped"),
     // Day needs whose date is in range, OR week needs whose 7-day span overlaps.
-    sql`(${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} IN (${sql.join(dates.map((d) => sql`${d}`), sql`, `)}))
-     OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${latest} AND ${rhythmNeeds.periodDate}::date + 6 >= ${earliest}::date)`,
+    // #465: the whole OR is wrapped in parens so it doesn't escape the AND.
+    sql`((${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} IN (${sql.join(dates.map((d) => sql`${d}`), sql`, `)}))
+     OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${latest} AND ${rhythmNeeds.periodDate}::date + 6 >= ${earliest}::date))`,
   ));
 
   const schedule: StepSchedule = {};

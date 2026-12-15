@@ -140,6 +140,10 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     if (plannerRunning.has(tester.id)) return; // already running for this person
     plannerRunning.add(tester.id);
     const work = (async () => {
+      // Enforce MAX_CONCURRENT_PLANNER: wait until a slot opens
+      while (plannerRunning.size > MAX_CONCURRENT_PLANNER) {
+        await new Promise<void>((r) => setTimeout(r, 50));
+      }
       try {
         await checkRequiredNeeds(deps, tester, now);
         await processReviewQueue(deps, tester, now);
@@ -153,6 +157,11 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   }
 
   async function run(now: Date): Promise<void> {
+    // Prune settled planner work so the array doesn't grow forever in production.
+    if (tickPlannerWork.length > 0) {
+      const settled = await Promise.allSettled(tickPlannerWork.map((p) => Promise.race([p, Promise.resolve("pending")])));
+      tickPlannerWork = tickPlannerWork.filter((_, i) => settled[i]!.status === "fulfilled" && (settled[i] as PromiseFulfilledResult<unknown>).value === "pending");
+    }
     // Day-keeper runs first (bookkeeping before dispatch).
     await deps.dayKeeper.tick(now);
 
@@ -204,9 +213,9 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       tickPlannerWork = [];
     },
     async waitForPlanner() {
-      const batch = tickPlannerWork;
+      // Await all queued work, then prune so the array doesn't grow forever in production.
+      await Promise.allSettled(tickPlannerWork);
       tickPlannerWork = [];
-      await Promise.allSettled(batch);
     },
   };
 }
@@ -894,10 +903,11 @@ export const FOLLOWUP_DAYS = [1, 2, 4] as const;
 /** After this many days with no commitment, alert the founders and stop. */
 const FOLLOWUP_ALERT_DAY = FOLLOWUP_DAYS[FOLLOWUP_DAYS.length - 1]! + 1; // day 5
 
-/** Is the onboarding follow-up allowed today? Returns false (and alerts) when the cap is hit.
- * #465 N1: uses local calendar days, not 24-hour blocks, so a Monday 7 pm confirm counts
- * Tuesday as day 1 regardless of the hour. */
-async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Date, log: Logger): Promise<boolean> {
+/**
+ * Is the onboarding follow-up allowed today? #465 N1 (DEC-30): days 1, 2, 4 from confirm.
+ * Uses local calendar days. Exported so the portrait can filter the rule out on other days.
+ */
+export async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Date, log?: Logger): Promise<boolean> {
   const { onboardingCalls } = await import("../db/schema.js");
   const [call] = await db.select({ confirmedAt: onboardingCalls.confirmedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id)).limit(1);
   if (!call?.confirmedAt) return true; // No confirm yet — the first run is always allowed.
@@ -915,7 +925,7 @@ async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Date, log:
       body: `${diff} days since confirmation and no commitment yet. Follow-ups capped.`,
       at: now,
     });
-    log.warn({ contact: maskNumber(tester.phone), daysSinceConfirm: diff }, "Onboarding follow-up capped");
+    log?.warn({ contact: maskNumber(tester.phone), daysSinceConfirm: diff }, "Onboarding follow-up capped");
   }
   return false;
 }
