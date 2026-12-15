@@ -33,6 +33,7 @@ import { startPause } from "../src/testers/pauses.js";
 import { evalApiKey } from "./cli.js";
 import { EvalClock, evalDay, zonedDate } from "./clock.js";
 import { billedDollars, type BilledUsage } from "./cost.js";
+import type { MediaFetcher } from "../src/media/storage.js";
 import { evalMediaFetcher, evalTranscriber, evalWatcher, parseMediaLine } from "./media.js";
 import { localDate } from "../src/coach/state.js";
 import { guessTimeZone } from "../src/testers/area-codes.js";
@@ -211,6 +212,10 @@ export async function startEvalApp(opts: {
   consoleCoach?: ConsoleCoach;
   /** Run the overnight memory pass when the clock passes 3 am (the memory feature). */
   memory?: boolean;
+  /** Use the real wake-up from wiring instead of the echo. The sim needs it; existing tests don't. */
+  realWakeUp?: boolean;
+  /** Override the media fetcher (the sim serves generated images; existing tests use fixtures). */
+  fetchMedia?: MediaFetcher;
 }): Promise<EvalApp> {
   const client = new PGlite();
   const db = drizzle({ client, schema });
@@ -224,7 +229,7 @@ export async function startEvalApp(opts: {
       media: undefined,
       // Case photos come from eval/fixtures; voice notes carry their transcript (eval/media.ts).
       transcriber: evalTranscriber,
-      fetchMedia: evalMediaFetcher,
+      fetchMedia: opts.fetchMedia ?? evalMediaFetcher,
       // Photo descriptions are for memory's search, not the reply being graded: skip the extra Claude call.
       describer: undefined,
       // #185: the eval's voice notes aren't real audio; nothing to rewrap.
@@ -247,12 +252,15 @@ export async function startEvalApp(opts: {
   // #261 PR 2: seed rules and wire an echo wake-up so "advance to" lines can send entries.
   const { syncRuleDefaults } = await import("../src/schedule/seed.js");
   try { await syncRuleDefaults(db as unknown as Db); } catch { /* non-fatal in eval */ }
-  const { createWakeUpFn } = await import("../src/schedule/wakeup.js");
-  const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
-    opts.replier
-      ? async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" })
-      : async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
-  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: evalWakeUp });
+  // The sim uses the real wake-up (through the full voice + coach path); existing tests use an echo.
+  const wakeUpOverride = opts.realWakeUp
+    ? undefined // dispatcherFor falls through to createWakeUpFn from wiring
+    : (() => {
+        const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
+          async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
+        return evalWakeUp;
+      })();
+  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: wakeUpOverride });
   const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
   return {
     built,
