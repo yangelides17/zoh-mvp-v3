@@ -402,7 +402,7 @@ describe("F27 · unfiled atoms are stored and filed across two nights", () => {
     // Simulate: writeDay wrote a daily with unfiled atoms in its metadata
     await writeDaily(db, tester.id, "2026-11-30", "They talked about reading.", [msg!.id], baseNow);
     await db.update(memoryDaily)
-      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running", source: `m:${msg!.id.slice(0, 8)}` }] } })
+      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running", source: `m:${msg!.id.slice(0, 8)}` }] } as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
       .where(eq(memoryDaily.testerId, tester.id));
 
     // Night 1: storeUnfiledAtoms should persist them in personNoteRuns
@@ -446,7 +446,7 @@ describe("F27 · unfiled atoms are stored and filed across two nights", () => {
     }).returning();
     await writeDaily(db, tester.id, "2026-11-30", "Summary.", [msg!.id], baseNow);
     await db.update(memoryDaily)
-      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } })
+      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
       .where(eq(memoryDaily.testerId, tester.id));
 
     // Night 1: store
@@ -458,7 +458,7 @@ describe("F27 · unfiled atoms are stored and filed across two nights", () => {
 
     // Simulate second night failure: store them again
     await db.update(memoryDaily)
-      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } })
+      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
       .where(eq(memoryDaily.testerId, tester.id));
     await storeUnfiledAtoms(db, tester.id, "2026-11-30", new Date("2026-12-02T08:00:00Z"));
 
