@@ -83,14 +83,16 @@ export async function seedStep(
   return step;
 }
 
-/** #445: a week-period step covering the 7 days from `weekStart` (a Monday). */
+/** #445: a week-period step covering the 7 days from `weekStart` (a Monday).
+ *  #465 N20: accepts an optional plannedDay (required for new weekly steps). */
 export async function seedWeekStep(
   db: Db, tester: Pick<schema.Tester, "id">, c: Committed, weekStart: string, times: string[] = [], text = "3 runs this week",
+  plannedDay?: string,
 ): Promise<schema.MemoryEntry> {
   const { addAccountabilityDetail, addEntry } = await import("../src/memory/store.js");
   const { upsertRhythmNeed } = await import("../src/planning/needs.js");
   const step = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "step", text, when: weekStart, sourceMessageId: c.yes.id }, c.yes.createdAt);
-  await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c.commitment.id, period: "week", rhythmVersionId: c.rhythm.id });
+  await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: c.commitment.id, period: "week", rhythmVersionId: c.rhythm.id, plannedDay });
   await upsertRhythmNeed(db, tester.id, step.id, c.rhythm.id, c.commitment.id, weekStart, "week", times);
   return step;
 }

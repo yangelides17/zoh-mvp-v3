@@ -474,6 +474,33 @@ describe("N21: weekly streak counts weeks", () => {
     expect(streak).toBeTruthy();
     expect(streak!.length).toBe(1); // Excused counts
   });
+
+  it("1 of 3 steps done with the week still going does not give a streak", async () => {
+    // Current week (Mon 12/09): 3 steps, only 1 kept so far. Week ends Sunday 12/15.
+    // As of Wednesday 12/11 (week not over), no streak should count.
+    const weekStart = "2026-12-09";
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Run 1", when: weekStart,
+    }, NOW_MONDAY);
+    await addAccountabilityDetail(db, step.id, tester.id, {
+      commitmentId: committed.commitment.id, period: "week", rhythmVersionId: committed.rhythm.id,
+    });
+    const log = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "log",
+      text: "Ran 1", when: "2026-12-09", sourceMessageId: committed.yes.id,
+    }, NOW_MONDAY);
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "kept", verdictReason: "Done", verdictLogIds: [log.id],
+      judgedBy: "planning_pass",
+    }, NOW_MONDAY);
+
+    // As of Wednesday 12/11, the week isn't over — streak should be null or 0
+    const streak = await computeStreak(db, goalPage.id, "2026-12-11", TZ);
+    expect(streak?.length ?? 0).toBe(0);
+  });
 });
 
 // ─── N23/DEC-4: mid-week agreement prorates the first week ────

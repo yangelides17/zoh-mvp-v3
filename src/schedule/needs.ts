@@ -38,7 +38,14 @@ export interface StepTime {
  * Which dates have steps, and when. Keys are "YYYY-MM-DD".
  * A date with a key = rhythm applies (step day); its list is empty when the day's step has no expected time
  * ("read 10 pages a day"). A date with no key = rhythm doesn't apply (rest day).
+ *
+ * #465 F16 (DEC-35): `weeklyPeriodDates` lists all dates inside a weekly step's period.
+ * A day inside a weekly period is its own kind: no rest-day text and no required kickoff.
  */
+export interface StepScheduleResult {
+  steps: Record<string, StepTime[]>;
+  weeklyPeriodDates: Set<string>;
+}
 export type StepSchedule = Record<string, StepTime[]>;
 
 /** Load step schedule from rhythm_needs for a set of dates. */
@@ -71,11 +78,17 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
   ));
 
   const schedule: StepSchedule = {};
+  const weeklyPeriodDates = new Set<string>();
   const dateSet = new Set(dates);
 
   for (const row of rows) {
     const times = row.expectedWorkTimes ?? [];
     if (row.period === "week") {
+      // #465 F16 (DEC-35): mark all 7 days of the week as "inside a weekly period".
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(row.periodDate, i);
+        if (dateSet.has(d)) weeklyPeriodDates.add(d);
+      }
       // #465 N20: when a weekly step has a plannedDay, only that day is a step day.
       // Without one, it falls back to making every day of the week a step day.
       if (row.plannedDay && dateSet.has(row.plannedDay)) {
@@ -104,6 +117,8 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
       schedule[row.periodDate] = existing;
     }
   }
+  // Store weeklyPeriodDates on the schedule object for callers that need it (needsForDays).
+  (schedule as StepSchedule & { _weeklyPeriodDates?: Set<string> })._weeklyPeriodDates = weeklyPeriodDates;
   return schedule;
 }
 
@@ -155,31 +170,38 @@ export function needsForDays(
   dates: string[],
 ): Need[] {
   const out: Need[] = [];
+  // #465 F16 (DEC-35): days inside a weekly period get no rest-day text and no required kickoff.
+  const weeklyPeriod = (steps as StepSchedule & { _weeklyPeriodDates?: Set<string> })._weeklyPeriodDates ?? new Set<string>();
   for (const rule of rules) {
     if (!rule.active) continue;
     if (rule.phase === "onboarding" && tester.phase !== "onboarding") continue;
     if (rule.phase === "active" && tester.phase !== "active") continue;
     for (const date of dates) {
+      // #465 F16 (DEC-35): inside a weekly period, suppress rest-day texts entirely,
+      // and make the kickoff optional. A day inside the period but without a step is not
+      // a rest day — it's a between-step day that gets no special text.
+      if (weeklyPeriod.has(date)) {
+        const isRestRule = (rule.daySemantics === "rhythm_doesnt") ||
+          (rule.daySemantics == null && rule.days === "rest_days");
+        if (isRestRule) continue; // no rest-day text inside a weekly period
+      }
       if (!ruleMatchesDay(rule, steps, date)) continue;
+      const effectiveRequired = weeklyPeriod.has(date) ? false : rule.required;
       const win = rule.window as { from: string; to: string };
       const fromIsStep = STEP_KEYWORD.test(win.from);
       const toIsStep = STEP_KEYWORD.test(win.to);
 
       if (fromIsStep) {
-        // Per-step expansion (checkin, followup): one need per step time.
         const daySteps = steps[date] ?? [];
         if (daySteps.length === 0) {
-          // No expected time: nothing to sit around, so the window comes out empty and no need is made.
-          pushNeed(out, rule, date, undefined, tester);
+          pushNeed(out, rule, date, undefined, tester, effectiveRequired);
         } else {
-          for (const st of daySteps) pushNeed(out, rule, date, st, tester);
+          for (const st of daySteps) pushNeed(out, rule, date, st, tester, effectiveRequired);
         }
       } else if (toIsStep) {
-        // Earliest-step anchor (kickoff): one need using the earliest step time.
-        pushNeed(out, rule, date, earliestStep(steps, date), tester);
+        pushNeed(out, rule, date, earliestStep(steps, date), tester, effectiveRequired);
       } else {
-        // Clock-only or wake/day_end: one need.
-        pushNeed(out, rule, date, undefined, tester);
+        pushNeed(out, rule, date, undefined, tester, effectiveRequired);
       }
     }
   }
@@ -193,17 +215,18 @@ function pushNeed(
   date: string,
   step: StepTime | undefined,
   tester: QuietClock,
+  requiredOverride?: boolean,
 ): void {
+  const required = requiredOverride ?? rule.required;
   const w = resolveWindow(rule.window as { from: string; to: string }, date, step, tester);
   if (!w) {
-    // #261 follow-up #12: window fully inside quiet hours → visible empty need
     const raw = resolveWindowRaw(rule.window as { from: string; to: string }, date, step, tester);
     if (raw) {
       out.push({
         ruleId: rule.id,
         ruleTitle: rule.title,
         date,
-        required: rule.required,
+        required,
         windowFrom: raw.from,
         windowTo: raw.to,
         windowEmpty: "window empty: quiet hours",
@@ -216,7 +239,7 @@ function pushNeed(
     ruleId: rule.id,
     ruleTitle: rule.title,
     date,
-    required: rule.required,
+    required,
     windowFrom: w.from,
     windowTo: w.to,
     ...(step ? { aroundStep: step.time } : {}),

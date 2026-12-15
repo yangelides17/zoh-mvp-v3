@@ -31,6 +31,8 @@ function designerInstructions(): string {
     "",
     "1. **Design steps** for each active rhythm (daily: through tomorrow, weekly: coming week).",
     "   Weekly count (\"3 runs a week\") produces several steps, each with its own content.",
+    "   Each weekly step MUST have a planned_day — the local date its texts come due on.",
+    "   Spread the days across the week (e.g. Mon, Wed, Fri for 3-a-week).",
     "   Steps hold no clock time — the rhythm need's expected_work_times handle that.",
     "   Link each step to its rhythm version so it's judged against the right one.",
     "   Linked to-dos due in the window become steps (the step's todo_id points back).",
@@ -65,6 +67,7 @@ function designerInstructions(): string {
     "- Stall signal: 14 days without progress on the current milestone — flag it if unaddressed.",
     "- Nothing that changes what someone agreed to happens without their quoted yes.",
     "- Every active rhythm needs a step or a decline_rhythm_need for today. A run that leaves one uncovered fails. Weekly rhythms: one step for the week covers all seven days.",
+    "- **First-week prorating (DEC-4):** when someone agrees mid-week, set fewer steps for the partial first week (at least 1) and say so in the brief. The streak starts from their first full week.",
     "- When in doubt, do less. Plan the texts most likely to get an honest reply, and little else.",
     // #465: four rules from simulated onboardings.
     "- The newest texts win over older notes: when what they said recently contradicts an older memory or note, go with what they said.",

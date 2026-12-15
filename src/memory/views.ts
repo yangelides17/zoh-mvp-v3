@@ -503,12 +503,16 @@ export async function computeStreak(
 
   if (weekly.length > 0) {
     // Weekly streak: group by the step's Monday (stepWhen for weekly steps)
+    // #465 N21: only include weeks that are over (Sunday < asOfDate).
     const weekMap = new Map<string, Verdict[]>();
     for (const j of weekly) {
       const monday = j.stepWhen ?? "";
+      const sunday = dateMinusDays(monday, -6);
+      if (sunday >= asOfDate) continue; // week not over yet
       if (!weekMap.has(monday)) weekMap.set(monday, []);
       weekMap.get(monday)!.push(j.verdict as Verdict);
     }
+    if (weekMap.size === 0) return daily.length > 0 ? computeStreakFromVerdicts(daily.map((j) => j.verdict as Verdict)) : null;
 
     // The commitment's createdAt determines if the first week is partial (N23)
     let commitmentCreatedDate: string | null = null;
@@ -529,9 +533,30 @@ export async function computeStreak(
     const earliestMonday = mondays[0]!;
     const pauses = testerId ? await pausesSince(db, testerId, zt(earliestMonday, "00:00", timeZone)) : [];
 
-    const weeks = mondays.map((monday) => {
+    // #465 N21: the agreed count per week is ALL non-dropped weekly steps for the commitment,
+    // not just the judged ones. Query the full set once.
+    const stepCountByWeek = new Map<string, number>();
+    if (commitmentId) {
+      const { ne } = await import("drizzle-orm");
+      const allSteps = await db.select({ when: memoryEntries.when })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(
+          eq(memoryEntries.testerId, testerId ?? ""),
+          eq(memoryEntries.type, "step"),
+          ne(memoryEntries.status, "dropped"),
+          eq(memoryEntryAccountability.commitmentId, commitmentId),
+          eq(memoryEntryAccountability.period, "week"),
+        ));
+      for (const s of allSteps) {
+        const w = s.when ?? "";
+        stepCountByWeek.set(w, (stepCountByWeek.get(w) ?? 0) + 1);
+      }
+    }
+
+    const weeks = await Promise.all(mondays.map(async (monday) => {
       const verdicts = weekMap.get(monday)!;
-      const fullAgreed = verdicts.length;
+      const fullAgreed = commitmentId ? (stepCountByWeek.get(monday) ?? verdicts.length) : verdicts.length;
 
       // N22 (DEC-5): count how many days in this week were on a break
       let breakDays = 0;
@@ -553,7 +578,7 @@ export async function computeStreak(
         if (commitmentCreatedDate > monday) isFirstPartial = true;
       }
       return { monday, verdicts, agreedCount, isFirstPartial };
-    });
+    }));
 
     return computeWeeklyStreak(weeks);
   }

@@ -168,10 +168,11 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "replace_step",
-    description: "Replace an open step with a new one. Only when the step has no log, no verdict, and its period hasn't ended. The old step closes with no verdict.",
+    description: "Replace an open step with a new one, or move its planned day. Only when the step has no log, no verdict, and its period hasn't ended. The old step closes with no verdict.",
     input_schema: obj({
       old_step_id: str("The step entry ref to replace (e:xxxxxxxx)"),
       text: str("The new step's action text"),
+      planned_day: str("For weekly steps: move to this day (YYYY-MM-DD, within the week)"),
       reason: str("Why the step is being replaced"),
     }, ["old_step_id", "text", "reason"]),
   },
@@ -335,6 +336,16 @@ export async function executeDesignerTool(
       if (existing) {
         const calls = input.period === "day" ? ruleNeedsSection(await ruleNeeds(db, tester, [input.period_date], now), tester.timeZone) : [];
         return [`Step already exists: ${entryRef(existing.id)} for ${input.period_date} (same step text + commitment + period)`, ...calls].join("\n");
+      }
+
+      // #465 N20: weekly steps must have a planned_day within their week.
+      if (input.period === "week") {
+        if (!input.planned_day) return "Failed: weekly steps need a planned_day (the local date this step's texts come due on).";
+        const { addDays: ad } = await import("../time.js");
+        const sunday = ad(input.period_date, 6);
+        if (input.planned_day < input.period_date || input.planned_day > sunday) {
+          return `Failed: planned_day ${input.planned_day} is outside the week ${input.period_date} to ${sunday}.`;
+        }
       }
 
       // Fix 4: step + detail + rhythm_need in one transaction
@@ -612,7 +623,7 @@ export async function executeDesignerTool(
           rhythmVersionId: detail.rhythmVersionId ?? undefined,
           milestoneId: detail.milestoneId ?? undefined,
           todoId: detail.todoId ?? undefined,
-          plannedDay: detail.plannedDay ?? undefined,
+          plannedDay: input.planned_day ?? detail.plannedDay ?? undefined,
         });
         // Carry over rhythm need + expected times
         if (detail.rhythmVersionId && oldStep.when) {

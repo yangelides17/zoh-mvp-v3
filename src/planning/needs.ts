@@ -161,12 +161,16 @@ export async function unmetRhythmNeeds(
   const cooldownCutoff = new Date(now.getTime() - REVIEW_RETRY_MS);
   // Don't filter by reviewAttempts here — a new step for the same rhythm+day starts at 0,
   // but the rhythm+day may already be exhausted. We check in the loop.
+  // #465 N20: also load the step's plannedDay so weekly steps owe texts on their planned day, not Monday.
   const rows = await db.select({
     id: rhythmNeeds.id, rhythmId: rhythmNeeds.rhythmId,
     periodDate: rhythmNeeds.periodDate, period: rhythmNeeds.period,
     expectedWorkTimes: rhythmNeeds.expectedWorkTimes, stepId: rhythmNeeds.stepId,
     reviewAttempts: rhythmNeeds.reviewAttempts, reviewRanAt: rhythmNeeds.reviewRanAt,
-  }).from(rhythmNeeds).where(and(
+    plannedDay: memoryEntryAccountability.plannedDay,
+  }).from(rhythmNeeds)
+    .leftJoin(memoryEntryAccountability, eq(rhythmNeeds.stepId, memoryEntryAccountability.entryId))
+    .where(and(
     eq(rhythmNeeds.testerId, testerId),
     isNull(rhythmNeeds.declinedReason),
     // #465: outer parens so the OR doesn't escape the AND.
@@ -202,13 +206,17 @@ export async function unmetRhythmNeeds(
     if (stepRow?.status === "dropped") continue;
     if (await isRhythmNeedMet(db, testerId, r.stepId)) continue;
     const times = r.expectedWorkTimes ?? [];
+    // #465 N20: for weekly steps, the text is due on the planned day, not the period's Monday.
+    const dueDate = (r.period === "week" && r.plannedDay) ? r.plannedDay : r.periodDate;
     let due: boolean;
     if (times.length === 0) {
-      const endDate = r.period === "week" ? addDays(r.periodDate, 6) : r.periodDate;
+      const endDate = r.period === "week" ? (r.plannedDay ?? addDays(r.periodDate, 6)) : dueDate;
       due = nowMs >= zonedTime(endDate, "23:59", timeZone).getTime();
     } else {
-      due = times.some((t) => nowMs >= zonedTime(r.periodDate, t, timeZone).getTime());
+      due = times.some((t) => nowMs >= zonedTime(dueDate, t, timeZone).getTime());
     }
+    // #465 N20: a weekly step's text isn't due before its planned day.
+    if (r.period === "week" && r.plannedDay && r.plannedDay > asOfDate) due = false;
     if (!due) continue;
     seen.add(k);
     result.push({ id: r.id, rhythmId: r.rhythmId, periodDate: r.periodDate, stepId: r.stepId });
