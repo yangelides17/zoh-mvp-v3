@@ -537,8 +537,26 @@ function rewriteRow(
         if (targetTable && targetTable !== "goals") {
           // goals refs are slugs, not UUIDs — don't rewrite
           if (idMap.has(val)) {
-            if (camelCol in result) result[camelCol] = idMap.get(val);
-            else result[textId.column] = idMap.get(val);
+            // Full UUID ref: remap and normalize to 8-char
+            const newId = idMap.get(val)!;
+            const normalized = newId.slice(0, 8).toLowerCase();
+            if (camelCol in result) result[camelCol] = normalized;
+            else result[textId.column] = normalized;
+          } else if (val.length === 8 && /^[0-9a-f]{8}$/.test(val)) {
+            // #465 G10: 8-char ref — find the old ID by prefix and remap
+            for (const [oldId, newId] of idMap) {
+              if (oldId.startsWith(val)) {
+                const normalized = newId.slice(0, 8).toLowerCase();
+                if (camelCol in result) result[camelCol] = normalized;
+                else result[textId.column] = normalized;
+                break;
+              }
+            }
+          } else if (val.length > 8 && /^[0-9a-f]/.test(val)) {
+            // Old full-length ref without e:/p: prefix: normalize to 8-char
+            const normalized = val.slice(0, 8).toLowerCase();
+            if (camelCol in result) result[camelCol] = normalized;
+            else result[textId.column] = normalized;
           }
         }
       } else if (val && idMap.has(val)) {

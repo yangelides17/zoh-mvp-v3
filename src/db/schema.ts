@@ -1331,8 +1331,12 @@ export const schedulePointers = pgTable(
   (t) => [
     index("schedule_pointers_entry_idx").on(t.entryId),
     check("schedule_pointers_kind_check", sql`${t.kind} in ('memory_entry', 'memory_page', 'message', 'plan', 'goal')`),
-    // #465 G10: one link format — rejects e:/p:/m: prefixes. App code normalizes via pointerRef().
-    check("schedule_pointers_ref_format", sql`${t.ref} !~ '^[a-z]:'`),
+    // #465 G10: exactly 8 hex chars for memory_entry, memory_page, and message kinds.
+    // plan and goal kinds keep their original format (they're only in un-migrated rows).
+    check("schedule_pointers_ref_format", sql`
+      (${t.kind} IN ('memory_entry', 'memory_page', 'message') AND ${t.ref} ~ '^[0-9a-f]{8}$')
+      OR ${t.kind} IN ('plan', 'goal')
+    `),
   ],
 );
 

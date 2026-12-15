@@ -1,5 +1,5 @@
 {
-  "id": "5454bd33-a89f-4075-a7d2-9d454944f74f",
+  "id": "b8dbcbc7-16f5-4fa5-b792-39d5a6284396",
   "prevId": "70b882bb-e7d5-4747-94eb-e36212850790",
   "version": "7",
   "dialect": "postgresql",
@@ -5955,7 +5955,7 @@
         },
         "schedule_pointers_ref_format": {
           "name": "schedule_pointers_ref_format",
-          "value": "\"schedule_pointers\".\"ref\" !~ '^[a-z]:'"
+          "value": "\n      (\"schedule_pointers\".\"kind\" IN ('memory_entry', 'memory_page', 'message') AND \"schedule_pointers\".\"ref\" ~ '^[0-9a-f]{8}$')\n      OR \"schedule_pointers\".\"kind\" IN ('plan', 'goal')\n    "
         }
       },
       "isRLSEnabled": false

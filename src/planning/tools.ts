@@ -611,7 +611,7 @@ export async function executeDesignerTool(
         if (detail.rhythmVersionId && oldStep.when) {
           const [oldNeed] = await tx.select().from(rhythmNeeds)
             .where(eq(rhythmNeeds.stepId, oldStepId)).limit(1);
-          await upsertRhythmNeed(tx, tester.id, e.id, detail.rhythmVersionId, detail.commitmentId,
+          await upsertRhythmNeed(tx, tester.id, e.id, detail.rhythmVersionId, detail.commitmentId!,
             oldStep.when, detail.period ?? "day", oldNeed?.expectedWorkTimes ?? []);
         }
         // Move schedule pointers from old step to new step

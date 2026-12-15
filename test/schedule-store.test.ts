@@ -589,7 +589,8 @@ describe("#465 F28+G10: one link format", () => {
     expect(pointerMatches("aaaaaaaa", "bbbbbbbb-xxxx")).toBe(false);
   });
 
-  it("DB rejects a pointer ref with e: prefix", async () => {
+  it.each(["e:e0924df3", "hello", "E0924DF3-1234-5678-abcd-123456789abc"])(
+    "DB rejects memory_entry ref '%s'", async (badRef) => {
     const { addEntry: add } = await import("../src/schedule/store.js");
     const { schedulePointers } = await import("../src/db/schema.js");
     const r = await add(db, {
@@ -598,7 +599,7 @@ describe("#465 F28+G10: one link format", () => {
     });
     const entryId = "entry" in r ? r.entry.id : "";
     await expect(
-      db.insert(schedulePointers).values({ entryId, kind: "memory_entry", ref: "e:e0924df3" }),
+      db.insert(schedulePointers).values({ entryId, kind: "memory_entry", ref: badRef }),
     ).rejects.toThrow();
   });
 

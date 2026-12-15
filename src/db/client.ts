@@ -31,9 +31,18 @@ export function createDb(databaseUrl: string): DbHandle {
     pool,
     close: () => pool.end(),
     migrate: async () => {
-      // #465 G10: convert existing pointer refs to 8-char hex before the check constraint lands.
-      // Also handles checkpoint restores that may insert full UUIDs.
-      await pool.query(`UPDATE schedule_pointers SET ref = lower(left(regexp_replace(ref, '^[emp]:', ''), 8)) WHERE ref !~ '^[0-9a-f]{8}$'`).catch(() => { /* table may not exist yet */ });
+      // #465 G10: convert memory_entry/page/message refs to 8-char hex before migration 0059
+      // adds the check constraint. Runs only when the constraint doesn't exist yet.
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'schedule_pointers_ref_format') THEN
+            UPDATE schedule_pointers
+              SET ref = lower(left(regexp_replace(ref, '^[emp]:', ''), 8))
+              WHERE kind IN ('memory_entry', 'memory_page', 'message')
+                AND ref !~ '^[0-9a-f]{8}$';
+          END IF;
+        END $$;
+      `).catch(() => { /* table may not exist yet on fresh DB */ });
       await migrate(drizzle({ client: pool }), { migrationsFolder });
       await assertAllMigrationsApplied((text) => pool.query(text));
     },
