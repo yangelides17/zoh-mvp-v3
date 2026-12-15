@@ -14,13 +14,15 @@
  * --production: required when RAILWAY_ENVIRONMENT is "production" (or unset).
  * --cleanup-only: skip the rebuild; only cancel pending schedule entries with broken
  *        pointers and run the planner for active testers.
+ * --no-planning: skip the planning pass entirely (useful when rebuilding a checkpoint
+ *        that will be migrated separately).
  * --snapshots <folder>: write night-NN.json, night-NN.txt and report.json.
  */
 
-import { and, count, eq, like, sql } from "drizzle-orm";
+import { count, eq, like } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
 import { createDb } from "../db/client.js";
-import { memoryEntries, memoryPages, scheduleEntries, schedulePointers, testers, type Tester } from "../db/schema.js";
+import { memoryPages, testers, type Tester } from "../db/schema.js";
 import type { ClaudeModel, ModelRequest, ModelResponse, TokenUsage } from "../claude/replier.js";
 import { maskNumber } from "../pipeline/inbound.js";
 import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
@@ -30,9 +32,8 @@ import { renderMemory, writeDay } from "./writer.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
 import { deleteMemoryKeepForget } from "./store.js";
-import { cancelEntry, pendingEntries, entryPointers } from "../schedule/store.js";
-import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
 import { lockTester } from "./tester-lock.js";
+import { postRebuildCleanup } from "./rebuild-cleanup.js";
 
 /** Use the same models the live nightly keeper uses (CLAUDE_MODEL env var, default matches wiring.ts). */
 const WRITER_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
@@ -95,6 +96,7 @@ const digits = process.argv[2]?.replace(/\D/g, "");
 const dryRun = process.argv.includes("--dry-run");
 const allFlag = process.argv.includes("--all");
 const cleanupOnly = process.argv.includes("--cleanup-only");
+const noPlanning = process.argv.includes("--no-planning");
 const snapshotsIdx = process.argv.indexOf("--snapshots");
 const snapshotsDir = snapshotsIdx !== -1 ? process.argv[snapshotsIdx + 1] : undefined;
 if (snapshotsIdx !== -1 && !snapshotsDir) {
@@ -108,55 +110,6 @@ if (!digits || digits.length < 4 || !dbUrl) usage();
 if (!dryRun && !apiKey) {
   console.error("ANTHROPIC_API_KEY is required (use --dry-run to skip)");
   process.exit(1);
-}
-
-/** Cancel pending schedule entries with broken memory pointers, then run the planner for active testers. */
-async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Tester, now: Date, apiKey: string | undefined): Promise<number> {
-  let cost = 0;
-  const pending = await pendingEntries(db, tester.id);
-  let cancelled = 0;
-  for (const entry of pending) {
-    const ptrs = await entryPointers(db, entry.id);
-    let broken = false;
-    for (const p of ptrs) {
-      if (p.kind === "memory_entry") {
-        const prefix = p.ref.replace(/^e:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(
-          and(eq(memoryEntries.testerId, tester.id), sql`${memoryEntries.id}::text like ${`${prefix}%`}`),
-        ).limit(1);
-        if (!row) { broken = true; break; }
-      } else if (p.kind === "memory_page") {
-        const prefix = p.ref.replace(/^p:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryPages.id }).from(memoryPages).where(
-          and(eq(memoryPages.testerId, tester.id), sql`${memoryPages.id}::text like ${`${prefix}%`}`),
-        ).limit(1);
-        if (!row) { broken = true; break; }
-      }
-    }
-    if (broken) {
-      await cancelEntry(db, entry.id, "rebuild: pointer no longer resolves", "planner", now);
-      cancelled++;
-    }
-  }
-  if (cancelled > 0) console.log(`Cancelled ${cancelled} schedule entries with broken pointers.`);
-  else console.log("No broken pointers found.");
-
-  const isActive = await isTesterActiveForPlanner(db, tester, now);
-  if (isActive && apiKey) {
-    // #445: the planning pass (the one planner there is), not the old schedule planner that read plans.
-    console.log("Running the planning pass...");
-    const { createClaudeModel } = await import("../claude/replier.js");
-    const { runPlanningPass } = await import("../planning/pass.js");
-    const plannerModel = createClaudeModel({ apiKey, model: WRITER_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
-    const plannerChecker = createClaudeModel({ apiKey, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
-    const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("../pipeline/inbound.js").Logger;
-    const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger: "rebuild" }, tester, now);
-    console.log(`Planning pass (${result.outcome}): ${result.judge.stepsJudged} steps judged, ${result.designer.stepsDesigned} designed, ${result.designer.wakeupsAdded} texts planned, $${result.totalCostUsd.toFixed(4)}`);
-    cost = result.totalCostUsd;
-  } else if (!isActive) {
-    console.log("Tester is inactive (stopped or no text in 14 days), skipping planner.");
-  }
-  return cost;
 }
 
 const { db, pool, close } = createDb(dbUrl);
@@ -201,7 +154,7 @@ try {
     const now = new Date();
     if (!apiKey) { console.error("ANTHROPIC_API_KEY is required for --cleanup-only (planner needs it)"); process.exit(1); }
     console.log("Cleanup only (no rebuild)...");
-    const cost = await postRebuildCleanup(db, tester, now, apiKey);
+    const cost = await postRebuildCleanup(db, tester, now, apiKey, noPlanning);
     const [pageCount] = await db.select({ n: count() }).from(memoryPages).where(eq(memoryPages.testerId, tester.id));
     console.log(`\nDone. Cleanup cost: $${cost.toFixed(4)}. ${pageCount?.n ?? 0} pages.`);
     process.exit(0);
@@ -343,7 +296,7 @@ try {
   }
 
   // #268: post-rebuild cleanup (also used by --cleanup-only)
-  const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey);
+  const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey, noPlanning);
   totalCost += cleanupCost;
 
   const [pageCount] = await db.select({ n: count() }).from(memoryPages).where(eq(memoryPages.testerId, tester.id));
