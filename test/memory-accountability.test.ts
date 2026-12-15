@@ -59,6 +59,8 @@ async function addStepWithVerdictGlobal(
     ...(logIds.length ? { verdictLogIds: logIds } : {}),
     // excused needs either rhythm_quote or source message
     ...(verdict === "excused" ? { sourceMessageId: inboundMsg.id } : {}),
+    // #465 N25: missed requires a basis
+    ...(verdict === "missed" ? { missedBasis: "no_word" as const } : {}),
   }, now);
   return step;
 }
@@ -948,7 +950,7 @@ describe("step status derived from judgment", () => {
     // Write a "missed" judgment — step should still become done (it has a judgment)
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "missed", verdictReason: "No reply",
+      verdict: "missed", verdictReason: "No reply", missedBasis: "no_word",
     }, NOW);
 
     const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
@@ -965,7 +967,7 @@ describe("step status derived from judgment", () => {
     // First judgment: missed
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "missed", verdictReason: "No reply",
+      verdict: "missed", verdictReason: "No reply", missedBasis: "no_word",
     }, NOW);
 
     // #444: add a log (new evidence) for the re-judgment to kept
