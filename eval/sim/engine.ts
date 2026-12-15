@@ -53,6 +53,10 @@ export interface SimOptions {
   verbose?: boolean;
   /** Per-day expectations for the checks. If not provided, day 1 uses ONBOARDING_DAY. */
   dayExpectations?: DayExpectations[];
+  /** Override the start date (default: 2026-11-02, a Monday). */
+  startDate?: string;
+  /** Override the area code (default: 718, Brooklyn). */
+  areaCode?: string;
 }
 
 export interface SimResult {
@@ -91,7 +95,9 @@ const simMediaFetcher: MediaFetcher = async (url) => {
 export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const { persona, days: endDay, budget } = opts;
   const timeZone = opts.callBox.timeZone ?? "America/New_York";
-  const phone = fakeNumber(AREA_CODE, 1);
+  const simStartDate = opts.startDate ?? SIM_START_DATE;
+  const areaCode = opts.areaCode ?? AREA_CODE;
+  const phone = fakeNumber(areaCode, 1);
 
   // Load env for the API key
   loadEvalEnv(process.cwd() + "/");
@@ -107,7 +113,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     clearSimMedia();
 
     // Start at 9am on day 1
-    const clock = new EvalClock(zonedDate(SIM_START_DATE, "09:00", timeZone));
+    const clock = new EvalClock(zonedDate(simStartDate, "09:00", timeZone));
     const config = evalConfig(process.env, phone);
     const app = await startEvalApp({
       config,
@@ -154,8 +160,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         break;
       }
 
-      const dayDate = addDays(SIM_START_DATE, day - 1);
-      const nextDayDate = addDays(SIM_START_DATE, day);
+      const dayDate = addDays(simStartDate, day - 1);
+      const nextDayDate = addDays(simStartDate, day);
       const dayStartTime = zonedDate(dayDate, "00:00", timeZone);
       // The day runs through the NEXT day's 3am nightly pass
       const dayEndTime = zonedDate(nextDayDate, "03:10", timeZone);
