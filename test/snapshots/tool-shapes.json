@@ -290,8 +290,7 @@
       "required": [
         "commitment_id",
         "text",
-        "quoted_yes",
-        "source_message"
+        "quoted_yes"
       ]
     }
   },
@@ -377,8 +376,7 @@
       "required": [
         "rhythm_id",
         "text",
-        "quoted_yes",
-        "source_message"
+        "quoted_yes"
       ]
     }
   },
@@ -398,8 +396,7 @@
         }
       },
       "required": [
-        "target",
-        "source_message"
+        "target"
       ]
     }
   },
@@ -416,8 +413,7 @@
         }
       },
       "required": [
-        "target",
-        "source_message"
+        "target"
       ]
     }
   },
@@ -448,9 +444,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "source_message"
-      ]
+      "required": []
     }
   },
   {

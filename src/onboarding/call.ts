@@ -300,9 +300,11 @@ export async function writeNotes(model: ClaudeModel, transcript: string, goalRow
   return { notes, suggested };
 }
 
-/** S3: extract a field from the "Agreed on the call" section of the notes (e.g. "What", "When", "How often"). */
+/** S3: extract a field from the "Agreed on the call" section of the notes (e.g. "What", "When", "How often").
+ *  Handles: "- What: ...", "- **What**: ...", "  - What: ...", "not settled yet". */
 export function extractAgreedField(notes: string, field: string): string | undefined {
-  const re = new RegExp(`^-?\\s*${field}:\\s*(.+)$`, "im");
+  // Match optional leading whitespace, optional "- ", optional bold "**", the field name, optional bold "**", colon, then the value.
+  const re = new RegExp(`^\\s*-?\\s*(?:\\*\\*)?${field}(?:\\*\\*)?:\\s*(.+)$`, "im");
   const match = re.exec(notes);
   return match?.[1]?.trim() || undefined;
 }

@@ -13,9 +13,10 @@
  * N9: every inbound message since ZOH last wrote is searched, not just the latest.
  */
 
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { findMessage } from "../memory/store.js";
+import { memoryStart } from "../memory/helpers.js";
 import { messages, type Message, type Tester } from "../db/schema.js";
 
 /** 48-hour window for valid source messages. */
@@ -25,14 +26,32 @@ export type VerifyResult =
   | { ok: true; messageId: string }
   | { ok: false; error: string };
 
-/** F15: what a person said in a message — their text, or the transcript of a voice note or document. */
+/**
+ * F15: what a person said in a message — their text, their transcript, or both joined.
+ * When a message has both content and a transcript (e.g. a photo with a caption and a
+ * voice note), the quote may appear in either.
+ */
 export function whatTheySaid(msg: Pick<Message, "content" | "transcript">): string | undefined {
-  return msg.content?.trim() || msg.transcript?.trim() || undefined;
+  const c = msg.content?.trim();
+  const t = msg.transcript?.trim();
+  if (c && t) return `${c} ${t}`;
+  return c || t || undefined;
 }
 
-/** Normalize whitespace for substring matching: collapse runs of whitespace to a single space, trim. */
+/** Normalize whitespace for matching: collapse runs of whitespace to a single space, trim. */
 function normalize(s: string): string {
   return s.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * Word-boundary matching: the quote must appear as whole words, not as part of other words.
+ * "yes" must not match "yesterday". Uses a regex with word boundaries.
+ */
+function containsWholeWords(haystack: string, needle: string): boolean {
+  // Escape regex special chars in the needle, then wrap in word boundaries.
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|\\W)${escaped}(?:$|\\W)`, "i");
+  return re.test(haystack);
 }
 
 /**
@@ -56,8 +75,8 @@ export async function verifySourceMessage(
 
 /**
  * Verify a quoted yes against a specific message: resolve the m: ref, check the quote
- * appears in the message (case-insensitive, whitespace-normalized, text or transcript).
- * Returns the full resolved message ID.
+ * appears in the message (case-insensitive, whitespace-normalized, word-boundary, text
+ * or transcript). Returns the full resolved message ID.
  */
 export async function verifyQuotedYes(
   db: Db,
@@ -74,15 +93,15 @@ export async function verifyQuotedYes(
   const said = msg ? whatTheySaid(msg) : undefined;
   if (!said) return { ok: false, error: "NOT SAVED — that message has no text content" };
 
-  const normalizedContent = normalize(said);
-  const normalizedQuote = normalize(quotedYes);
-
-  if (!normalizedContent.includes(normalizedQuote)) {
+  if (!containsWholeWords(normalize(said), normalize(quotedYes))) {
     return { ok: false, error: "NOT SAVED — the quote was not found in that message" };
   }
 
   return { ok: true, messageId: sourceCheck.messageId };
 }
+
+/** The delivered filter: excludes SEND_FAILED outbound messages. */
+const delivered = sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`;
 
 /**
  * F1, N9 (DEC-12): find the quoted yes by searching every inbound message since ZOH last
@@ -90,7 +109,8 @@ export async function verifyQuotedYes(
  * only the quote; this function finds where it came from.
  *
  * Search order: newest first, so a bare "yes" in the latest exchange wins (DEC-14).
- * Only messages from the last 48 hours qualify.
+ * Only messages from the last 48 hours and after contextStartedAt qualify.
+ * SEND_FAILED outbound messages are ignored when finding ZOH's last text.
  */
 export async function findQuotedYes(
   db: Db,
@@ -99,17 +119,19 @@ export async function findQuotedYes(
   now: Date,
 ): Promise<VerifyResult> {
   const cutoff = new Date(now.getTime() - SOURCE_MESSAGE_WINDOW_MS);
+  const contextStart = memoryStart(tester);
+  const earliest = cutoff > contextStart ? cutoff : contextStart;
 
-  // Find ZOH's last outbound message to this person
+  // Find ZOH's last delivered outbound message to this person
   const [lastOutbound] = await db
     .select({ createdAt: messages.createdAt })
     .from(messages)
-    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "outbound")))
+    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "outbound"), delivered))
     .orderBy(desc(messages.createdAt))
     .limit(1);
 
-  // All inbound since ZOH last wrote (or the cutoff, whichever is later)
-  const since = lastOutbound && lastOutbound.createdAt > cutoff ? lastOutbound.createdAt : cutoff;
+  // All inbound since ZOH last wrote (or the earliest allowed, whichever is later)
+  const since = lastOutbound && lastOutbound.createdAt > earliest ? lastOutbound.createdAt : earliest;
   const inbound = await db
     .select()
     .from(messages)
@@ -129,9 +151,10 @@ export async function findQuotedYes(
   // Search newest first (DEC-14: a bare "yes" counts only in the latest exchange)
   for (const msg of inbound) {
     if (now.getTime() - msg.createdAt.getTime() > SOURCE_MESSAGE_WINDOW_MS) continue;
+    if (msg.createdAt < contextStart) continue;
     const said = whatTheySaid(msg);
     if (!said) continue;
-    if (normalize(said).includes(normalizedQuote)) {
+    if (containsWholeWords(normalize(said), normalizedQuote)) {
       return { ok: true, messageId: msg.id };
     }
   }
@@ -140,17 +163,38 @@ export async function findQuotedYes(
 }
 
 /**
- * N10 (DEC-13): find ZOH's most recent outbound message to this person.
- * This is the "proposal" that their yes answered.
+ * N10 (DEC-13): find ZOH's last delivered outbound message before a given message.
+ * This is the "proposal" that their yes answered. When no yesMessageId is given,
+ * returns the latest delivered outbound overall.
  */
 export async function findProposalMessage(
   db: Db,
   tester: Pick<Tester, "phone">,
+  yesMessageId?: string,
 ): Promise<string | undefined> {
+  if (yesMessageId) {
+    // Find the yes message's timestamp, then find ZOH's last delivered text before it
+    const [yesMsg] = await db.select({ createdAt: messages.createdAt }).from(messages).where(eq(messages.id, yesMessageId)).limit(1);
+    if (yesMsg) {
+      const [row] = await db
+        .select({ id: messages.id })
+        .from(messages)
+        .where(and(
+          eq(messages.contactNumber, tester.phone),
+          eq(messages.direction, "outbound"),
+          delivered,
+          sql`${messages.createdAt} < ${yesMsg.createdAt}`,
+        ))
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+      return row?.id;
+    }
+  }
+  // Fallback: latest delivered outbound
   const [row] = await db
     .select({ id: messages.id })
     .from(messages)
-    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "outbound")))
+    .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "outbound"), delivered))
     .orderBy(desc(messages.createdAt))
     .limit(1);
   return row?.id;

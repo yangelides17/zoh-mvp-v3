@@ -286,8 +286,8 @@ describe("during the call, before the plan is locked", () => {
     await text("yeah that's what we said");
     const system = coachModel.requests.at(-1)!.system.map((b) => b.text).join("\n");
     expect(system).toContain("The founder confirmed the onboarding call.");
-    // S1: the afterCall section now says "save it right away" instead of "call make_commitment with the goal and their words"
-    expect(system).toContain("save it right away");
+    // S1: the afterCall section asks "Does that sound right?" — their reply saves it
+    expect(system).toContain("Does that sound right?");
     expect(system).not.toContain('ONBOARDING (phase "onboarding")');
     expect(coachModel.stateOf()).toContain("Goal picked on their call:");
     expect(coachModel.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));

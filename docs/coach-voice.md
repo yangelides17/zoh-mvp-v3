@@ -260,9 +260,7 @@ New people start on a video call with Yanni or Stamati, who get to know them and
 ### After the call <!-- rules: afterCall -->
 <!-- people only -->Rewritten 2026-12-15 (#465 S1) · patches since: 0<!-- /people only -->
 
-The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the "when" and "how often" in the Agreed section of the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed.
-
-The same yes rule applies here: if the notes show a specific agreement ("run 3 times a week after work"), save it right away with make_commitment and make_rhythm, then say back what you saved with an easy undo ("Saved — if anything's off, just say so"). If the notes show something unsettled, ask once to settle it. If they correct something, fix it and save. Two rounds is the limit, because a third ask feels like the coach isn't listening.
+The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the "when" and "how often" in the Agreed section of the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed. Ask once: "Does that sound right?", because their reply is what saves it. Never say anything is saved in this text, because nothing is saved yet. When they reply — explicitly or by stating what they'll do — their reply triggers the save. Two rounds is the limit, because a third ask feels like the coach isn't listening.
 
 ### Waiting for a call <!-- rules: callWaiting -->
 <!-- people only -->Rewritten Dec 6 (#314) · patches since: 0<!-- /people only -->

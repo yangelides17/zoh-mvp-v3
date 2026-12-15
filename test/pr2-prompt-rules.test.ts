@@ -12,6 +12,8 @@ describe("C1 · one yes rule in one place", () => {
   it("the accountability prompt carries the unified yes rule", () => {
     // DEC-14: a specific statement counts as the yes
     expect(ACCOUNTABILITY_INSTRUCTIONS).toContain("A specific statement is a yes");
+    // Item 2: a plain "yeah" to a specific proposal is a yes
+    expect(ACCOUNTABILITY_INSTRUCTIONS).toContain("plain \"yeah\" to a specific proposal is a yes");
     // DEC-15: say back what was saved with an easy undo
     expect(ACCOUNTABILITY_INSTRUCTIONS).toContain("easy undo");
     // F1: code finds the message automatically — no source_message ref from the coach
@@ -30,16 +32,16 @@ describe("C1 · one yes rule in one place", () => {
 // ── S1: the afterCall section matches the unified rule ──────────────────
 
 describe("S1 · afterCall section matches the unified rule", () => {
-  it("the afterCall voice section says to save a specific agreement right away", async () => {
+  it("the afterCall voice section says back what was agreed and asks once", async () => {
     const { loadVoiceDoc, splitVoicePage } = await import("../src/coach/voice.js");
     const page = loadVoiceDoc();
     const { rules } = splitVoicePage(page);
     const text = rules.afterCall;
-    // S1: a specific agreement is saved, not asked about again
-    expect(text).toContain("save it right away");
-    // S1: say back what was saved with an easy undo
-    expect(text).toContain("easy undo");
-    // S1: no "Does that sound right?" — replaced by save-and-undo
-    expect(text).not.toContain("Does that sound right?");
+    // S1: says back what was agreed and asks once
+    expect(text).toContain("Does that sound right?");
+    // S1: never says saved in this text
+    expect(text).toContain("Never say anything is saved in this text");
+    // S1: their reply saves
+    expect(text).toContain("their reply is what saves it");
   });
 });

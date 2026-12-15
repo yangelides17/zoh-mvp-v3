@@ -101,10 +101,10 @@ describe("G1 · after-call text includes call notes (F2, PR2)", () => {
   });
 });
 
-// ── G1 PR2: after-call text offers make_commitment and make_rhythm ──────
+// ── G1 PR2: after-call text does NOT offer make_commitment (item 1) ─────
 
-describe("G1 · after-call text offers commitment tools (PR2)", () => {
-  it("the after-call text's tools include make_commitment and make_rhythm", async () => {
+describe("G1 · after-call text is limited to START_TEXT_TOOLS (PR2)", () => {
+  it("the after-call text does not offer commitment tools — the person hasn't texted yet", async () => {
     const [t] = await db.insert(testers).values({
       phone: "+19085550198",
       name: "Sam",
@@ -127,10 +127,6 @@ describe("G1 · after-call text offers commitment tools (PR2)", () => {
     });
 
     const model = new FakeClaudeModel();
-    // Script: the coach calls make_commitment in round 1, then sends the text
-    model.script({
-      tools: [{ name: "make_commitment", input: { goal_title: "Read more", goal_area: "Growth", text: "Read 10 pages a day", quoted_yes: "Call notes" } }],
-    });
     model.script({ tools: [{ name: "send_this_text", input: { text: "Let's go!" } }] });
     const coach = createCoach({ db, model });
     await coach.startText!({
@@ -139,8 +135,10 @@ describe("G1 · after-call text offers commitment tools (PR2)", () => {
     });
 
     const names = toolNames(model);
-    expect(names).toContain("make_commitment");
-    expect(names).toContain("make_rhythm");
+    // The after-call text uses START_TEXT_TOOLS only — no commitment tools
+    expect(names).not.toContain("make_commitment");
+    expect(names).not.toContain("make_rhythm");
+    expect(names).not.toContain("search_memory");
   });
 });
 

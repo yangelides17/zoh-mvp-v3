@@ -588,12 +588,9 @@ export function createCoach(opts: CoachOptions): Replier {
       const gaps = onGaps ? newGaps() : undefined;
       let state = await loadCoachState(db, tester, { now, isFirstText: false, nudgeMoment: moment }, gaps);
       const memory = usesMemory(tester) ? await memoryBlock(db, tester, now, { gaps }) : await planningNotesBlock(db, tester, gaps);
-      // #465 S1: the after-call text needs enough rounds to call make_commitment + make_rhythm + write,
-      // because the unified yes rule says to save a specific agreement right away.
-      const isAfterCall = moment === "after_call";
-      const rounds = tester.phase === "active" || isAfterCall ? START_TEXT_ROUNDS : 1;
+      const rounds = tester.phase === "active" ? START_TEXT_ROUNDS : 1;
       // #261 PR 2: wake-up texts get move_this_text alongside the normal nudge tools.
-      const lookups = !isAfterCall && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
+      const lookups = moment !== "after_call" && usesMemory(tester) ? START_TEXT_LOOKUPS : [];
       const budget: LookupBudget = { lookups: 0, searches: 0 };
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
       // #434: and raises the team's next steps as a reply does, recording each one it raises.
@@ -601,16 +598,12 @@ export function createCoach(opts: CoachOptions): Replier {
       // #434: a review of approved words only sends or skips: nothing else to save, look up or move.
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
-        : isAfterCall
-          // #465 S1: the after-call text gets the base tools (make_commitment, make_rhythm etc) so it
-          // can save the agreement from the notes right away. No memory lookups: the notes are in the prompt.
-          ? toolsFor(tester).filter((t) => !isMemoryTool(t.name))
-          : [
-              ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
-              ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
-              ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
-              ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
-            ];
+        : [
+            ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
+            ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
+            ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
+            ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
+          ];
       // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline); a
       // review of approved words has its own, in its goal.
       let parts = wakeUp && !approved ? grown(partsFor(state), ["wakeup"]) : partsFor(state);
