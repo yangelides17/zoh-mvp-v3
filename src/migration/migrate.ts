@@ -56,7 +56,9 @@ export interface MigrateResult {
   judgments: { kept: number; partly_kept: number; missed: number };
   logs: number;
   logsWithProof: number;
-  resultsConverted: { toLogs: number; toFacts: number };
+  resultsMergedIntoStepLogs: number;
+  resultsStandalone: number;
+  resultsConverted: { toFacts: number };
   rulesReScoped: number;
   pointersRewritten: number;
   pointersCancelled: number;
@@ -153,7 +155,8 @@ function emptyResult(tester: Tester): MigrateResult {
     commitments: 0, rhythmVersions: 0, milestones: 0, steps: 0,
     judgments: { kept: 0, partly_kept: 0, missed: 0 },
     logs: 0, logsWithProof: 0,
-    resultsConverted: { toLogs: 0, toFacts: 0 },
+    resultsMergedIntoStepLogs: 0, resultsStandalone: 0,
+    resultsConverted: { toFacts: 0 },
     rulesReScoped: 0, pointersRewritten: 0, pointersCancelled: 0,
     rhythmNeedsCreated: 0, silenceNeedsCreated: 0,
     streakOld: 0, streakNew: null, streakMismatch: false, streakAnchorDate: null,
@@ -433,9 +436,11 @@ async function migratePlans(
   // Fix 6: record first 80 chars of quoted yes
   result.quotedYesText = quotedYes ? quotedYes.slice(0, 80) : null;
 
-  // Fix 2: commitment text from goal page title + destination, never step text.
-  const commitmentText = firstPlan.commitment
-    ?? (firstPlan.destination ? `${goalPage.title}: ${firstPlan.destination}` : goalPage.title);
+  // Fix 2: commitment text from goal page title + destination, never plan.commitment
+  // (which holds the person's agreement words like "Yes", used only as quotedYes above).
+  const commitmentText = firstPlan.destination
+    ? `${goalPage.title}: ${firstPlan.destination}`
+    : goalPage.title;
   result.commitmentText = commitmentText;
 
   // Create commitment with historical time
@@ -497,6 +502,9 @@ async function migratePlans(
       untilDate: plan.endsOn ?? null,
       streakChoice: i === 0 ? "carry" : (plan.changeKind === "upgrade" ? "restart" : "carry"),
       streakChoiceReason,
+      // #445: anchor the streak on the first rhythm version so computeStreak
+      // excludes judgments before the old current streak's start date.
+      ...(i === 0 && streakAnchorDate ? { streakAnchorDate } : {}),
       ...(isDropped ? { endedReason: "dropped" } : {}),
     });
 
@@ -636,15 +644,39 @@ async function convertResults(
     .where(and(eq(memoryEntryAccountability.commitmentId, commitmentId), eq(memoryEntries.type, "milestone")))
     .limit(1);
 
+  // #445 Fix 3: find existing migrated logs (from migrateStepDay) so we can merge instead of duplicate.
+  const existingLogs = await db.select({ id: memoryEntries.id, when: memoryEntries.when })
+    .from(memoryEntries)
+    .where(and(
+      eq(memoryEntries.testerId, tester.id),
+      eq(memoryEntries.pageId, goalPage.id),
+      eq(memoryEntries.type, "log"),
+      eq(memoryEntries.origin, "migrated"),
+    ));
+  const logsByDate = new Map(existingLogs.map((l) => [l.when, l.id]));
+
   for (const r of results) {
     if (goalPage.status !== "dropped" && (r.value || r.unit)) {
-      // result→log: log requires status open|done|dropped; result was "current". Set "done" (historical).
-      await db.update(memoryEntries).set({ type: "log", status: "done", updatedAt: now }).where(eq(memoryEntries.id, r.id));
-      await addAccountabilityDetail(db, r.id, tester.id, {
-        amountLabel: r.unit ?? undefined, amountValue: r.value ?? undefined,
-        logMilestoneId: milestone?.id,
-      });
-      result.resultsConverted.toLogs++;
+      // Check if a migrated log already exists on the same date (from migrateStepDay).
+      const existingLogId = r.when ? logsByDate.get(r.when) : undefined;
+      if (existingLogId) {
+        // Merge amount data into the existing step log's accountability detail.
+        await db.update(memoryEntryAccountability).set({
+          amountLabel: r.unit ?? undefined,
+          amountValue: r.value ?? undefined,
+        }).where(eq(memoryEntryAccountability.entryId, existingLogId));
+        // Remove the duplicate result entry.
+        await db.delete(memoryEntries).where(eq(memoryEntries.id, r.id));
+        result.resultsMergedIntoStepLogs++;
+      } else {
+        // result→log: log requires status open|done|dropped; result was "current". Set "done" (historical).
+        await db.update(memoryEntries).set({ type: "log", status: "done", updatedAt: now }).where(eq(memoryEntries.id, r.id));
+        await addAccountabilityDetail(db, r.id, tester.id, {
+          amountLabel: r.unit ?? undefined, amountValue: r.value ?? undefined,
+          logMilestoneId: milestone?.id,
+        });
+        result.resultsStandalone++;
+      }
     } else {
       await db.update(memoryEntries).set({ type: "fact", updatedAt: now }).where(eq(memoryEntries.id, r.id));
       result.resultsConverted.toFacts++;
@@ -861,8 +893,8 @@ export function formatReport(result: MigrateResult): string {
   // Logs
   add("Logs", `${result.logs} (${result.logsWithProof} with proof)`);
 
-  if (result.resultsConverted.toLogs || result.resultsConverted.toFacts) {
-    add("Converted results", `${result.resultsConverted.toLogs} -> logs, ${result.resultsConverted.toFacts} -> facts`);
+  if (result.resultsMergedIntoStepLogs || result.resultsStandalone || result.resultsConverted.toFacts) {
+    add("Results", `${result.resultsMergedIntoStepLogs} merged into step logs, ${result.resultsStandalone} stand-alone logs, ${result.resultsConverted.toFacts} -> facts`);
   }
 
   // Streak

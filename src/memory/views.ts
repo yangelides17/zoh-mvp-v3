@@ -413,22 +413,41 @@ export async function computeStreak(
 
   // #444: check for streak restart — if the step's rhythm version has streak_choice "restart",
   // exclude judgments from before that version's createdAt
+  // #445: also check for streakAnchorDate — judgments before the anchor are excluded
   const latestRhythmIds = [...new Set(withRhythm.map((j) => j.rhythmVersionId!))];
   let restartCutoff: Date | null = null;
+  let anchorCutoff: string | null = null;
   for (const rvId of latestRhythmIds) {
-    const [rv] = await db.select({ streakChoice: memoryEntryAccountability.streakChoice, createdAt: memoryEntries.createdAt })
+    const [rv] = await db.select({
+      streakChoice: memoryEntryAccountability.streakChoice,
+      streakAnchorDate: memoryEntryAccountability.streakAnchorDate,
+      createdAt: memoryEntries.createdAt,
+    })
       .from(memoryEntryAccountability)
       .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
       .where(eq(memoryEntryAccountability.entryId, rvId)).limit(1);
     if (rv?.streakChoice === "restart" && rv.createdAt) {
       if (!restartCutoff || rv.createdAt > restartCutoff) restartCutoff = rv.createdAt;
     }
+    if (rv?.streakAnchorDate) {
+      if (!anchorCutoff || rv.streakAnchorDate > anchorCutoff) anchorCutoff = rv.streakAnchorDate;
+    }
+  }
+
+  // Take the later of restartCutoff and anchorCutoff as the effective cutoff
+  let effectiveCutoffDate: string | null = null;
+  if (restartCutoff) {
+    effectiveCutoffDate = restartCutoff.toISOString().slice(0, 10);
+  }
+  if (anchorCutoff) {
+    if (!effectiveCutoffDate || anchorCutoff > effectiveCutoffDate) {
+      effectiveCutoffDate = anchorCutoff;
+    }
   }
 
   let filtered = withRhythm;
-  if (restartCutoff) {
-    const cutoffDate = restartCutoff.toISOString().slice(0, 10);
-    filtered = withRhythm.filter((j) => (j.stepWhen ?? "") >= cutoffDate);
+  if (effectiveCutoffDate) {
+    filtered = withRhythm.filter((j) => (j.stepWhen ?? "") >= effectiveCutoffDate);
   }
   if (filtered.length === 0) return null;
 

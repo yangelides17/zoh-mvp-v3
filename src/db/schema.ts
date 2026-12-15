@@ -1027,6 +1027,8 @@ export const memoryEntryAccountability = pgTable(
     /** Streak handling on version change. */
     streakChoice: text("streak_choice", { enum: STREAK_CHOICES }),
     streakChoiceReason: text("streak_choice_reason"),
+    /** #445: migration anchor — judgments before this date are excluded from streak computation. */
+    streakAnchorDate: date("streak_anchor_date", { mode: "string" }),
 
     // ── Step fields ──
     /** The period this step covers (day or week). */
