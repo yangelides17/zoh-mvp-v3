@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import { addEntry, changeEntry, cancelEntry, changeRule, stopRule, addRule, pendingEntries } from "../src/schedule/store.js";
-import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, memoryForgotten, messages } from "../src/db/schema.js";
+import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, memoryEntryAccountability, memoryForgotten, messages, rhythmNeeds } from "../src/db/schema.js";
+import { eq, sql } from "drizzle-orm";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 let db: Db;
@@ -440,6 +441,263 @@ describe("#261 follow-up #12: store rejects planner entry in quiet hours", () =>
       now: baseNow,
     });
     expect("entry" in result).toBe(true);
+  });
+});
+
+describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => {
+  const validInput = () => ({
+    testerId,
+    dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+    purpose: "Morning kickoff",
+    why: "It's a step day",
+    createdBy: "planner" as const,
+    reason: "Nightly run",
+    now: baseNow,
+  });
+
+  it.each(["sent", "cancelled", "failed", "missed", "skipped"] as const)(
+    "changeEntry refuses a %s entry",
+    async (status) => {
+      const [entry] = await db.insert(scheduleEntries).values({
+        testerId,
+        dueAt: new Date(baseNow.getTime() + 60_000),
+        tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+        purpose: "Test", why: "test", createdBy: "planner",
+        status,
+        createdAt: baseNow, updatedAt: baseNow,
+      }).returning();
+      const result = await changeEntry(db, {
+        entryId: entry!.id, purpose: "Changed", reason: "test", by: "planner", now: baseNow,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain("pending");
+    },
+  );
+
+  it("changeEntry refuses a claimed entry without allowClaimed", async () => {
+    const [entry] = await db.insert(scheduleEntries).values({
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner",
+      status: "claimed",
+      createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    const result = await changeEntry(db, {
+      entryId: entry!.id, purpose: "Changed", reason: "test", by: "planner", now: baseNow,
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("changeEntry succeeds on a claimed entry with allowClaimed (dispatcher move)", async () => {
+    const [entry] = await db.insert(scheduleEntries).values({
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner",
+      status: "claimed",
+      createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    const result = await changeEntry(db, {
+      entryId: entry!.id, status: "pending", dueAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
+      reason: "move", by: "wakeup", now: baseNow, allowClaimed: true,
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it("changeEntry succeeds on a pending entry", async () => {
+    const added = await addEntry(db, validInput());
+    expect("entry" in added).toBe(true);
+    const entryId = (added as { entry: { id: string } }).entry.id;
+    const result = await changeEntry(db, {
+      entryId, purpose: "Changed", reason: "test", by: "planner", now: baseNow,
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it.each(["sent", "claimed", "cancelled", "failed", "missed", "skipped"] as const)(
+    "cancelEntry refuses a %s entry",
+    async (status) => {
+      const [entry] = await db.insert(scheduleEntries).values({
+        testerId,
+        dueAt: new Date(baseNow.getTime() + 60_000),
+        tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+        purpose: "Test", why: "test", createdBy: "planner",
+        status,
+        createdAt: baseNow, updatedAt: baseNow,
+      }).returning();
+      const result = await cancelEntry(db, entry!.id, "testing", "planner", baseNow);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain("pending");
+    },
+  );
+
+  it("a move gets the same time checks as a new text", async () => {
+    const added = await addEntry(db, validInput());
+    expect("entry" in added).toBe(true);
+    const entryId = (added as { entry: { id: string } }).entry.id;
+    // Move to the past: should fail
+    const result = await changeEntry(db, {
+      entryId, dueAt: new Date(baseNow.getTime() - 60_000), reason: "move", by: "planner", now: baseNow,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("future");
+  });
+});
+
+describe("#465 N16: dropped steps excluded, done steps included", () => {
+  it("a dropped step is excluded from loadStepSchedule", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedStep } = await import("./helpers.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const c = await seedCommitment(db, t!, baseNow);
+    const step = await seedStep(db, t!, c, "2026-12-01", ["09:00"]);
+
+    const before = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(before["2026-12-01"]).toBeDefined();
+
+    await db.update(memoryEntries).set({ status: "dropped" }).where(eq(memoryEntries.id, step.id));
+
+    const after = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(after["2026-12-01"]).toBeUndefined();
+  });
+
+  it("a done step still counts as a step day", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedStep } = await import("./helpers.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const c = await seedCommitment(db, t!, baseNow);
+    const step = await seedStep(db, t!, c, "2026-12-01", ["09:00"]);
+
+    await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, step.id));
+
+    const after = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(after["2026-12-01"]).toBeDefined();
+  });
+
+  it("another person's weekly step does not bleed into my schedule", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedWeekStep } = await import("./helpers.js");
+    // Person A (tester from beforeEach) has no steps
+    // Person B has a weekly step covering this week
+    const [personB] = await db.insert(testers).values({
+      phone: "+19085550200", timeZone: "America/New_York", timeZoneStatus: "confirmed",
+      consentAt: baseNow, contextStartedAt: baseNow,
+    }).returning();
+    await db.insert(messages).values({ direction: "inbound", contactNumber: "+19085550200", content: "hi", createdAt: baseNow });
+    const c = await seedCommitment(db, personB!, baseNow);
+    await seedWeekStep(db, personB!, c, "2026-11-25", ["09:00"]); // Mon Nov 25 covers Nov 25–Dec 1
+
+    // Person A should NOT see Person B's step
+    const schedule = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(schedule["2026-12-01"]).toBeUndefined();
+  });
+
+  it("a dropped weekly step does not make its days step days", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedWeekStep } = await import("./helpers.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const c = await seedCommitment(db, t!, baseNow);
+    const step = await seedWeekStep(db, t!, c, "2026-11-25", ["09:00"]);
+    await db.update(memoryEntries).set({ status: "dropped" }).where(eq(memoryEntries.id, step.id));
+
+    const schedule = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(schedule["2026-12-01"]).toBeUndefined();
+  });
+});
+
+describe("#465 F28+G10: one link format", () => {
+  it("pointerRef produces 8-char lowercase hex", async () => {
+    const { pointerRef, pointerMatches } = await import("../src/schedule/store.js");
+    expect(pointerRef("e0924df3-1234-5678-abcd-123456789abc")).toBe("e0924df3");
+    expect(pointerRef("e:e0924df3")).toBe("e0924df3");
+    expect(pointerRef("p:ABCDEF01")).toBe("abcdef01");
+    expect(pointerRef("E0924DF3-XXXX")).toBe("e0924df3");
+    expect(pointerMatches("e0924df3", "e0924df3-1234-5678-abcd-123456789abc")).toBe(true);
+    expect(pointerMatches("e:e0924df3", "e0924df3-xxxx")).toBe(true);
+    expect(pointerMatches("aaaaaaaa", "bbbbbbbb-xxxx")).toBe(false);
+  });
+
+  it.each(["e:e0924df3", "hello", "E0924DF3-1234-5678-abcd-123456789abc"])(
+    "DB rejects memory_entry ref '%s'", async (badRef) => {
+    const { addEntry: add } = await import("../src/schedule/store.js");
+    const { schedulePointers } = await import("../src/db/schema.js");
+    const r = await add(db, {
+      testerId, dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner", reason: "test", now: baseNow,
+    });
+    const entryId = "entry" in r ? r.entry.id : "";
+    await expect(
+      db.insert(schedulePointers).values({ entryId, kind: "memory_entry", ref: badRef }),
+    ).rejects.toThrow();
+  });
+
+  it("DB accepts a valid 8-char hex ref", async () => {
+    const { addEntry: add } = await import("../src/schedule/store.js");
+    const { schedulePointers } = await import("../src/db/schema.js");
+    const r = await add(db, {
+      testerId, dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner", reason: "test", now: baseNow,
+    });
+    const entryId = "entry" in r ? r.entry.id : "";
+    await expect(
+      db.insert(schedulePointers).values({ entryId, kind: "memory_entry", ref: "e0924df3" }),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe("G10: migration 0059 converts old-format refs, leaves plan and goal alone", () => {
+  it("old-format refs become 8-char hex; plan and goal refs are unchanged", async () => {
+    // This test uses raw SQL to simulate the state before migration 0059.
+    // First, drop the constraint so we can insert old-format data.
+    await db.execute(sql`ALTER TABLE schedule_pointers DROP CONSTRAINT IF EXISTS schedule_pointers_ref_format`);
+
+    // Insert an entry to point at
+    const r = await addEntry(db, {
+      testerId, dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner", reason: "test", now: baseNow,
+    });
+    const entryId = "entry" in r ? r.entry.id : "";
+
+    // Insert old-format refs: e:AB12CD34, full UUID, p:..., m:..., plus plan and goal
+    await db.execute(sql`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES (${entryId}, 'memory_entry', 'e:ab12cd34')`);
+    await db.execute(sql`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES (${entryId}, 'memory_entry', 'ab12cd34-5678-90ab-cdef-1234567890ab')`);
+    await db.execute(sql`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES (${entryId}, 'memory_page', 'p:11223344')`);
+    await db.execute(sql`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES (${entryId}, 'message', 'm:aabbccdd')`);
+    await db.execute(sql`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES (${entryId}, 'plan', 'reading')`);
+    await db.execute(sql`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES (${entryId}, 'goal', 'running')`);
+
+    // Run the conversion (same SQL as migration 0059)
+    await db.execute(sql`
+      UPDATE schedule_pointers
+        SET ref = lower(left(regexp_replace(ref, '^[emp]:', ''), 8))
+        WHERE kind IN ('memory_entry', 'memory_page', 'message')
+          AND ref !~ '^[0-9a-f]{8}$'
+    `);
+
+    // Re-add the constraint
+    await db.execute(sql`ALTER TABLE schedule_pointers ADD CONSTRAINT schedule_pointers_ref_format CHECK (
+      (kind IN ('memory_entry', 'memory_page', 'message') AND ref ~ '^[0-9a-f]{8}$')
+      OR kind IN ('plan', 'goal')
+    )`);
+
+    // Check results
+    const result = await db.execute(sql`SELECT kind, ref FROM schedule_pointers WHERE entry_id = ${entryId} ORDER BY kind, ref`);
+    const refs = (result as { rows: { kind: string; ref: string }[] }).rows;
+
+    // plan and goal: unchanged
+    expect(refs.find((r) => r.kind === "plan")!.ref).toBe("reading");
+    expect(refs.find((r) => r.kind === "goal")!.ref).toBe("running");
+
+    // memory_entry: e:ab12cd34 → ab12cd34, full UUID → ab12cd34
+    const memEntries = refs.filter((r) => r.kind === "memory_entry").map((r) => r.ref);
+    expect(memEntries).toEqual(["ab12cd34", "ab12cd34"]);
+
+    // memory_page: p:11223344 → 11223344
+    expect(refs.find((r) => r.kind === "memory_page")!.ref).toBe("11223344");
+
+    // message: m:aabbccdd → aabbccdd
+    expect(refs.find((r) => r.kind === "message")!.ref).toBe("aabbccdd");
   });
 });
 

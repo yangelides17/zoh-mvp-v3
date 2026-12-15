@@ -86,8 +86,9 @@ async function messagesInPeriod(
   // utc-ok: #465 F6 — judged in server time instead of person's (fix in PR5)
   const from = new Date(`${fromDate}T00:00:00`);
   const to = new Date(`${toDate}T23:59:59`);
+  const { whatTheySaid } = await import("./verify.js");
   const rows = await db
-    .select({ id: messages.id, content: messages.content })
+    .select({ id: messages.id, content: messages.content, transcript: messages.transcript })
     .from(messages)
     .where(
       and(
@@ -98,7 +99,10 @@ async function messagesInPeriod(
       ),
     )
     .orderBy(asc(messages.createdAt));
-  return rows.filter((m) => m.content).map((m) => `${messageRef(m.id)} "${m.content!.slice(0, 200)}"`);
+  // #465 F15: use whatTheySaid so voice notes (transcript only) reach the judge.
+  return rows.map((m) => ({ id: m.id, text: whatTheySaid(m) }))
+    .filter((m) => m.text)
+    .map((m) => `${messageRef(m.id)} "${m.text!.slice(0, 200)}"`);
 }
 
 /** Build the judge prompt for a batch of ended steps. */
@@ -145,6 +149,9 @@ function buildJudgePrompt(
 
 export interface JudgeResult {
   stepsJudged: number;
+  stepsExpected: number;
+  /** #465 N26: true when some ended steps have no verdict after the judge finished. */
+  partial: boolean;
   rounds: number;
   costUsd: number;
 }
@@ -154,7 +161,7 @@ export async function runJudge(
   db: Db,
   tester: Tester,
   model: ClaudeModel,
-  checker: ClaudeModel | undefined,
+  checker: ClaudeModel,
   now: Date,
   runId: string,
   log: Logger,
@@ -172,7 +179,7 @@ export async function runJudge(
       log.info({ event: "planning.judge.on_break", step: entryRef(s.entry.id), date: lastDay }, "Step ended inside a break: closed with no verdict");
     } else endedSteps.push(s);
   }
-  if (endedSteps.length === 0) return { stepsJudged: 0, rounds: 0, costUsd: 0 };
+  if (endedSteps.length === 0) return { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 };
 
   // Build context for each step
   const stepContexts = await Promise.all(
@@ -202,7 +209,9 @@ export async function runJudge(
   );
 
   const userMessage = buildJudgePrompt(stepContexts);
-  const toolCtx: ToolContext = { db, tester, now, runId, checker };
+  // #465 G8: checker and quietClock are required on ToolContext.
+  const quietClock = { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd };
+  const toolCtx: ToolContext = { db, tester, now, runId, checker, quietClock };
 
   const claudeMessages: Anthropic.MessageParam[] = [
     { role: "user", content: userMessage },
@@ -243,5 +252,21 @@ export async function runJudge(
     claudeMessages.push({ role: "user", content: toolResults });
   }
 
-  return { stepsJudged, rounds, costUsd: totalCost };
+  // #465 N26: count ended steps that now have a judgment in the DB (via judgmentStepId on a
+  // judgment entry), not just the number of write_judgment calls that returned "Judgment written".
+  const judgedIds = endedSteps.map((s) => s.entry.id);
+  const withVerdict = await db.select({ stepId: memoryEntryAccountability.judgmentStepId })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.type, "judgment"),
+      eq(memoryEntries.status, "current"),
+      sql`${memoryEntryAccountability.judgmentStepId} IN (${sql.join(judgedIds.map((id) => sql`${id}`), sql`, `)})`,
+    ));
+  const judgedInDb = new Set(withVerdict.map((r) => r.stepId)).size;
+  const partial = judgedInDb < endedSteps.length;
+  if (partial) {
+    log.warn({ judgedInDb, stepsExpected: endedSteps.length }, "Judge finished without judging every ended step");
+  }
+  return { stepsJudged: judgedInDb, stepsExpected: endedSteps.length, partial, rounds, costUsd: totalCost };
 }

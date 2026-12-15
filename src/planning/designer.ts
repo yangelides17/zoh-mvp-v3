@@ -64,7 +64,13 @@ function designerInstructions(): string {
     "- Route at risk is YOUR decision, not code's. The portrait gives you the numbers.",
     "- Stall signal: 14 days without progress on the current milestone — flag it if unaddressed.",
     "- Nothing that changes what someone agreed to happens without their quoted yes.",
+    "- Every active rhythm needs a step or a decline_rhythm_need for today. A run that leaves one uncovered fails. Weekly rhythms: one step for the week covers all seven days.",
     "- When in doubt, do less. Plan the texts most likely to get an honest reply, and little else.",
+    // #465: four rules from simulated onboardings.
+    "- The newest texts win over older notes: when what they said recently contradicts an older memory or note, go with what they said.",
+    "- When someone has gone quiet, plan one warm text and don't stack others on the same day. Piling on texts doesn't bring people back; one genuine question does.",
+    "- When something changes (a new commitment, a completed step, a new message), recheck any texts already planned for today and tomorrow. Cancel or move ones that no longer fit.",
+    "- Never mention a forgotten topic. If the portrait lists forget topics, check every planned text and brief claim against them.",
     "",
     // #445: how a step is designed, from the voice page (docs/coach-voice.md, "Designing steps").
     "## Designing steps",
@@ -86,7 +92,7 @@ export async function runDesigner(
   db: Db,
   tester: Tester,
   model: ClaudeModel,
-  checker: ClaudeModel | undefined,
+  checker: ClaudeModel,
   now: Date,
   runId: string,
   log: Logger,
@@ -106,7 +112,9 @@ export async function runDesigner(
     },
   ];
 
-  const toolCtx: ToolContext = { db, tester, now, runId, checker };
+  // #465 F31/G8: the quiet-hours clock, so add_wakeup rejects times in quiet hours.
+  const quietClock = { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd };
+  const toolCtx: ToolContext = { db, tester, now, runId, checker, quietClock };
 
   let totalCost = 0;
   let stepsDesigned = 0;

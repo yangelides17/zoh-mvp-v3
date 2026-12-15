@@ -55,7 +55,8 @@ describe("N6 · dates use the person's time zone", () => {
     const now = new Date("2026-12-01T23:00:00Z");
     const committed = await seedCommitment(db, tester, new Date("2026-11-20T12:00:00Z"));
 
-    const ctx: ToolContext = { db, tester, now, runId: "test-run" };
+    const { FakeClaudeModel } = await import("./helpers.js");
+    const ctx: ToolContext = { db, tester, now, runId: "test-run", checker: new FakeClaudeModel("SAFE"), quietClock: { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd } };
     await executeDesignerTool(ctx, "flag_route_at_risk", {
       commitment_id: `e:${committed.commitment.id.slice(0, 8)}`,
       reason: "off track",

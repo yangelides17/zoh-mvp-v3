@@ -13,6 +13,7 @@ import type { Db } from "../db/client.js";
 import {
   memoryEntries,
   memoryEntryAccountability,
+  onboardingCalls,
   scheduleEntries,
   type Tester,
 } from "../db/schema.js";
@@ -125,6 +126,14 @@ export async function buildPlanningPortrait(
   // Person card and priorities
   sections.push(...(await notesSections(db, tester)));
 
+  // N11: during onboarding, show the planner what was agreed on the call so it designs matching steps.
+  // The call notes include an "Agreed on the call" section with what, how often, when, proof.
+  const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt })
+    .from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  if (call?.notes && !call.filedAt) {
+    sections.push(`FROM THEIR ONBOARDING CALL\n${call.notes}`);
+  }
+
   // Active goal pages
   const goalPages = await getActiveGoalPages(db, tester.id, date);
   const goalViews: GoalPageView[] = [];
@@ -213,7 +222,27 @@ export async function buildPlanningPortrait(
   }
 
   // #445: the texts their rules call for today and tomorrow, resolved against the steps' expected times.
-  sections.push(...ruleNeedsSection(await ruleNeeds(db, tester, [date, addDays(date, 1)], now), tz));
+  // #465 N1: filter out onboarding_followup on non-fire days. Check each date separately,
+  // so a fire day today doesn't leak tomorrow's follow-up (and vice versa).
+  const tomorrow = addDays(date, 1);
+  let needs = await ruleNeeds(db, tester, [date, tomorrow], now);
+  if (tester.phase === "onboarding") {
+    const { onboardingFollowupAllowed } = await import("../schedule/dispatcher.js");
+    const { rulesWithKeys } = await import("../schedule/store.js");
+    const keyed = await rulesWithKeys(db, tester.id);
+    const followupRuleId = keyed.find((r) => r.key === "onboarding_followup")?.id;
+    if (followupRuleId) {
+      // Check today and tomorrow independently
+      const todayAllowed = await onboardingFollowupAllowed(db, tester, now);
+      const tomorrowNow = new Date(now.getTime() + 24 * 60 * 60_000);
+      const tomorrowAllowed = await onboardingFollowupAllowed(db, tester, tomorrowNow);
+      needs = needs.filter((n) => {
+        if (n.ruleId !== followupRuleId) return true;
+        return n.date === date ? todayAllowed : tomorrowAllowed;
+      });
+    }
+  }
+  sections.push(...ruleNeedsSection(needs, tz));
 
   // Goal proposals pending
   const { goalProposals } = await import("../db/schema.js");

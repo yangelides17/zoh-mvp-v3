@@ -217,7 +217,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       while (clock.now() < dayEndTime && totalCost < budget) {
         // Calculate next 10-minute boundary
         const nowMs = clock.now().getTime();
-        const next10min = new Date(Math.ceil(nowMs / TICK_STEP_MS) * TICK_STEP_MS);
+        // #465: Math.ceil returns the same time when already on a mark; always advance.
+        const next10min = new Date((Math.floor(nowMs / TICK_STEP_MS) + 1) * TICK_STEP_MS);
         const target = new Date(Math.min(next10min.getTime(), dayEndTime.getTime()));
 
         if (target.getTime() <= nowMs) break;
@@ -241,8 +242,9 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
           await app.keeper.tick(clock.now());
         }
 
-        // Tick dispatcher
+        // Tick dispatcher + wait for any planner work it enqueued
         await app.dispatcher.tick(clock.now());
+        await app.dispatcher.waitForPlanner();
 
         // Check for new ZOH texts
         const newTexts = getNewTexts(app, entries);
@@ -297,6 +299,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
         // After persona action, tick dispatcher once more for immediate reactions
         await app.dispatcher.tick(clock.now());
+        await app.dispatcher.waitForPlanner();
         const moreTexts = getNewTexts(app, entries);
         for (const text of moreTexts) {
           entries.push({
@@ -308,6 +311,13 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
         // Update cost
         totalCost = meter.dollars;
+      }
+
+      // #465: the day must reach the nightly pass (3am next day). If it didn't, the loop
+      // broke early (the tick bug or a budget stop), and the checks would be misleading.
+      const finalHour = localHour(clock.now(), timeZone);
+      if (finalHour < NIGHTLY_HOUR && totalCost < budget) {
+        throw new Error(`Day ${day} ended at ${formatLocalTime(clock.now(), timeZone)} without reaching ${NIGHTLY_HOUR}:00. The event loop broke early.`);
       }
 
       // End of day checks with the right expectations for this day

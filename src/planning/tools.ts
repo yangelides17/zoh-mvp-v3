@@ -23,11 +23,11 @@ import {
 import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findMessage, findPage, getForgetTopics } from "../memory/store.js";
 import { alertOnJudgment } from "../memory/judgment-alerts.js";
 import { writeBrief } from "../schedule/brief.js";
-import { addEntry as addScheduleEntry, declineNeed, type StoreError } from "../schedule/store.js";
+import { addEntry as addScheduleEntry, cancelEntry, changeEntry, declineNeed, type StoreError } from "../schedule/store.js";
 import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
 import { entryRef, pageRef } from "../memory/store.js";
-import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
-import { parseLocalDateTime } from "../time.js";
+import { searchMemory, accountabilitySensitiveCheck } from "../memory/writer.js";
+import { parseLocalDateTime, quietNow } from "../time.js";
 import { localDate } from "../coach/state.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
@@ -146,6 +146,33 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       refs: { type: "object", description: "Message/entry refs showing the signal" },
     }, ["signal"]),
   },
+  // #465 F10: planner can cancel, move, and replace its own items.
+  {
+    name: "cancel_wakeup",
+    description: "Cancel a pending schedule entry (by its UUID). Only the planner's own entries.",
+    input_schema: obj({
+      entry_id: str("The schedule entry UUID"),
+      reason: str("Why this text is no longer needed"),
+    }, ["entry_id", "reason"]),
+  },
+  {
+    name: "move_wakeup",
+    description: "Move a pending schedule entry to a new time.",
+    input_schema: obj({
+      entry_id: str("The schedule entry UUID"),
+      new_due_at: str("New tester-local time: YYYY-MM-DDTHH:MM"),
+      reason: str("Why the time is changing"),
+    }, ["entry_id", "new_due_at", "reason"]),
+  },
+  {
+    name: "replace_step",
+    description: "Replace an open step with a new one. Only when the step has no log, no verdict, and its period hasn't ended. The old step closes with no verdict.",
+    input_schema: obj({
+      old_step_id: str("The step entry ref to replace (e:xxxxxxxx)"),
+      text: str("The new step's action text"),
+      reason: str("Why the step is being replaced"),
+    }, ["old_step_id", "text", "reason"]),
+  },
   // Discovery tools (read-only)
   {
     name: "open_pages",
@@ -198,7 +225,10 @@ export interface ToolContext {
   tester: Tester;
   now: Date;
   runId: string;
-  checker?: import("../claude/replier.js").ClaudeModel;
+  /** #465 G8: required — leaving it out doesn't compile. */
+  checker: import("../claude/replier.js").ClaudeModel;
+  /** #465 G8: required — the quiet-hours clock so add_wakeup rejects times in quiet hours. */
+  quietClock: import("../time.js").QuietClock;
 }
 
 /** Execute a judge tool call. Returns the text result. */
@@ -281,6 +311,28 @@ export async function executeDesignerTool(
       const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
       const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
 
+      // #465 N18: idempotent — if an open step with the same text, commitment, period, and date
+      // exists, return it. (Multiple different steps for the same commitment+period+date are fine,
+      // e.g. "3 quiz questions a day" produces 3 steps with different texts.)
+      const [existing] = await db
+        .select({ id: memoryEntries.id })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(
+          eq(memoryEntries.testerId, tester.id),
+          eq(memoryEntries.type, "step"),
+          eq(memoryEntries.status, "open"),
+          eq(memoryEntries.text, input.text),
+          eq(memoryEntries.when, input.period_date),
+          eq(memoryEntryAccountability.commitmentId, commitmentId),
+          eq(memoryEntryAccountability.period, input.period),
+        ))
+        .limit(1);
+      if (existing) {
+        const calls = input.period === "day" ? ruleNeedsSection(await ruleNeeds(db, tester, [input.period_date], now), tester.timeZone) : [];
+        return [`Step already exists: ${entryRef(existing.id)} for ${input.period_date} (same step text + commitment + period)`, ...calls].join("\n");
+      }
+
       // Fix 4: step + detail + rhythm_need in one transaction
       const entry = await db.transaction(async (tx) => {
         const e = await addEntry(tx, {
@@ -317,11 +369,12 @@ export async function executeDesignerTool(
         ? parseLocalDateTime(input.too_late_at, tester.timeZone)
         : new Date(dueAt.getTime() + 2 * 60 * 60_000);
 
-      // Sensitive check on the brief-visible fields (full check, tier 3)
+      // #465 N15 (DEC-6): planned texts use the narrow check — their own health OK, other people's
+      // sensitive details blocked. Memory entries and summaries keep the full check (DEC-7).
       if (ctx.checker) {
         const forgetTopics = await getForgetTopics(db, tester.id);
-        const rejection = await sensitiveCheck(ctx.checker, `${input.purpose}: ${input.why}`, forgetTopics);
-        if (rejection) return `Blocked by sensitive check: ${rejection}`;
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, `${input.purpose}: ${input.why}`, forgetTopics);
+        if (rejection) return `Blocked by accountability check: ${rejection}`;
       }
 
       // #445: a text planned from one of their rules carries the rule, so it's written for that moment and goes off
@@ -334,6 +387,7 @@ export async function executeDesignerTool(
         ruleNeed = needs.find((n) => !n.windowEmpty && dueAt.getTime() >= n.windowFrom && dueAt.getTime() <= n.windowTo);
         if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
       }
+      // #465 F31: pass the quiet-hours clock so the store rejects texts in quiet hours.
       const result = await addScheduleEntry(db, {
         testerId: tester.id,
         dueAt,
@@ -344,6 +398,8 @@ export async function executeDesignerTool(
         createdBy: "planner",
         ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : {}),
         reason: input.reason,
+        timeZone: tester.timeZone,
+        quietClock: ctx.quietClock,
         now,
       });
       if ("ok" in result && !result.ok) return `Failed: ${(result as StoreError).error}`;
@@ -374,10 +430,11 @@ export async function executeDesignerTool(
     }
 
     case "write_brief": {
+      // #465 N15 (DEC-6): the brief uses the narrow check, same as planned texts.
       if (ctx.checker) {
         const forgetTopics = await getForgetTopics(db, tester.id);
-        const rejection = await sensitiveCheck(ctx.checker, input.brief, forgetTopics);
-        if (rejection) return `Brief blocked by sensitive check: ${rejection}`;
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, input.brief, forgetTopics);
+        if (rejection) return `Brief blocked by accountability check: ${rejection}`;
       }
       const brief = await writeBrief(db, {
         testerId: tester.id,
@@ -414,10 +471,24 @@ export async function executeDesignerTool(
     case "decline_rhythm_need": {
       const rhythmId = await resolveEntryRef(db, tester.id, input.rhythm_id);
       if (!rhythmId) return `Rhythm not found: ${input.rhythm_id}`;
-      await db
-        .update(rhythmNeeds)
-        .set({ declinedReason: input.reason })
-        .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)));
+      // #465 N17: upsert — a decline with no step has no existing rhythm_needs row.
+      const [existing] = await db.select({ id: rhythmNeeds.id })
+        .from(rhythmNeeds)
+        .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)))
+        .limit(1);
+      if (existing) {
+        await db.update(rhythmNeeds).set({ declinedReason: input.reason }).where(eq(rhythmNeeds.id, existing.id));
+      } else {
+        // Find the rhythm's commitment from its detail
+        const [detail] = await db.select({ serves: memoryEntryAccountability.servesCommitments })
+          .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, rhythmId)).limit(1);
+        const commitmentId = detail?.serves?.[0];
+        await db.insert(rhythmNeeds).values({
+          rhythmId, commitmentId: commitmentId ?? rhythmId, testerId: tester.id,
+          period: "day", periodDate: input.period_date, stepId: null,
+          declinedReason: input.reason,
+        }).onConflictDoNothing();
+      }
       return `Rhythm need declined for ${input.period_date}: ${input.reason}`;
     }
 
@@ -446,6 +517,112 @@ export async function executeDesignerTool(
         refs: input.refs ?? {},
       });
       return `Goal proposed: ${input.signal}`;
+    }
+
+    // #465 F10: planner can cancel, move, and replace its own items.
+    case "cancel_wakeup": {
+      if (!input.entry_id || !/^[0-9a-f-]{36}$/i.test(input.entry_id)) return `Invalid entry ID: ${input.entry_id ?? "(missing)"}`;
+      const { scheduleEntries: se } = await import("../db/schema.js");
+      const [entry] = await db.select().from(se).where(eq(se.id, input.entry_id)).limit(1);
+      if (!entry) return `Entry not found: ${input.entry_id}`;
+      if (entry.testerId !== tester.id) return `Entry belongs to a different person`;
+      if (entry.createdBy !== "planner") return `Only the planner's own entries can be cancelled (this one was created by ${entry.createdBy})`;
+      const result = await cancelEntry(db, input.entry_id, input.reason, "planner", now);
+      if (!result.ok) return `Failed: ${result.error}`;
+      return `Wake-up cancelled: ${input.entry_id}`;
+    }
+
+    case "move_wakeup": {
+      if (!input.entry_id || !/^[0-9a-f-]{36}$/i.test(input.entry_id)) return `Invalid entry ID: ${input.entry_id ?? "(missing)"}`;
+      const newDue = parseLocalDateTime(input.new_due_at, tester.timeZone);
+      // #465: refuse quiet hours for moves
+      if (ctx.quietClock && quietNow(newDue, ctx.quietClock)) {
+        return `Failed: ${input.new_due_at} is in quiet hours`;
+      }
+      const { scheduleEntries: se } = await import("../db/schema.js");
+      const [entry] = await db.select().from(se).where(eq(se.id, input.entry_id)).limit(1);
+      if (!entry) return `Entry not found: ${input.entry_id}`;
+      if (entry.testerId !== tester.id) return `Entry belongs to a different person`;
+      if (entry.createdBy !== "planner") return `Only the planner's own entries can be moved (this one was created by ${entry.createdBy})`;
+      const shift = newDue.getTime() - entry.dueAt.getTime();
+      const result = await changeEntry(db, {
+        entryId: input.entry_id,
+        dueAt: newDue,
+        tooLateAt: new Date(entry.tooLateAt.getTime() + shift),
+        reason: input.reason,
+        by: "planner",
+        now,
+      });
+      if (!result.ok) return `Failed: ${result.error}`;
+      return `Wake-up moved to ${input.new_due_at}: ${input.entry_id}`;
+    }
+
+    case "replace_step": {
+      const oldStepId = await resolveEntryRef(db, tester.id, input.old_step_id);
+      if (!oldStepId) return `Step not found: ${input.old_step_id}`;
+      const [oldStep] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, oldStepId)).limit(1);
+      if (!oldStep || oldStep.type !== "step") return `Not a step: ${input.old_step_id}`;
+      if (oldStep.status !== "open") return `Step is not open (${oldStep.status}): can't replace`;
+      const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, oldStepId)).limit(1);
+      if (!detail?.commitmentId || !oldStep.pageId) return `Step has no commitment: can't replace`;
+      // DEC-23: no verdict (check through judgmentStepId on judgment entries).
+      const [judgment] = await db.select({ id: memoryEntries.id })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "judgment"), eq(memoryEntryAccountability.judgmentStepId, oldStepId)))
+        .limit(1);
+      if (judgment) return `Step already has a verdict: can't replace`;
+      // DEC-23: no log.
+      const logs = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "log"), eq(memoryEntryAccountability.stepId, oldStepId)))
+        .limit(1);
+      if (logs.length > 0) return `Step has a log: can't replace`;
+      // DEC-23: period hasn't ended. Weekly: ends on Sunday (when + 6), not Monday.
+      const today = localDate(now, tester.timeZone);
+      const { addDays: ad } = await import("../time.js");
+      const periodEnd = detail.period === "week" && oldStep.when ? ad(oldStep.when, 6) : oldStep.when;
+      if (periodEnd && periodEnd < today) return `Step's period has ended (${periodEnd} < ${today}): can't replace`;
+      // Accountability checker on the new text
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, input.text, forgetTopics);
+        if (rejection) return `Blocked by accountability check: ${rejection}`;
+      }
+      // All checks passed — do everything in one transaction.
+      const { schedulePointers: spTable, scheduleEntries: se } = await import("../db/schema.js");
+      const { upsertRhythmNeed } = await import("./needs.js");
+      const newStep = await db.transaction(async (tx) => {
+        // Drop the old step
+        await tx.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, oldStepId));
+        // Create the new step with carryover
+        const e = await addEntry(tx, {
+          pageId: oldStep.pageId!, testerId: tester.id, type: "step", text: input.text,
+          when: oldStep.when ?? undefined,
+        }, now);
+        await addAccountabilityDetail(tx, e.id, tester.id, {
+          commitmentId: detail.commitmentId,
+          period: detail.period,
+          rhythmVersionId: detail.rhythmVersionId ?? undefined,
+          milestoneId: detail.milestoneId ?? undefined,
+          todoId: detail.todoId ?? undefined,
+          plannedDay: detail.plannedDay ?? undefined,
+        });
+        // Carry over rhythm need + expected times
+        if (detail.rhythmVersionId && oldStep.when) {
+          const [oldNeed] = await tx.select().from(rhythmNeeds)
+            .where(eq(rhythmNeeds.stepId, oldStepId)).limit(1);
+          await upsertRhythmNeed(tx, tester.id, e.id, detail.rhythmVersionId, detail.commitmentId!,
+            oldStep.when, detail.period ?? "day", oldNeed?.expectedWorkTimes ?? []);
+        }
+        // Move schedule pointers from old step to new step
+        const prefix = oldStepId.slice(0, 8);
+        await tx.update(spTable)
+          .set({ ref: e.id.slice(0, 8) })
+          .where(and(eq(spTable.kind, "memory_entry"), eq(spTable.ref, prefix)));
+        return e;
+      });
+      return `Step replaced: ${entryRef(oldStepId)} → ${entryRef(newStep.id)} "${input.text}"`;
     }
 
     // Discovery tools

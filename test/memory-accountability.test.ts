@@ -29,7 +29,7 @@ import {
   getCommitmentsForGoal,
   orderKeyBetween,
 } from "../src/memory/milestone-tools.js";
-import { verifyQuotedYes } from "../src/memory/quoted-yes.js";
+import { verifyQuotedYes } from "../src/planning/verify.js";
 import { checkDuplicateLog, checkGoalHasCommitment, checkDuplicateJudgment } from "../src/memory/structure-checks.js";
 import { computeAdherence, computePatterns, checkStallSignal, computeStreak, goalPageView } from "../src/memory/views.js";
 import { makeDb } from "./helpers.js";
@@ -337,23 +337,26 @@ describe("milestone tools", () => {
 
 describe("quoted-yes verification", () => {
   it("passes when quote exists in the cited message", async () => {
-    const result = await verifyQuotedYes(db, "I commit to studying 2 hours a day", inboundMsg.id, tester.id);
+    const ref = `m:${inboundMsg.id.slice(0, 8)}`;
+    const result = await verifyQuotedYes(db, tester, "I commit to studying 2 hours a day", ref, NOW);
     expect(result.ok).toBe(true);
   });
 
   it("fails when quote is not in the message", async () => {
-    const result = await verifyQuotedYes(db, "I never said this", inboundMsg.id, tester.id);
+    const ref = `m:${inboundMsg.id.slice(0, 8)}`;
+    const result = await verifyQuotedYes(db, tester, "I never said this", ref, NOW);
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/does not appear/);
+    if (!result.ok) expect(result.error).toMatch(/not found/);
   });
 
   it("fails for an outbound message", async () => {
     const [outbound] = (await db.insert(messages).values({
       direction: "outbound", contactNumber: tester.phone, content: "ZOH's reply", createdAt: NOW,
     }).returning()) as [Message];
-    const result = await verifyQuotedYes(db, "ZOH's reply", outbound.id, tester.id);
+    const ref = `m:${outbound.id.slice(0, 8)}`;
+    const result = await verifyQuotedYes(db, tester, "ZOH's reply", ref, NOW);
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/not from the person/);
+    if (!result.ok) expect(result.error).toMatch(/from ZOH/);
   });
 });
 
@@ -789,25 +792,31 @@ describe("quoted-yes refusals", () => {
     const [outbound] = (await db.insert(messages).values({
       direction: "outbound", contactNumber: tester.phone, content: "ZOH said this", createdAt: NOW,
     }).returning()) as [Message];
-    const result = await verifyQuotedYes(db, "ZOH said this", outbound.id, tester.id);
+    const ref = `m:${outbound.id.slice(0, 8)}`;
+    const result = await verifyQuotedYes(db, tester, "ZOH said this", ref, NOW);
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/not from the person/);
+    if (!result.ok) expect(result.error).toMatch(/from ZOH/);
   });
 
   it("refuses when message is too old", async () => {
-    const oldDate = new Date(NOW.getTime() - 8 * 24 * 60 * 60 * 1000); // 8 days ago
+    // 3 days ago: over 48h (the verify window). Move contextStartedAt earlier so findMessage sees it.
+    const oldDate = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000);
+    await db.update(testers).set({ contextStartedAt: new Date(NOW.getTime() - 10 * 24 * 60 * 60 * 1000) }).where(eq(testers.id, tester.id));
+    const fresh = { ...tester, contextStartedAt: new Date(NOW.getTime() - 10 * 24 * 60 * 60 * 1000) };
     const [oldMsg] = (await db.insert(messages).values({
       direction: "inbound", contactNumber: tester.phone, content: "I agree", createdAt: oldDate,
     }).returning()) as [Message];
-    const result = await verifyQuotedYes(db, "I agree", oldMsg.id, tester.id);
+    const ref = `m:${oldMsg.id.slice(0, 8)}`;
+    const result = await verifyQuotedYes(db, fresh, "I agree", ref, NOW);
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/days old/);
+    if (!result.ok) expect(result.error).toMatch(/too old/);
   });
 
   it("refuses when quote is not in the message", async () => {
-    const result = await verifyQuotedYes(db, "words not in the message", inboundMsg.id, tester.id);
+    const ref = `m:${inboundMsg.id.slice(0, 8)}`;
+    const result = await verifyQuotedYes(db, tester, "words not in the message", ref, NOW);
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/does not appear/);
+    if (!result.ok) expect(result.error).toMatch(/not found/);
   });
 });
 
