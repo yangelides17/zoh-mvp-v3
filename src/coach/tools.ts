@@ -122,6 +122,8 @@ const schemas = {
     reason: text(500), log_ids: z.array(text(40)).optional(),
     rhythm_quote: text(300).optional(),
     constraint_break_notes: text(300).optional(), source_message: text(40).optional(),
+    // #465 N25: required for missed — 'said_no' (cite log/message) or 'no_word'
+    missed_basis: z.enum(["said_no", "no_word"]).optional(),
   }).strict(),
   accept_goal_proposal: z.object({ proposal_id: text(40) }).strict(),
   decline_goal_proposal: z.object({ proposal_id: text(40) }).strict(),
