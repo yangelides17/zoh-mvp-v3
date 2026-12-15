@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
@@ -1617,6 +1617,48 @@ export async function writeDay(
   }
 
   return true;
+}
+
+/**
+ * #465 F27: store unfiled atoms from a writeDay run into personNoteRuns.unfiledAtoms
+ * so the next night's pass can include them. Called by the keeper when writeDay returns false.
+ */
+export async function storeUnfiledAtoms(db: Db, testerId: string, date: string, at: Date): Promise<void> {
+  const { personNoteRuns } = await import("../db/schema.js");
+  // Find the latest run for this tester and date
+  const [run] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), eq(personNoteRuns.date, date)))
+    .orderBy(desc(personNoteRuns.startedAt))
+    .limit(1);
+  if (!run) return;
+  // Read unfiled atoms from the daily metadata
+  const [daily] = await db.select().from(memoryDaily)
+    .where(and(eq(memoryDaily.testerId, testerId), eq(memoryDaily.date, date)));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const meta = daily?.metadata as any;
+  if (!meta?.unfiled_atoms?.length) return;
+  await db.update(personNoteRuns)
+    .set({ unfiledAtoms: meta.unfiled_atoms })
+    .where(eq(personNoteRuns.id, run.id));
+}
+
+/**
+ * #465 F27: load unfiled atoms from the previous night's personNoteRuns row,
+ * so they can be included in tonight's pass. Returns the atom objects or [].
+ */
+export async function loadUnfiledAtoms(db: Db, testerId: string): Promise<unknown[]> {
+  const { personNoteRuns } = await import("../db/schema.js");
+  // The latest run with unfiled atoms
+  const [run] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)))
+    .orderBy(desc(personNoteRuns.startedAt))
+    .limit(1);
+  if (!run?.unfiledAtoms) return [];
+  // Clear them so they're only retried once
+  await db.update(personNoteRuns)
+    .set({ unfiledAtoms: null })
+    .where(eq(personNoteRuns.id, run.id));
+  return Array.isArray(run.unfiledAtoms) ? run.unfiledAtoms : [];
 }
 
 // ─── Render for snapshots ────────────────────────────────────────────

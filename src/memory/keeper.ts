@@ -169,7 +169,13 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     let failed = false;
     for (const date of daysDue(tester, now)) {
       try {
-        await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
+        const complete = await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
+        // #465 F27: if writeDay returned false (unfiled atoms), store them in personNoteRuns
+        if (!complete) {
+          const { storeUnfiledAtoms } = await import("./writer.js");
+          await storeUnfiledAtoms(deps.db, tester.id, date, now);
+          deps.log.warn({ contact: maskNumber(tester.phone), date }, "Memory pass had unfiled atoms; stored for next night");
+        }
         await updateTester(deps.db, tester.id, { memoryThrough: date });
         tester.memoryThrough = date;
         written.push(date);
