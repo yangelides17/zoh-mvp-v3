@@ -24,8 +24,8 @@ const TZ = "America/New_York";
 const PASSWORD = "open sesame";
 const SECRET = "console-test-secret";
 const silent = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
-const NOTES = "Their goal and why it matters to them: the Rubik's cube, to show their nephew.\nWhat's in the way: gets stuck after the white cross.\nTheir week: free after dinner, around 8 pm.";
-const NOTES_JSON = JSON.stringify({ notes: NOTES, goalSlug: "fun_skill", step: "Solve the white cross, 10 minutes", minutes: 10, timeZone: "America/Chicago", proof: "video", note: "Wants to show their nephew." });
+const NOTES = "Their goal and why it matters to them: the Rubik's cube, to show their nephew.\nWhat's in the way: gets stuck after the white cross.\nTheir week: free after dinner, around 8 pm.\nAgreed on the call:\n- What: Solve the white cross, 10 minutes\n- How often: every day\n- When: after dinner, around 8 pm\n- How long: 10 minutes\n- Proof: video";
+const NOTES_JSON = JSON.stringify({ notes: NOTES, goalSlug: "fun_skill", minutes: 10, timeZone: "America/Chicago", proof: "video", note: "Wants to show their nephew." });
 
 let t: TestApp;
 let now: Date;
@@ -286,7 +286,8 @@ describe("during the call, before the plan is locked", () => {
     await text("yeah that's what we said");
     const system = coachModel.requests.at(-1)!.system.map((b) => b.text).join("\n");
     expect(system).toContain("The founder confirmed the onboarding call.");
-    expect(system).toContain("call make_commitment with the goal and their words");
+    // S1: the afterCall section asks "Does that sound right?" — their reply saves it
+    expect(system).toContain("Does that sound right?");
     expect(system).not.toContain('ONBOARDING (phase "onboarding")');
     expect(coachModel.stateOf()).toContain("Goal picked on their call:");
     expect(coachModel.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));

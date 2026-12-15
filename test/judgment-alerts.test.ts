@@ -95,7 +95,9 @@ describe("a first commitment toward a new goal", () => {
 
     // The rhythm goes on that page, and a second commitment naming the same goal reuses it.
     expect(await tool("make_rhythm", { goal_page_id: pageRef(goal.id), text: "Every night before bed", serves_commitments: [entryRef((await db.select().from(memoryEntries).where(eq(memoryEntries.type, "commitment")))[0]!.id)], quoted_yes: "10 pages every night works for me", source_message: messageRef(said.id) }, now)).toMatchObject({ ok: true });
-    expect(await tool("make_commitment", { goal_title: "read more than i scroll", goal_area: "Reading", text: "A book a month", quoted_yes: "10 pages every night works for me", source_message: messageRef(said.id) }, now)).toMatchObject({ ok: true });
+    // #465: a second commitment under the same goal needs its own yes (same-quote-same-goal duplicate check).
+    const said2 = await yes("yes, a book a month too", at(DAY1, "12:00"));
+    expect(await tool("make_commitment", { goal_title: "read more than i scroll", goal_area: "Reading", text: "A book a month", quoted_yes: "a book a month too", source_message: messageRef(said2.id) }, now)).toMatchObject({ ok: true });
     expect((await db.select().from(memoryPages).where(eq(memoryPages.kind, "goal")))).toHaveLength(1);
   });
 

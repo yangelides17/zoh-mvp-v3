@@ -1559,12 +1559,12 @@
    "reason": "since the answer is something the team wants, not something they owe"
   },
   {
-   "text": "Create a commitment under a goal, on their quoted yes from a recent message. For a goal they already have, give goal_page_id. For a new goal (their first, after onboarding or their call, or another one), give goal_title and goal_area instead and its page is made with the commitment, because a goal only exists once they've agreed to something toward it.",
+   "text": "Create a commitment under a goal, on their quoted yes from a recent message. Code finds the message containing the quote automatically — you give only the quote. For a goal they already have, give goal_page_id. For a new goal (their first, after onboarding or their call, or another one), give goal_title and goal_area instead and its page is made with the commitment, because a goal only exists once they've agreed to something toward it.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_commitment > description",
    "kind": "tool description",
    "change": "new",
-   "reason": "because a goal only exists once they've agreed to something toward it"
+   "rule": false
   },
   {
    "text": "p: ref of the goal page, when it exists",
@@ -1599,7 +1599,7 @@
    "rule": false
   },
   {
-   "text": "m: ref of the message containing the quote",
+   "text": "m: ref — optional, code finds it automatically",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_commitment > description",
    "kind": "tool description",
@@ -1607,7 +1607,7 @@
    "rule": false
   },
   {
-   "text": "New version of a commitment (new wording, same route). Needs a fresh quoted yes.",
+   "text": "New version of a commitment (new wording, same route). Needs a fresh quoted yes. Code finds the source message automatically.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_commitment > description",
    "kind": "tool description",
@@ -1623,7 +1623,7 @@
    "rule": false
   },
   {
-   "text": "m: ref",
+   "text": "m: ref — optional",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_commitment > description",
    "kind": "tool description",
@@ -1631,7 +1631,7 @@
    "rule": false
   },
   {
-   "text": "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes.",
+   "text": "Create a rhythm (when and how often) serving one or more commitments. Needs quoted yes. Code finds the source message automatically.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_rhythm > description",
    "kind": "tool description",
@@ -1647,6 +1647,14 @@
    "rule": false
   },
   {
+   "text": "m: ref — optional, code finds it automatically",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > make_rhythm > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
    "text": "YYYY-MM-DD for temporary rhythm",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > make_rhythm > description",
@@ -1655,7 +1663,7 @@
    "rule": false
   },
   {
-   "text": "New version of a rhythm. Needs a fresh quoted yes. streak_choice: carry (keep streak) or restart.",
+   "text": "New version of a rhythm. Needs a fresh quoted yes. Code finds the source message automatically. streak_choice: carry (keep streak) or restart.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > change_rhythm > description",
    "kind": "tool description",
@@ -1663,7 +1671,15 @@
    "rule": false
   },
   {
-   "text": "Pause a commitment or rhythm (the person asked). No steps designed, needs frozen, streak frozen.",
+   "text": "m: ref — optional",
+   "file": "src/coach/tools.ts",
+   "where": "TOOL_DEFINITIONS > change_rhythm > description",
+   "kind": "tool description",
+   "change": "new",
+   "rule": false
+  },
+  {
+   "text": "Pause a commitment or rhythm (the person asked). No steps designed, needs frozen, streak frozen. Code uses their latest message.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > pause_accountability > description",
    "kind": "tool description",
@@ -1679,7 +1695,7 @@
    "rule": false
   },
   {
-   "text": "m: ref of their message asking",
+   "text": "m: ref — optional",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > pause_accountability > description",
    "kind": "tool description",
@@ -1687,7 +1703,7 @@
    "rule": false
   },
   {
-   "text": "Resume a paused commitment or rhythm. Triggers a review run.",
+   "text": "Resume a paused commitment or rhythm. Triggers a review run. Code uses their latest message.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > resume_accountability > description",
    "kind": "tool description",
@@ -1703,7 +1719,7 @@
    "rule": false
   },
   {
-   "text": "m: ref",
+   "text": "m: ref — optional",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > resume_accountability > description",
    "kind": "tool description",
@@ -1711,7 +1727,7 @@
    "rule": false
   },
   {
-   "text": "Record what happened (evidence, progress, proof). Link to a step when one exists; milestone inherited from the step. Extras without a link are accepted with a warning.",
+   "text": "Record what happened (evidence, progress, proof). Link to a step when one exists; milestone inherited from the step. Extras without a link are accepted with a warning. Code uses their latest message.",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > add_log > description",
    "kind": "tool description",
@@ -1719,7 +1735,7 @@
    "rule": false
   },
   {
-   "text": "m: ref of their message with the evidence",
+   "text": "m: ref — optional, uses latest message",
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > add_log > description",
    "kind": "tool description",
@@ -2453,6 +2469,20 @@
   },
   {
    "text": "Unknown accountability tool: ${name}",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > error",
+   "kind": "tool error",
+   "change": "new"
+  },
+  {
+   "text": "NOT SAVED",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > prefix",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "${prefix} — ${result.error}",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
@@ -6098,12 +6128,12 @@
    "rule": false
   },
   {
-   "text": "The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the \"when\" and \"how often\" in the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed. Ask once: \"Does that sound right?\", because one round lets them correct before it's saved. If they correct something, fix it and ask once more. When they confirm — explicitly or by stating what they'll do (\"gym 3x a week\") — call make_commitment with the goal and their words, and make_rhythm, because their own words are what gets saved. Two rounds is the limit, because a third ask feels like the coach isn't listening.",
+   "text": "The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the \"when\" and \"how often\" in the Agreed section of the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed. Ask once: \"Does that sound right?\", because their reply is what saves it. Never say anything is saved in this text, because nothing is saved yet. When they reply — explicitly or by stating what they'll do — their reply triggers the save. Two rounds is the limit, because a third ask feels like the coach isn't listening.",
    "file": "docs/coach-voice.md",
    "where": "After the call (rules: afterCall)",
    "kind": "rule",
    "change": "new",
-   "reason": "because their own words are what gets saved"
+   "reason": "The founder confirmed the onboarding call."
   },
   {
    "text": "They haven't had their onboarding call yet. Their goal and first step get built on that call, with a person who has heard them out, so until then you're a friendly front desk, not a coach: coaching now would start the conversation the call is for.",

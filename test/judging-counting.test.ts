@@ -94,8 +94,10 @@ async function latest(type: "commitment" | "rhythm" | "log"): Promise<MemoryEntr
 }
 
 async function commit(text = "Study for the AUD exam", onPage = goalPage): Promise<MemoryEntry> {
+  // #465: each commitment gets its own yes message so the same-quote-same-goal duplicate check doesn't block it.
+  const [msg] = await db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: `Yes: ${text}`, createdAt: NOW }).returning();
   const before = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.type, "commitment"));
-  const result = await makeCommitment(db, tester, { goal_page_id: pageRef(onPage.id), text, quoted_yes: YES, source_message: messageRef(yesMsg.id) }, NOW);
+  const result = await makeCommitment(db, tester, { goal_page_id: pageRef(onPage.id), text, quoted_yes: text, source_message: messageRef(msg!.id) }, NOW);
   if (!result.ok) throw new Error(result.error);
   const after = await db.select().from(memoryEntries).where(eq(memoryEntries.type, "commitment"));
   return after.find((a) => !before.some((b) => b.id === a.id))!;

@@ -32,8 +32,16 @@ import {
 } from "../memory/store.js";
 import { accountabilitySensitiveCheck } from "../memory/writer.js";
 import { alertOnJudgment } from "../memory/judgment-alerts.js";
-import { verifyQuotedYes, verifySourceMessage } from "../planning/verify.js";
+import { verifyQuotedYes, verifySourceMessage, findProposalMessage, findQuotedYes, type VerifyResult } from "../planning/verify.js";
+import { findMessageForSource } from "../memory/store.js";
 import type { ClaudeModel } from "../claude/replier.js";
+
+/** When no source_message is given, use the person's latest inbound message. */
+async function resolveLatestInbound(db: Db, tester: Tester, now: Date): Promise<VerifyResult> {
+  const id = await findMessageForSource(db, tester);
+  if (!id) return { ok: false, error: "NOT SAVED — no recent inbound message found" };
+  return { ok: true, messageId: id };
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -84,16 +92,43 @@ async function alertAccountabilityVersion(db: Db, testerId: string, type: "commi
 
 export async function makeCommitment(
   db: Db, tester: Tester, input: {
-    goal_page_id?: string; goal_title?: string; goal_area?: string; text: string; quoted_yes: string; source_message: string;
+    goal_page_id?: string; goal_title?: string; goal_area?: string; text: string; quoted_yes: string; source_message?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
+  // F1 (DEC-12): when no source_message is given, search all inbound messages automatically.
+  const yesCheck = input.source_message
+    ? await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now)
+    : await findQuotedYes(db, tester, input.quoted_yes, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
+
+  // N8 (DEC-16): refuse duplicates BEFORE creating a goal page (5a: no empty leftovers).
+  // Check 1: same normalized text, still open.
+  const normText = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const openCommitments = await db.select({ id: memoryEntries.id, text: memoryEntries.text, pageId: memoryEntries.pageId })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+  if (openCommitments.some((e) => normText(e.text) === normText(input.text))) {
+    return { ok: false, error: "NOT SAVED — a commitment with the same text is already open" };
+  }
+  // Check 2: same quote from the same message under the same goal (even if reworded).
+  // Different quotes from the same message are fine (two things agreed in one text).
+  const sameQuoteMsg = await db.select({ id: memoryEntries.id, pageId: memoryEntries.pageId })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open"),
+      eq(memoryEntryAccountability.quoteMessageId, yesCheck.messageId),
+      eq(memoryEntryAccountability.quotedYes, input.quoted_yes),
+    ));
 
   let goalPageId: string | undefined;
   if (input.goal_page_id) {
     goalPageId = (await resolvePageRef(db, tester.id, input.goal_page_id)) ?? undefined;
     if (!goalPageId) return { ok: false, error: `Goal page not found: ${input.goal_page_id}` };
+    if (sameQuoteMsg.some((e) => e.pageId === goalPageId)) {
+      return { ok: false, error: "NOT SAVED — a commitment from that yes already exists under this goal" };
+    }
   } else {
     // #445: a first commitment toward a goal that has no page yet (a new person after their call, or a new goal):
     // the goal page is made with it, under its area, so their yes creates both.
@@ -101,14 +136,25 @@ export async function makeCommitment(
     const made = await newGoalPage(db, tester, input.goal_title, input.goal_area, now);
     if (!made.ok) return made;
     goalPageId = made.pageId;
+    if (sameQuoteMsg.some((e) => e.pageId === goalPageId)) {
+      return { ok: false, error: "NOT SAVED — a commitment from that yes already exists under this goal" };
+    }
   }
 
-  const entry = await addEntry(db, {
-    pageId: goalPageId, testerId: tester.id, type: "commitment",
-    text: input.text, sourceMessageId: yesCheck.messageId,
-  }, now);
-  await addAccountabilityDetail(db, entry.id, tester.id, {
-    quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId, routeVersion: 0,
+  // N10 (DEC-13): store ZOH's proposal message so a bare "yes" records what it answered.
+  const proposalMessageId = await findProposalMessage(db, tester, yesCheck.messageId);
+
+  // #465: entry and detail in one transaction (N8 guard + N10 proposal).
+  const entry = await db.transaction(async (tx) => {
+    const e = await addEntry(tx, {
+      pageId: goalPageId, testerId: tester.id, type: "commitment",
+      text: input.text, sourceMessageId: yesCheck.messageId,
+    }, now);
+    await addAccountabilityDetail(tx, e.id, tester.id, {
+      quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId, routeVersion: 0,
+      proposalMessageId: proposalMessageId ?? null,
+    });
+    return e;
   });
   // #443: the first commitment moves the tester to active (replaces choose_goal → lock_plan flow).
   if (tester.phase !== "active") {
@@ -147,10 +193,12 @@ async function newGoalPage(db: Db, tester: Tester, title: string, areaTitle: str
 
 export async function changeCommitment(
   db: Db, tester: Tester, input: {
-    commitment_id: string; text: string; quoted_yes: string; source_message: string;
+    commitment_id: string; text: string; quoted_yes: string; source_message?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
+  const yesCheck = input.source_message
+    ? await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now)
+    : await findQuotedYes(db, tester, input.quoted_yes, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
@@ -163,6 +211,9 @@ export async function changeCommitment(
   const [oldDetail] = await db.select({ routeVersion: memoryEntryAccountability.routeVersion })
     .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, commitmentId)).limit(1);
 
+  // N10 (DEC-13): store ZOH's proposal message.
+  const proposalMessageId = await findProposalMessage(db, tester, yesCheck.messageId);
+
   // #443 fix: replaceEntry, the detail row and the reference moves in one transaction.
   const newEntry = await db.transaction(async (tx) => {
     const entry = await replaceEntry(tx, oldEntry, {
@@ -172,6 +223,7 @@ export async function changeCommitment(
     await addAccountabilityDetail(tx, entry.id, tester.id, {
       quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
       routeVersion: oldDetail?.routeVersion ?? 0,
+      proposalMessageId: proposalMessageId ?? null,
     });
     return entry;
   });
@@ -185,14 +237,25 @@ export async function changeCommitment(
 export async function makeRhythm(
   db: Db, tester: Tester, input: {
     goal_page_id: string; text: string; serves_commitments: string[];
-    quoted_yes: string; source_message: string; until?: string; streak_choice?: string;
+    quoted_yes: string; source_message?: string; until?: string; streak_choice?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
+  // F1 (DEC-12): when no source_message is given, search all inbound messages automatically.
+  const yesCheck = input.source_message
+    ? await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now)
+    : await findQuotedYes(db, tester, input.quoted_yes, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
   if (!goalPageId) return { ok: false, error: `Goal page not found: ${input.goal_page_id}` };
+
+  // 5c: refuse a duplicate rhythm — same normalized text, same goal, still open.
+  const normRhythm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const openRhythms = await db.select({ id: memoryEntries.id, text: memoryEntries.text }).from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "open"), eq(memoryEntries.pageId, goalPageId)));
+  if (openRhythms.some((e) => normRhythm(e.text) === normRhythm(input.text))) {
+    return { ok: false, error: "NOT SAVED — a rhythm with the same text is already open under this goal" };
+  }
 
   const commitmentIds: string[] = [];
   for (const ref of input.serves_commitments) {
@@ -201,15 +264,23 @@ export async function makeRhythm(
     commitmentIds.push(id);
   }
 
-  const entry = await addEntry(db, {
-    pageId: goalPageId, testerId: tester.id, type: "rhythm",
-    text: input.text, sourceMessageId: yesCheck.messageId,
-  }, now);
-  await addAccountabilityDetail(db, entry.id, tester.id, {
-    servesCommitments: commitmentIds,
-    quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
-    untilDate: input.until ?? null,
-    streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
+  // N10 (DEC-13): store ZOH's proposal message.
+  const proposalMessageId = await findProposalMessage(db, tester);
+
+  // #465: entry and detail in one transaction.
+  const entry = await db.transaction(async (tx) => {
+    const e = await addEntry(tx, {
+      pageId: goalPageId, testerId: tester.id, type: "rhythm",
+      text: input.text, sourceMessageId: yesCheck.messageId,
+    }, now);
+    await addAccountabilityDetail(tx, e.id, tester.id, {
+      servesCommitments: commitmentIds,
+      quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
+      untilDate: input.until ?? null,
+      streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
+      proposalMessageId: proposalMessageId ?? null,
+    });
+    return e;
   });
 
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
@@ -222,11 +293,13 @@ export async function makeRhythm(
 export async function changeRhythm(
   db: Db, tester: Tester, input: {
     rhythm_id: string; text: string; serves_commitments?: string[];
-    quoted_yes: string; source_message: string; until?: string;
+    quoted_yes: string; source_message?: string; until?: string;
     streak_choice?: string; streak_reason?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
+  const yesCheck = input.source_message
+    ? await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now)
+    : await findQuotedYes(db, tester, input.quoted_yes, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const rhythmId = await resolveEntryRef(db, tester.id, input.rhythm_id);
@@ -277,10 +350,12 @@ export async function changeRhythm(
 // ─── pause / resume ───────────────────────────────────────────────────
 
 export async function pauseEntry(
-  db: Db, tester: Tester, input: { target: string; source_message: string; reason?: string },
+  db: Db, tester: Tester, input: { target: string; source_message?: string; reason?: string },
   now: Date,
 ): Promise<ToolResult> {
-  const sourceCheck = await verifySourceMessage(db, tester, input.source_message, now);
+  const sourceCheck = input.source_message
+    ? await verifySourceMessage(db, tester, input.source_message, now)
+    : await resolveLatestInbound(db, tester, now);
   if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
 
   const targetId = await resolveEntryRef(db, tester.id, input.target);
@@ -296,10 +371,12 @@ export async function pauseEntry(
 }
 
 export async function resumeEntry(
-  db: Db, tester: Tester, input: { target: string; source_message: string },
+  db: Db, tester: Tester, input: { target: string; source_message?: string },
   now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const sourceCheck = await verifySourceMessage(db, tester, input.source_message, now);
+  const sourceCheck = input.source_message
+    ? await verifySourceMessage(db, tester, input.source_message, now)
+    : await resolveLatestInbound(db, tester, now);
   if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
 
   const targetId = await resolveEntryRef(db, tester.id, input.target);
@@ -318,12 +395,14 @@ export async function resumeEntry(
 
 export async function addLog(
   db: Db, tester: Tester, input: {
-    source_message: string; step?: string; milestone?: string;
+    source_message?: string; step?: string; milestone?: string;
     amount_value?: string; amount_label?: string; as_of?: string;
     proof_file?: string;
   }, now: Date,
 ): Promise<ToolResult> {
-  const sourceCheck = await verifySourceMessage(db, tester, input.source_message, now);
+  const sourceCheck = input.source_message
+    ? await verifySourceMessage(db, tester, input.source_message, now)
+    : await resolveLatestInbound(db, tester, now);
   if (!sourceCheck.ok) return { ok: false, error: sourceCheck.error };
 
   let stepId: string | undefined;

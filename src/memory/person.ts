@@ -18,6 +18,7 @@ import {
   memoryEntries,
   memoryPages,
   messages,
+  onboardingCalls,
   pauses,
   personNoteRuns,
   personNotes,
@@ -130,11 +131,22 @@ export async function notesSections(db: Db, tester: Tester): Promise<string[]> {
 /**
  * Before their plan locks (re-planning after a goal switch), ZOH reads no memory block, but it does read the notes:
  * the person it already knows. None before their first night, and none after a reset.
+ *
+ * #465 F2: also loads the onboarding call's notes (until filed), so the after-call text and
+ * onboarding follow-ups have the full picture.
  */
 export async function planningNotesBlock(db: Db, tester: Tester, gaps?: Gaps): Promise<string | undefined> {
   // #344: on a last try, a card that can't be read is named in its place.
   const missed = gaps && newGaps();
   const sections = await read(missed, "their person card", () => notesSections(db, tester), []);
+
+  // F2: load the onboarding call's notes, as memoryBlock does for active testers (context.ts §8).
+  // Without this the after-call text has no call notes and says "mornings" for someone who trains after work.
+  sections.push(...(await read(missed, "their onboarding call's notes", async () => {
+    const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+    return call?.notes && !call.filedAt ? [`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`] : [];
+  }, [])));
+
   if (missed?.missing.size) {
     noteGaps(gaps, missed);
     sections.push(gapsLine(missed.missing.keys()));

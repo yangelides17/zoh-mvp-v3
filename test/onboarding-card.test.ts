@@ -9,7 +9,7 @@ import { ensureRequiredPages, pageRef } from "../src/memory/store.js";
 import { CARD_INSTRUCTIONS, NOT_TRUE } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, FakeRecordingTranscriber, ME, makeApp, type FakeStep, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, FakeRecordingTranscriber, ME, makeApp, seedCommitment, type FakeStep, type TestApp } from "./helpers.js";
 
 /**
  * #284: after the call, recording 2 and the summary card; approving the card completes onboarding, and that night's
@@ -43,8 +43,9 @@ afterEach(async () => {
 
 const cookie = () => `${SESSION_COOKIE}=${encodeURIComponent(encodeSession(newSession(now, "Yanni"), SECRET))}`;
 
-/** A tester who has had the call: confirmed at 18:00 with recording 1 read, a few texts, and (unless not) the plan locked. */
-async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
+/** A tester who has had the call: confirmed at 18:00 with recording 1 read, a few texts, and (unless not) the plan locked.
+ *  #465 N12: withCommitment seeds an open commitment, needed for makeCard. */
+async function afterCall(opts: { locked?: boolean; withCommitment?: boolean } = {}): Promise<Tester> {
   const confirmed = zonedTime("2026-11-10", "18:00", TZ);
   const [tester] = await t.db
     .insert(testers)
@@ -59,6 +60,8 @@ async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
     { contactNumber: ME, direction: "outbound", content: "Maya! First step: the white cross.", createdAt: zonedTime("2026-11-10", "18:01", TZ) },
     { contactNumber: ME, direction: "inbound", content: "honestly texting you is fun", createdAt: zonedTime("2026-11-10", "18:20", TZ) },
   ]);
+  // #465 N12: makeCard now requires an open commitment.
+  if (opts.withCommitment !== false) await seedCommitment(t.db, tester!, zonedTime("2026-11-10", "18:30", TZ));
   return tester!;
 }
 
@@ -213,7 +216,10 @@ describe("after the call", () => {
     expect(item).toContain(`src="/console/testers/${tester.id}/onboarding/recording/2"`);
     // …and no longer the Memory tab.
     expect(await page("memory")).not.toContain("Onboarding call");
-    expect(await t.db.select().from(memoryEntries)).toHaveLength(0);
+    // #465 N12: accountability entries (commitment, rhythm) exist from the commitment seed,
+    // but no call-filed entries (sourceCallId would be set by the nightly pass).
+    const entries = await t.db.select().from(memoryEntries);
+    expect(entries.filter((e) => e.sourceCallId !== null)).toHaveLength(0);
     // Nothing reaches the tester.
     expect(t.sendblue.sends.length).toBe(sends);
   });
@@ -222,7 +228,7 @@ describe("after the call", () => {
 describe("filing the call into memory overnight", () => {
   /** Approves a card (as given) with recording 2 in, and returns the root page's ref the writer files to. */
   async function approved(card = CARD): Promise<{ tester: Tester; root: string; ref: string }> {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     await t.db.update(onboardingCalls).set({ rec2Key: "console/rec2", rec2Status: "ready", rec2Transcript: REC2, card, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
     const { root } = await ensureRequiredPages(t.db, tester, now);
     return { tester, root: pageRef(root.id), ref: callRef((await call()).id) };
@@ -234,7 +240,7 @@ describe("filing the call into memory overnight", () => {
   const firstLines = (w: FakeClaudeModel) => w.requests.filter((r) => r.messages.length === 1).map((r) => String(r.messages[0]!.content).split("\n")[0]);
 
   it("files nothing from the call before the card is approved", async () => {
-    await afterCall();
+    await afterCall({ withCommitment: false });
     await t.db.update(onboardingCalls).set({ card: CARD }).where(eq(onboardingCalls.id, (await call()).id));
     const writer = new FakeClaudeModel("Done");
     now = zonedTime("2026-11-12", "03:30", TZ);
@@ -309,7 +315,7 @@ describe("filing the call into memory overnight", () => {
   });
 
   it("the founders' edits: an edited line is what's filed, a deleted line leaves memory alone, and Not true deletes it from memory", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     // From their texts: a fact the founders mark Not true, and one they just leave off the card.
     const [text] = await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", content: "I work nights and I have a dog", createdAt: now }).returning();
     const { root: rootPage } = await ensureRequiredPages(t.db, tester, now);
@@ -336,7 +342,7 @@ describe("filing the call into memory overnight", () => {
   });
 
   it("a card never approved changes nothing for the tester: ZOH keeps the notes, their plan stands, nothing is sent", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     await t.db.insert(plans).values({ testerId: tester.id, goalSlug: "fun_skill", status: "locked", version: 1, step: "The white cross", stepTime: "20:00", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "video", reason: "call", startDate: "2026-11-10", lockedAt: now });
     await form("card/make");
     const writer = new FakeClaudeModel("Done");
