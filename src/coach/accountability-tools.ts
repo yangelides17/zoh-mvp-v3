@@ -32,7 +32,7 @@ import {
 } from "../memory/store.js";
 import { accountabilitySensitiveCheck } from "../memory/writer.js";
 import { alertOnJudgment } from "../memory/judgment-alerts.js";
-import { verifyQuotedYes, verifySourceMessage } from "../planning/verify.js";
+import { verifyQuotedYes, verifySourceMessage, findProposalMessage } from "../planning/verify.js";
 import type { ClaudeModel } from "../claude/replier.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
@@ -103,12 +103,28 @@ export async function makeCommitment(
     goalPageId = made.pageId;
   }
 
-  const entry = await addEntry(db, {
-    pageId: goalPageId, testerId: tester.id, type: "commitment",
-    text: input.text, sourceMessageId: yesCheck.messageId,
-  }, now);
-  await addAccountabilityDetail(db, entry.id, tester.id, {
-    quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId, routeVersion: 0,
+  // N8 (DEC-16): refuse a duplicate — same text, same tester, still open.
+  const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const existing = await db.select({ id: memoryEntries.id, text: memoryEntries.text }).from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+  if (existing.some((e) => normalize(e.text) === normalize(input.text))) {
+    return { ok: false, error: "NOT SAVED — a commitment with the same text is already open" };
+  }
+
+  // N10 (DEC-13): store ZOH's proposal message so a bare "yes" records what it answered.
+  const proposalMessageId = await findProposalMessage(db, tester);
+
+  // #465: entry and detail in one transaction (N8 guard + N10 proposal).
+  const entry = await db.transaction(async (tx) => {
+    const e = await addEntry(tx, {
+      pageId: goalPageId, testerId: tester.id, type: "commitment",
+      text: input.text, sourceMessageId: yesCheck.messageId,
+    }, now);
+    await addAccountabilityDetail(tx, e.id, tester.id, {
+      quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId, routeVersion: 0,
+      proposalMessageId: proposalMessageId ?? null,
+    });
+    return e;
   });
   // #443: the first commitment moves the tester to active (replaces choose_goal → lock_plan flow).
   if (tester.phase !== "active") {
@@ -201,15 +217,23 @@ export async function makeRhythm(
     commitmentIds.push(id);
   }
 
-  const entry = await addEntry(db, {
-    pageId: goalPageId, testerId: tester.id, type: "rhythm",
-    text: input.text, sourceMessageId: yesCheck.messageId,
-  }, now);
-  await addAccountabilityDetail(db, entry.id, tester.id, {
-    servesCommitments: commitmentIds,
-    quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
-    untilDate: input.until ?? null,
-    streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
+  // N10 (DEC-13): store ZOH's proposal message.
+  const proposalMessageId = await findProposalMessage(db, tester);
+
+  // #465: entry and detail in one transaction.
+  const entry = await db.transaction(async (tx) => {
+    const e = await addEntry(tx, {
+      pageId: goalPageId, testerId: tester.id, type: "rhythm",
+      text: input.text, sourceMessageId: yesCheck.messageId,
+    }, now);
+    await addAccountabilityDetail(tx, e.id, tester.id, {
+      servesCommitments: commitmentIds,
+      quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
+      untilDate: input.until ?? null,
+      streakChoice: input.streak_choice as "carry" | "restart" | null ?? null,
+      proposalMessageId: proposalMessageId ?? null,
+    });
+    return e;
   });
 
   await scheduleHook?.onAccountabilityChange?.(db, tester.id, now);
