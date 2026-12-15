@@ -123,7 +123,7 @@ export async function seedMissedStep(db: Db, tester: Pick<schema.Tester, "id">, 
   const { writeJudgment } = await import("../src/memory/store.js");
   const { addDays, zonedTime } = await import("../src/time.js");
   const step = await seedStep(db, tester, c, date, [], `Read 10 pages (${date})`);
-  await writeJudgment(db, { stepEntryId: step.id, goalPageId: c.goal.id, testerId: tester.id, verdict: "missed", verdictReason: reason, judgedBy: "planning_pass" }, zonedTime(addDays(date, 1), "03:10", "America/New_York"));
+  await writeJudgment(db, { stepEntryId: step.id, goalPageId: c.goal.id, testerId: tester.id, verdict: "missed", verdictReason: reason, missedBasis: "no_word", judgedBy: "planning_pass" }, zonedTime(addDays(date, 1), "03:10", "America/New_York"));
   return step;
 }
 

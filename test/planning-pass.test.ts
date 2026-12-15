@@ -348,7 +348,7 @@ describe("case 11: silence", () => {
     const model = new FakeClaudeModel().script(
       { tools: stepIds.map((id) => ({
         name: "write_judgment",
-        input: { step_id: eref(id), verdict: "missed", reason: "No reply" },
+        input: { step_id: eref(id), verdict: "missed", reason: "No reply", missed_basis: "no_word" },
       }))},
       "All judged.",
       { tools: [{ name: "write_brief", input: { brief: "3 days missed.", refs: {} } }]},
@@ -380,7 +380,7 @@ describe("a break they asked for", () => {
     await setupGoalStructure();
     const yesterday = await step("2026-12-14");
     await startPause(db, tester, { at: at("2026-12-14", "08:00"), reason: "flu" });
-    const model = new FakeClaudeModel().script({ tools: [{ name: "write_judgment", input: { step_id: eref(yesterday.id), verdict: "missed", reason: "No reply" } }] }, "Judged.");
+    const model = new FakeClaudeModel().script({ tools: [{ name: "write_judgment", input: { step_id: eref(yesterday.id), verdict: "missed", reason: "No reply", missed_basis: "no_word" } }] }, "Judged.");
 
     const result = await runPlanningPass(makeDeps(model), tester, NOW);
     expect(model.requests).toHaveLength(0);
@@ -396,7 +396,7 @@ describe("a break they asked for", () => {
     await startPause(db, tester, { at: at("2026-12-12", "12:00"), reason: "family visit" });
     await endPause(db, tester.id, { at: at("2026-12-14", "10:00"), by: "tester" });
     const model = new FakeClaudeModel().script(
-      { tools: [{ name: "write_judgment", input: { step_id: eref(mon.id), verdict: "missed", reason: "No reply" } }] },
+      { tools: [{ name: "write_judgment", input: { step_id: eref(mon.id), verdict: "missed", reason: "No reply", missed_basis: "no_word" } }] },
       "Judged.",
       { tools: [{ name: "write_brief", input: { brief: "Back from a break.", refs: {} } }] },
       "Done.",
@@ -958,7 +958,7 @@ describe("#465 N26: partial judge makes the run fail", () => {
     // The judge only judges one of the two
     const model = new FakeClaudeModel().script(
       { tools: [
-        { name: "write_judgment", input: { step_id: eref(step1.id), verdict: "missed", reason: "No logs" } },
+        { name: "write_judgment", input: { step_id: eref(step1.id), verdict: "missed", reason: "No logs", missed_basis: "no_word" } },
       ]},
       "Done judging.",
       // Designer: add step for today + brief
