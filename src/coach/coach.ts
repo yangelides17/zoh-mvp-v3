@@ -598,19 +598,19 @@ export function createCoach(opts: CoachOptions): Replier {
       // #392: the morning text carries the team's requests as a reply does, and marks the ones it carries.
       // #434: and raises the team's next steps as a reply does, recording each one it raises.
       const startTools = morningText(moment) ? [...START_TEXT_TOOLS, "mark_request_done"] : START_TEXT_TOOLS;
-      // #465 S1: the after-call text gets the full tool set (make_commitment, make_rhythm) so it can
-      // save the agreement from the notes right away, then write the text in the same turn.
-      const afterCallTools = isAfterCall ? toolsFor(tester) : [];
       // #434: a review of approved words only sends or skips: nothing else to save, look up or move.
       const nudgeTools = approved
         ? [SEND_REVIEWED_TEXT_TOOL, SKIP_THIS_TEXT_TOOL]
-        : [
-            ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
-            ...afterCallTools,
-            ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
-            ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
-            ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
-          ];
+        : isAfterCall
+          // #465 S1: the after-call text gets the full tool set (make_commitment, make_rhythm) so it
+          // can save the agreement from the notes right away, then write the text in the same turn.
+          ? toolsFor(tester)
+          : [
+              ...toolsFor(tester).filter((t) => startTools.includes(t.name)),
+              ...MEMORY_TOOL_DEFINITIONS.filter((t) => lookups.includes(t.name as MemoryToolName)),
+              ...(decides ? [SEND_THIS_TEXT_TOOL, SKIP_THIS_TEXT_TOOL] : []),
+              ...(wakeUp ? [MOVE_THIS_TEXT_TOOL] : []),
+            ];
       // A scheduled text also reads the wake-up's rules (its precedence and how to reshape, move or decline); a
       // review of approved words has its own, in its goal.
       let parts = wakeUp && !approved ? grown(partsFor(state), ["wakeup"]) : partsFor(state);
