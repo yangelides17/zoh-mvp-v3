@@ -916,6 +916,7 @@ describe("#465 N1: 20 silent days give 3 follow-ups and 1 alert", () => {
       const d = createDispatcher(deps({ runPlanner, now: () => now }));
       const t = (await db.select().from(testers).where(eq(testers.id, onbTester.id)))[0]!;
       await d.tickTester(t, now);
+      await d.waitForPlanner();
       if (plannerCalls > prevCalls) days.push({ day, calls: plannerCalls - prevCalls });
     }
 
@@ -940,6 +941,7 @@ describe("#465 F9: review queue retries and break outcome", () => {
 
     // First tick: planner fails → flag stays, retries incremented
     await d.tick(baseNow);
+    await d.waitForPlanner();
     let t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     expect(t.reviewQueuedAt).toBeTruthy();
     expect(t.reviewRetries).toBe(1);
@@ -947,11 +949,13 @@ describe("#465 F9: review queue retries and break outcome", () => {
     // Second tick within backoff: skipped
     const soon = new Date(baseNow.getTime() + 60_000);
     await d.tick(soon);
+    await d.waitForPlanner();
     expect(callCount).toBe(1); // not called again
 
     // Third tick after backoff: succeeds → flag cleared
     const afterBackoff = new Date(baseNow.getTime() + 6 * 60_000);
     await d.tick(afterBackoff);
+    await d.waitForPlanner();
     t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     expect(t.reviewQueuedAt).toBeNull();
     expect(t.reviewRetries).toBeNull();
@@ -966,6 +970,7 @@ describe("#465 F9: review queue retries and break outcome", () => {
     const runPlanner = async () => "failed" as const;
     const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
     await d.tick(baseNow);
+    await d.waitForPlanner();
 
     const t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     // Flag cleared after exhausting retries
@@ -976,7 +981,7 @@ describe("#465 F9: review queue retries and break outcome", () => {
 // ---- #465 G11: isolation test — one person's planner run doesn't block another's text ----
 
 describe("#465 G11: one slow planner doesn't block another's text", () => {
-  it("person B's text goes out even when person A's planner never finishes", async () => {
+  it("person A's planner hangs; person B's text due on the NEXT tick still goes out", async () => {
     // Person A: onboarding, will trigger a planner run that hangs.
     const personA = await insertTester({ phone: "+19085550400", phase: "onboarding" });
     const { onboardingCalls } = await import("../src/db/schema.js");
@@ -984,17 +989,10 @@ describe("#465 G11: one slow planner doesn't block another's text", () => {
     await db.insert(onboardingCalls).values({ testerId: personA.id, confirmedAt: new Date(baseNow.getTime() - 24 * 60 * 60_000) });
     await copyRulesForTester(db, personA.id);
 
-    // Person B: active, has a pending entry due now.
-    const personB = tester; // already created in beforeEach
-    const added = await addEntry(db, entryInput());
-    expect("entry" in added).toBe(true);
-
     const sb = new FakeSendblue();
     // runPlanner hangs forever for person A.
-    let plannerStarted = false;
     const runPlanner = async (t: { id: string }) => {
       if (t.id === personA.id) {
-        plannerStarted = true;
         await new Promise(() => {}); // never resolves
       }
       return "ran" as const;
@@ -1007,17 +1005,15 @@ describe("#465 G11: one slow planner doesn't block another's text", () => {
       now: () => baseNow,
     }));
 
-    // Run the tick with a timeout — person B's text should go out quickly even though A's planner hangs.
-    // The two-pass design means texts go first, planner work second, so B isn't blocked.
-    const tickPromise = d.tick(baseNow);
-    // Wait a bit for the text to go out (the first pass should complete quickly)
-    await new Promise((r) => setTimeout(r, 50));
+    // First tick: A's planner hangs in the background.
+    await d.tick(baseNow);
 
-    // Person B's text should already be sent
-    expect(sb.sent.length).toBeGreaterThanOrEqual(1);
-    expect(sb.sent.some((s) => s.number === personB.phone)).toBe(true);
+    // Person B: add a text due for the next tick.
+    const nextTick = new Date(baseNow.getTime() + 61_000);
+    await addEntry(db, entryInput({ dueAt: new Date(baseNow.getTime() + 30_000), now: baseNow }));
 
-    // Clean up: abort the hanging tick (the planner never resolves, so we just move on)
-    // The tick promise hangs — that's expected.
+    // Second tick: A's planner is still hanging, but B's text goes out.
+    await d.tick(nextTick);
+    expect(sb.sent.some((s) => s.number === tester.phone)).toBe(true);
   });
 });

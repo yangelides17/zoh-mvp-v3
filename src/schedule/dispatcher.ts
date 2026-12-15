@@ -115,9 +115,13 @@ export interface Dispatcher {
   tickTester(tester: Tester, now: Date): Promise<void>;
   start(intervalMs?: number): void;
   stop(): Promise<void>;
+  /** #465 F14: wait for all queued planner work to finish (for tests and the sim). */
+  waitForPlanner(): Promise<void>;
 }
 
 const DEFAULT_TICK_MS = 60_000;
+/** Max concurrent planner runs across all testers. */
+const MAX_CONCURRENT_PLANNER = 2;
 
 // ---- Dispatcher ----
 
@@ -126,15 +130,43 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   let chain: Promise<unknown> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
 
+  // #465 F14/G11: planner work runs outside the tick chain so a hanging planner never blocks
+  // the next tick. One run at a time per person; MAX_CONCURRENT_PLANNER overall.
+  const plannerRunning = new Set<string>(); // tester IDs currently running planner work
+  let plannerQueue: Promise<unknown> = Promise.resolve();
+  let plannerResolvers: (() => void)[] = []; // waitForPlanner resolvers
+
+  function enqueuePlannerWork(tester: Tester, now: Date): void {
+    if (plannerRunning.has(tester.id)) return; // already queued/running for this person
+    plannerRunning.add(tester.id);
+    const work = async () => {
+      // Wait until a slot is available
+      while (plannerRunning.size > MAX_CONCURRENT_PLANNER) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      try {
+        await checkRequiredNeeds(deps, tester, now);
+        await processReviewQueue(deps, tester, now);
+      } catch (err) {
+        deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Planner work failed for a tester");
+      } finally {
+        plannerRunning.delete(tester.id);
+        // Notify waiters if the queue is now empty
+        if (plannerRunning.size === 0) {
+          for (const r of plannerResolvers) r();
+          plannerResolvers = [];
+        }
+      }
+    };
+    plannerQueue = plannerQueue.then(work, work);
+  }
+
   async function run(now: Date): Promise<void> {
     // Day-keeper runs first (bookkeeping before dispatch).
     await deps.dayKeeper.tick(now);
 
     const rows = await tickTesters(deps.db, deps.allowedNumbers);
     const routing = deps.routing ?? PRODUCTION_ONLY;
-    // #465 F14 (DEC-32): two passes. The first sends texts for everyone; the second runs the
-    // planner for anyone who needs it. One person's slow planner run never delays another's text.
-    const plannerWork: { tester: Tester; now: Date }[] = [];
     for (const row of rows) {
       if (!owns(routing, row.phone, row.route)) continue;
       if (isJumping(row.id) || isLoading(row.id)) continue;
@@ -142,18 +174,10 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
         const tester = (row.isTestUser && (await getTester(deps.db, row.id))) || row;
         const tNow = testerNow(tester, now);
         await dispatchTester(deps, tester, tNow);
-        plannerWork.push({ tester, now: tNow });
+        // #465 F14: planner work is enqueued, not awaited, so the next tester's texts go immediately.
+        enqueuePlannerWork(tester, tNow);
       } catch (err) {
         deps.log.error({ contact: maskNumber(row.phone), err: safeError(err) }, "Dispatcher tick failed for a tester");
-      }
-    }
-    // Second pass: planner work (needs checks + review queue) for each tester.
-    for (const { tester, now: tNow } of plannerWork) {
-      try {
-        await checkRequiredNeeds(deps, tester, tNow);
-        await processReviewQueue(deps, tester, tNow);
-      } catch (err) {
-        deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Planner work failed for a tester");
       }
     }
   }
@@ -166,9 +190,9 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     },
     async tickTester(tester, now) {
       await dispatchTester(deps, tester, now);
-      // #465 F14: for a single-tester tick (a jump), planner work runs inline since there's only one.
-      await checkRequiredNeeds(deps, tester, now);
-      await processReviewQueue(deps, tester, now);
+      // A single-tester tick (a jump) also enqueues planner work, but callers who need
+      // it done can await waitForPlanner().
+      enqueuePlannerWork(tester, now);
     },
     start(intervalMs = DEFAULT_TICK_MS) {
       if (timer) return;
@@ -185,6 +209,11 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       if (timer) clearInterval(timer);
       timer = undefined;
       await chain;
+      await plannerQueue;
+    },
+    async waitForPlanner() {
+      if (plannerRunning.size === 0) return;
+      return new Promise<void>((resolve) => { plannerResolvers.push(resolve); });
     },
   };
 }
