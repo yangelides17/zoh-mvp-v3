@@ -132,14 +132,28 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
 
     const rows = await tickTesters(deps.db, deps.allowedNumbers);
     const routing = deps.routing ?? PRODUCTION_ONLY;
+    // #465 F14 (DEC-32): two passes. The first sends texts for everyone; the second runs the
+    // planner for anyone who needs it. One person's slow planner run never delays another's text.
+    const plannerWork: { tester: Tester; now: Date }[] = [];
     for (const row of rows) {
       if (!owns(routing, row.phone, row.route)) continue;
       if (isJumping(row.id) || isLoading(row.id)) continue;
       try {
         const tester = (row.isTestUser && (await getTester(deps.db, row.id))) || row;
-        await dispatchTester(deps, tester, testerNow(tester, now));
+        const tNow = testerNow(tester, now);
+        await dispatchTester(deps, tester, tNow);
+        plannerWork.push({ tester, now: tNow });
       } catch (err) {
         deps.log.error({ contact: maskNumber(row.phone), err: safeError(err) }, "Dispatcher tick failed for a tester");
+      }
+    }
+    // Second pass: planner work (needs checks + review queue) for each tester.
+    for (const { tester, now: tNow } of plannerWork) {
+      try {
+        await checkRequiredNeeds(deps, tester, tNow);
+        await processReviewQueue(deps, tester, tNow);
+      } catch (err) {
+        deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Planner work failed for a tester");
       }
     }
   }
@@ -152,6 +166,9 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     },
     async tickTester(tester, now) {
       await dispatchTester(deps, tester, now);
+      // #465 F14: for a single-tester tick (a jump), planner work runs inline since there's only one.
+      await checkRequiredNeeds(deps, tester, now);
+      await processReviewQueue(deps, tester, now);
     },
     start(intervalMs = DEFAULT_TICK_MS) {
       if (timer) return;
@@ -185,12 +202,7 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 
   // 3. Find pending entries that are due.
   const due = await dueEntries(db, stored.id, now);
-  if (due.length === 0) {
-    await checkRequiredNeeds(deps, stored, now);
-    // #334: review queue — run after entries are processed, even when none were due.
-    await processReviewQueue(deps, stored, now);
-    return;
-  }
+  if (due.length === 0) return;
 
   // 4. Slip-ladder check: after 2+ consecutive misses, at most 1 planned entry per local day.
   const tester = await withDaySteps(db, stored, now);
@@ -206,10 +218,8 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
     await dispatchGroup(deps, tester, toSend, now);
   }
 
-  await checkRequiredNeeds(deps, stored, now);
-
-  // #334: review queue — run after entries are processed.
-  await processReviewQueue(deps, stored, now);
+  // #465 F14: planner work (checkRequiredNeeds, processReviewQueue) moved to the second pass
+  // in run(), so one person's slow planner never delays another's text.
 }
 
 // ---- #334: review queue ----

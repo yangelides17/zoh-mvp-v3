@@ -973,4 +973,51 @@ describe("#465 F9: review queue retries and break outcome", () => {
   });
 });
 
-// G11 shared isolation tool (planner doesn't block dispatch) moves to round 2.
+// ---- #465 G11: isolation test — one person's planner run doesn't block another's text ----
+
+describe("#465 G11: one slow planner doesn't block another's text", () => {
+  it("person B's text goes out even when person A's planner never finishes", async () => {
+    // Person A: onboarding, will trigger a planner run that hangs.
+    const personA = await insertTester({ phone: "+19085550400", phase: "onboarding" });
+    const { onboardingCalls } = await import("../src/db/schema.js");
+    const { copyRulesForTester } = await import("../src/schedule/seed.js");
+    await db.insert(onboardingCalls).values({ testerId: personA.id, confirmedAt: new Date(baseNow.getTime() - 24 * 60 * 60_000) });
+    await copyRulesForTester(db, personA.id);
+
+    // Person B: active, has a pending entry due now.
+    const personB = tester; // already created in beforeEach
+    const added = await addEntry(db, entryInput());
+    expect("entry" in added).toBe(true);
+
+    const sb = new FakeSendblue();
+    // runPlanner hangs forever for person A.
+    let plannerStarted = false;
+    const runPlanner = async (t: { id: string }) => {
+      if (t.id === personA.id) {
+        plannerStarted = true;
+        await new Promise(() => {}); // never resolves
+      }
+      return "ran" as const;
+    };
+
+    const d = createDispatcher(deps({
+      sendblue: sb as unknown as SendblueClient,
+      wakeUp: async () => ({ text: "Good morning!" }),
+      runPlanner,
+      now: () => baseNow,
+    }));
+
+    // Run the tick with a timeout — person B's text should go out quickly even though A's planner hangs.
+    // The two-pass design means texts go first, planner work second, so B isn't blocked.
+    const tickPromise = d.tick(baseNow);
+    // Wait a bit for the text to go out (the first pass should complete quickly)
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Person B's text should already be sent
+    expect(sb.sent.length).toBeGreaterThanOrEqual(1);
+    expect(sb.sent.some((s) => s.number === personB.phone)).toBe(true);
+
+    // Clean up: abort the hanging tick (the planner never resolves, so we just move on)
+    // The tick promise hangs — that's expected.
+  });
+});
