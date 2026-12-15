@@ -10,7 +10,7 @@ import { makeDb, seedCommitment, FakeClaudeModel, ME } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import { messages, plans, testers, onboardingCalls, personNoteRuns, personNotes, type Tester } from "../src/db/schema.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
-import { zonedTime, addDays, localDate } from "../src/time.js";
+import { zonedTime, addDays } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 
 const TZ = "America/New_York";
