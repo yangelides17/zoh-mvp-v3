@@ -176,7 +176,7 @@ export interface Persona {
 export function createPersona(
   apiKey: string,
   profile: PersonaProfile,
-  model = "claude-sonnet-4-20250514",
+  model = "claude-sonnet-5-5",
 ): Persona {
   const client = new Anthropic({ apiKey });
   const totalUsage: PersonaUsage = { input: 0, output: 0 };

@@ -15,7 +15,7 @@ const USAGE = [
   "  --persona    which persona to run (currently: emma)",
   "  --days       how many days to simulate (default: 1)",
   "  --budget     max spend in dollars (default: 5)",
-  "  --model      persona model override (default: claude-sonnet-4-20250514)",
+  "  --model      persona model override (default: claude-sonnet-5-5)",
   "  --verbose    print detailed logs (default: true)",
   "",
   "Examples:",
