@@ -33,7 +33,7 @@ export const PROMPT_BUDGET_CHARS = {
   // page's core sections (the opening through "Using what you know"), which replace CORE_VOICE, the saving, team and
   // memory rules and the old voice sections. About 15k, Yanni's ceiling (Dec 5); the draft came in at 14.9k.
   brief: 1100,
-  core: 15_500, // #465: +300 to absorb "Onboarding call" preamble now in core (N7 removed the moment section)
+  core: 15_200,
   onboarding: 3700,
   // #282: waiting for the onboarding call (its own prompt). #465: onboardingCall and firstStep deleted (N7, D5).
   callWaiting: 1200,
@@ -148,7 +148,7 @@ export type Part = (typeof PARTS)[number];
 
 /** The voice page's section (by its heading) and the rule section each part loads. */
 const PART_SOURCES: Record<Part, { heading?: string; rule?: RuleKey }> = {
-  afterCall: { rule: "afterCall" },
+  afterCall: { heading: "Onboarding call", rule: "afterCall" },
   slip: { heading: "When they start to slip" },
   proof: { heading: "Proof" },
   reflection: { rule: "reflection" },

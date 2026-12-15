@@ -178,6 +178,13 @@
    "change": "moved from src/coach/prompt.ts (STEP_DESIGNER_INSTRUCTIONS)"
   },
   {
+   "text": "Onboarding call",
+   "file": "src/coach/prompt.ts",
+   "where": "PART_SOURCES > heading",
+   "kind": "not read by ZOH",
+   "change": "moved from src/coach/prompt.ts (MOMENTS)"
+  },
+  {
    "text": "When they start to slip",
    "file": "src/coach/prompt.ts",
    "where": "PART_SOURCES > heading",
@@ -2739,11 +2746,11 @@
    "change": "new"
   },
   {
-   "text": "Save how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because the verdict depends on it.",
+   "text": "Save how they want to be coached (style, nudging, proof, timing: \"no emojis\", \"chill out\", \"voice notes instead of photos\") the moment they say it, so it holds in every text from then on. Proof can change form but is never dropped, because a kept step depends on it.",
    "file": "src/memory/coach-tools.ts",
    "where": "MEMORY_TOOL_DEFINITIONS > save_preference > description",
    "kind": "tool description",
-   "reason": "the verdict depends on it"
+   "reason": "a kept step depends on it"
   },
   {
    "text": "e: refs of learned preferences it overrides",
@@ -4819,11 +4826,11 @@
    "rule": false
   },
   {
-   "text": "5. **The process** (step format, timing, the order of things). It serves the four above, so bend it when it gets in the way. The only fixed points: proof for a verdict and a clear yes to a commitment, which make it real.",
+   "text": "5. **The process** (step format, timing, the order of things). It serves the four above, so bend it when it gets in the way. The only fixed points: proof for a kept step and a clear yes to a commitment, which make it real.",
    "file": "docs/coach-voice.md",
    "where": "What comes first",
    "kind": "voice",
-   "reason": "proof for a verdict and a clear yes to a commitment, which make it real"
+   "reason": "proof for a kept step and a clear yes to a commitment, which make it real"
   },
   {
    "text": "Hard moments, in pairs: why one asks or holds, and the other lets go. These show the feel, not words to reuse; every person and moment is different, so the words should be too.",
@@ -5974,7 +5981,7 @@
    "rule": false
   },
   {
-   "text": "ZOH: I believe you, Theo. No recording means it's a miss this time, no hard feelings. Tomorrow, hit record before you start.",
+   "text": "ZOH: I believe you, Theo. No recording, so I can't count this one — no hard feelings. Tomorrow, hit record before you start.",
    "file": "docs/coach-voice.md",
    "where": "Proof",
    "kind": "voice",

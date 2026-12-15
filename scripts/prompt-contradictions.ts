@@ -9,12 +9,18 @@
  *
  * Requires ANTHROPIC_API_KEY in the environment (or .env).
  */
-// @ts-expect-error dotenv side-effect import
-import "dotenv/config";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
+import { loadEvalEnv, evalApiKey } from "../eval/cli.js";
 import { loadVoiceDoc, splitVoicePage, RULE_KEYS } from "../src/coach/voice.js";
 import { FIXED_INSTRUCTIONS, CALL_WAITING_INSTRUCTIONS, ONBOARDING } from "../src/coach/prompt.js";
 import { ACCOUNTABILITY_INSTRUCTIONS } from "../src/coach/accountability-prompt.js";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+loadEvalEnv(REPO_ROOT);
+
+const model = process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
 
 const PAGE = splitVoicePage(loadVoiceDoc());
 
@@ -47,17 +53,17 @@ adds detail to another is not a contradiction.
 ${sections.map((s) => `### ${s.label}\n\n${s.text}`).join("\n\n---\n\n")}`;
 
 async function main() {
-  const key = process.env.ANTHROPIC_API_KEY;
+  const key = evalApiKey(process.env);
   if (!key) {
     console.error("ANTHROPIC_API_KEY not set. This script calls Claude to check for contradictions.");
     process.exit(1);
   }
 
   const client = new Anthropic({ apiKey: key });
-  console.log(`Checking ${sections.length} prompt sections for contradictions...\n`);
+  console.log(`Checking ${sections.length} prompt sections for contradictions (model: ${model})...\n`);
 
   const response = await client.messages.create({
-    model: "claude-sonnet-4-20250514",
+    model,
     max_tokens: 4096,
     messages: [{ role: "user", content: prompt }],
   });
