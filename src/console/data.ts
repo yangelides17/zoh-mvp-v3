@@ -4,27 +4,22 @@ import type { Db } from "../db/client.js";
 import {
   consoleMessages,
   goals,
+  memoryEntries,
   memoryPages,
   messages,
   pauses,
-  planInputs,
-  plans,
-  stepDays,
   suggestions,
-  takeaways,
   testers,
   scheduleEntries,
   type ConsoleMessage,
   type Goal,
+  type MemoryPage,
   type Message,
   type OnboardingCall,
   type Pause,
-  type Plan,
   type ScheduleEntry,
-  type StepDay,
   type Suggestion,
   type Tester,
-  type TesterGoal,
 } from "../db/schema.js";
 import { messageTime, switchReasons } from "../memory/helpers.js";
 import { goalPageView, type GoalPageView } from "../memory/views.js";
@@ -32,19 +27,20 @@ import { getCall, onboardingOpen } from "../onboarding/call.js";
 import type { HitRate, StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
 import { stillOpen } from "../coach/next-steps.js";
-import { goalMetrics, loadTesterGoals } from "../testers/goals.js";
+import { goalMetrics, loadGoalPages } from "../testers/goals.js";
 import { activePause } from "../testers/pauses.js";
-import { learnings, type Learnings } from "../coach/week.js";
+import { TAKEAWAY_HEAD } from "../coach/today.js";
 import { countsOnBadge, openDrafts } from "./drafts.js";
 import { listSuggestions } from "./suggestions.js";
 
 /** What the founder console reads (spec: GitHub issue "Founder console", "What we experience" 2 and 3; per tab since #63). */
 
 export interface GoalView {
-  goal: TesterGoal;
-  /** #181: their own goal (the plan's destination, else their onboarding answer, else FIGURING_IT_OUT). Never the category. */
+  /** The goal page from the new accountability system. `role` is derived: "focus" for the first active page, "dropped" for non-active ones. */
+  goal: { id: string; role: "focus" | "dropped" };
+  /** #465 N14: the goal page's title — their own wording. */
   focus: string;
-  /** The menu choice it falls under. Never stands in for the focus. */
+  /** The goal page's title (same as focus in the new system). */
   category: string;
   current?: StreakRun;
   past: StreakRun[];
@@ -67,39 +63,19 @@ export async function goalTitles(db: Db): Promise<Map<string, Goal>> {
   return new Map(rows.map((g) => [g.slug, g]));
 }
 
-/** What Focus says when there's no destination and no onboarding answer (#181). */
-export const FIGURING_IT_OUT = "figuring it out";
-
-/** Each goal's own wording (#181): the newest locked plan's destination, else what they said in onboarding. */
-async function ownGoals(db: Db, testerId: string): Promise<Map<string, string>> {
-  const locked = await db
-    .select({ goalSlug: plans.goalSlug, destination: plans.destination })
-    .from(plans)
-    .where(and(eq(plans.testerId, testerId), eq(plans.status, "locked")))
-    .orderBy(desc(plans.version));
-  const inputs = await db.select({ goalSlug: planInputs.goalSlug, what: planInputs.what }).from(planInputs).where(eq(planInputs.testerId, testerId));
-  const own = new Map<string, string>();
-  for (const i of inputs) if (i.what?.trim()) own.set(i.goalSlug, i.what.trim());
-  const newest = new Set<string>();
-  for (const p of locked) {
-    if (newest.has(p.goalSlug)) continue;
-    newest.add(p.goalSlug);
-    if (p.destination?.trim()) own.set(p.goalSlug, p.destination.trim());
-  }
-  return own;
-}
-
-/** Each goal's streaks and hit rate, through today in their zone. */
-export async function goalViews(db: Db, tester: Tester, now: Date, titles: Map<string, Goal>): Promise<GoalView[]> {
+/** Each goal page's streaks and hit rate, through today in their zone. Active pages first, then dropped. */
+export async function goalViews(db: Db, tester: Tester, now: Date): Promise<GoalView[]> {
   const today = localDate(now, tester.timeZone);
-  const rows = await loadTesterGoals(db, tester.id);
-  const own = await ownGoals(db, tester.id);
+  const pages = await loadGoalPages(db, tester.id);
+  const active = pages.filter((p) => p.status === "active");
   const views: GoalView[] = [];
-  for (const goal of rows) {
-    const category = titles.get(goal.goalSlug)?.title ?? goal.goalSlug;
-    const focus = own.get(goal.goalSlug) ?? FIGURING_IT_OUT;
-    const focusEra = await goalMetrics(db, tester.id, goal.goalSlug, today);
-    views.push({ goal, focus, category, current: focusEra.current, past: focusEra.past, hitRate: focusEra.hitRate });
+  let focusAssigned = false;
+  for (const page of pages) {
+    const isActive = page.status === "active";
+    const role = isActive && !focusAssigned ? "focus" as const : "dropped" as const;
+    if (isActive && !focusAssigned) focusAssigned = true;
+    const m = await goalMetrics(db, page.id, today, tester.timeZone);
+    views.push({ goal: { id: page.id, role }, focus: page.title, category: page.title, current: m.current, past: m.past, hitRate: m.hitRate });
   }
   return views;
 }
@@ -110,14 +86,13 @@ export async function goalViews(db: Db, tester: Tester, now: Date, titles: Map<s
  * waiting suggestion and its own alert count once, plus open console drafts (#214, `countsOnBadge`).
  */
 export async function testerRows(db: Db, now: Date): Promise<TesterRow[]> {
-  const titles = await goalTitles(db);
   const all = await db.select().from(testers);
   const unseen = await db.select().from(consoleMessages).where(and(eq(consoleMessages.kind, "alert"), isNull(consoleMessages.seenAt)));
   const waiting = await db.select().from(suggestions).where(eq(suggestions.decision, "waiting"));
   const drafts = (await db.select().from(consoleMessages).where(and(eq(consoleMessages.kind, "draft"), eq(consoleMessages.draftStatus, "draft")))).filter(countsOnBadge);
   const out: TesterRow[] = [];
   for (const tester of all) {
-    const views = await goalViews(db, tester, testerNow(tester, now), titles);
+    const views = await goalViews(db, tester, testerNow(tester, now));
     const [lastText] = await db
       .select()
       .from(messages)
@@ -140,13 +115,6 @@ export async function testerRows(db: Db, now: Date): Promise<TesterRow[]> {
   return out.sort((a, b) => needs(b) - needs(a) || at(b) - at(a));
 }
 
-export interface StepDayView {
-  day: StepDay;
-  /** Photos, screenshots and voice notes they sent that day. */
-  proofs: Message[];
-  /** Lessons saved that day (#93: the card's "Learned"). */
-  learned?: string[];
-}
 
 /** What every tab's header shows. */
 export interface TesterHeader {
@@ -186,7 +154,7 @@ export async function testerHeader(db: Db, testerId: string, now: Date): Promise
     onboarding: onboardingOpen(tester, call),
     tester,
     titles,
-    goals: await goalViews(db, tester, now, titles),
+    goals: await goalViews(db, tester, now),
     pause: await activePause(db, tester.id),
     alertsWaiting: alerts.length,
     suggestionsWaiting: waiting.filter((s) => !flagged.has(s.id)).length,
@@ -386,14 +354,31 @@ export async function goalPageViews(db: Db, tester: Tester, now: Date): Promise<
   return Promise.all([...pages].sort((a, b) => live(a) - live(b)).map((p) => goalPageView(db, p.id, "planning_pass", date, tester.timeZone)));
 }
 
+/** #465 N14: a step entry with its verdict, logs and proof photos, for the progress tab. */
+export interface ProgressStepView {
+  date: string;
+  text: string;
+  verdict?: string;
+  verdictReason?: string;
+  logs: { text: string; proofFile?: string }[];
+  proofs: Message[];
+  reflection?: string;
+  learned?: string[];
+}
+
+/** #465 N14: a lesson parsed from a note with TAKEAWAY_HEAD. */
+export interface LessonView {
+  text: string;
+  evidence: string;
+  day: string;
+}
+
 export interface ProgressTab {
   switches: { pair: string; reason: string; at: Date }[];
-  plans: Plan[];
-  /** Newest first. */
-  stepDays: StepDayView[];
+  /** #465 N14: steps with verdicts and logs, newest first. */
+  steps: ProgressStepView[];
   suggestions: Suggestion[];
-  /** Every lesson (a reset deletes them): understood (applied) and only explained (#78). */
-  learnings: Learnings;
+  lessons: LessonView[];
   /** #107: every break they asked for, oldest first, shown between step days (never counted as one). */
   pauses: Pause[];
   /** Their zone, for the pauses' days and times. */
@@ -401,6 +386,38 @@ export interface ProgressTab {
 }
 
 export async function progressTab(db: Db, tester: Tester): Promise<ProgressTab> {
+  const { memoryEntryAccountability, memoryEntrySources } = await import("../db/schema.js");
+
+  // Steps with their judgments and logs, from the new accountability tables.
+  const allSteps = await db
+    .select({ entry: memoryEntries, detail: memoryEntryAccountability })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step")))
+    .orderBy(desc(memoryEntries.when));
+
+  const stepIds = allSteps.map((s) => s.entry.id);
+  const judgments = stepIds.length
+    ? await db
+        .select({ stepId: memoryEntryAccountability.judgmentStepId, verdict: memoryEntryAccountability.verdict, reason: memoryEntryAccountability.verdictReason })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "judgment"), eq(memoryEntries.status, "current"), inArray(memoryEntryAccountability.judgmentStepId, stepIds)))
+    : [];
+  const logs = stepIds.length
+    ? await db
+        .select({ entry: memoryEntries, detail: memoryEntryAccountability })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
+        .where(and(eq(memoryEntries.type, "log"), inArray(memoryEntryAccountability.stepId, stepIds)))
+    : [];
+  const logIds = logs.map((l) => l.entry.id);
+  const fileSources = logIds.length
+    ? await db.select().from(memoryEntrySources).where(and(inArray(memoryEntrySources.entryId, logIds), eq(memoryEntrySources.kind, "file")))
+    : [];
+  const fileByLog = new Map(fileSources.map((f) => [f.entryId, f.refId]));
+
+  // Proof photos by day.
   const media = await db
     .select()
     .from(messages)
@@ -411,15 +428,58 @@ export async function progressTab(db: Db, tester: Tester): Promise<ProgressTab> 
     const day = localDate(messageTime(m), tester.timeZone);
     proofsByDay.set(day, [...(proofsByDay.get(day) ?? []), m]);
   }
-  const days = await db.select().from(stepDays).where(eq(stepDays.testerId, tester.id)).orderBy(desc(stepDays.date));
-  const testerPlans = await db.select().from(plans).where(eq(plans.testerId, tester.id)).orderBy(desc(plans.version));
-  const lessons = await db.select().from(takeaways).where(eq(takeaways.testerId, tester.id));
+
+  // Reflection notes (save_reflection writes these with reflectionHead).
+  const reflectionNotes = await db
+    .select({ text: memoryEntries.text, when: memoryEntries.when })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), sql`${memoryEntries.text} like 'Reflection on %'`));
+  const reflectionByDate = new Map<string, string>();
+  for (const n of reflectionNotes) if (n.when) reflectionByDate.set(n.when, n.text);
+
+  // Lesson notes (TAKEAWAY_HEAD prefix).
+  const lessonNotes = await db
+    .select({ text: memoryEntries.text, when: memoryEntries.when })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), sql`${memoryEntries.text} like ${TAKEAWAY_HEAD + "%"}`));
+  const lessons: LessonView[] = lessonNotes.map((n) => {
+    // Parse "Takeaway (applied): the lesson text" → evidence "applied", text "the lesson text"
+    const afterHead = n.text.slice(TAKEAWAY_HEAD.length);
+    const closeParen = afterHead.indexOf(")");
+    const evidence = closeParen >= 0 ? afterHead.slice(0, closeParen) : "applied";
+    const body = closeParen >= 0 ? afterHead.slice(closeParen + 2).trim() : afterHead.trim();
+    return { text: body || n.text, evidence, day: n.when ?? "" };
+  });
+  // Lessons by date for the step cards.
+  const lessonsByDay = new Map<string, string[]>();
+  for (const l of lessons) {
+    if (!l.day) continue;
+    lessonsByDay.set(l.day, [...(lessonsByDay.get(l.day) ?? []), l.text]);
+  }
+
+  const steps: ProgressStepView[] = allSteps.map(({ entry }) => {
+    const j = judgments.find((j) => j.stepId === entry.id);
+    const stepLogs = logs.filter((l) => l.detail.stepId === entry.id);
+    return {
+      date: entry.when ?? "",
+      text: entry.text,
+      verdict: j?.verdict ?? undefined,
+      verdictReason: j?.reason ?? undefined,
+      logs: stepLogs.map((l) => ({
+        text: l.entry.text,
+        proofFile: fileByLog.get(l.entry.id) ? `f:${fileByLog.get(l.entry.id)!.slice(0, 8)}` : undefined,
+      })),
+      proofs: proofsByDay.get(entry.when ?? "") ?? [],
+      reflection: reflectionByDate.get(entry.when ?? ""),
+      learned: lessonsByDay.get(entry.when ?? ""),
+    };
+  });
+
   return {
     switches: [...(await switchReasons(db, tester)).entries()].map(([pair, s]) => ({ pair, ...s })),
-    plans: testerPlans,
-    stepDays: days.map((day) => ({ day, proofs: proofsByDay.get(day.date) ?? [], learned: lessons.filter((l) => l.day === day.date).map((l) => l.text) })),
+    steps,
     suggestions: await listSuggestions(db, tester.id),
-    learnings: learnings(lessons),
+    lessons,
     pauses: await db.select().from(pauses).where(eq(pauses.testerId, tester.id)).orderBy(asc(pauses.startedAt)),
     timeZone: tester.timeZone,
   };

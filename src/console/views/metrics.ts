@@ -19,8 +19,7 @@ function metricsRow(m: TesterMetrics): string {
   const e = m.engagement;
   const p = m.progression;
   const steps = [
-    p.harder && `harder step ×${p.harder.count}, first ${date(p.harder.first)}`,
-    p.deepened && `deepened ${day(p.deepened, t.timeZone)}`, p.upgraded && `upgraded ${day(p.upgraded, t.timeZone)}`, p.addedGoal && `added a goal ${day(p.addedGoal, t.timeZone)}`,
+    p.addedGoal && `added a goal ${day(p.addedGoal, t.timeZone)}`,
   ].filter(Boolean);
   const reflections = m.reflections.overall ? `${share(m.reflections.thisWeek)} · ${share(m.reflections.overall)} (${m.reflections.overall.with} / ${m.reflections.overall.of})` : DASH;
   const hit = m.hitRate?.closed ? `${m.hitRate.done} / ${m.hitRate.closed} (${pct(m.hitRate.done / m.hitRate.closed)})` : DASH;

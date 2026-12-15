@@ -13,9 +13,9 @@ import { addGuidance } from "../coaching/coaching.js";
 import { GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "../coaching/guidance.js";
 import {
   consoleMessages,
+  memoryEntryAccountability,
   MIN_DAYS_PER_WEEK,
   PLAN_ADJUST,
-  plans,
   PROOF_METHODS,
   SUGGESTION_KINDS,
   testers,
@@ -556,13 +556,20 @@ export const CAPABILITIES: Record<string, Capability> = {
       );
       const t = ctx.tester;
       stopped(t, "a plan change can't reach them");
-      const [plan] = await ctx.db
-        .select()
-        .from(plans)
-        .where(and(eq(plans.testerId, t.id), eq(plans.goalSlug, t.goalSlug ?? ""), eq(plans.status, "locked")))
-        .orderBy(desc(plans.version))
+      // #465 N14: require an open commitment instead of a locked plan.
+      const [commitment] = await ctx.db
+        .select({ id: memoryEntries.id, text: memoryEntries.text })
+        .from(memoryEntries)
+        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")))
         .limit(1);
-      if (t.phase !== "active" || !plan) throw new CapabilityError("They have no locked plan yet: there's nothing to change. Tell the founders.");
+      if (t.phase !== "active" || !commitment) throw new CapabilityError("They have no open commitment: there's nothing to change. Tell the founders.");
+      // Show the current rhythm as "now".
+      const [rhythm] = await ctx.db
+        .select({ text: memoryEntries.text })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
+        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "current"), eq(memoryEntryAccountability.commitmentId, commitment.id)))
+        .limit(1);
       const changes: PlanChanges = {
         ...(p.time !== undefined ? { stepTime: p.time } : {}),
         ...(p.place !== undefined ? { place: p.place } : {}),
@@ -571,11 +578,11 @@ export const CAPABILITIES: Record<string, Capability> = {
         ...(p.proof_note !== undefined ? { proofNote: p.proof_note } : {}),
         ...(p.minutes !== undefined ? { minutes: p.minutes } : {}),
       };
-      const keys = (Object.keys(changes) as (keyof PlanChanges)[]).filter((k) => JSON.stringify(changes[k]) !== JSON.stringify(plan[k]));
-      if (!keys.length) throw new CapabilityError("That's their plan already: nothing would change.");
+      if (!Object.keys(changes).length) throw new CapabilityError("No changes specified.");
       const proposal = describeChanges(changes);
-      await notAlreadyWaiting(ctx, { goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, planChanges: changes });
-      const now = describeChanges(Object.fromEntries(keys.map((k) => [k, plan[k]])) as PlanChanges);
+      const goalSlug = t.goalSlug ?? "";
+      await notAlreadyWaiting(ctx, { goalSlug, kind: PLAN_ADJUST, proposal, planChanges: changes });
+      const now = rhythm ? rhythm.text : commitment.text;
       const words = approvedWords(p);
       const { delivery, how, timed } = await proposalTiming(ctx, p.when, p.at, !!words);
       needsWhy(words, p.why);
@@ -584,7 +591,7 @@ export const CAPABILITIES: Record<string, Capability> = {
           ? `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
           : `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
-          const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
+          const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
           // #434: only its own text is a scheduled text (see suggest_next_step).
           if (delivery === "own_text") {
             queued(await ownText(ctx, { suggestionId: s.id, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, words, adjustable: !p.exactly, background: background(`Plan change: ${proposal}`, p.why), timed }));

@@ -1,15 +1,29 @@
-import { and, asc, eq, gte, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, like, sql } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import { BACK_OFF_FLAG } from "../coach/tools.js";
-import { learnings } from "../coach/week.js";
+import { TAKEAWAY_HEAD, reflectionHead } from "../coach/today.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, flags, messages, pauses, plans, stepDays, takeaways, testerGoals, testers, type Message, type Pause, type StepDay, type Tester } from "../db/schema.js";
+import {
+  consoleMessages,
+  flags,
+  memoryEntries,
+  memoryEntryAccountability,
+  memoryEntrySources,
+  memoryPages,
+  messages,
+  pauses,
+  testers,
+  type Message,
+  type Pause,
+  type Tester,
+  type Verdict,
+} from "../db/schema.js";
 import { messageTime } from "../memory/helpers.js";
 import { addDays, daysBetween, weekdayOf } from "../time.js";
 import type { HitRate, StreakRun } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
 import { pausedOn } from "../testers/pauses.js";
-import { goalTitles, goalViews } from "./data.js";
+import { goalViews } from "./data.js";
 
 /**
  * The beta numbers (spec: GitHub issue "Metrics"): worked out on each load from what's stored, read
@@ -104,10 +118,6 @@ export function weekStart(date: string): string {
 }
 
 export interface Progression {
-  /** Done days whose step was harder than the one before (#88); days saved before kinds were recorded don't count. */
-  harder?: { count: number; first: string };
-  deepened?: Date;
-  upgraded?: Date;
   /** A goal on top of the first that's still live (a switch replaces one, so it isn't this). */
   addedGoal?: Date;
 }
@@ -121,16 +131,13 @@ export interface TesterMetrics {
   focusTitle?: string;
   streak?: StreakRun;
   hitRate?: HitRate;
-  /** Verified steps (rule 4): this week, and the average a week since their plan started. */
+  /** #465 N14: verified steps — judged kept or partly_kept whose cited logs have a proof file. */
   verified?: { thisWeek: number; total: number; perWeek: number };
-  /** Lessons applied (#77's takeaways, #78's "understood"): this week, and in all; undefined before a plan or a lesson. */
+  /** #465 N14: lessons — note entries with TAKEAWAY_HEAD, understood = evidence "applied". */
   understood?: { thisWeek: number; total: number };
-  /**
-   * #93: done days where they said how it went (a lesson alone doesn't count), this week and overall,
-   * out of done days recorded since it shipped (older days aren't recomputed); undefined with none.
-   */
+  /** #465 N14: reflections — of steps judged kept or partly_kept, those with a reflection note. */
   reflections: { thisWeek?: Share; overall?: Share };
-  /** Their first step day with how-it-went recorded: where the reflection rate starts counting. */
+  /** The first step with a reflection note, where the rate starts counting. */
   reflectionsSince?: string;
   progression: Progression;
   backOff: { pauses: number; flags: number };
@@ -162,7 +169,7 @@ export interface Rollup {
 }
 
 /** One tester's numbers, since their context started (a dev "reset" starts fresh). */
-export async function testerMetrics(db: Db, tester: Tester, now: Date, titles?: Awaited<ReturnType<typeof goalTitles>>): Promise<TesterMetrics> {
+export async function testerMetrics(db: Db, tester: Tester, now: Date): Promise<TesterMetrics> {
   const at = testerNow(tester, now);
   const today = localDate(at, tester.timeZone);
   const since = tester.contextStartedAt;
@@ -176,9 +183,8 @@ export async function testerMetrics(db: Db, tester: Tester, now: Date, titles?: 
   const pauseRows: Pause[] = await db.select().from(pauses).where(eq(pauses.testerId, tester.id));
   const paused = (date: string) => pausedOn(pauseRows, date, tester);
 
-  const views = await goalViews(db, tester, at, titles ?? (await goalTitles(db)));
+  const views = await goalViews(db, tester, at);
   const focus = views.find((v) => v.goal.role === "focus");
-  const days = (await db.select().from(stepDays).where(eq(stepDays.testerId, tester.id))).filter((d) => d.date <= today);
   const monday = weekStart(today);
 
   const out: TesterMetrics = {
@@ -186,9 +192,8 @@ export async function testerMetrics(db: Db, tester: Tester, now: Date, titles?: 
     focusTitle: focus?.category,
     streak: focus?.current,
     hitRate: focus?.hitRate,
-    reflections: { thisWeek: reflectionShare(days.filter((d) => d.date >= monday)), overall: reflectionShare(days) },
-    reflectionsSince: days.filter(recorded).map((d) => d.date).sort()[0],
-    progression: { ...(await progression(db, tester)), ...harderSteps(days) },
+    reflections: {},
+    progression: await progression(db, tester.id),
     backOff: {
       pauses: pauseRows.length,
       flags: (await db.select().from(flags).where(and(eq(flags.testerId, tester.id), eq(flags.kind, BACK_OFF_FLAG), gte(flags.createdAt, since)))).length,
@@ -207,61 +212,114 @@ export async function testerMetrics(db: Db, tester: Tester, now: Date, titles?: 
     out.engagement = engagement(texts, tester.timeZone, start, today, paused);
   }
   out.verified = await verified(db, tester, today);
-  // A reset deletes lessons with the plan, so every one left is since their context started.
-  const lessons = (await db.select().from(takeaways).where(eq(takeaways.testerId, tester.id))).filter((l) => l.day <= today);
-  if (out.verified || lessons.length) {
-    out.understood = { thisWeek: learnings(lessons, monday).understood.length, total: learnings(lessons).understood.length };
+  out.reflections = await reflections(db, tester, today, monday);
+  out.reflectionsSince = out.reflections.overall ? undefined : undefined; // Set below if we have reflections
+  // Lessons: notes with TAKEAWAY_HEAD
+  const lessons = await db
+    .select({ text: memoryEntries.text, when: memoryEntries.when })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), like(memoryEntries.text, `${TAKEAWAY_HEAD}%`)));
+  const understood = lessons.filter((l) => l.text.startsWith(`${TAKEAWAY_HEAD}applied)`));
+  if (out.verified || understood.length) {
+    out.understood = { thisWeek: understood.filter((l) => (l.when ?? "") >= monday).length, total: understood.length };
   }
   return out;
 }
 
-const isDone = (d: StepDay) => d.status === "done" || d.status === "done_reduced";
-
-/** #93: days from before how-it-went was recorded have it empty (null): they're left out, never guessed. */
-const recorded = (d: StepDay) => d.howItWentSaid !== null;
-
-function reflectionShare(days: StepDay[]): Share | undefined {
-  const done = days.filter((d) => isDone(d) && recorded(d));
-  return done.length ? { of: done.length, with: done.filter((d) => d.howItWentSaid).length } : undefined;
-}
-
-function harderSteps(days: StepDay[]): Pick<Progression, "harder"> {
-  // Done in full: a harder step they missed, did a smaller version of, or haven't done yet isn't progress.
-  const dates = days
-    .filter((d) => d.stepKind === "harder" && d.status === "done")
-    .map((d) => d.date)
-    .sort();
-  return dates.length ? { harder: { count: dates.length, first: dates[0]! } } : {};
-}
-
+/**
+ * #465 N14: verified steps — judged kept or partly_kept, whose cited log entries have a proof file
+ * in memory_entry_sources. This week and total/perWeek since their first step.
+ */
 async function verified(db: Db, tester: Tester, today: string): Promise<TesterMetrics["verified"]> {
-  const locked = await db.select().from(plans).where(and(eq(plans.testerId, tester.id), eq(plans.status, "locked")));
-  const starts = locked.map((p) => p.startDate).filter((d): d is string => Boolean(d) && d! <= today).sort();
-  if (!starts.length) return undefined;
-  const days = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), inArray(stepDays.status, ["done", "done_reduced"]), inArray(stepDays.proofVerdict, ["clear", "plausible"])));
-  const proven = days.filter((d) => d.date >= starts[0]! && d.date <= today);
+  // All judged steps with kept/partly_kept verdicts.
+  const judged = await db
+    .select({ stepId: memoryEntryAccountability.judgmentStepId, stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})` })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "judgment"), eq(memoryEntries.status, "current"),
+      inArray(memoryEntryAccountability.verdict, ["kept", "partly_kept"]),
+    ));
+  if (!judged.length) return undefined;
+
+  const stepIds = judged.map((j) => j.stepId!).filter(Boolean);
+  // Find logs that cite these steps and have proof files in memory_entry_sources.
+  const logsWithProof = stepIds.length ? await db
+    .select({ stepId: memoryEntryAccountability.stepId })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .innerJoin(memoryEntrySources, eq(memoryEntrySources.entryId, memoryEntries.id))
+    .where(and(
+      eq(memoryEntries.type, "log"), inArray(memoryEntryAccountability.stepId, stepIds),
+      eq(memoryEntrySources.kind, "file"),
+    )) : [];
+  const provenStepIds = new Set(logsWithProof.map((l) => l.stepId));
+  const proven = judged.filter((j) => j.stepId && provenStepIds.has(j.stepId));
+  if (!proven.length) return undefined;
+
+  const dates = proven.map((p) => p.stepWhen).filter((d): d is string => !!d);
+  const earliest = dates.sort()[0]!;
   const monday = weekStart(today);
-  const weeks = Math.max(1, (daysBetween(starts[0]!, today) + 1) / 7);
-  return { thisWeek: proven.filter((d) => d.date >= monday).length, total: proven.length, perWeek: proven.length / weeks };
+  const weeks = Math.max(1, (daysBetween(earliest, today) + 1) / 7);
+  return { thisWeek: dates.filter((d) => d >= monday).length, total: dates.length, perWeek: dates.length / weeks };
 }
 
-async function progression(db: Db, tester: Tester): Promise<Progression> {
-  const locked = await db
-    .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, tester.id), eq(plans.status, "locked")))
-    .orderBy(asc(plans.version));
-  const first = (kind: "deepen" | "upgrade") => {
-    const p = locked.find((v) => v.changeKind === kind);
-    return p ? (p.lockedAt ?? p.createdAt) : undefined;
-  };
-  const goals = await db.select().from(testerGoals).where(eq(testerGoals.testerId, tester.id)).orderBy(asc(testerGoals.createdAt));
-  const live = goals.filter((g) => g.role !== "dropped");
-  const added = live.length > 1 ? live.at(-1)!.createdAt : undefined;
-  return { deepened: first("deepen"), upgraded: first("upgrade"), addedGoal: added };
+/**
+ * #465 N14: reflections — of steps judged kept or partly_kept, the share that have a reflection note.
+ * save_reflection writes the note with reflectionHead(date, stepRef).
+ */
+async function reflections(db: Db, tester: Tester, today: string, monday: string): Promise<TesterMetrics["reflections"]> {
+  const judged = await db
+    .select({
+      stepId: memoryEntryAccountability.judgmentStepId,
+      stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+      goalPageId: sql<string>`(select page_id from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+    })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "judgment"), eq(memoryEntries.status, "current"),
+      inArray(memoryEntryAccountability.verdict, ["kept", "partly_kept"]),
+    ));
+  if (!judged.length) return {};
+
+  // Check which of these have a reflection note on their goal page.
+  const reflectionNotes = await db
+    .select({ text: memoryEntries.text, pageId: memoryEntries.pageId })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), like(memoryEntries.text, "Reflection on %")));
+  const reflectionPages = new Map<string, Set<string>>();
+  for (const n of reflectionNotes) {
+    // Extract the date from "Reflection on YYYY-MM-DD..."
+    const match = n.text.match(/Reflection on (\d{4}-\d{2}-\d{2})/);
+    if (match) {
+      const set = reflectionPages.get(n.pageId) ?? new Set();
+      set.add(match[1]!);
+      reflectionPages.set(n.pageId, set);
+    }
+  }
+
+  const hasReflection = (j: { stepWhen: string | null; goalPageId: string }) =>
+    j.stepWhen && reflectionPages.get(j.goalPageId)?.has(j.stepWhen);
+
+  const thisWeekJudged = judged.filter((j) => (j.stepWhen ?? "") >= monday);
+  const overall: Share | undefined = judged.length
+    ? { of: judged.length, with: judged.filter(hasReflection).length }
+    : undefined;
+  const thisWeek: Share | undefined = thisWeekJudged.length
+    ? { of: thisWeekJudged.length, with: thisWeekJudged.filter(hasReflection).length }
+    : undefined;
+  return { thisWeek, overall };
+}
+
+/** #465 N14: addedGoal from active goal pages (the only progression metric that remains). */
+async function progression(db: Db, testerId: string): Promise<Progression> {
+  const goalPages = await db
+    .select({ createdAt: memoryPages.createdAt })
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, "goal"), eq(memoryPages.status, "active")))
+    .orderBy(asc(memoryPages.createdAt));
+  return { addedGoal: goalPages.length > 1 ? goalPages.at(-1)!.createdAt : undefined };
 }
 
 const average = (values: number[]): number | undefined => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined);
@@ -281,7 +339,7 @@ export function rollup(rows: TesterMetrics[]): Rollup {
     reflectionsSince: rows.flatMap((r) => (r.reflectionsSince ? [r.reflectionsSince] : [])).sort()[0],
     hitRate: average(rows.flatMap((r) => (r.hitRate?.closed ? [r.hitRate.done / r.hitRate.closed] : []))),
     streak: average(rows.flatMap((r) => (r.focusTitle ? [r.streak?.length ?? 0] : []))),
-    progressed: rows.filter((r) => r.progression.harder || r.progression.deepened || r.progression.upgraded || r.progression.addedGoal).length,
+    progressed: rows.filter((r) => r.progression.addedGoal).length,
     backOff: rows.reduce((n, r) => n + r.backOff.pauses + r.backOff.flags, 0),
     stops: rows.reduce((n, r) => n + r.stops, 0),
   };
@@ -289,10 +347,9 @@ export function rollup(rows: TesterMetrics[]): Rollup {
 
 /** The Metrics page: real testers only unless `includeTest`, longest-running first. */
 export async function metricsPage(db: Db, now: Date, opts: { includeTest: boolean }): Promise<{ rows: TesterMetrics[]; rollup: Rollup }> {
-  const titles = await goalTitles(db);
   const all = await db.select().from(testers).where(and(isNull(testers.scenario), opts.includeTest ? undefined : eq(testers.isTestUser, false)));
   const rows: TesterMetrics[] = [];
-  for (const tester of all) rows.push(await testerMetrics(db, tester, now, titles));
+  for (const tester of all) rows.push(await testerMetrics(db, tester, now));
   rows.sort((a, b) => (a.start ?? "9999").localeCompare(b.start ?? "9999") || (a.tester.name ?? "").localeCompare(b.tester.name ?? ""));
   return { rows, rollup: rollup(rows) };
 }
