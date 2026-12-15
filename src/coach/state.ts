@@ -222,7 +222,10 @@ export async function loadCoachState(
       "their onboarding call",
       async () => {
         const call = await getCall(db, tester.id);
-        return holdOn(call) ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
+        // #445: the hold lifts at confirm (planLockedAt set), but the afterCall prompt still needs onboardingCall
+        // while the tester is in onboarding phase and the call is confirmed but no commitment made yet.
+        const on = holdOn(call) || (tester.phase === "onboarding" && !!call?.confirmedAt);
+        return on ? { notesReady: !!call!.notes, ...(call!.box.notes ? { founderNote: call!.box.notes } : {}) } : undefined;
       },
       undefined,
       true,

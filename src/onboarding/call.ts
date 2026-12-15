@@ -310,7 +310,9 @@ export async function confirmCall(db: Db, tester: Tester, founder: string, at: D
   // #445: the tester moves to onboarding (not active). The after-call text asks for their yes;
   // make_commitment from their reply moves them to active.
   return db.transaction(async (tx) => {
-    await upsertCall(tx, tester.id, { confirmedAt: at, confirmedBy: founder }, at);
+    // #445: lift the call hold at confirm. The hold served the old plan-locking flow;
+    // the new system's after-call text and onboarding follow-ups need the dispatcher unblocked.
+    await upsertCall(tx, tester.id, { confirmedAt: at, confirmedBy: founder, planLockedAt: at }, at);
     return updateTester(tx, tester.id, { phase: "onboarding", goalSlug: goal.slug, timeZone, timeZoneStatus: box.timeZone ? "confirmed" : tester.timeZoneStatus });
   });
 }

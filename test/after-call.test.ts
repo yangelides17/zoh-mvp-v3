@@ -18,7 +18,8 @@ import {
   testers,
   type Tester,
 } from "../src/db/schema.js";
-import { confirmCall, getCall } from "../src/onboarding/call.js";
+import { callHold, confirmCall, getCall } from "../src/onboarding/call.js";
+import { sendChecks } from "../src/schedule/dispatcher.js";
 import { runAfterCall, type AfterCallDeps } from "../src/schedule/after-call.js";
 import { makeCommitment, makeRhythm } from "../src/coach/accountability-tools.js";
 import { ensureRequiredPages, createPage, entryRef, messageRef, pageRef } from "../src/memory/store.js";
@@ -118,5 +119,16 @@ describe("the after_call flow", () => {
     expect(commitment).toBeDefined();
     expect(commitment!.text).toBe("Practice Rubik's cube 10 minutes every day");
     // A review run is queued when the schedule hook is wired (the full app does this via onAccountabilityChange).
+  });
+
+  it("confirmCall lifts the call hold so the dispatcher is not blocked", async () => {
+    const confirmed = await confirmCall(db, tester, "Yanni", NOW);
+    expect(typeof confirmed).not.toBe("string");
+    const me = confirmed as Tester;
+
+    // The hold is off: callHold returns false, and sendChecks is not blocked by "onboarding call under way".
+    expect(await callHold(db, me.id)).toBe(false);
+    const check = await sendChecks(db, me, NOW);
+    expect(check).toMatchObject({ blocked: false });
   });
 });
