@@ -65,6 +65,11 @@ function designerInstructions(): string {
     "- Stall signal: 14 days without progress on the current milestone — flag it if unaddressed.",
     "- Nothing that changes what someone agreed to happens without their quoted yes.",
     "- When in doubt, do less. Plan the texts most likely to get an honest reply, and little else.",
+    // #465: four rules from simulated onboardings.
+    "- The newest texts win over older notes: when what they said recently contradicts an older memory or note, go with what they said.",
+    "- When someone has gone quiet, plan one warm text and don't stack others on the same day. Piling on texts doesn't bring people back; one genuine question does.",
+    "- When something changes (a new commitment, a completed step, a new message), recheck any texts already planned for today and tomorrow. Cancel or move ones that no longer fit.",
+    "- Never mention a forgotten topic. If the portrait lists forget topics, check every planned text and brief claim against them.",
     "",
     // #445: how a step is designed, from the voice page (docs/coach-voice.md, "Designing steps").
     "## Designing steps",

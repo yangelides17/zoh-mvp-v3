@@ -773,6 +773,27 @@ describe("tiered privacy checks", () => {
   });
 });
 
+// ─── #465 designer prompt: 4 new rules ────────────────────────────────
+
+describe("#465 designer prompt: four rules from simulation", () => {
+  it("the designer system prompt contains the four new rules", async () => {
+    await setupGoalStructure();
+    const model = new FakeClaudeModel().script(
+      { tools: [
+        { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Study", period: "day", period_date: "2026-12-15", rhythm_version_id: eref(rhythmEntry.id) } },
+        { name: "write_brief", input: { brief: "Brief.", refs: {} } },
+      ]},
+      "Done.",
+    );
+    await runPlanningPass(makeDeps(model), tester, NOW);
+    const system = model.requests[model.requests.length - 2]?.system?.map((b: { text: string }) => b.text).join("\n") ?? "";
+    expect(system).toContain("newest texts win over older notes");
+    expect(system).toContain("gone quiet");
+    expect(system).toContain("recheck any texts already planned");
+    expect(system).toContain("Never mention a forgotten topic");
+  });
+});
+
 // ─── #465 N15: narrow health check for planned texts and brief ────────
 
 describe("#465 N15: own health passes the narrow check", () => {
