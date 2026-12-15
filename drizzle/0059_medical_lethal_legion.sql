@@ -1,0 +1,1 @@
+ALTER TABLE "schedule_pointers" ADD CONSTRAINT "schedule_pointers_ref_format" CHECK ("schedule_pointers"."ref" ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){0,3}(-[0-9a-f]{4,12})?$');

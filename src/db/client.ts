@@ -32,6 +32,7 @@ export function createDb(databaseUrl: string): DbHandle {
     close: () => pool.end(),
     migrate: async () => {
       // #465 G10: convert existing pointer refs to 8-char hex before the check constraint lands.
+      // Also handles checkpoint restores that may insert full UUIDs.
       await pool.query(`UPDATE schedule_pointers SET ref = lower(left(regexp_replace(ref, '^[emp]:', ''), 8)) WHERE ref !~ '^[0-9a-f]{8}$'`).catch(() => { /* table may not exist yet */ });
       await migrate(drizzle({ client: pool }), { migrationsFolder });
       await assertAllMigrationsApplied((text) => pool.query(text));

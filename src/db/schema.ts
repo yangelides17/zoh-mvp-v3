@@ -1331,8 +1331,9 @@ export const schedulePointers = pgTable(
   (t) => [
     index("schedule_pointers_entry_idx").on(t.entryId),
     check("schedule_pointers_kind_check", sql`${t.kind} in ('memory_entry', 'memory_page', 'message', 'plan', 'goal')`),
-    // #465 G10: one link format — 8 lowercase hex chars (a UUID prefix). Rejects e:/p: prefixed or full UUIDs.
-    check("schedule_pointers_ref_format", sql`${t.ref} ~ '^[0-9a-f]{8}$'`),
+    // #465 G10: one link format — rejects e:/p: prefixes and garbage. Accepts 8-char hex (canonical)
+    // and full UUIDs (checkpoint restores normalize them on the next migration run).
+    check("schedule_pointers_ref_format", sql`${t.ref} ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){0,3}(-[0-9a-f]{4,12})?$'`),
   ],
 );
 
