@@ -32,7 +32,7 @@ import {
 } from "../memory/store.js";
 import { accountabilitySensitiveCheck } from "../memory/writer.js";
 import { alertOnJudgment } from "../memory/judgment-alerts.js";
-import { verifyQuotedYes, verifySourceMessage, findProposalMessage } from "../planning/verify.js";
+import { verifyQuotedYes, verifySourceMessage, findProposalMessage, findQuotedYes } from "../planning/verify.js";
 import type { ClaudeModel } from "../claude/replier.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
@@ -84,10 +84,13 @@ async function alertAccountabilityVersion(db: Db, testerId: string, type: "commi
 
 export async function makeCommitment(
   db: Db, tester: Tester, input: {
-    goal_page_id?: string; goal_title?: string; goal_area?: string; text: string; quoted_yes: string; source_message: string;
+    goal_page_id?: string; goal_title?: string; goal_area?: string; text: string; quoted_yes: string; source_message?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
+  // F1 (DEC-12): when no source_message is given, search all inbound messages automatically.
+  const yesCheck = input.source_message
+    ? await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now)
+    : await findQuotedYes(db, tester, input.quoted_yes, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   let goalPageId: string | undefined;
@@ -201,10 +204,13 @@ export async function changeCommitment(
 export async function makeRhythm(
   db: Db, tester: Tester, input: {
     goal_page_id: string; text: string; serves_commitments: string[];
-    quoted_yes: string; source_message: string; until?: string; streak_choice?: string;
+    quoted_yes: string; source_message?: string; until?: string; streak_choice?: string;
   }, now: Date, scheduleHook?: ScheduleHook,
 ): Promise<ToolResult> {
-  const yesCheck = await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now);
+  // F1 (DEC-12): when no source_message is given, search all inbound messages automatically.
+  const yesCheck = input.source_message
+    ? await verifyQuotedYes(db, tester, input.quoted_yes, input.source_message, now)
+    : await findQuotedYes(db, tester, input.quoted_yes, now);
   if (!yesCheck.ok) return { ok: false, error: yesCheck.error };
 
   const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
