@@ -161,7 +161,7 @@ describe("N2 · a rejected preference reports what happened", () => {
     }
   });
 
-  it("reports failure when the checker rejects and classification also fails", async () => {
+  it("returns NOT SAVED failure when the checker rejects and classification also fails", async () => {
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
       content: "I take 50mg of Zoloft daily",
@@ -185,8 +185,13 @@ describe("N2 · a rejected preference reports what happened", () => {
       at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg!.id, checker: failChecker,
     });
 
-    // When both rejection and classification fail, nothing should be saved
-    // and the result should indicate the problem
+    // Must be a failure with NOT SAVED
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/NOT SAVED/);
+    }
+
+    // Nothing stored
     const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
     const preferenceEntries = entries.filter(e => e.text.includes("Zoloft") || e.text.includes("medication"));
     expect(preferenceEntries.length).toBe(0);

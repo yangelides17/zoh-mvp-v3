@@ -261,7 +261,7 @@ export async function runMemoryTool(
           return { ok: true, message: `Sensitive content adjusted: saved a neutral version ("${classification.neutral}") and noted the topic to avoid.`, tester, memoryChanged: true };
         }
         // Classification failed too: nothing saved
-        return { ok: true, message: `Not saved: the preference contained sensitive content (${rejection}). Tell them it's noted but won't be stored in detail.`, tester };
+        return { ok: false, error: `NOT SAVED: the preference contained sensitive content (${rejection}).` };
       }
       // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
       // stays un-forgotten). Extra replaced entries are expired directly.
