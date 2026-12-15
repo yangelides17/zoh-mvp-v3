@@ -799,13 +799,15 @@ describe("quoted-yes refusals", () => {
   });
 
   it("refuses when message is too old", async () => {
-    // 3 days ago: within contextStartedAt but over 48h (the verify window).
+    // 3 days ago: over 48h (the verify window). Move contextStartedAt earlier so findMessage sees it.
     const oldDate = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000);
+    await db.update(testers).set({ contextStartedAt: new Date(NOW.getTime() - 10 * 24 * 60 * 60 * 1000) }).where(eq(testers.id, tester.id));
+    const fresh = { ...tester, contextStartedAt: new Date(NOW.getTime() - 10 * 24 * 60 * 60 * 1000) };
     const [oldMsg] = (await db.insert(messages).values({
       direction: "inbound", contactNumber: tester.phone, content: "I agree", createdAt: oldDate,
     }).returning()) as [Message];
     const ref = `m:${oldMsg.id.slice(0, 8)}`;
-    const result = await verifyQuotedYes(db, tester, "I agree", ref, NOW);
+    const result = await verifyQuotedYes(db, fresh, "I agree", ref, NOW);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/too old/);
   });
