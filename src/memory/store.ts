@@ -1115,6 +1115,17 @@ export async function writeJudgment(
     throw new Error(`${verdict} requires at least one log (verdictLogIds)`);
   }
 
+  // #465 N25: missed requires a basis (said_no or no_word), never assumed.
+  if (verdict === "missed" && !opts.missedBasis) {
+    throw new Error("missed requires missed_basis ('said_no' or 'no_word')");
+  }
+  // #465 N25: said_no must cite at least one log or source message as evidence.
+  if (verdict === "missed" && opts.missedBasis === "said_no") {
+    if ((!opts.verdictLogIds || opts.verdictLogIds.length === 0) && !opts.sourceMessageId) {
+      throw new Error("said_no requires at least one log or source_message citing where they said it");
+    }
+  }
+
   const [stepRow] = await db
     .select({ period: memoryEntryAccountability.period, when: memoryEntries.when, rhythmVersionId: memoryEntryAccountability.rhythmVersionId })
     .from(memoryEntryAccountability)

@@ -204,6 +204,16 @@ export async function unmetRhythmNeeds(
     // #465 N16: skip dropped steps.
     const [stepRow] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, r.stepId)).limit(1);
     if (stepRow?.status === "dropped") continue;
+    // #465 F11: skip steps whose commitment is paused.
+    if (r.stepId) {
+      const [stepDetail] = await db.select({ commitmentId: memoryEntryAccountability.commitmentId })
+        .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, r.stepId)).limit(1);
+      if (stepDetail?.commitmentId) {
+        const [cRow] = await db.select({ status: memoryEntries.status })
+          .from(memoryEntries).where(eq(memoryEntries.id, stepDetail.commitmentId)).limit(1);
+        if (cRow?.status === "paused") continue;
+      }
+    }
     if (await isRhythmNeedMet(db, testerId, r.stepId)) continue;
     const times = r.expectedWorkTimes ?? [];
     // #465 N20: for weekly steps, the text is due on the planned day, not the period's Monday.

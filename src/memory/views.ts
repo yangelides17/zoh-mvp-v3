@@ -139,6 +139,8 @@ export async function computeAdherence(
   goalPageId: string,
   asOfDate: string,
   timeZone: string,
+  /** #465 N24 (DEC-38): optional commitment scope for per-commitment streak. */
+  commitmentId?: string,
 ): Promise<string | null> {
   const fourWeeksAgo = dateMinusDays(asOfDate, 28);
   const judgments = await getJudgmentsForGoal(db, goalPageId, fourWeeksAgo, asOfDate);
@@ -161,8 +163,8 @@ export async function computeAdherence(
   if (excused > 0) parts.push(`${excused} excused`);
   if (missed > 0) parts.push(`${missed} missed`);
 
-  // #444: streak is computed separately and may be null for route-only goals
-  const streak = await computeStreak(db, goalPageId, asOfDate, timeZone);
+  // #465 N24 (DEC-38): streak is per commitment, not per goal.
+  const streak = await computeStreak(db, goalPageId, asOfDate, timeZone, commitmentId);
   if (streak) {
     const streakParts: string[] = [];
     if (streak.partlyKept > 0) streakParts.push(`${streak.partlyKept} partly`);

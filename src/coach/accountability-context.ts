@@ -9,7 +9,7 @@
  * Also includes pending goal proposals and today's agenda with step/commitment pointers.
  */
 
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   goalProposals,
@@ -80,6 +80,25 @@ export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Pr
         sections.push(`${gv.page.title} [${pageRef(gv.page.id)}] — ${gv.page.status} (last activity: ${localDate(latest, tz)})`);
       }
     }
+  }
+
+  // #465 N25 (DEC-9): show recent no_word misses so ZOH asks instead of tells.
+  const [recentNoWord] = await db.select({
+    stepWhen: sql<string>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
+  })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.testerId, tester.id),
+      eq(memoryEntries.type, "judgment"),
+      eq(memoryEntries.status, "current"),
+      eq(memoryEntryAccountability.verdict, "missed"),
+      eq(memoryEntryAccountability.missedBasis, "no_word"),
+    ))
+    .orderBy(sql`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId}) desc`)
+    .limit(1);
+  if (recentNoWord) {
+    sections.push(`\n⚠ Last missed step (${recentNoWord.stepWhen}) was recorded as no_word — when you text about it, ask how it went rather than assuming they missed it. A late report can still change the verdict.`);
   }
 
   // Pending goal proposals

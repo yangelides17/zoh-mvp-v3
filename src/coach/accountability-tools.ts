@@ -366,7 +366,53 @@ export async function pauseEntry(
   if (!["commitment", "rhythm"].includes(entry.type)) return { ok: false, error: "Only commitments and rhythms can be paused" };
   if (entry.status !== "open") return { ok: false, error: `Entry is ${entry.status}, not open` };
 
+  // #465 F11: pausing stops steps, texts, needs, rules, and judging for this commitment/rhythm.
+  // For a rhythm, pause the commitments it serves too.
+  const commitmentIds: string[] = [];
+  if (entry.type === "commitment") {
+    commitmentIds.push(targetId);
+  } else {
+    // Rhythm: find commitments it serves
+    const [detail] = await db.select({ serves: memoryEntryAccountability.servesCommitments })
+      .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, targetId)).limit(1);
+    if (detail?.serves) commitmentIds.push(...detail.serves);
+  }
+
   await db.update(memoryEntries).set({ status: "paused", updatedAt: now }).where(eq(memoryEntries.id, targetId));
+
+  // Close open steps with no verdict (they were paused, not missed)
+  for (const cId of commitmentIds) {
+    await db.update(memoryEntries)
+      .set({ status: "dropped", updatedAt: now })
+      .where(and(
+        eq(memoryEntries.testerId, tester.id),
+        eq(memoryEntries.type, "step"),
+        eq(memoryEntries.status, "open"),
+        sql`${memoryEntries.id} IN (
+          SELECT entry_id FROM memory_entry_accountability WHERE commitment_id = ${cId}
+        )`,
+      ));
+  }
+
+  // Cancel pending schedule entries linked to this commitment
+  const { scheduleEntries: se, schedulePointers: sp } = await import("../db/schema.js");
+  for (const cId of commitmentIds) {
+    const prefix = cId.slice(0, 8);
+    const linked = await db.select({ id: se.id })
+      .from(se)
+      .innerJoin(sp, eq(se.id, sp.entryId))
+      .where(and(
+        eq(se.testerId, tester.id),
+        eq(se.status, "pending"),
+        eq(sp.kind, "memory_entry"),
+        eq(sp.ref, prefix),
+      ));
+    for (const e of linked) {
+      const { cancelEntry } = await import("../schedule/store.js");
+      await cancelEntry(db, e.id, `paused: ${input.reason ?? "commitment paused"}`, "system", now);
+    }
+  }
+
   return { ok: true, message: `Paused: ${entryRef(targetId)}${input.reason ? ` — ${input.reason}` : ""}` };
 }
 
@@ -525,6 +571,8 @@ export async function judgeStep(
   db: Db, tester: Tester, checker: ClaudeModel | undefined, input: {
     step: string; verdict: string; reason: string; log_ids?: string[];
     rhythm_quote?: string; constraint_break_notes?: string; source_message?: string;
+    /** #465 N25 (DEC-8): required for missed. */
+    missed_basis?: string;
   }, now: Date,
 ): Promise<ToolResult> {
   const stepId = await resolveEntryRef(db, tester.id, input.step);
@@ -568,6 +616,9 @@ export async function judgeStep(
       constraintBreakNotes: input.constraint_break_notes,
       sourceMessageId: resolvedSourceMsg,
       judgedBy: "coach",
+      // #465 N25: pass missed basis and evidence from the coach's judge_step
+      missedBasis: input.verdict === "missed" ? (input.missed_basis as "said_no" | "no_word" | undefined) : undefined,
+      judgeEvidence: input.verdict === "missed" ? input.reason : undefined,
     }, now);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

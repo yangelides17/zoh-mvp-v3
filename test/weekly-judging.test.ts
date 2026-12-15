@@ -270,19 +270,44 @@ describe("N25: missed records its basis", () => {
     expect(detail!.judgeEvidence).toBeTruthy();
   });
 
-  it("missed with said_no basis is stored", async () => {
+  it("missed with said_no basis is stored when a source_message is cited", async () => {
     const step = await seedStep(db, tester, committed, "2026-12-10");
+    // A message where they said they didn't do it
+    const [msg] = await db.insert(messages).values({
+      contactNumber: tester.phone, direction: "inbound",
+      content: "I didn't get to it today", createdAt: NOW_MONDAY, sentAt: NOW_MONDAY,
+    }).returning();
     const judgment = await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
       verdict: "missed", verdictReason: "They said they didn't do it",
       missedBasis: "said_no",
-      judgeEvidence: "m:abc12345 \"I didn't get to it today\"",
+      sourceMessageId: msg!.id,
+      judgeEvidence: "Source: msg where they said they didn't do it",
       judgedBy: "planning_pass",
     }, NOW_MONDAY);
 
     const [detail] = await db.select().from(memoryEntryAccountability)
       .where(eq(memoryEntryAccountability.entryId, judgment.id));
     expect(detail!.missedBasis).toBe("said_no");
+  });
+
+  it("said_no without citing a log or message is refused", async () => {
+    const step = await seedStep(db, tester, committed, "2026-12-10");
+    await expect(writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "missed", verdictReason: "They said no",
+      missedBasis: "said_no",
+      judgedBy: "planning_pass",
+    }, NOW_MONDAY)).rejects.toThrow(/said_no requires/);
+  });
+
+  it("missed without a basis is refused", async () => {
+    const step = await seedStep(db, tester, committed, "2026-12-10");
+    await expect(writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "missed", verdictReason: "No logs",
+      judgedBy: "planning_pass",
+    }, NOW_MONDAY)).rejects.toThrow(/missed requires missed_basis/);
   });
 
   it("missed is refused when an unused log fits that commitment's period", async () => {
@@ -316,11 +341,12 @@ describe("N25: missed records its basis", () => {
       commitmentId: committed.commitment.id,
     });
 
-    // Missed should be allowed when basis is said_no (they said they didn't do it)
+    // Missed should be allowed when basis is said_no and the log is cited
     await expect(writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
       verdict: "missed", verdictReason: "They said they didn't read",
       missedBasis: "said_no",
+      verdictLogIds: [log.id],
       judgeEvidence: `${entryRef(log.id)} "Didn't get to reading"`,
       judgedBy: "planning_pass",
     }, NOW_MONDAY)).resolves.toBeDefined();
@@ -726,6 +752,7 @@ describe("N24: streak is per commitment, not per goal", () => {
     await writeJudgment(db, {
       stepEntryId: missedStep.id, goalPageId: goalPage.id, testerId: tester.id,
       verdict: "missed", verdictReason: "No logs",
+      missedBasis: "no_word",
       judgedBy: "planning_pass",
     }, NOW_MONDAY);
 

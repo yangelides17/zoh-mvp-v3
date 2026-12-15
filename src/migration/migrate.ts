@@ -700,8 +700,20 @@ async function compareStreaks(
   // Fix 5: streakOld and streakAnchorDate are computed before the transaction in runMigration.
   // Here we only compute the new streak and compare.
   const today = new Date().toISOString().slice(0, 10); // utc-ok: migration runs at a fixed point
-  const newStreak = await computeStreak(db, goalPage.id, today, timeZone);
-  result.streakNew = newStreak?.length ?? 0;
+  // #465 N24 (DEC-38): compute the max streak across commitments on this goal page.
+  const { getCommitmentsForGoal } = await import("../memory/milestone-tools.js");
+  const commitments = await getCommitmentsForGoal(db, goalPage.id);
+  let maxStreak = 0;
+  if (commitments.length > 0) {
+    for (const c of commitments) {
+      const s = await computeStreak(db, goalPage.id, today, timeZone, c.entry.id);
+      if (s && s.length > maxStreak) maxStreak = s.length;
+    }
+  } else {
+    const s = await computeStreak(db, goalPage.id, today, timeZone);
+    maxStreak = s?.length ?? 0;
+  }
+  result.streakNew = maxStreak;
   // Fix 5: MISMATCH only when new < old (data loss). new >= old is expected (more lenient rules).
   result.streakMismatch = (result.streakNew ?? 0) < result.streakOld;
 }

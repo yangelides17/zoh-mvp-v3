@@ -279,8 +279,11 @@ export async function executeJudgeTool(
       constraintBreakNotes: input.constraint_break_notes,
       sourceMessageId: sourceMessage?.id,
       judgedBy: "planning_pass",
-      missedBasis: input.verdict === "missed" ? (input.missed_basis ?? "no_word") : undefined,
-      judgeEvidence: input.verdict === "missed" ? input.reason : undefined,
+      missedBasis: input.verdict === "missed" ? input.missed_basis : undefined,
+      // #465 N25: judgeEvidence holds what code showed the judge, not the judge's narrative.
+      judgeEvidence: input.verdict === "missed"
+        ? `Logs: ${logIds.length > 0 ? logIds.map((id) => id.slice(0, 8)).join(", ") : "none"}. Source: ${sourceMessage?.id?.slice(0, 8) ?? "none"}.`
+        : undefined,
     }, now);
     // #445: the founders hear of a streak milestone or a second miss in a row.
     await alertOnJudgment(db, tester.id, stepId, tester.timeZone, now);
@@ -310,6 +313,9 @@ export async function executeDesignerTool(
 
       const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
       if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      // #465 F11: refuse steps for paused commitments.
+      const [cStatus] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, commitmentId)).limit(1);
+      if (cStatus?.status === "paused") return `Commitment is paused: ${input.commitment_id}`;
       const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
       if (!goalPageId) return `Goal page not found: ${input.goal_page_id}`;
       const rhythmVersionId = await resolveEntryRef(db, tester.id, input.rhythm_version_id);
