@@ -72,6 +72,7 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       milestone_id: str("The milestone this step advances (optional)"),
       todo_id: str("The to-do this step fulfils (optional)"),
       expected_work_times: { type: "array", items: str(), description: "Expected work times for this rhythm on this day, e.g. [\"09:00\", \"13:00\"]. Read from the rhythm text." },
+      planned_day: str("For weekly steps: the local date (YYYY-MM-DD) this step's texts come due on. Each weekly step gets a different day."),
     }, ["commitment_id", "goal_page_id", "text", "period", "period_date", "rhythm_version_id"]),
   },
   {
@@ -351,6 +352,8 @@ export async function executeDesignerTool(
           rhythmVersionId: rhythmVersionId ?? undefined,
           milestoneId: milestoneId ?? undefined,
           todoId: todoId ?? undefined,
+          // #465 N20: the planned day within a weekly period
+          plannedDay: input.planned_day ?? undefined,
         });
 
         // Upsert the rhythm_need for this step (the model provides expected_work_times)

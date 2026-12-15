@@ -11,7 +11,7 @@
 import { and, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { Rule } from "../db/schema.js";
-import { memoryEntries, rhythmNeeds } from "../db/schema.js";
+import { memoryEntries, memoryEntryAccountability, rhythmNeeds } from "../db/schema.js";
 import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 
 const MINUTE = 60_000;
@@ -51,12 +51,15 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
   // Day-period needs: periodDate is the date itself.
   // Week-period needs: periodDate is the week's Monday; the step covers all 7 days.
   // #465 N16: join to memoryEntries so dropped steps don't count as step days.
+  // #465 N20: also load the step's plannedDay from its accountability detail.
   const rows = await db.select({
     periodDate: rhythmNeeds.periodDate,
     period: rhythmNeeds.period,
     expectedWorkTimes: rhythmNeeds.expectedWorkTimes,
+    plannedDay: memoryEntryAccountability.plannedDay,
   }).from(rhythmNeeds)
     .innerJoin(memoryEntries, eq(rhythmNeeds.stepId, memoryEntries.id))
+    .leftJoin(memoryEntryAccountability, eq(rhythmNeeds.stepId, memoryEntryAccountability.entryId))
     .where(and(
     eq(rhythmNeeds.testerId, testerId),
     isNull(rhythmNeeds.declinedReason),
@@ -73,15 +76,24 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
   for (const row of rows) {
     const times = row.expectedWorkTimes ?? [];
     if (row.period === "week") {
-      // A week step makes every day of its period a step day.
-      for (let i = 0; i < 7; i++) {
-        const d = addDays(row.periodDate, i);
-        if (!dateSet.has(d)) continue;
-        const existing = schedule[d] ?? [];
+      // #465 N20: when a weekly step has a plannedDay, only that day is a step day.
+      // Without one, it falls back to making every day of the week a step day.
+      if (row.plannedDay && dateSet.has(row.plannedDay)) {
+        const existing = schedule[row.plannedDay] ?? [];
         for (const t of times) {
           if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
         }
-        schedule[d] = existing;
+        schedule[row.plannedDay] = existing;
+      } else if (!row.plannedDay) {
+        for (let i = 0; i < 7; i++) {
+          const d = addDays(row.periodDate, i);
+          if (!dateSet.has(d)) continue;
+          const existing = schedule[d] ?? [];
+          for (const t of times) {
+            if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
+          }
+          schedule[d] = existing;
+        }
       }
     } else {
       // A day step with no expected time still makes its day a step day.
