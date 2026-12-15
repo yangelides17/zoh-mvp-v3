@@ -305,11 +305,30 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   return { entry: entry!, warnings };
 }
 
-/** Change a pending entry. */
+/** Change a pending entry. #465 N4: refuses anything not pending; a move gets the same time checks as a new text. */
 export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok: true } | StoreError> {
   if (!input.reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
   }
+  // #465 N4: only pending entries can be changed
+  const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId));
+  if (!current || current.status !== "pending") {
+    return { ok: false, error: `Only a pending entry can be changed (this one is ${current?.status ?? "not found"})` };
+  }
+  // #465 N4: a move gets the same time checks as a new text
+  if (input.dueAt !== undefined) {
+    if (input.dueAt.getTime() <= input.now.getTime()) {
+      return { ok: false, error: `due_at must be in the future (got ${input.dueAt.toISOString()}, now is ${input.now.toISOString()})` };
+    }
+    if (input.dueAt.getTime() - input.now.getTime() > MAX_DAYS_AHEAD_MS) {
+      return { ok: false, error: `due_at must be within 14 days` };
+    }
+    const tooLateAt = input.tooLateAt ?? (await db.select({ t: scheduleEntries.tooLateAt }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId)))[0]?.t;
+    if (tooLateAt && tooLateAt.getTime() < input.dueAt.getTime()) {
+      return { ok: false, error: `too_late_at must be after due_at` };
+    }
+  }
+
   const set: Record<string, unknown> = { updatedAt: input.now };
   if (input.dueAt !== undefined) set.dueAt = input.dueAt;
   if (input.tooLateAt !== undefined) set.tooLateAt = input.tooLateAt;
@@ -334,13 +353,18 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
   return { ok: true };
 }
 
-/** Cancel a pending entry. */
+/** Cancel a pending entry. #465 N4: refuses anything not pending. */
 export async function cancelEntry(db: Db, entryId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
   if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
-  await db
+  const updated = await db
     .update(scheduleEntries)
     .set({ status: "cancelled", outcome: reason, updatedAt: now })
-    .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
+    .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")))
+    .returning({ id: scheduleEntries.id });
+  if (updated.length === 0) {
+    const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
+    return { ok: false, error: `Only a pending entry can be cancelled (this one is ${current?.status ?? "not found"})` };
+  }
   await logEvent(db, { entryId, at: now, kind: "cancelled", by, note: reason });
   return { ok: true };
 }

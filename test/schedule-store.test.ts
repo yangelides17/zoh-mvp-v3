@@ -443,6 +443,76 @@ describe("#261 follow-up #12: store rejects planner entry in quiet hours", () =>
   });
 });
 
+describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => {
+  const validInput = () => ({
+    testerId,
+    dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+    purpose: "Morning kickoff",
+    why: "It's a step day",
+    createdBy: "planner" as const,
+    reason: "Nightly run",
+    now: baseNow,
+  });
+
+  it.each(["sent", "claimed", "cancelled", "failed", "missed", "skipped"] as const)(
+    "changeEntry refuses a %s entry",
+    async (status) => {
+      const [entry] = await db.insert(scheduleEntries).values({
+        testerId,
+        dueAt: new Date(baseNow.getTime() + 60_000),
+        tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+        purpose: "Test", why: "test", createdBy: "planner",
+        status,
+        createdAt: baseNow, updatedAt: baseNow,
+      }).returning();
+      const result = await changeEntry(db, {
+        entryId: entry!.id, purpose: "Changed", reason: "test", by: "planner", now: baseNow,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain("pending");
+    },
+  );
+
+  it("changeEntry succeeds on a pending entry", async () => {
+    const added = await addEntry(db, validInput());
+    expect("entry" in added).toBe(true);
+    const entryId = (added as { entry: { id: string } }).entry.id;
+    const result = await changeEntry(db, {
+      entryId, purpose: "Changed", reason: "test", by: "planner", now: baseNow,
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it.each(["sent", "claimed", "cancelled", "failed", "missed", "skipped"] as const)(
+    "cancelEntry refuses a %s entry",
+    async (status) => {
+      const [entry] = await db.insert(scheduleEntries).values({
+        testerId,
+        dueAt: new Date(baseNow.getTime() + 60_000),
+        tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+        purpose: "Test", why: "test", createdBy: "planner",
+        status,
+        createdAt: baseNow, updatedAt: baseNow,
+      }).returning();
+      const result = await cancelEntry(db, entry!.id, "testing", "planner", baseNow);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain("pending");
+    },
+  );
+
+  it("a move gets the same time checks as a new text", async () => {
+    const added = await addEntry(db, validInput());
+    expect("entry" in added).toBe(true);
+    const entryId = (added as { entry: { id: string } }).entry.id;
+    // Move to the past: should fail
+    const result = await changeEntry(db, {
+      entryId, dueAt: new Date(baseNow.getTime() - 60_000), reason: "move", by: "planner", now: baseNow,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("future");
+  });
+});
+
 describe("planner cost calculation", () => {
   it("computes cost correctly with known token counts", async () => {
     const { plannerCost } = await import("../src/schedule/planner-guard.js");
