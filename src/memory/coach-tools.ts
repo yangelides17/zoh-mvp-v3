@@ -456,12 +456,23 @@ ${memTree}`;
         }
 
         // ── Phase 2: Accountability (before any destruction) ──────────
-        // #443: end commitments/rhythms whose quoted-yes message will be forgotten.
-        // If this fails, nothing is forgotten and the coach is told — never a partial forget.
-        if (forgottenMsgIds.length) {
+        // #465 F12 (DEC-18, DEC-19): end commitments/rhythms ONLY when the
+        // commitment's own entry is explicitly being forgotten. A fact or log
+        // that shares the same source message does NOT end the commitment.
+        // "Forgetting a log never ends a commitment" (DEC-19).
+        {
           const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
-          const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, forgottenMsgIds, at);
-          if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+          // Only the message IDs of commitment/rhythm entries themselves (not facts/logs/etc.)
+          const { getAccountabilityDetail } = await import("./store.js");
+          const commitmentMsgIds: string[] = [];
+          for (const eid of forgottenEntryIds) {
+            const detail = await getAccountabilityDetail(db, eid);
+            if (detail?.quoteMessageId) commitmentMsgIds.push(detail.quoteMessageId);
+          }
+          if (commitmentMsgIds.length) {
+            const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, commitmentMsgIds, at);
+            if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+          }
         }
 
         // #444: what leans on the entries about to go, read while they still exist.

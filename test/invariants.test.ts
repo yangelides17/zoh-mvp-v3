@@ -250,6 +250,62 @@ describe("G9 · the store refuses accountability kinds from generic tools", () =
   });
 });
 
+// ── G2: F12 — forgetting a fact doesn't end a commitment ──────────────
+
+describe("G2 · forgetting a fact or log doesn't end a sharing commitment (F12)", () => {
+  it("forget a fact that shares a source message with a commitment; the commitment stays open", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    // Add a fact that shares the same source message as the commitment's yes
+    await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "fact",
+      text: "Likes reading in the morning", sourceMessageId: committed.yes.id,
+    }, baseNow);
+
+    const factEntries = await db.select().from(memoryEntries)
+      .where(eq(memoryEntries.testerId, tester.id));
+    const fact = factEntries.find(e => e.text === "Likes reading in the morning")!;
+    const factRef = `e:${fact.id.slice(0, 8)}`;
+
+    // Forget the fact
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "forget", { facts: [factRef] }, {
+      at: baseNow, budget, sourceMessageId: committed.yes.id, checker,
+    });
+
+    // The commitment should still be open
+    const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, committed.commitment.id));
+    expect(ce!.status).toBe("open");
+  });
+
+  it("forget a log that shares a source message; the commitment stays open (DEC-19)", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const step = await seedStep(db, tester, committed, "2026-12-01");
+
+    // Add a log entry
+    const log = await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "log",
+      text: "Read 10 pages today", when: "2026-12-01", sourceMessageId: committed.yes.id,
+    }, baseNow);
+    const { addAccountabilityDetail } = await import("../src/memory/store.js");
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+
+    const logRef = `e:${log.id.slice(0, 8)}`;
+
+    // Forget the log
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    await runMemoryTool(db, tester, "forget", { facts: [logRef] }, {
+      at: baseNow, budget, sourceMessageId: committed.yes.id, checker,
+    });
+
+    // The commitment should still be open
+    const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, committed.commitment.id));
+    expect(ce!.status).toBe("open");
+  });
+});
+
 // ── G2: F5 — rebuild keeps accountability ────────────────────────────────
 
 describe("G2 · rebuild keeps accountability (F5)", () => {
