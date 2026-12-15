@@ -293,13 +293,24 @@ describe("judge failure", () => {
     const yesterday = "2026-12-14";
     await seedStep(db, tester, committed, yesterday, ["18:00"], "Read chapter 1");
 
-    // A model that throws when the judge calls it.
+    // A model that throws when the judge calls it, then designs a step (the designer gets the second call).
+    const { entryRef } = await import("../src/memory/store.js");
+    const eref = (id: string) => `e:${id.slice(0, 8)}`;
+    const pref = (id: string) => `p:${id.slice(0, 8)}`;
     const broken = new FakeClaudeModel();
-    broken.script(new Error("model overloaded"));
+    broken.script(
+      new Error("model overloaded"),
+      // #465 F20: the designer must design a step for today, otherwise the coverage check fails.
+      { tools: [
+        { name: "design_step", input: { commitment_id: eref(committed.commitment.id), goal_page_id: pref(committed.goal.id), text: "Study today", period: "day", period_date: DAY, rhythm_version_id: eref(committed.rhythm.id) } },
+        { name: "write_brief", input: { brief: "Catching up.", refs: {} } },
+      ]},
+      "Done.",
+    );
     // The nightly pass runs the judge, which throws → alert raised, designer still runs.
     const { runPlanningPass: rpp } = await import("../src/planning/pass.js");
     const result = await rpp({ db, model: broken, checker: new FakeClaudeModel("SAFE"), log, trigger: "nightly" }, await fresh(), at("03:00"));
-    // The judge failed but the pass continued (outcome is "ran" because the designer ran).
+    // The judge failed but the pass continued (outcome is "ran" because the designer ran and covered the rhythm).
     expect(result.outcome).toBe("ran");
 
     const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "planning_error"));

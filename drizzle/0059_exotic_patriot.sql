@@ -1,0 +1,1 @@
+ALTER TABLE "schedule_pointers" ADD CONSTRAINT "schedule_pointers_ref_format" CHECK ("schedule_pointers"."ref" !~ '^[a-z]:');

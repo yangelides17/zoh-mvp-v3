@@ -1,5 +1,5 @@
 {
-  "id": "34130581-b206-4b76-bfa7-22ea07ab26f0",
+  "id": "610ea9bf-40a4-4c9c-99f2-60eb65b3e0c6",
   "prevId": "70b882bb-e7d5-4747-94eb-e36212850790",
   "version": "7",
   "dialect": "postgresql",
@@ -5955,7 +5955,7 @@
         },
         "schedule_pointers_ref_format": {
           "name": "schedule_pointers_ref_format",
-          "value": "\"schedule_pointers\".\"ref\" ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){0,3}(-[0-9a-f]{4,12})?$'"
+          "value": "\"schedule_pointers\".\"ref\" !~ '^[a-z]:'"
         }
       },
       "isRLSEnabled": false
