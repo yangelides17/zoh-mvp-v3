@@ -50,8 +50,8 @@ describe("onboarding follow-up rule", () => {
       runPlanner: async () => "ran",
     });
     // Tick twice: the first finds the unmet rule and runs the planner; the second should not re-run (marked).
-    await d.tickTester(await fresh(), at("10:00"));
-    await d.tickTester(await fresh(), at("10:05"));
+    await d.tickTester(await fresh(), at("10:00")); await d.waitForPlanner();
+    await d.tickTester(await fresh(), at("10:05")); await d.waitForPlanner();
     expect(ruleRuns).toBe(1);
   });
 
@@ -61,7 +61,7 @@ describe("onboarding follow-up rule", () => {
       db, log, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => at("10:00"), wakeUp: echoWakeUp,
       runPlanner: async () => { plannerCalls++; return "ran"; },
     });
-    await d.tickTester(await fresh(), at("10:00"));
+    await d.tickTester(await fresh(), at("10:00")); await d.waitForPlanner();
     // Only the required-rule check should trigger; rhythm and silence checks are skipped.
     expect(plannerCalls).toBe(1);
     expect(ruleRuns).toBe(1);

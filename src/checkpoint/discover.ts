@@ -83,6 +83,7 @@ const KNOWN_STORAGE_KEY_COLUMNS: Set<string> = new Set([
 const NON_STORAGE_KEY_COLUMNS: Set<string> = new Set([
   "console_messages.event_key",
   "memory_entry_accountability.order_key", // #420: fractional order key for milestone sorting, not a storage key
+  "silence_needs.attempted_for_key", // #465 F17: the silence key the attempts were counted for, not a storage key
 ]);
 
 /** Columns that look like phone columns but aren't the tester's phone. */
