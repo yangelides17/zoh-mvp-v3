@@ -247,12 +247,13 @@ async function revertExpiredTemporaryRhythms(
   db: Db, tester: Tester, now: Date, log: Logger,
 ): Promise<void> {
   const { memoryEntries, memoryEntryAccountability } = await import("../db/schema.js");
-  const { and, eq, lte } = await import("drizzle-orm");
+  const { and, eq, lt } = await import("drizzle-orm");
   const { replaceEntry, addAccountabilityDetail } = await import("../memory/store.js");
   const { onAccountabilityChange } = await import("../schedule/hooks.js");
   const date = serviceDate(now, tester);
 
   // Find active temporary rhythms that have expired
+  // #465 F26: the last day counts in full; revert the day AFTER (strict less-than).
   const expiredRhythms = await db.select({ entry: memoryEntries, detail: memoryEntryAccountability })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
@@ -260,8 +261,7 @@ async function revertExpiredTemporaryRhythms(
       eq(memoryEntries.testerId, tester.id),
       eq(memoryEntries.type, "rhythm"),
       eq(memoryEntries.status, "open"),
-      // #465 F26: the last day counts in full; revert the day AFTER.
-      sql`${memoryEntryAccountability.untilDate} < ${date}`,
+      lt(memoryEntryAccountability.untilDate, date),
     ));
 
   for (const { entry, detail } of expiredRhythms) {
