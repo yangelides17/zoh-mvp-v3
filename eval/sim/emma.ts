@@ -98,7 +98,7 @@ export const EMMA_CALL_TRANSCRIPT = `
 
 /** The call box fields a founder would confirm for Emma. */
 export const EMMA_BOX = {
-  goalSlug: "gym",
+  goalSlug: "exercise",
   step: "Beginner strength session at Blink Fitness — bench press, squats, lat pulldown (day 1 of the 3-day split). 45 minutes.",
   minutes: 45,
   timeZone: "America/New_York",
