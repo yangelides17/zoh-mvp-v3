@@ -262,7 +262,7 @@ describe("a migrated tester and a new one", () => {
     if (!area.ok) throw new Error(area.error);
     const page = await createPage(db, old.id, { kind: "goal", title: "Read more", parentId: area.value.id }, at("12:00", "2026-12-02"));
     if (!page.ok) throw new Error(page.error);
-    const result = await migrateTester(db, old, { dryRun: false, goalPageOverrides: new Map() });
+    const result = await migrateTester(db, old, { dryRun: false, goalPageOverrides: new Map([[`${old.id}:reading_old`, `p:${page.value.id.slice(0, 8)}`]]) });
     expect(result.skipped).toBe(false);
     // Each has today's step, expected at 6 pm, as the planning pass would design it.
     const { memoryEntries } = await import("../src/db/schema.js");

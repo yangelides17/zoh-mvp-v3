@@ -21,6 +21,7 @@ import {
   schedulePointers,
   stepDays,
   stepDesigns,
+  takeaways,
   testerGoals,
   type MemoryEntry,
   type MemoryPage,
@@ -64,11 +65,28 @@ export interface MigrateResult {
   streakOld: number;
   streakNew: number | null;
   streakMismatch: boolean;
+  streakAnchorDate: string | null;
   phaseTransition: string | null;
   needsConfirmation: boolean;
   quotedYesSource: string | null;
   skipped: boolean;
   skipReason?: string;
+  /** Fix 1: old tester_goals when goal matching fails. */
+  oldGoals: { slug: string; catalogTitle: string }[];
+  /** Fix 1: existing goal pages when goal matching fails. */
+  existingGoalPages: { ref: string; title: string; parentTitle: string | null }[];
+  /** Fix 6: the commitment text written. */
+  commitmentText: string | null;
+  /** Fix 6: each rhythm version's details. */
+  rhythmDetails: { text: string; date: string; status: string }[];
+  /** Fix 6: per-step detail. */
+  stepDetails: { date: string; oldStatus: string | null; newVerdict: string | null }[];
+  /** Fix 6: first 80 chars of quoted yes. */
+  quotedYesText: string | null;
+  /** Fix 6: rule conversion details. */
+  rulesConverted: { title: string; oldWindowType: string; newWindowType: string; newDaySemantics: string | null }[];
+  /** Fix 7: takeaways migrated as notes. */
+  takeawaysMigrated: number;
 }
 
 export interface MigrateOptions {
@@ -93,15 +111,15 @@ function formatDays(days: Weekday[]): string {
 }
 
 function templateRhythmText(plan: Plan): string {
-  const parts: string[] = [plan.step];
-  parts.push(formatDays(plan.days as Weekday[]));
-  if (plan.stepTime) parts.push(`at ${plan.stepTime}`);
-  if (plan.minutes) parts.push(`(${plan.minutes} min)`);
+  // Fix 3: build ONLY from days, stepTime, minutes, proof — never include step text.
+  let text = formatDays(plan.days as Weekday[]);
+  if (plan.stepTime) text += ` around ${plan.stepTime}`;
+  if (plan.minutes) text += ` about ${plan.minutes} minutes`;
   if (plan.proof) {
     const proofDesc = plan.proofNote ? `${plan.proof}: ${plan.proofNote}` : plan.proof;
-    parts.push(`; ${proofDesc} as proof`);
+    text += `; proof: ${proofDesc}`;
   }
-  return parts.join(" ");
+  return text;
 }
 
 async function findQuotedYesMessage(db: Db, tester: Tester, before: Date): Promise<{ id: string; content: string } | null> {
@@ -138,9 +156,12 @@ function emptyResult(tester: Tester): MigrateResult {
     resultsConverted: { toLogs: 0, toFacts: 0 },
     rulesReScoped: 0, pointersRewritten: 0, pointersCancelled: 0,
     rhythmNeedsCreated: 0, silenceNeedsCreated: 0,
-    streakOld: 0, streakNew: null, streakMismatch: false,
+    streakOld: 0, streakNew: null, streakMismatch: false, streakAnchorDate: null,
     phaseTransition: null, needsConfirmation: false, quotedYesSource: null,
     skipped: false,
+    oldGoals: [], existingGoalPages: [],
+    commitmentText: null, rhythmDetails: [], stepDetails: [],
+    quotedYesText: null, rulesConverted: [], takeawaysMigrated: 0,
   };
 }
 
@@ -171,21 +192,39 @@ export async function migrateTester(db: Db, tester: Tester, opts: MigrateOptions
     return result;
   }
 
-  // Pre-check: any ambiguous or unmatched goal without an override stops the whole tester.
+  // Fix 1: pre-check — for each testerGoal without an override, if the tester has ANY goal
+  // pages at all, skip the whole tester. Only create when zero goal pages exist.
+  const allGoalPages = await db.select().from(memoryPages)
+    .where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal")));
+
   for (const tg of testerGoalRows) {
     const [goal] = await db.select().from(goals).where(eq(goals.slug, tg.goalSlug));
     if (!goal) continue;
     const overrideKey = `${tester.id}:${tg.goalSlug}`;
     if (opts.goalPageOverrides.has(overrideKey)) continue;
-    const allGoalPages = await db.select().from(memoryPages)
-      .where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal")));
-    const normalTitle = goal.title.toLowerCase().trim();
-    const matches = allGoalPages.filter((p) => p.title.toLowerCase().trim() === normalTitle);
-    if (matches.length > 1) {
-      result.goalPageAmbiguous = true;
+
+    if (allGoalPages.length > 0) {
+      // Populate result with diagnostic info
+      for (const tg2 of testerGoalRows) {
+        const [g] = await db.select().from(goals).where(eq(goals.slug, tg2.goalSlug));
+        if (g) result.oldGoals.push({ slug: tg2.goalSlug, catalogTitle: g.title });
+      }
+      // Gather parent titles for each goal page
+      const parentIds = [...new Set(allGoalPages.map((p) => p.parentId).filter(Boolean))] as string[];
+      const parentPages = parentIds.length > 0
+        ? await db.select().from(memoryPages).where(inArray(memoryPages.id, parentIds))
+        : [];
+      const parentMap = new Map(parentPages.map((p) => [p.id, p.title]));
+      for (const gp of allGoalPages) {
+        result.existingGoalPages.push({
+          ref: `p:${gp.id.slice(0, 8)}`,
+          title: gp.title,
+          parentTitle: gp.parentId ? parentMap.get(gp.parentId) ?? null : null,
+        });
+      }
       result.goalTitle = goal.title;
       result.skipped = true;
-      result.skipReason = `ambiguous goal page for "${goal.title}" — use --goal-page`;
+      result.skipReason = `tester has ${allGoalPages.length} goal page(s) but no --goal-page override for "${goal.title}" — use --goal-page`;
       return result;
     }
   }
@@ -214,6 +253,28 @@ async function runMigration(
   const cl: ChangelogCtx = { timeZone: tester.timeZone };
   const { root } = await ensureRequiredPages(db, tester, new Date());
 
+  // Fix 5: compute old streak anchor date before the transaction modifies data.
+  // We gather step_days + plan terms per goal to compute the old streak anchor.
+  const goalAnchorDates = new Map<string, string | null>();
+  for (const tg of testerGoalRows) {
+    if (tg.role === "dropped") continue;
+    const goalPlans = allPlans.filter((p) => p.goalSlug === tg.goalSlug);
+    if (goalPlans.length === 0) continue;
+    const allStepDaysForGoal = await db.select().from(stepDays)
+      .where(and(eq(stepDays.testerId, tester.id), inArray(stepDays.planId, goalPlans.map((p) => p.id))))
+      .orderBy(asc(stepDays.date));
+    const dayRecords: DayRecord[] = allStepDaysForGoal.map((sd) => ({
+      date: sd.date, status: sd.status as "done" | "done_reduced" | "missed" | null, planId: sd.planId,
+    }));
+    const planTerms: PlanTerms[] = goalPlans.map((p) => ({
+      id: p.id, version: p.version!, endsOn: p.endsOn, changeKind: p.changeKind,
+    }));
+    const { current } = streakRuns(dayRecords, planTerms);
+    goalAnchorDates.set(tg.goalSlug, current?.from ?? null);
+    result.streakOld = current?.length ?? 0;
+    result.streakAnchorDate = current?.from ?? null;
+  }
+
   const planToCommitment = new Map<string, string>();
   const planToRhythm = new Map<string, string>();
   const goalSlugToPage = new Map<string, string>();
@@ -232,9 +293,10 @@ async function runMigration(
     if (goalPlans.length === 0) continue;
 
     const isDropped = tg.role === "dropped";
+    const streakAnchorDate = goalAnchorDates.get(tg.goalSlug) ?? null;
 
     const { commitmentId, rhythmVersionIds, latestRhythmId } = await migratePlans(
-      db, tester, goalPage, goalPlans, isDropped, result, cl,
+      db, tester, goalPage, goalPlans, isDropped, result, cl, streakAnchorDate,
     );
     if (!commitmentId) continue;
 
@@ -256,6 +318,10 @@ async function runMigration(
       }
 
       await convertResults(db, tester, goalPage, commitmentId, result);
+
+      // Fix 7: migrate takeaways as notes on the goal page
+      await migrateTakeaways(db, tester, goalPage, tg.goalSlug, result, cl);
+
       await compareStreaks(db, goalPage, goalPlans, allStepDays, result);
 
       // Post-migration needs
@@ -298,25 +364,21 @@ async function adoptOrCreateGoalPage(
   const allGoalPages = await db.select().from(memoryPages)
     .where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal")));
 
+  // Fix 1: if an override is given, adopt that specific page.
   if (override) {
     const pageId = override.replace(/^p:/, "");
     const page = allGoalPages.find((p) => p.id.startsWith(pageId));
-    if (page) { result.goalPageAdopted = true; return page; }
-  }
-
-  const normalTitle = goalTitle.toLowerCase().trim();
-  const matches = allGoalPages.filter((p) => p.title.toLowerCase().trim() === normalTitle);
-
-  if (matches.length === 1) {
-    result.goalPageAdopted = true;
-    const page = matches[0]!;
-    if (role === "dropped" && page.status !== "dropped") {
-      await db.update(memoryPages).set({ status: "dropped", updatedAt: now }).where(eq(memoryPages.id, page.id));
+    if (page) {
+      result.goalPageAdopted = true;
+      if (role === "dropped" && page.status !== "dropped") {
+        await db.update(memoryPages).set({ status: "dropped", updatedAt: now }).where(eq(memoryPages.id, page.id));
+      }
+      return page;
     }
-    return page;
   }
 
-  // No match — create
+  // Fix 1: the pre-check guarantees we only reach here when allGoalPages is empty
+  // (no override and no pages) — create a new page.
   const areas = await db.select().from(memoryPages)
     .where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "area")));
   let parent: MemoryPage;
@@ -341,6 +403,7 @@ async function adoptOrCreateGoalPage(
 async function migratePlans(
   db: Db, tester: Tester, goalPage: MemoryPage, goalPlans: Plan[],
   isDropped: boolean, result: MigrateResult, cl: ChangelogCtx,
+  streakAnchorDate: string | null,
 ): Promise<{ commitmentId: string | null; rhythmVersionIds: Map<string, { id: string; createdAt: Date }>; latestRhythmId: string | null }> {
   const rhythmVersionIds = new Map<string, { id: string; createdAt: Date }>();
   if (goalPlans.length === 0) return { commitmentId: null, rhythmVersionIds, latestRhythmId: null };
@@ -367,7 +430,13 @@ async function migratePlans(
     result.quotedYesSource = "NEEDS CONFIRMATION";
   }
 
-  const commitmentText = firstPlan.commitment ?? `${firstPlan.step}${firstPlan.destination ? ` → ${firstPlan.destination}` : ""}`;
+  // Fix 6: record first 80 chars of quoted yes
+  result.quotedYesText = quotedYes ? quotedYes.slice(0, 80) : null;
+
+  // Fix 2: commitment text from goal page title + destination, never step text.
+  const commitmentText = firstPlan.commitment
+    ?? (firstPlan.destination ? `${goalPage.title}: ${firstPlan.destination}` : goalPage.title);
+  result.commitmentText = commitmentText;
 
   // Create commitment with historical time
   const commitmentEntry = await addEntry(db, {
@@ -415,6 +484,11 @@ async function migratePlans(
       await db.update(memoryEntries).set({ status: rhythmStatus, updatedAt: rhythmTime }).where(eq(memoryEntries.id, rhythmEntry.id));
     }
 
+    // Fix 5: include anchor date in streakChoiceReason on first rhythm version
+    const streakChoiceReason = i === 0
+      ? `Migrated from old system; anchor: ${streakAnchorDate ?? "none"}`
+      : (plan.changeKind === "upgrade" ? "Plan upgrade" : "Plan change");
+
     await addAccountabilityDetail(db, rhythmEntry.id, tester.id, {
       servesCommitments: [commitmentEntry.id],
       quotedYes: versionQuotedYes ?? undefined,
@@ -422,13 +496,19 @@ async function migratePlans(
       needsConfirmation: versionNeedsConfirmation || null,
       untilDate: plan.endsOn ?? null,
       streakChoice: i === 0 ? "carry" : (plan.changeKind === "upgrade" ? "restart" : "carry"),
-      streakChoiceReason: i === 0 ? "Migrated from old system" : (plan.changeKind === "upgrade" ? "Plan upgrade" : "Plan change"),
+      streakChoiceReason,
       ...(isDropped ? { endedReason: "dropped" } : {}),
     });
 
     rhythmVersionIds.set(plan.id, { id: rhythmEntry.id, createdAt: rhythmTime });
     prevRhythmId = rhythmEntry.id;
     result.rhythmVersions++;
+    // Fix 6: track rhythm details
+    result.rhythmDetails.push({
+      text: rhythmText,
+      date: (plan.lockedAt ?? plan.createdAt).toISOString().slice(0, 10),
+      status: rhythmStatus,
+    });
   }
 
   // Milestone from plan.destination
@@ -502,15 +582,18 @@ async function migrateStepDay(
     });
     logId = logEntry.id;
     result.logs++;
-    result.logsWithProof++;
+    // Fix 4: only count as logsWithProof when verdict is clear or plausible
+    if (sd.proofVerdict === "clear" || sd.proofVerdict === "plausible") {
+      result.logsWithProof++;
+    }
   }
 
   // Judgment (only for closed step_days)
+  const verdictMap: Record<string, "kept" | "partly_kept" | "missed"> = {
+    done: "kept", done_reduced: "partly_kept", missed: "missed",
+  };
+  const verdict = sd.status ? verdictMap[sd.status] ?? "missed" : null;
   if (sd.status) {
-    const verdictMap: Record<string, "kept" | "partly_kept" | "missed"> = {
-      done: "kept", done_reduced: "partly_kept", missed: "missed",
-    };
-    const verdict = verdictMap[sd.status] ?? "missed";
     const judgmentTime = sd.doneAt ?? stepTime;
 
     const judgmentEntry = await addEntry(db, {
@@ -519,15 +602,22 @@ async function migrateStepDay(
     }, judgmentTime, cl);
 
     await addAccountabilityDetail(db, judgmentEntry.id, tester.id, {
-      judgmentStepId: stepEntry.id, verdict,
+      judgmentStepId: stepEntry.id, verdict: verdict!,
       verdictReason: `migrated from step_day ${sd.status}`,
       verdictLogIds: logId ? [logId] : null,
       judgedBy: "migration",
     });
 
     await db.update(memoryEntries).set({ status: "done", updatedAt: judgmentTime }).where(eq(memoryEntries.id, stepEntry.id));
-    result.judgments[verdict]++;
+    result.judgments[verdict!]++;
   }
+
+  // Fix 6: track step details
+  result.stepDetails.push({
+    date: sd.date,
+    oldStatus: sd.status ?? null,
+    newVerdict: verdict ?? null,
+  });
 }
 
 // ─── Convert result entries ──────────────────────────────────────────────
@@ -565,21 +655,15 @@ async function convertResults(
 
 async function compareStreaks(
   db: Db, goalPage: MemoryPage,
-  goalPlans: Plan[], allStepDays: StepDay[], result: MigrateResult,
+  _goalPlans: Plan[], _allStepDays: StepDay[], result: MigrateResult,
 ): Promise<void> {
-  const dayRecords: DayRecord[] = allStepDays.map((sd) => ({
-    date: sd.date, status: sd.status as "done" | "done_reduced" | "missed" | null, planId: sd.planId,
-  }));
-  const planTerms: PlanTerms[] = goalPlans.map((p) => ({
-    id: p.id, version: p.version!, endsOn: p.endsOn, changeKind: p.changeKind,
-  }));
-  const { current } = streakRuns(dayRecords, planTerms);
-  result.streakOld = current?.length ?? 0;
-
+  // Fix 5: streakOld and streakAnchorDate are computed before the transaction in runMigration.
+  // Here we only compute the new streak and compare.
   const today = new Date().toISOString().slice(0, 10);
   const newStreak = await computeStreak(db, goalPage.id, today);
   result.streakNew = newStreak?.length ?? 0;
-  result.streakMismatch = result.streakOld !== result.streakNew;
+  // Fix 5: MISMATCH only when new < old (data loss). new >= old is expected (more lenient rules).
+  result.streakMismatch = (result.streakNew ?? 0) < result.streakOld;
 }
 
 // ─── Rules migration (plan 2f) ──────────────────────────────────────────
@@ -643,6 +727,13 @@ async function migrateRules(
     if (Object.keys(updates).length > 1) {
       await db.update(rules).set(updates).where(eq(rules.id, rule.id));
       result.rulesReScoped++;
+      // Fix 6: track rule conversion details
+      result.rulesConverted.push({
+        title: rule.title ?? "(unnamed)",
+        oldWindowType: rule.windowType ?? "clock",
+        newWindowType: (updates.windowType as string) ?? rule.windowType ?? "clock",
+        newDaySemantics: (updates.daySemantics as string) ?? null,
+      });
     }
   }
 }
@@ -690,39 +781,117 @@ async function migratePointers(
   }
 }
 
+// ─── Takeaways migration (Fix 7) ────────────────────────────────────────
+
+async function migrateTakeaways(
+  db: Db, tester: Tester, goalPage: MemoryPage, goalSlug: string,
+  result: MigrateResult, cl: ChangelogCtx,
+): Promise<void> {
+  const rows = await db.select().from(takeaways)
+    .where(and(eq(takeaways.testerId, tester.id), eq(takeaways.goalSlug, goalSlug)))
+    .orderBy(asc(takeaways.day));
+
+  for (const row of rows) {
+    await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "note",
+      text: `Takeaway (${row.evidence}): ${row.text}`,
+      when: row.day, origin: "migrated",
+    }, row.createdAt, cl);
+    result.takeawaysMigrated++;
+  }
+}
+
 // ─── Report formatting ───────────────────────────────────────────────────
 
 export function formatReport(result: MigrateResult): string {
-  if (result.skipped) return `  SKIPPED: ${result.skipReason}`;
+  if (result.skipped) {
+    const lines = [`  SKIPPED: ${result.skipReason}`];
+    // Fix 6: when goal matching fails, print old goals + existing pages
+    if (result.oldGoals.length > 0) {
+      lines.push("  Old goals:");
+      for (const g of result.oldGoals) lines.push(`    ${g.slug}: ${g.catalogTitle}`);
+    }
+    if (result.existingGoalPages.length > 0) {
+      lines.push("  Goal pages:");
+      for (const p of result.existingGoalPages) {
+        const parent = p.parentTitle ? ` (under "${p.parentTitle}")` : "";
+        lines.push(`    ${p.ref} "${p.title}"${parent}`);
+      }
+    }
+    return lines.join("\n");
+  }
 
   const lines: string[] = [];
   const add = (label: string, value: string | number | boolean | null) => {
-    if (value !== null && value !== false && value !== 0) lines.push(`  ${label}: ${value}`);
+    lines.push(`  ${label}: ${value ?? "none"}`);
   };
 
-  add("Goal page", result.goalPageAmbiguous ? "AMBIGUOUS — use --goal-page to resolve"
-    : result.goalPageAdopted ? `adopted "${result.goalTitle}"`
+  add("Goal page", result.goalPageAdopted ? `adopted "${result.goalTitle}"`
     : result.goalPageCreated ? `created "${result.goalTitle}"`
     : "none");
-  add("Commitment(s)", result.commitments);
-  add("Rhythm versions", result.rhythmVersions);
+
+  // Commitment
+  add("Commitment", result.commitmentText ?? "none");
+
+  // Each rhythm version
+  for (const rv of result.rhythmDetails) {
+    lines.push(`  Rhythm: ${rv.date}  ${rv.text}  [${rv.status}]`);
+  }
+
+  // Milestones (always, even 0)
   add("Milestones", result.milestones);
-  add("Quoted yes", result.quotedYesSource);
-  add("Steps", result.steps);
+
+  // Quoted yes
+  add("Quoted yes", result.quotedYesText ?? "NEEDS CONFIRMATION");
+
+  // Steps: each line
+  if (result.stepDetails.length > 0) {
+    lines.push(`  Steps (${result.steps}):`);
+    for (const sd of result.stepDetails) {
+      lines.push(`    ${sd.date}  ${sd.oldStatus ?? "open"} -> ${sd.newVerdict ?? "unjudged"}`);
+    }
+  } else {
+    add("Steps", result.steps);
+  }
+
+  // Judgments
   if (result.steps > 0) add("Judgments", `${result.judgments.kept} kept, ${result.judgments.partly_kept} partly_kept, ${result.judgments.missed} missed`);
+
+  // Logs
   add("Logs", `${result.logs} (${result.logsWithProof} with proof)`);
+
   if (result.resultsConverted.toLogs || result.resultsConverted.toFacts) {
-    add("Converted results", `${result.resultsConverted.toLogs} → logs, ${result.resultsConverted.toFacts} → facts`);
+    add("Converted results", `${result.resultsConverted.toLogs} -> logs, ${result.resultsConverted.toFacts} -> facts`);
   }
-  add("Rules re-scoped", result.rulesReScoped);
-  add("Pointers rewritten", result.pointersRewritten);
-  add("Pointers cancelled", result.pointersCancelled);
+
+  // Streak
   if (result.streakOld > 0 || (result.streakNew ?? 0) > 0) {
-    const match = result.streakMismatch ? " ⚠ MISMATCH" : "";
-    add("Streak", `old ${result.streakOld}, new ${result.streakNew}${match}`);
+    const anchor = result.streakAnchorDate ? ` (anchor: ${result.streakAnchorDate})` : "";
+    const mismatch = result.streakMismatch ? " MISMATCH" : "";
+    add("Streak", `old ${result.streakOld} -> new ${result.streakNew}${anchor}${mismatch}`);
   }
+
+  // Rules
+  if (result.rulesConverted.length > 0) {
+    lines.push(`  Rules (${result.rulesReScoped}):`);
+    for (const r of result.rulesConverted) {
+      const ds = r.newDaySemantics ? `, ${r.newDaySemantics}` : "";
+      lines.push(`    ${r.title}: ${r.oldWindowType} -> ${r.newWindowType}${ds}`);
+    }
+  } else {
+    add("Rules re-scoped", result.rulesReScoped);
+  }
+
+  // Pointers
+  add("Pointers", `rewritten ${result.pointersRewritten}, cancelled ${result.pointersCancelled}`);
+
+  // Takeaways
+  if (result.takeawaysMigrated > 0) {
+    add("Takeaways migrated", result.takeawaysMigrated);
+  }
+
   if (result.phaseTransition) add("Phase", result.phaseTransition);
-  if (result.needsConfirmation) add("⚠ NEEDS CONFIRMATION", "No verified quoted yes found — the coach will ask for one");
+  if (result.needsConfirmation) add("NEEDS CONFIRMATION", "No verified quoted yes found — the coach will ask for one");
 
   return lines.join("\n");
 }
