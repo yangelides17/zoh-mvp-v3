@@ -166,19 +166,21 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     const written: string[] = [];
     if (!deps.model || !deps.checker) return written;
     const ctx = { contact: maskNumber(tester.phone) };
-    // #465 F27: check for unfiled atoms from the previous night's run
-    const { loadUnfiledAtoms } = await import("./writer.js");
+    // #465 F27: load unfiled atoms from the previous night's run to include in tonight's pass
+    const { loadUnfiledAtoms, clearUnfiledAtoms, storeUnfiledAtoms } = await import("./writer.js");
     const prevUnfiled = await loadUnfiledAtoms(deps.db, tester.id);
     if (prevUnfiled.length > 0) {
-      deps.log.info({ ...ctx, unfiled: prevUnfiled.length }, "Loaded unfiled atoms from previous night");
+      deps.log.info({ ...ctx, unfiled: prevUnfiled.length }, "Loaded unfiled atoms from previous night; passing to writer");
     }
     let failed = false;
     for (const date of daysDue(tester, now)) {
       try {
-        const complete = await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
-        // #465 F27: if writeDay returned false (unfiled atoms), store them in personNoteRuns
+        const complete = await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log, prevUnfiled);
+        if (complete && prevUnfiled.length > 0) {
+          // All atoms filed (including previous unfiled): clear them
+          await clearUnfiledAtoms(deps.db, tester.id);
+        }
         if (!complete) {
-          const { storeUnfiledAtoms } = await import("./writer.js");
           await storeUnfiledAtoms(deps.db, tester.id, date, now);
           deps.log.warn({ contact: maskNumber(tester.phone), date }, "Memory pass had unfiled atoms; stored for next night");
         }

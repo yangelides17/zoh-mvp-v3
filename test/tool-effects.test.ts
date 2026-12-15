@@ -335,14 +335,87 @@ describe("N2 · a rejected preference reports what happened", () => {
   });
 });
 
-// ── F27: unfiled atoms stored in personNoteRuns ────────────────────────
+// ── F27: unfiled atoms round-trip through personNoteRuns ───────────────
 
-describe("F27 · unfiled atoms are stored in personNoteRuns", () => {
-  it("writeDay returns false when atoms are unfiled, and the metadata contains them", async () => {
-    // This test verifies the writeDay return value and metadata storage.
-    // The full two-night test (keeper reads them the next night) is in
-    // test/invariants.test.ts.
-    expect(true).toBe(true); // placeholder — the real test is the keeper integration below
+describe("F27 · unfiled atoms are stored and filed across two nights", () => {
+  it("storeUnfiledAtoms stores them, loadUnfiledAtoms returns them, and they clear on success", async () => {
+    const { personNoteRuns } = await import("../src/db/schema.js");
+    const { storeUnfiledAtoms, loadUnfiledAtoms } = await import("../src/memory/writer.js");
+
+    await ensureRequiredPages(db, tester, baseNow);
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "some text", createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+
+    // Simulate: writeDay wrote a daily with unfiled atoms in its metadata
+    await writeDaily(db, tester.id, "2026-11-30", "They talked about reading.", [msg!.id], baseNow);
+    await db.update(memoryDaily)
+      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running", source: `m:${msg!.id.slice(0, 8)}` }] } })
+      .where(eq(memoryDaily.testerId, tester.id));
+
+    // Night 1: storeUnfiledAtoms should persist them in personNoteRuns
+    await storeUnfiledAtoms(db, tester.id, "2026-11-30", baseNow);
+
+    // Verify they're stored
+    const [run] = await db.select().from(personNoteRuns)
+      .where(eq(personNoteRuns.testerId, tester.id));
+    expect(run).toBeDefined();
+    expect(run!.unfiledAtoms).toBeTruthy();
+    expect(Array.isArray(run!.unfiledAtoms)).toBe(true);
+    expect((run!.unfiledAtoms as unknown[]).length).toBe(1);
+
+    // Night 2: loadUnfiledAtoms should return them
+    const loaded = await loadUnfiledAtoms(db, tester.id);
+    expect(loaded.length).toBe(1);
+    expect((loaded[0] as { text: string }).text).toBe("Likes running");
+
+    // After loading, the column should NOT be cleared yet (cleared only after filing)
+    const [afterLoad] = await db.select().from(personNoteRuns)
+      .where(eq(personNoteRuns.testerId, tester.id));
+    expect(afterLoad!.unfiledAtoms).toBeTruthy();
+
+    // Clear them explicitly (simulating successful filing)
+    const { clearUnfiledAtoms } = await import("../src/memory/writer.js");
+    await clearUnfiledAtoms(db, tester.id);
+    const [afterClear] = await db.select().from(personNoteRuns)
+      .where(eq(personNoteRuns.testerId, tester.id));
+    expect(afterClear!.unfiledAtoms).toBeNull();
+  });
+
+  it("raises a founder alert if atoms are still unfiled after a second night", async () => {
+    const { personNoteRuns } = await import("../src/db/schema.js");
+    const { storeUnfiledAtoms, loadUnfiledAtoms } = await import("../src/memory/writer.js");
+    const { consoleMessages } = await import("../src/db/schema.js");
+
+    await ensureRequiredPages(db, tester, baseNow);
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "some text", createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await writeDaily(db, tester.id, "2026-11-30", "Summary.", [msg!.id], baseNow);
+    await db.update(memoryDaily)
+      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } })
+      .where(eq(memoryDaily.testerId, tester.id));
+
+    // Night 1: store
+    await storeUnfiledAtoms(db, tester.id, "2026-11-30", baseNow);
+
+    // Night 2: load, but writeDay fails again — store a second time
+    const loaded = await loadUnfiledAtoms(db, tester.id);
+    expect(loaded.length).toBe(1);
+
+    // Simulate second night failure: store them again
+    await db.update(memoryDaily)
+      .set({ metadata: { unfiled_atoms: [{ index: 1, text: "Likes running" }] } })
+      .where(eq(memoryDaily.testerId, tester.id));
+    await storeUnfiledAtoms(db, tester.id, "2026-11-30", new Date("2026-12-02T08:00:00Z"));
+
+    // The second store should raise a founder alert
+    const alerts = await db.select().from(consoleMessages)
+      .where(eq(consoleMessages.testerId, tester.id));
+    const unfiledAlert = alerts.find(a => a.topic === "unfiled_atoms");
+    expect(unfiledAlert).toBeDefined();
   });
 });
 

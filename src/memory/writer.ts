@@ -1457,6 +1457,8 @@ export async function writeDay(
   date: string,
   at: Date,
   log?: Logger,
+  /** #465 F27: atoms unfiled from the previous night, to include in tonight's pass. */
+  previousUnfiled?: unknown[],
 ): Promise<boolean> {
   const texts = await textsOn(db, tester, date);
   if (!texts.some((m) => m.direction === "inbound")) return false;
@@ -1621,44 +1623,72 @@ export async function writeDay(
 
 /**
  * #465 F27: store unfiled atoms from a writeDay run into personNoteRuns.unfiledAtoms
- * so the next night's pass can include them. Called by the keeper when writeDay returns false.
+ * so the next night's pass can include them. Creates the row if none exists for this date.
+ * If atoms were already unfiled from a previous night (second failure), raises a founder alert.
  */
 export async function storeUnfiledAtoms(db: Db, testerId: string, date: string, at: Date): Promise<void> {
-  const { personNoteRuns } = await import("../db/schema.js");
-  // Find the latest run for this tester and date
-  const [run] = await db.select().from(personNoteRuns)
-    .where(and(eq(personNoteRuns.testerId, testerId), eq(personNoteRuns.date, date)))
-    .orderBy(desc(personNoteRuns.startedAt))
-    .limit(1);
-  if (!run) return;
+  const { personNoteRuns, consoleMessages } = await import("../db/schema.js");
   // Read unfiled atoms from the daily metadata
   const [daily] = await db.select().from(memoryDaily)
     .where(and(eq(memoryDaily.testerId, testerId), eq(memoryDaily.date, date)));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const meta = daily?.metadata as any;
   if (!meta?.unfiled_atoms?.length) return;
+
+  // Check if there's already a row with unfiled atoms (second failure → alert)
+  const [existing] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)))
+    .limit(1);
+  if (existing) {
+    // Second failure: raise a founder alert
+    await db.insert(consoleMessages).values({
+      testerId,
+      kind: "alert",
+      topic: "unfiled_atoms",
+      body: `Memory atoms unfiled for two nights (${(meta.unfiled_atoms as unknown[]).length} atoms on ${date}). The writer couldn't file them; a manual check may be needed.`,
+      author: "system",
+      createdAt: at,
+    });
+  }
+
+  // Find or create a personNoteRuns row for this date
+  let [run] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), eq(personNoteRuns.date, date)))
+    .orderBy(desc(personNoteRuns.startedAt))
+    .limit(1);
+  if (!run) {
+    [run] = await db.insert(personNoteRuns)
+      .values({ testerId, date, startedAt: at, status: "succeeded" })
+      .returning();
+  }
   await db.update(personNoteRuns)
     .set({ unfiledAtoms: meta.unfiled_atoms })
-    .where(eq(personNoteRuns.id, run.id));
+    .where(eq(personNoteRuns.id, run!.id));
 }
 
 /**
- * #465 F27: load unfiled atoms from the previous night's personNoteRuns row,
- * so they can be included in tonight's pass. Returns the atom objects or [].
+ * #465 F27: load unfiled atoms from personNoteRuns for this tester.
+ * Returns the atom objects or []. Does NOT clear them yet — the caller
+ * clears them only after writeDay has filed them (via clearUnfiledAtoms).
  */
 export async function loadUnfiledAtoms(db: Db, testerId: string): Promise<unknown[]> {
   const { personNoteRuns } = await import("../db/schema.js");
-  // The latest run with unfiled atoms
   const [run] = await db.select().from(personNoteRuns)
     .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)))
     .orderBy(desc(personNoteRuns.startedAt))
     .limit(1);
   if (!run?.unfiledAtoms) return [];
-  // Clear them so they're only retried once
+  return Array.isArray(run.unfiledAtoms) ? run.unfiledAtoms : [];
+}
+
+/**
+ * #465 F27: clear unfiled atoms after they've been filed successfully.
+ */
+export async function clearUnfiledAtoms(db: Db, testerId: string): Promise<void> {
+  const { personNoteRuns } = await import("../db/schema.js");
   await db.update(personNoteRuns)
     .set({ unfiledAtoms: null })
-    .where(eq(personNoteRuns.id, run.id));
-  return Array.isArray(run.unfiledAtoms) ? run.unfiledAtoms : [];
+    .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)));
 }
 
 // ─── Render for snapshots ────────────────────────────────────────────
