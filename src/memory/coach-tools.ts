@@ -252,32 +252,35 @@ export async function runMemoryTool(
         sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
       };
       if (rejection) {
+        // #465 N2: report what actually happened instead of a false "Preference saved"
         const { classifyPreference } = await import("./writer.js");
-        const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
+        const classification = await classifyPreference(ctx.checker, preference);
         if (classification) {
           await addEntry(db, { ...entryData, text: classification.neutral }, at, { timeZone: tester.timeZone });
           await addForgetTopic(db, tester.id, classification.topic, at);
+          return { ok: true, message: `Sensitive content adjusted: saved a neutral version ("${classification.neutral}") and noted the topic to avoid.`, tester, memoryChanged: true };
         }
-      } else {
-        // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
-        // stays un-forgotten). Extra replaced entries are expired directly.
-        const replaced: string[] = [];
-        let firstOld: import("../db/schema.js").MemoryEntry | undefined;
-        for (const ref of replaces ?? []) {
-          const entry = await findEntry(db, tester.id, ref);
-          if (entry) {
-            if (!firstOld) { firstOld = entry; }
-            else {
-              await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
-            }
-            replaced.push(entry.text);
+        // Classification failed too: nothing saved
+        return { ok: true, message: `Not saved: the preference contained sensitive content (${rejection}). Tell them it's noted but won't be stored in detail.`, tester };
+      }
+      // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
+      // stays un-forgotten). Extra replaced entries are expired directly.
+      const replaced: string[] = [];
+      let firstOld: import("../db/schema.js").MemoryEntry | undefined;
+      for (const ref of replaces ?? []) {
+        const entry = await findEntry(db, tester.id, ref);
+        if (entry) {
+          if (!firstOld) { firstOld = entry; }
+          else {
+            await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
           }
+          replaced.push(entry.text);
         }
-        if (firstOld) {
-          await replaceEntry(db, firstOld, { ...entryData, text: preference }, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
-        } else {
-          await addEntry(db, { ...entryData, text: preference }, at, { timeZone: tester.timeZone });
-        }
+      }
+      if (firstOld) {
+        await replaceEntry(db, firstOld, { ...entryData, text: preference }, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
+      } else {
+        await addEntry(db, { ...entryData, text: preference }, at, { timeZone: tester.timeZone });
       }
       // #410: styleNotes no longer written. Coaching entries are the single source for stated preferences.
       const extra = clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "";
@@ -581,6 +584,10 @@ ${memTree}`;
       ctx.replan?.(tester, at);
 
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
+      // #465 F3: when nothing was actually found or removed, say so instead of a false "Forgotten"
+      if (removed.length === 0 && !forgottenMsgIds.length && !forgottenPageIds.length && !forgottenEntryIds.length) {
+        return { ok: true, message: `Nothing found to forget${forgetNote ? ` about "${forgetNote}"` : ""}. It may not be in memory, or try different wording.`, tester };
+      }
       return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };
     }
 

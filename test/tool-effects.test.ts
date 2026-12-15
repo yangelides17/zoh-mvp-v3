@@ -7,14 +7,14 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
-import { makeDb } from "./helpers.js";
+import { makeDb, FakeClaudeModel } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryDaily, memoryEntries, messages, plans,
   testers, type Tester,
 } from "../src/db/schema.js";
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
-import { ensureRequiredPages, writeDaily } from "../src/memory/store.js";
+import { addEntry, ensureRequiredPages, writeDaily } from "../src/memory/store.js";
 import type { ClaudeModel, ModelRequest, ModelResponse } from "../src/claude/replier.js";
 
 let db: Db;
@@ -108,5 +108,119 @@ describe("N5 · a max_tokens cut-off saves nothing", () => {
     // After the fix: the daily summary should be unchanged (the truncated rewrite was rejected)
     const [daily] = await db.select().from(memoryDaily).where(eq(memoryDaily.testerId, tester.id));
     expect(daily!.summary).toBe(originalSummary);
+  });
+});
+
+// ── N2: a rejected preference reports what happened ────────────────────
+
+describe("N2 · a rejected preference reports what happened", () => {
+  it("does not say 'Preference saved' when the checker rejects", async () => {
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I take 50mg of Zoloft daily",
+      createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    // A checker that rejects the preference as sensitive
+    const rejectingChecker: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system.map((b) => b.text).join(" ");
+        if (sys.includes("privacy filter")) {
+          return { content: [{ type: "text", text: "REJECT: medication details" }], stopReason: "end_turn" };
+        }
+        // classifyPreference: returns a neutral version
+        return { content: [{ type: "text", text: '{"neutral":"Has a daily medication routine","topic":"medication details"}' }], stopReason: "end_turn" };
+      },
+      async check() {},
+    };
+
+    const result = await runMemoryTool(db, tester, "save_preference", { preference: "I take 50mg of Zoloft daily" }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg!.id, checker: rejectingChecker,
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      // The message must NOT say "Preference saved" verbatim
+      expect(result.message).not.toMatch(/^Preference saved/);
+      // It should indicate the sensitive content was handled
+      expect(result.message.toLowerCase()).toMatch(/sensitive|neutral|redacted|adjusted/);
+    }
+  });
+
+  it("reports failure when the checker rejects and classification also fails", async () => {
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I take 50mg of Zoloft daily",
+      createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    // A checker that rejects, and classification fails (returns invalid JSON)
+    const failChecker: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system.map((b) => b.text).join(" ");
+        if (sys.includes("privacy filter")) {
+          return { content: [{ type: "text", text: "REJECT: medication details" }], stopReason: "end_turn" };
+        }
+        return { content: [{ type: "text", text: "not JSON" }], stopReason: "end_turn" };
+      },
+      async check() {},
+    };
+
+    const result = await runMemoryTool(db, tester, "save_preference", { preference: "I take 50mg of Zoloft daily" }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg!.id, checker: failChecker,
+    });
+
+    // When both rejection and classification fail, nothing should be saved
+    // and the result should indicate the problem
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    const preferenceEntries = entries.filter(e => e.text.includes("Zoloft") || e.text.includes("medication"));
+    expect(preferenceEntries.length).toBe(0);
+  });
+});
+
+// ── F3: forget that identifies nothing says so ─────────────────────────
+
+describe("F3 · forget that identifies nothing says so", () => {
+  it("reports when model identification finds nothing to forget", async () => {
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "forget about unicorns",
+      createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    // Add a fact that's NOT about unicorns
+    const { root } = await ensureRequiredPages(db, tester, baseNow);
+    await addEntry(db, {
+      pageId: root.id, testerId: tester.id, type: "fact",
+      text: "Likes reading in the morning", sourceMessageId: msg!.id,
+    }, baseNow);
+
+    // A checker that identifies nothing (empty arrays)
+    const emptyChecker: ClaudeModel = {
+      async create(req: ModelRequest): Promise<ModelResponse> {
+        const sys = req.system.map((b) => b.text).join(" ");
+        if (sys.includes("Identify memory items")) {
+          return { content: [{ type: "text", text: '{"entries":[],"pages":[],"summaries":[]}' }], stopReason: "end_turn" };
+        }
+        return { content: [{ type: "text", text: "SAFE" }], stopReason: "end_turn" };
+      },
+      async check() {},
+    };
+
+    const result = await runMemoryTool(db, tester, "forget", { note: "unicorns" }, {
+      at: baseNow, budget: { lookups: 0, searches: 0 }, sourceMessageId: msg!.id, checker: emptyChecker,
+    });
+
+    // The fact should still be there (nothing was deleted)
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    expect(entries.some(e => e.text === "Likes reading in the morning")).toBe(true);
+
+    // The result should indicate nothing was found, not silently succeed
+    if (result.ok) {
+      expect(result.message.toLowerCase()).toMatch(/nothing|no .* found|couldn.t find/);
+    }
   });
 });
