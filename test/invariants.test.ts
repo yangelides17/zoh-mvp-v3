@@ -249,3 +249,50 @@ describe("G9 · the store refuses accountability kinds from generic tools", () =
     }
   });
 });
+
+// ── G2: F5 — rebuild keeps accountability ────────────────────────────────
+
+describe("G2 · rebuild keeps accountability (F5)", () => {
+  it("the rebuild's delete step preserves commitments, rhythms, steps, logs and verdicts", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const step = await seedStep(db, tester, committed, "2026-12-01");
+    const log = await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "log",
+      text: "Read 10 pages", when: "2026-12-01", sourceMessageId: committed.yes.id,
+    }, baseNow);
+    const { addAccountabilityDetail, writeJudgment } = await import("../src/memory/store.js");
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+    await writeJudgment(db, {
+      stepEntryId: step.id, goalPageId: committed.goal.id, testerId: tester.id,
+      verdict: "kept", verdictReason: "Photo proves it", verdictLogIds: [log.id], judgedBy: "coach",
+    }, baseNow);
+
+    // Also add a knowledge entry that SHOULD be deleted
+    await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "fact",
+      text: "They like mornings", sourceMessageId: committed.yes.id,
+    }, baseNow);
+
+    const before = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+
+    // The rebuild CLI imports and calls this function
+    const { deleteMemoryKeepAccountability } = await import("../src/memory/store.js");
+    await deleteMemoryKeepAccountability(db, tester.id);
+
+    const after = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    const types = new Set(after.map(e => e.type));
+
+    // Accountability entries survive
+    expect(types.has("commitment")).toBe(true);
+    expect(types.has("rhythm")).toBe(true);
+    expect(types.has("step")).toBe(true);
+    expect(types.has("log")).toBe(true);
+    expect(types.has("judgment")).toBe(true);
+
+    // Knowledge entries are gone
+    expect(after.some(e => e.type === "fact")).toBe(false);
+
+    // Something was actually deleted
+    expect(after.length).toBeLessThan(before.length);
+  });
+});
