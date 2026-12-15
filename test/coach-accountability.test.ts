@@ -807,7 +807,7 @@ describe("temporary rhythm revert", () => {
     const tempRhythm = await replaceEntry(db, origRhythm, {
       pageId: goalPage.id, testerId: tester.id, type: "rhythm",
       text: "Study 3 hours every day until Dec 18",
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
     await addAccountabilityDetail(db, tempRhythm.id, tester.id, {
       servesCommitments: [c!.id], quotedYes: "Yes temporary", quoteMessageId: yesMsg.id,
       untilDate: "2026-12-18",

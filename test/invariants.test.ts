@@ -292,9 +292,15 @@ describe("G2 · forgetting an area cleans up child pages (F29)", () => {
   it("forget an area page; nothing under it is searchable", async () => {
     // Create an area page with a child goal page and entries
     const { createPage } = await import("../src/memory/store.js");
-    const root = (await createPage(db, tester.id, { kind: "root", title: "Root" }, baseNow)).value!;
-    const area = (await createPage(db, tester.id, { kind: "area", title: "Life", parentId: root.id }, baseNow)).value!;
-    const goal = (await createPage(db, tester.id, { kind: "goal", title: "Exercise", parentId: area.id }, baseNow)).value!;
+    const rootResult = await createPage(db, tester.id, { kind: "root", title: "Root" }, baseNow);
+    if (!rootResult.ok) throw new Error(rootResult.error);
+    const root = rootResult.value;
+    const areaResult = await createPage(db, tester.id, { kind: "area", title: "Life", parentId: root.id }, baseNow);
+    if (!areaResult.ok) throw new Error(areaResult.error);
+    const area = areaResult.value;
+    const goalResult = await createPage(db, tester.id, { kind: "goal", title: "Exercise", parentId: area.id }, baseNow);
+    if (!goalResult.ok) throw new Error(goalResult.error);
+    const goal = goalResult.value;
 
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
