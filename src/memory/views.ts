@@ -18,6 +18,7 @@ import {
 } from "../db/schema.js";
 import { getMilestonesForCommitment, getCommitmentsForGoal, getCurrentMilestone, type MilestoneView } from "./milestone-tools.js";
 import { getAccountabilityDetailBatch } from "./store.js";
+import { localDate } from "../coach/state.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -311,6 +312,7 @@ export async function checkStallSignal(
   db: Db,
   commitmentId: string,
   asOfDate: string,
+  timeZone?: string,
 ): Promise<StallSignal | null> {
   const current = await getCurrentMilestone(db, commitmentId);
   if (!current) return null;
@@ -343,7 +345,8 @@ export async function checkStallSignal(
     .orderBy(desc(memoryEntries.when))
     .limit(1);
 
-  const lastProgressDate = lastLog?.when ?? current.entry.createdAt.toISOString().slice(0, 10);
+  // #465 N6: use the person's local date, not UTC, for the fallback.
+  const lastProgressDate = lastLog?.when ?? (timeZone ? localDate(current.entry.createdAt, timeZone) : current.entry.createdAt.toISOString().slice(0, 10));
   const days = daysBetween(lastProgressDate, asOfDate);
 
   if (days >= 14) {
@@ -387,6 +390,7 @@ export async function computeStreak(
   db: Db,
   goalPageId: string,
   asOfDate: string,
+  timeZone?: string,
 ): Promise<StreakResult | null> {
   // #444: join through the step to check for rhythm_version_id
   const judgments = await db
@@ -437,7 +441,8 @@ export async function computeStreak(
   // Take the later of restartCutoff and anchorCutoff as the effective cutoff
   let effectiveCutoffDate: string | null = null;
   if (restartCutoff) {
-    effectiveCutoffDate = restartCutoff.toISOString().slice(0, 10);
+    // #465 N6: use the person's local date, not UTC, for the restart cutoff.
+    effectiveCutoffDate = timeZone ? localDate(restartCutoff, timeZone) : restartCutoff.toISOString().slice(0, 10);
   }
   if (anchorCutoff) {
     if (!effectiveCutoffDate || anchorCutoff > effectiveCutoffDate) {

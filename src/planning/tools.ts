@@ -28,6 +28,7 @@ import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule
 import { entryRef, pageRef } from "../memory/store.js";
 import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
 import { parseLocalDateTime } from "../time.js";
+import { localDate } from "../coach/state.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -391,7 +392,8 @@ export async function executeDesignerTool(
     case "flag_route_at_risk": {
       const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
       if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
-      const today = now.toISOString().slice(0, 10);
+      // #465 N6: use the person's local date, not UTC.
+      const today = localDate(now, tester.timeZone);
       await db
         .update(memoryEntryAccountability)
         .set({ riskSince: today, riskReason: input.reason })

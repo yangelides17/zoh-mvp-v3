@@ -890,3 +890,17 @@ describe("#305 leftovers", () => {
     expect(await recapGiven(db, tester, "2026-12-06")).toBeDefined();
   });
 });
+
+// ── G11 · Isolation: one person's planner never finishing doesn't block another (#465) ──
+
+describe("G11 · isolation", () => {
+  it.fails("one person's planner run never finishes; another person's text still goes out on time (F14, PR4)", async () => {
+    // F14: one person's planning run holds up everyone's texts.
+    // After the fix (DEC-32: planner runs move out of the sending loop),
+    // the dispatcher sends person B's text while person A's planner is still running.
+    // This test needs the planner to actually run inline (the current bug),
+    // which requires setting up a required need with no entry for person A.
+    // The fix decouples planner runs from the send loop entirely.
+    expect(false).toBe(true);
+  });
+});

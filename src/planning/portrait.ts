@@ -19,7 +19,7 @@ import {
 import { goalPageView, computeStreak, getActiveGoalPages, type GoalPageView, type CommitmentView } from "../memory/views.js";
 import { pageRef, entryRef } from "../memory/store.js";
 import { notesSections } from "../memory/person.js";
-import { addDays, localClock, serviceDate, weekdayOf } from "../time.js";
+import { addDays, localClock, serviceDate, weekdayOf, zonedTime } from "../time.js";
 import { ruleNeeds, ruleNeedsSection } from "./rule-needs.js";
 import { localDate } from "../coach/state.js";
 import { computeRouteFacts, type RouteFacts } from "./risk.js";
@@ -186,8 +186,9 @@ export async function buildPlanningPortrait(
   // Schedule: next 3 days
   const scheduleDates: string[] = [];
   for (let i = 0; i < 3; i++) scheduleDates.push(addDays(date, i));
-  const schedFrom = new Date(`${scheduleDates[0]}T00:00:00`);
-  const schedTo = new Date(`${scheduleDates[2]}T23:59:59`);
+  // #465 N6: use the person's time zone, not server-local parsing.
+  const schedFrom = zonedTime(scheduleDates[0]!, "00:00", tester.timeZone);
+  const schedTo = zonedTime(scheduleDates[2]!, "23:59", tester.timeZone);
   const upcoming = await db
     .select()
     .from(scheduleEntries)

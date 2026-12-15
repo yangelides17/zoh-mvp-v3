@@ -15,7 +15,9 @@ in plain words with one or two real exchanges, and eval spend against the budget
 give the top one or two a reason. -->
 
 ## Decisions made while building
-<!-- Anything not in the plan, with the reason (also posted on the issue as "Decision:"). -->
+<!-- Anything not in the plan, with the reason (also posted on the issue as "Decision:").
+     G4: a PR that changes behaviour names the DEC line it implements.
+     A question with no DEC line goes to the founders first. -->
 
 ## Deploy notes
 <!-- Migrations, new Railway variables, anything to do before or after merging. -->

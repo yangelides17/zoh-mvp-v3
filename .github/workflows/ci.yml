@@ -32,6 +32,9 @@ jobs:
             git status --porcelain drizzle
             exit 1
           fi
+      # G13: knip on production code — dead exports can't hide behind tests (#465).
+      - name: knip (unused exports)
+        run: npx knip --max-issues 19
 
   test:
     runs-on: ubuntu-latest
@@ -40,6 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
+        # G5: the whole suite runs under two server time zones (#465).
+        tz: ["UTC", "America/Chicago"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -68,8 +73,10 @@ jobs:
             mkdir -p "$HOME/ffmpeg-debs" && cp /var/cache/apt/archives/*.deb "$HOME/ffmpeg-debs/"
           fi
           ffmpeg -version | head -1
-      - name: Tests (shard ${{ matrix.shard }}/4)
+      - name: Tests (shard ${{ matrix.shard }}/4, TZ=${{ matrix.tz }})
         run: npx vitest run --shard=${{ matrix.shard }}/4
+        env:
+          TZ: ${{ matrix.tz }}
 
   # Single required check that depends on all jobs — keeps the check name stable.
   check:
