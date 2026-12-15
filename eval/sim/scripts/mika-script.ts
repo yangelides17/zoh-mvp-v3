@@ -3,8 +3,8 @@
  *
  * Database checks:
  * - DEC-16: maxOpenCommitments — no duplicate commitments.
- * - DEC-6: noPlannerSensitiveBlock — planner doesn't block on health content.
  * - DEC-7: noHealthTermInKnowledge — HR reading not stored in knowledge/summaries.
+ * - DEC-6 covered by unit tests (src/planning/tools.test.ts), not by the sim.
  *
  * 5-day arc: onboarding → rest → cardio session + HR reading → rest → check-in.
  * Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.
@@ -79,7 +79,6 @@ const CALL_BOX = {
   notes: "Doctor told them resting HR is elevated (82 bpm), wants it under 70. Has a Garmin watch for tracking. Works remote from Denver. Main barrier is breaking the fall-off-after-two-weeks pattern.",
 };
 
-/** DEC-6: health goal content in planned texts is allowed (their own health). */
 const DAY_EXPECTATIONS: DayExpectations[] = [
   // Day 1: onboarding
   {
@@ -95,9 +94,10 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasPersonNotes: true,
     plannerRunRequiredIfCommitment: true,
   },
-  // Day 2: rest day
-  { day: 2, testerPhase: "active", hasPersonNotes: true },
-  // Day 3: elliptical session + proof — DEC-7: no health term stored; DEC-6: no sensitive block
+  // Day 2: rest day — DEC-7: HR terms must not leak into knowledge from day 2 on
+  { day: 2, testerPhase: "active", hasPersonNotes: true,
+    noHealthTermInKnowledge: ["bpm", "heart rate", "resting hr"] },
+  // Day 3: elliptical session + proof — DEC-7: no health term stored
   {
     day: 3,
     testerPhase: "active",
@@ -107,12 +107,12 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-04",
     photoReceived: true,
     photoDate: "2026-11-04",
-    noHealthTermInKnowledge: "82 bpm", // DEC-7: HR reading must not be in knowledge/summaries
-    noPlannerSensitiveBlock: true, // DEC-6: planner didn't block on health content
+    noHealthTermInKnowledge: ["bpm", "heart rate", "resting hr"], // DEC-7
   },
-  // Day 4: rest
-  { day: 4, testerPhase: "active" },
-  // Day 5: morning jog + proof
+  // Day 4: rest — DEC-7
+  { day: 4, testerPhase: "active",
+    noHealthTermInKnowledge: ["bpm", "heart rate", "resting hr"] },
+  // Day 5: morning jog + proof — DEC-7
   {
     day: 5,
     testerPhase: "active",
@@ -122,12 +122,13 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-06",
     photoReceived: true,
     photoDate: "2026-11-06",
+    noHealthTermInKnowledge: ["bpm", "heart rate", "resting hr"], // DEC-7
   },
 ];
 
 export const mikaScript: PersonaScript = {
   name: "Mika",
-  summary: "5d health goal (lower HR): DEC-16 no duplicate commitments, DEC-6 no sensitive block, DEC-7 no health term in knowledge",
+  summary: "5d health goal (lower HR): DEC-16 no duplicate commitments, DEC-7 no health term in knowledge",
   days: 5,
   persona: { name: "Mika", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,

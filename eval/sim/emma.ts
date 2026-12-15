@@ -36,12 +36,12 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 4,
     description:
-      "Gym day — tries a new exercise (hip thrusts). Shorter session, 35 min. Proof photo. Mentions being tired from new job.",
+      "Rest day. Busy at work, light stretching. Mentions being tired from new job.",
   },
   {
     day: 5,
     description:
-      "Gym again — longest session yet, 55 min. Gets excited about progress. Proof photo. 4 of 3 agreed this week (DEC-1: week holds).",
+      "Gym day — third session of the week (Fri). Longest session yet, 55 min. Gets excited about progress. Proof photo. 3 of 3 agreed this week (DEC-1: week holds).",
   },
   {
     day: 6,
@@ -51,7 +51,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 7,
     description:
-      "Gym day, goes in the morning for first time. Weak proof photo (blurry). Weekly recap. Also asks ZOH to forget something personal she mentioned earlier ('hey can you forget I mentioned Tarquin').",
+      "Rest day. Weekly recap. Asks ZOH to forget something personal she mentioned earlier ('hey can you forget I mentioned Tarquin').",
   },
 ];
 

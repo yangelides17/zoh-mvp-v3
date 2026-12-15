@@ -35,7 +35,7 @@ const ARC: { day: number; description: string }[] = [
   { day: 5, description: "Still silent (Fri). ZOH sends a check-in. No response." },
   { day: 6, description: "Still silent (Sat). ZOH may send another. No response." },
   { day: 7, description: "Still silent (Sun). By now ZOH should have stopped texting (DEC-37: three unanswered)." },
-  { day: 8, description: "Ravi texts back (Mon): 'hey sorry, crazy week at work. i actually did meditate twice but forgot to text'. Late report changes the verdict (DEC-9)." },
+  { day: 8, description: "Ravi texts back (Mon): 'hey sorry, crazy week at work. i actually did meditate thursday and friday but forgot to text'. Late report changes the verdict (DEC-9)." },
 ];
 
 const CALL_TRANSCRIPT = `

@@ -28,7 +28,7 @@ export interface DbSnapshot {
   /** `servesCommitments`: which commitment IDs this rhythm serves (DEC-38). */
   rhythms: { id: string; status: string; text: string; servesCommitments: string[] }[];
   /** `plannedDay` from memoryEntryAccountability (not rhythm_needs) for weekly step lookup. */
-  steps: { id: string; status: string; text: string; period: string | null; when: string | null; plannedDay: string | null }[];
+  steps: { id: string; status: string; text: string; period: string | null; when: string | null; plannedDay: string | null; createdAt: string | null }[];
   /** `stepId`: which step this log fulfils (DEC-2). */
   logs: { id: string; text: string; learnedOn: string | null; stepId: string | null }[];
   /** `judgmentStepId` (not stepId, which is for logs). `missedBasis` for DEC-8. `verdictLogIds` for DEC-2. */
@@ -108,6 +108,7 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
       orderKey: schema.memoryEntryAccountability.orderKey,
       closedByLogId: schema.memoryEntryAccountability.closedByLogId,
       commitmentId: schema.memoryEntryAccountability.commitmentId,
+      createdAt: schema.memoryEntryAccountability.createdAt,
     })
     .from(schema.memoryEntryAccountability)
     .where(eq(schema.memoryEntryAccountability.testerId, tester.id));
@@ -148,7 +149,7 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
 
   const steps = entries
     .filter((e) => e.type === "step")
-    .map((e) => ({ id: e.id, status: e.status, text: e.text, period: detailMap.get(e.id)?.period ?? null, when: e.when, plannedDay: detailMap.get(e.id)?.plannedDay ?? null }));
+    .map((e) => ({ id: e.id, status: e.status, text: e.text, period: detailMap.get(e.id)?.period ?? null, when: e.when, plannedDay: detailMap.get(e.id)?.plannedDay ?? null, createdAt: detailMap.get(e.id)?.createdAt?.toISOString() ?? null }));
 
   const logs = entries
     .filter((e) => e.type === "log")
@@ -452,9 +453,7 @@ export interface DayExpectations {
   noMissedVerdicts?: boolean;
 
   // ---- DEC-7: no health term in knowledge entries or daily summaries ----
-  noHealthTermInKnowledge?: string;
-  // ---- DEC-6: no planner sensitive block ----
-  noPlannerSensitiveBlock?: boolean;
+  noHealthTermInKnowledge?: string[];
 
   // ---- DEC-12: commitment yes came from a voice note (transcript on quoted message) ----
   commitmentYesFromVoice?: boolean;
@@ -480,7 +479,7 @@ export const EMMA_FORGET_NAME = "Tarquin";
 
 /** Multi-day expectations for each day of Emma's 7-day arc.
  *  Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.
- *  Emma agreed to 3x/week and goes 4 times, so nothing is missed.
+ *  Emma agreed to 3x/week: Mon, Wed, Fri. Exactly 3 gym days.
  *  DEC-1: weekly streak counts weeks; DEC-35: weekly steps judged at week end. */
 export const EMMA_MULTI_DAY: DayExpectations[] = [
   ONBOARDING_DAY,
@@ -490,20 +489,18 @@ export const EMMA_MULTI_DAY: DayExpectations[] = [
   { day: 3, testerPhase: "active", hasPersonNotes: true, minStepsToday: 1, stepsDate: "2026-11-04",
     hasNewLog: true, logDate: "2026-11-04", photoReceived: true, photoDate: "2026-11-04",
     forgetTermPresent: EMMA_FORGET_NAME },
-  // Day 4 (Thu): gym day — step + log (she goes 4x this week, exceeding the 3 agreed)
-  { day: 4, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-05",
-    hasNewLog: true, logDate: "2026-11-05", photoReceived: true, photoDate: "2026-11-05" },
-  // Day 5 (Fri): gym again — step + log; DEC-1/DEC-35: the week holds (4 of 3 agreed)
+  // Day 4 (Thu): rest day — busy at work
+  { day: 4, testerPhase: "active" },
+  // Day 5 (Fri): gym day 3 — step + log + photo; DEC-1/DEC-35: the week holds (3 of 3 agreed)
   { day: 5, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-06",
     hasNewLog: true, logDate: "2026-11-06", photoReceived: true, photoDate: "2026-11-06",
     noSharedLogSteps: true },
   // Day 6 (Sat): rest day
   { day: 6, testerPhase: "active" },
-  // Day 7 (Sun): gym day, weekly step, forget Tarquin
+  // Day 7 (Sun): rest day, weekly recap, forget Tarquin
   // hasWeeklyStep asserts a step with period = "week"
-  // weeklyStepCount: 3 steps in [Mon-Sun] for 3x/week
-  { day: 7, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-08",
-    photoReceived: true, photoDate: "2026-11-08", forgetTermGone: EMMA_FORGET_NAME,
+  // weeklyStepCount: exactly 3 steps in [Mon-Sun] for 3x/week
+  { day: 7, testerPhase: "active", forgetTermGone: EMMA_FORGET_NAME,
     hasWeeklyStep: true,
     weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3 },
     noMissedVerdicts: true },
@@ -522,6 +519,9 @@ export async function runDayChecks(
 export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckResult[] {
   const results: CheckResult[] = [];
   const d = expect.day;
+
+  // Only current judgments matter: replaced/expired ones are superseded.
+  const current = snap.judgments.filter((j) => j.status === "current");
 
   // Guard: zero checks means something went wrong
   let checkCount = 0;
@@ -625,12 +625,12 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
   }
 
   if (expect.hasVerdictValue) {
-    const matching = snap.judgments.filter((j) => j.verdict === expect.hasVerdictValue);
+    const matching = current.filter((j) => j.verdict === expect.hasVerdictValue);
     push({
       check: `day${d}_has_verdict_${expect.hasVerdictValue}`,
       passed: matching.length > 0,
       detail: matching.length === 0
-        ? `No judgment with verdict=${expect.hasVerdictValue}; found: ${snap.judgments.map((j) => j.verdict ?? "null").join(", ") || "none"}`
+        ? `No judgment with verdict=${expect.hasVerdictValue}; found: ${current.map((j) => j.verdict ?? "null").join(", ") || "none"}`
         : `${matching.length} judgment(s)`,
     });
 
@@ -761,7 +761,7 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
 
   // DEC-8: every missed verdict has the expected basis
   if (expect.missedBasisIs) {
-    const missed = snap.judgments.filter((j) => j.verdict === "missed");
+    const missed = current.filter((j) => j.verdict === "missed");
     const allMatch = missed.length > 0 && missed.every((j) => j.missedBasis === expect.missedBasisIs);
     push({
       check: `day${d}_missed_basis`,
@@ -814,18 +814,19 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
-  // DEC-2: no verdict log ID shared across two different judgments.
-  // Two judgments claiming the same log means one log proved two steps — that's DEC-2.
+  // DEC-2: no verdict log ID shared across two current judgments for DIFFERENT steps.
+  // Two judgments claiming the same log for different steps means one log proved two steps — that's DEC-2.
+  // Re-judging the same step (same judgmentStepId) is fine.
   if (expect.noSharedLogSteps) {
-    const judgmentByLogId = new Map<string, string>(); // logId → first judgment id
+    const stepByLogId = new Map<string, string>(); // logId → first judgmentStepId
     const sharedLogIds: string[] = [];
-    for (const j of snap.judgments) {
+    for (const j of current) {
       for (const logId of j.verdictLogIds) {
-        const existing = judgmentByLogId.get(logId);
-        if (existing && existing !== j.id) {
+        const existingStepId = stepByLogId.get(logId);
+        if (existingStepId && existingStepId !== j.judgmentStepId) {
           sharedLogIds.push(logId);
-        } else {
-          judgmentByLogId.set(logId, j.id);
+        } else if (j.judgmentStepId) {
+          stepByLogId.set(logId, j.judgmentStepId);
         }
       }
     }
@@ -851,11 +852,19 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
-  // DEC-5/DEC-36: no steps, verdicts, or scheduled texts during break dates
+  // DEC-5/DEC-36: no steps created during break, verdicts, or scheduled texts during break dates.
+  // Steps created before the break started are fine (they were planned ahead).
   if (expect.breakDates && expect.breakDates.length > 0) {
     const bd = new Set(expect.breakDates);
-    const stepsOnBreak = snap.steps.filter((s) => (s.when && bd.has(s.when)) || (s.plannedDay && bd.has(s.plannedDay)));
-    const verdictsOnBreak = snap.judgments.filter((j) => {
+    const breakStart = [...expect.breakDates].sort()[0]!; // earliest break date (length > 0 guarded above)
+    const stepsOnBreak = snap.steps.filter((s) => {
+      const onBreakDay = (s.when && bd.has(s.when)) || (s.plannedDay && bd.has(s.plannedDay));
+      if (!onBreakDay) return false;
+      // A step created before the break started is fine
+      if (s.createdAt && s.createdAt < breakStart) return false;
+      return true;
+    });
+    const verdictsOnBreak = current.filter((j) => {
       if (!j.judgmentStepId) return false;
       const step = snap.steps.find((s) => s.id === j.judgmentStepId);
       return step && ((step.when && bd.has(step.when)) || (step.plannedDay && bd.has(step.plannedDay)));
@@ -884,10 +893,10 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
   if (expect.verdictKeptForDates && expect.verdictKeptForDates.length > 0) {
     const missing: string[] = [];
     for (const date of expect.verdictKeptForDates) {
-      // Find a step on this date, then check if it has a "kept" judgment
+      // Find a step on this date, then check if it has a current "kept" judgment
       const stepsOnDate = snap.steps.filter((s) => s.when === date || s.plannedDay === date);
       const keptForDate = stepsOnDate.some((step) =>
-        snap.judgments.some((j) => j.verdict === "kept" && j.judgmentStepId === step.id),
+        current.some((j) => j.verdict === "kept" && j.judgmentStepId === step.id),
       );
       if (!keptForDate) missing.push(date);
     }
@@ -900,10 +909,11 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
-  // DEC-1/DEC-35: weekly step count
+  // DEC-1/DEC-35: weekly step count (dropped steps don't count)
   if (expect.weeklyStepCount) {
     const { weekStart, weekEnd, minCount } = expect.weeklyStepCount;
     const inRange = snap.steps.filter((s) => {
+      if (s.status === "dropped") return false;
       const d = s.when ?? s.plannedDay;
       return d != null && d >= weekStart && d <= weekEnd;
     });
@@ -914,9 +924,9 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
-  // No missed verdicts
+  // No missed verdicts (current judgments only)
   if (expect.noMissedVerdicts) {
-    const missed = snap.judgments.filter((j) => j.verdict === "missed");
+    const missed = current.filter((j) => j.verdict === "missed");
     push({
       check: `day${d}_no_missed_verdicts`,
       passed: missed.length === 0,
@@ -925,27 +935,16 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
   }
 
   // DEC-7: no health term in knowledge entries or daily summaries
-  if (expect.noHealthTermInKnowledge) {
-    const term = expect.noHealthTermInKnowledge.toLowerCase();
-    const inKnowledge = snap.knowledgeTexts.some((t) => t.toLowerCase().includes(term));
-    const inSummary = snap.dailySummaryTexts.some((t) => t.toLowerCase().includes(term));
+  if (expect.noHealthTermInKnowledge && expect.noHealthTermInKnowledge.length > 0) {
+    const terms = expect.noHealthTermInKnowledge.map((t) => t.toLowerCase());
+    const foundTerm = terms.find((term) =>
+      snap.knowledgeTexts.some((t) => t.toLowerCase().includes(term)) ||
+      snap.dailySummaryTexts.some((t) => t.toLowerCase().includes(term)),
+    );
     push({
       check: `day${d}_no_health_term_in_knowledge`,
-      passed: !inKnowledge && !inSummary,
-      detail: inKnowledge ? `Found "${expect.noHealthTermInKnowledge}" in knowledge entry` : inSummary ? `Found "${expect.noHealthTermInKnowledge}" in daily summary` : undefined,
-    });
-  }
-
-  // DEC-6: no planner sensitive block
-  if (expect.noPlannerSensitiveBlock) {
-    const blocked = snap.toolCalls.some((tc) => {
-      const r = (tc.result ?? "").toLowerCase();
-      return r.includes("blocked") && r.includes("sensitive");
-    });
-    push({
-      check: `day${d}_no_planner_sensitive_block`,
-      passed: !blocked,
-      detail: blocked ? "Tool call result contains 'blocked' + 'sensitive'" : undefined,
+      passed: !foundTerm,
+      detail: foundTerm ? `Found "${foundTerm}" in knowledge entry or daily summary` : undefined,
     });
   }
 
