@@ -563,7 +563,7 @@ export async function executeDesignerTool(
         testerId: tester.id,
         type: "step",
         text: input.text,
-        when: oldStep.when,
+        when: oldStep.when ?? undefined,
       }, now);
       await addAccountabilityDetail(db, newStep.id, tester.id, {
         commitmentId: detail.commitmentId,
