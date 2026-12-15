@@ -611,3 +611,36 @@ describe("failed run retries", () => {
     expect(need!.reviewAttempts).toBe(3); // MAX, burned immediately
   });
 });
+
+// ---- #465 F17: silence check resets on new activity ----
+
+describe("#465 F17: two silences, two checks", () => {
+  it("exhausted silence need resets when the milestone key changes", async () => {
+    const { MAX_REVIEW_ATTEMPTS, markSilenceNeedFailed } = await import("../src/planning/needs.js");
+    // Set up silence need and exhaust its attempts.
+    await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
+    const [need] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.testerId, tester.id));
+    expect(need).toBeTruthy();
+    // Exhaust it
+    for (let i = 0; i < MAX_REVIEW_ATTEMPTS; i++) {
+      await markSilenceNeedFailed(db, need!.id, new Date("2026-12-15T12:00:00Z"));
+    }
+    const [exhausted] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.id, need!.id));
+    expect(exhausted!.reviewAttempts).toBeGreaterThanOrEqual(MAX_REVIEW_ATTEMPTS);
+
+    // Add a milestone → changes the key
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "New milestone", seenVersion: 0,
+    });
+
+    // The unmetSilenceNeeds query should now reset and pick it up again
+    const { unmetSilenceNeeds } = await import("../src/planning/needs.js");
+    const unmet = await unmetSilenceNeeds(db, tester.id, "2026-12-15", new Date("2026-12-15T14:00:00Z"), TZ);
+    expect(unmet.length).toBeGreaterThan(0);
+
+    // And the attempts should have been reset
+    const [reset] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.id, need!.id));
+    expect(reset!.reviewAttempts).toBe(0);
+  });
+});

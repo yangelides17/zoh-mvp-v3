@@ -200,6 +200,7 @@ export async function unmetSilenceNeeds(
   db: Db, testerId: string, asOfDate: string, now: Date, timeZone: string,
 ): Promise<{ commitmentId: string; id: string }[]> {
   const cooldownCutoff = new Date(now.getTime() - REVIEW_RETRY_MS);
+  // #465 F17: don't filter by reviewAttempts here — a changed key resets them in the loop.
   const rows = await db.select({
     commitmentId: silenceNeeds.commitmentId, id: silenceNeeds.id,
     reviewedFor: silenceNeeds.reviewedFor,
@@ -208,7 +209,6 @@ export async function unmetSilenceNeeds(
   }).from(silenceNeeds).where(and(
     eq(silenceNeeds.testerId, testerId),
     isNull(silenceNeeds.declinedReason),
-    lt(silenceNeeds.reviewAttempts, MAX_REVIEW_ATTEMPTS),
   ));
 
   const result: { commitmentId: string; id: string }[] = [];
@@ -216,6 +216,14 @@ export async function unmetSilenceNeeds(
     // Eligible when reviewedFor differs from the current key
     const key = await silenceKey(db, r.commitmentId, asOfDate);
     if (r.reviewedFor === key) continue;
+    // #465 F17: a changed key means new activity (a new milestone, a new week). Reset attempts so
+    // the check works again instead of staying exhausted from a prior round. If the key hasn't
+    // changed and attempts are exhausted, this commitment was already tried enough.
+    if (r.reviewAttempts >= MAX_REVIEW_ATTEMPTS) {
+      await db.update(silenceNeeds).set({ reviewAttempts: 0, lastReviewAt: null }).where(eq(silenceNeeds.id, r.id));
+      r.reviewAttempts = 0;
+      r.lastReviewAt = null;
+    }
     // Cooldown: skip if attempted recently
     if (r.lastReviewAt && r.lastReviewAt > cooldownCutoff) continue;
     if (await isSilenceUnmet(db, testerId, r.commitmentId, asOfDate, timeZone)) {
