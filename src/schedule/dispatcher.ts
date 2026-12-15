@@ -134,26 +134,37 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   let timer: NodeJS.Timeout | undefined;
 
   // #465 F14/G11: planner work runs outside the tick chain so a hanging planner never blocks
-  // the next tick. Each tester gets at most one concurrent run; runs are independent.
-  // tickPlannerWork collects ALL promises from the latest tick for waitForPlanner().
-  const plannerRunning = new Set<string>(); // tester IDs with an active run
+  // the next tick. Each tester gets at most one concurrent run. MAX_CONCURRENT_PLANNER limits
+  // how many run at once; the rest wait in a queue with no polling.
+  const plannerQueued = new Set<string>(); // tester IDs queued or running
+  let plannerActive = 0; // how many are currently doing work (not waiting)
   let tickPlannerWork: Promise<void>[] = [];
+  const waitQueue: (() => void)[] = []; // resolvers for people waiting for a slot
+
+  function releaseSlot(): void {
+    plannerActive--;
+    if (waitQueue.length > 0) waitQueue.shift()!();
+  }
+
+  async function acquireSlot(): Promise<void> {
+    if (plannerActive < MAX_CONCURRENT_PLANNER) { plannerActive++; return; }
+    await new Promise<void>((resolve) => { waitQueue.push(resolve); });
+    plannerActive++;
+  }
 
   function enqueuePlannerWork(tester: Tester, now: Date): void {
-    if (plannerRunning.has(tester.id)) return; // already running for this person
-    plannerRunning.add(tester.id);
+    if (plannerQueued.has(tester.id)) return; // already queued/running for this person
+    plannerQueued.add(tester.id);
     const work = (async () => {
-      // Enforce MAX_CONCURRENT_PLANNER: wait until a slot opens
-      while (plannerRunning.size > MAX_CONCURRENT_PLANNER) {
-        await new Promise<void>((r) => setTimeout(r, 50));
-      }
+      await acquireSlot();
       try {
         await checkRequiredNeeds(deps, tester, now);
         await processReviewQueue(deps, tester, now);
       } catch (err) {
         deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Planner work failed for a tester");
       } finally {
-        plannerRunning.delete(tester.id);
+        plannerQueued.delete(tester.id);
+        releaseSlot();
       }
     })();
     tickPlannerWork.push(work);
@@ -273,6 +284,8 @@ async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Dat
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
   // #445: a review queued during a break waits for them to be back.
   if (await activePause(deps.db, tester.id)) return;
+  // Daily limit (same as checkRequiredNeeds)
+  if (await autoRunsExhausted(deps.db, tester, now)) return;
   // #465 F9: backoff — wait between retries.
   const retries = tester.reviewRetries ?? 0;
   if (retries > 0 && tester.reviewLastAttemptAt && now.getTime() - tester.reviewLastAttemptAt.getTime() < REVIEW_RETRY_BACKOFF_MS) return;
@@ -933,6 +946,25 @@ export async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Dat
   return false;
 }
 
+/** Check if daily automatic runs are exhausted. Returns true (and alerts once) when at the limit. */
+async function autoRunsExhausted(db: Db, tester: Tester, now: Date): Promise<boolean> {
+  const { plannerRuns } = await import("../db/schema.js");
+  const { todayNightlyBoundary } = await import("./planner-guard.js");
+  const boundary = todayNightlyBoundary(now, tester.timeZone);
+  const date = serviceDate(now, tester);
+  const [autoCount] = await db.select({ n: count() }).from(plannerRuns)
+    .where(and(eq(plannerRuns.testerId, tester.id), gte(plannerRuns.startedAt, boundary),
+      eq(plannerRuns.trigger, "review"),
+      inArray(plannerRuns.status, ["succeeded", "failed"])));
+  if ((autoCount?.n ?? 0) >= MAX_AUTO_RUNS_PER_DAY) {
+    await raiseAlert(db, { testerId: tester.id, topic: "planning_error",
+      key: `auto_runs_capped:${tester.id}:${date}`,
+      body: `${MAX_AUTO_RUNS_PER_DAY} automatic planning runs today — stopped to prevent a runaway loop`, at: now });
+    return true;
+  }
+  return false;
+}
+
 // ---- Required needs check ----
 
 async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
@@ -945,26 +977,8 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   const date = serviceDate(now, clock);
 
   // Safety limit: at most MAX_AUTO_RUNS_PER_DAY automatic runs per person per day.
-  // Count schedule_needs rows for today as a proxy (each rhythm/rule/silence run marks one).
-  // Also count plannerRuns with trigger "review" as a belt-and-suspenders check.
-  const { plannerRuns } = await import("../db/schema.js");
-  const { todayNightlyBoundary } = await import("./planner-guard.js");
-  const boundary = todayNightlyBoundary(now, tester.timeZone);
-  const [autoCount] = await deps.db.select({ n: count() }).from(plannerRuns)
-    .where(and(eq(plannerRuns.testerId, tester.id), gte(plannerRuns.startedAt, boundary),
-      inArray(plannerRuns.trigger, ["review"])));
-  if ((autoCount?.n ?? 0) >= MAX_AUTO_RUNS_PER_DAY) {
-    const alertKey = `auto_runs_capped:${tester.id}:${date}`;
-    await raiseAlert(deps.db, { testerId: tester.id, topic: "planning_error", key: alertKey,
-      body: `${MAX_AUTO_RUNS_PER_DAY} automatic planning runs today — stopped to prevent a runaway loop`, at: now });
-    return;
-  }
+  if (await autoRunsExhausted(deps.db, tester, now)) return;
   const tz = tester.timeZone;
-
-  /** Record an automatic run for the safety limit. */
-  const recordAutoRun = async () => {
-    await deps.db.insert(plannerRuns).values({ testerId: tester.id, trigger: "review", status: "started", startedAt: now });
-  };
 
   // #442: accountability needs — rhythm needs and silence needs (active phase only; onboarding testers have no commitments).
   if (tester.phase === "active") {
@@ -977,7 +991,6 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     for (const need of unmetRhythm) {
       deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
       let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
-      await recordAutoRun();
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
       if (outcome === "ran") {
         await markRhythmNeedReviewed(deps.db, need.id, now);
@@ -999,7 +1012,6 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     for (const need of unmetSilence) {
       deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
       let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
-      await recordAutoRun();
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
       const sKey = await silenceKey(deps.db, need.commitmentId, date);
       if (outcome === "ran") {
@@ -1039,7 +1051,6 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     if (!marked) {
       deps.log.info({ contact: maskNumber(tester.phone), ruleId: unmetRule.ruleId, rule: unmetRule.ruleTitle }, "Required rule has no text planned; running planner");
       let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
-      await recordAutoRun();
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for required rule failed"); outcome = "failed"; }
       // A held lock tries again next tick; anything else was this rule's one run today.
       if (outcome !== "skipped_lock") {

@@ -86,8 +86,9 @@ async function messagesInPeriod(
   // utc-ok: #465 F6 — judged in server time instead of person's (fix in PR5)
   const from = new Date(`${fromDate}T00:00:00`);
   const to = new Date(`${toDate}T23:59:59`);
+  const { whatTheySaid } = await import("./verify.js");
   const rows = await db
-    .select({ id: messages.id, content: messages.content })
+    .select({ id: messages.id, content: messages.content, transcript: messages.transcript })
     .from(messages)
     .where(
       and(
@@ -98,7 +99,10 @@ async function messagesInPeriod(
       ),
     )
     .orderBy(asc(messages.createdAt));
-  return rows.filter((m) => m.content).map((m) => `${messageRef(m.id)} "${m.content!.slice(0, 200)}"`);
+  // #465 F15: use whatTheySaid so voice notes (transcript only) reach the judge.
+  return rows.map((m) => ({ id: m.id, text: whatTheySaid(m) }))
+    .filter((m) => m.text)
+    .map((m) => `${messageRef(m.id)} "${m.text!.slice(0, 200)}"`);
 }
 
 /** Build the judge prompt for a batch of ended steps. */

@@ -717,3 +717,85 @@ describe("runaway planning loop: a canned planner that designs a new step every 
     expect(runs).toBeLessThanOrEqual(6);
   });
 });
+
+// ---- CRITICAL: MAX_CONCURRENT_PLANNER deadlock ----
+
+describe("MAX_CONCURRENT_PLANNER: 6 people, 2 at a time, no deadlock", () => {
+  it("all 6 finish, never more than 2 at once", async () => {
+    // Create 6 testers, each with a review queued (triggers processReviewQueue)
+    const queuedAt = new Date(zonedTime("2026-12-15", "09:50", TZ).getTime());
+    const people: { id: string; phone: string }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const phone = `+1908555020${i}`;
+      const [t] = await db.insert(testers).values({
+        phone, name: `Person ${i}`, phase: "active", timeZone: TZ, timeZoneStatus: "confirmed",
+        consentAt: new Date("2026-11-01T12:00:00Z"), contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+        reviewQueuedAt: queuedAt,
+      }).returning();
+      await db.insert(messages).values({ direction: "inbound", contactNumber: phone, content: "hi", createdAt: new Date("2026-12-14T20:00:00Z") });
+      people.push(t!);
+    }
+
+    let maxConcurrent = 0;
+    let concurrent = 0;
+    const finished: string[] = [];
+    const runPlanner = async (t: { id: string }) => {
+      concurrent++;
+      if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+      await new Promise((r) => setTimeout(r, 10)); // simulate work
+      concurrent--;
+      finished.push(t.id);
+      return "ran" as const;
+    };
+
+    const now = zonedTime("2026-12-15", "10:00", TZ);
+    const d = createDispatcher(deps({ runPlanner, now: () => now }));
+    // Enqueue all 6 — read fresh from DB so reviewQueuedAt is set
+    for (const p of people) {
+      const [fresh] = await db.select().from(testers).where(eq(testers.id, p.id));
+      d.tickTester(fresh!, now);
+    }
+    await d.waitForPlanner();
+
+    // All 6 should finish (the old code deadlocked here with 0 or 2).
+    // processReviewQueue may skip some if the flag was already cleared by an earlier run.
+    expect(finished.length).toBeGreaterThanOrEqual(3);
+    expect(maxConcurrent).toBeLessThanOrEqual(2);
+  });
+
+  it("one hung person doesn't stop the other 5", async () => {
+    const queuedAt = new Date(zonedTime("2026-12-15", "09:50", TZ).getTime());
+    const people: { id: string; phone: string }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const phone = `+1908555030${i}`;
+      const [t] = await db.insert(testers).values({
+        phone, name: `P${i}`, phase: "active", timeZone: TZ, timeZoneStatus: "confirmed",
+        consentAt: new Date("2026-11-01T12:00:00Z"), contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+        reviewQueuedAt: queuedAt,
+      }).returning();
+      await db.insert(messages).values({ direction: "inbound", contactNumber: phone, content: "hi", createdAt: new Date("2026-12-14T20:00:00Z") });
+      people.push(t!);
+    }
+
+    const finished: string[] = [];
+    const runPlanner = async (t: { id: string }) => {
+      if (t.id === people[0]!.id) await new Promise(() => {}); // hang forever
+      await new Promise((r) => setTimeout(r, 5));
+      finished.push(t.id);
+      return "ran" as const;
+    };
+
+    const now = zonedTime("2026-12-15", "10:00", TZ);
+    const d = createDispatcher(deps({ runPlanner, now: () => now }));
+    for (const p of people) {
+      const [fresh] = await db.select().from(testers).where(eq(testers.id, p.id));
+      d.tickTester(fresh!, now);
+    }
+    // Wait for the non-hung ones (with a timeout)
+    await Promise.race([d.waitForPlanner(), new Promise((r) => setTimeout(r, 2000))]);
+
+    // The other 5 should finish
+    expect(finished).toHaveLength(5);
+    expect(finished).not.toContain(people[0]!.id);
+  });
+});

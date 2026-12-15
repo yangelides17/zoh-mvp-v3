@@ -1090,3 +1090,43 @@ describe("#465 F20: run with active rhythms but no steps or declines fails", () 
     expect(result.outcome).toBe("ran");
   });
 });
+
+// ─── #465 F15: voice-only messages reach the judge ──────────────────────
+
+describe("#465 F15: voice note with transcript reaches the judge", () => {
+  it("a voice-only 'I did it' appears in the judge prompt", async () => {
+    await setupGoalStructure();
+    // A step whose period ended yesterday
+    const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Study ch 1", when: "2026-12-14" }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+
+    // A voice note (no content, only transcript) on that day
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: null, transcript: "I did it, finished studying chapter one",
+      createdAt: new Date("2026-12-14T20:00:00Z"),
+    });
+
+    // The judge should see the transcript
+    const model = new FakeClaudeModel().script(
+      { tools: [
+        { name: "write_judgment", input: { step_id: eref(step.id), verdict: "kept", reason: "They said they did it", log_ids: [] } },
+      ]},
+      "Done.",
+      // Designer: add step for today + brief
+      { tools: [
+        { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Study today", period: "day", period_date: "2026-12-15", rhythm_version_id: eref(rhythmEntry.id) } },
+        { name: "write_brief", input: { brief: "On track.", refs: {} } },
+      ]},
+      "Done.",
+    );
+
+    await runPlanningPass(makeDeps(model), tester, NOW);
+
+    // The judge's user message should contain "finished studying chapter one" from the transcript
+    const judgeRequest = model.requests[0]!;
+    const userMsg = judgeRequest.messages.find((m: { role: string }) => m.role === "user");
+    const userText = typeof userMsg?.content === "string" ? userMsg.content : "";
+    expect(userText).toContain("finished studying chapter one");
+  });
+});
