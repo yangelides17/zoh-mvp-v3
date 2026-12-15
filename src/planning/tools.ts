@@ -563,34 +563,63 @@ export async function executeDesignerTool(
       const [oldStep] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, oldStepId)).limit(1);
       if (!oldStep || oldStep.type !== "step") return `Not a step: ${input.old_step_id}`;
       if (oldStep.status !== "open") return `Step is not open (${oldStep.status}): can't replace`;
-      // DEC-23: no log, no verdict, unfinished period.
       const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, oldStepId)).limit(1);
-      if (detail?.verdict) return `Step already has a verdict (${detail.verdict}): can't replace`;
-      // Check for logs
-      const { getAccountabilityDetail } = await import("../memory/store.js");
+      if (!detail?.commitmentId || !oldStep.pageId) return `Step has no commitment: can't replace`;
+      // DEC-23: no verdict (check through judgmentStepId on judgment entries).
+      const [judgment] = await db.select({ id: memoryEntries.id })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "judgment"), eq(memoryEntryAccountability.judgmentStepId, oldStepId)))
+        .limit(1);
+      if (judgment) return `Step already has a verdict: can't replace`;
+      // DEC-23: no log.
       const logs = await db.select({ id: memoryEntries.id }).from(memoryEntries)
         .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
         .where(and(eq(memoryEntries.type, "log"), eq(memoryEntryAccountability.stepId, oldStepId)))
         .limit(1);
       if (logs.length > 0) return `Step has a log: can't replace`;
-      // Check period hasn't ended
+      // DEC-23: period hasn't ended. Weekly: ends on Sunday (when + 6), not Monday.
       const today = localDate(now, tester.timeZone);
-      if (oldStep.when && oldStep.when < today) return `Step's period has ended (${oldStep.when} < ${today}): can't replace`;
-      // Close the old step with no verdict
-      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, oldStepId));
-      // Create the new step with the same commitment + period + date
-      if (!detail?.commitmentId || !oldStep.pageId) return `Step has no commitment: can't replace`;
-      const newStep = await addEntry(db, {
-        pageId: oldStep.pageId,
-        testerId: tester.id,
-        type: "step",
-        text: input.text,
-        when: oldStep.when ?? undefined,
-      }, now);
-      await addAccountabilityDetail(db, newStep.id, tester.id, {
-        commitmentId: detail.commitmentId,
-        period: detail.period,
-        rhythmVersionId: detail.rhythmVersionId ?? undefined,
+      const { addDays: ad } = await import("../time.js");
+      const periodEnd = detail.period === "week" && oldStep.when ? ad(oldStep.when, 6) : oldStep.when;
+      if (periodEnd && periodEnd < today) return `Step's period has ended (${periodEnd} < ${today}): can't replace`;
+      // Accountability checker on the new text
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, input.text, forgetTopics);
+        if (rejection) return `Blocked by accountability check: ${rejection}`;
+      }
+      // All checks passed — do everything in one transaction.
+      const { schedulePointers: spTable, scheduleEntries: se } = await import("../db/schema.js");
+      const { upsertRhythmNeed } = await import("./needs.js");
+      const newStep = await db.transaction(async (tx) => {
+        // Drop the old step
+        await tx.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, oldStepId));
+        // Create the new step with carryover
+        const e = await addEntry(tx, {
+          pageId: oldStep.pageId!, testerId: tester.id, type: "step", text: input.text,
+          when: oldStep.when ?? undefined,
+        }, now);
+        await addAccountabilityDetail(tx, e.id, tester.id, {
+          commitmentId: detail.commitmentId,
+          period: detail.period,
+          rhythmVersionId: detail.rhythmVersionId ?? undefined,
+          milestoneId: detail.milestoneId ?? undefined,
+          todoId: detail.todoId ?? undefined,
+        });
+        // Carry over rhythm need + expected times
+        if (detail.rhythmVersionId && oldStep.when) {
+          const [oldNeed] = await tx.select().from(rhythmNeeds)
+            .where(eq(rhythmNeeds.stepId, oldStepId)).limit(1);
+          await upsertRhythmNeed(tx, tester.id, e.id, detail.rhythmVersionId, detail.commitmentId,
+            oldStep.when, detail.period ?? "day", oldNeed?.expectedWorkTimes ?? []);
+        }
+        // Move schedule pointers from old step to new step
+        const prefix = oldStepId.slice(0, 8);
+        await tx.update(spTable)
+          .set({ ref: e.id.slice(0, 8) })
+          .where(and(eq(spTable.kind, "memory_entry"), eq(spTable.ref, prefix)));
+        return e;
       });
       return `Step replaced: ${entryRef(oldStepId)} → ${entryRef(newStep.id)} "${input.text}"`;
     }

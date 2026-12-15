@@ -832,14 +832,29 @@ describe("#465 F10: planner cancel/move/replace", () => {
     expect(fresh!.status).toBe("open");
   });
 
-  it("replace_step refuses when step has a verdict", async () => {
+  it("replace_step refuses when step has a verdict (via judgmentStepId)", async () => {
     await setupGoalStructure();
     const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Judged", when: "2026-12-15" }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", verdict: "kept", verdictReason: "did it" });
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day" });
+    // Seed a judgment entry for this step (like writeJudgment does)
+    const judgment = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "judgment", text: "Kept: they did it" }, NOW);
+    await addAccountabilityDetail(db, judgment.id, tester.id, { judgmentStepId: step.id, verdict: "kept", verdictReason: "did it" });
     const { executeDesignerTool } = await import("../src/planning/tools.js");
     const ctx = testCtx();
     const r = await executeDesignerTool(ctx, "replace_step", { old_step_id: eref(step.id), text: "New", reason: "test" });
     expect(r).toContain("verdict");
+  });
+
+  it("replace_step refuses when step has a log", async () => {
+    await setupGoalStructure();
+    const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Logged", when: "2026-12-15" }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day" });
+    const log = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "log", text: "Did it", when: "2026-12-15" }, NOW);
+    await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx = testCtx();
+    const r = await executeDesignerTool(ctx, "replace_step", { old_step_id: eref(step.id), text: "New", reason: "test" });
+    expect(r).toContain("log");
   });
 
   it("replace_step refuses when period has ended", async () => {
