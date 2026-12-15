@@ -773,6 +773,40 @@ describe("tiered privacy checks", () => {
   });
 });
 
+// ─── #465 N15: narrow health check for planned texts and brief ────────
+
+describe("#465 N15: own health passes the narrow check", () => {
+  it("add_wakeup with own health content passes (narrow check)", async () => {
+    await setupGoalStructure({ rhythmText: "Walk 30 min every day for my blood pressure" });
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    // The checker uses accountabilitySensitiveCheck — "SAFE" means it passes.
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("SAFE") };
+
+    const result = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-15T14:00",
+      purpose: "Morning walk for blood pressure",
+      why: "Their commitment is walking for blood pressure",
+      reason: "Step day",
+    });
+    expect(result).toContain("Wake-up added:");
+  });
+
+  it("add_wakeup with other person's health is blocked", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    // The checker rejects other people's health details.
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("REJECT: mentions another person's therapy") };
+
+    const result = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-15T14:00",
+      purpose: "Remind about friend's therapy",
+      why: "Their friend needs support",
+      reason: "Support",
+    });
+    expect(result).toContain("Blocked by accountability check:");
+  });
+});
+
 // ─── #465 N26: judge must judge every ended step ──────────────────────
 
 describe("#465 N26: partial judge makes the run fail", () => {

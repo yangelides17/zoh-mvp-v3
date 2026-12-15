@@ -26,7 +26,7 @@ import { writeBrief } from "../schedule/brief.js";
 import { addEntry as addScheduleEntry, declineNeed, type StoreError } from "../schedule/store.js";
 import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
 import { entryRef, pageRef } from "../memory/store.js";
-import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
+import { searchMemory, accountabilitySensitiveCheck } from "../memory/writer.js";
 import { parseLocalDateTime } from "../time.js";
 import { localDate } from "../coach/state.js";
 
@@ -339,11 +339,12 @@ export async function executeDesignerTool(
         ? parseLocalDateTime(input.too_late_at, tester.timeZone)
         : new Date(dueAt.getTime() + 2 * 60 * 60_000);
 
-      // Sensitive check on the brief-visible fields (full check, tier 3)
+      // #465 N15 (DEC-6): planned texts use the narrow check — their own health OK, other people's
+      // sensitive details blocked. Memory entries and summaries keep the full check (DEC-7).
       if (ctx.checker) {
         const forgetTopics = await getForgetTopics(db, tester.id);
-        const rejection = await sensitiveCheck(ctx.checker, `${input.purpose}: ${input.why}`, forgetTopics);
-        if (rejection) return `Blocked by sensitive check: ${rejection}`;
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, `${input.purpose}: ${input.why}`, forgetTopics);
+        if (rejection) return `Blocked by accountability check: ${rejection}`;
       }
 
       // #445: a text planned from one of their rules carries the rule, so it's written for that moment and goes off
@@ -396,10 +397,11 @@ export async function executeDesignerTool(
     }
 
     case "write_brief": {
+      // #465 N15 (DEC-6): the brief uses the narrow check, same as planned texts.
       if (ctx.checker) {
         const forgetTopics = await getForgetTopics(db, tester.id);
-        const rejection = await sensitiveCheck(ctx.checker, input.brief, forgetTopics);
-        if (rejection) return `Brief blocked by sensitive check: ${rejection}`;
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, input.brief, forgetTopics);
+        if (rejection) return `Brief blocked by accountability check: ${rejection}`;
       }
       const brief = await writeBrief(db, {
         testerId: tester.id,
