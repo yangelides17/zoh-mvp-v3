@@ -111,7 +111,9 @@ export async function runDesigner(
     },
   ];
 
-  const toolCtx: ToolContext = { db, tester, now, runId, checker };
+  // #465 F31/G8: the quiet-hours clock, so add_wakeup rejects times in quiet hours.
+  const quietClock = { timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd };
+  const toolCtx: ToolContext = { db, tester, now, runId, checker, quietClock };
 
   let totalCost = 0;
   let stepsDesigned = 0;

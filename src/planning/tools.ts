@@ -198,7 +198,10 @@ export interface ToolContext {
   tester: Tester;
   now: Date;
   runId: string;
+  /** #465 G8: the checker for sensitive content. When set, every write is checked. */
   checker?: import("../claude/replier.js").ClaudeModel;
+  /** #465 F31/G8: the quiet-hours clock so add_wakeup rejects times in quiet hours. Required for planner calls. */
+  quietClock?: import("../time.js").QuietClock;
 }
 
 /** Execute a judge tool call. Returns the text result. */
@@ -357,6 +360,7 @@ export async function executeDesignerTool(
         ruleNeed = needs.find((n) => !n.windowEmpty && dueAt.getTime() >= n.windowFrom && dueAt.getTime() <= n.windowTo);
         if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
       }
+      // #465 F31: pass the quiet-hours clock so the store rejects texts in quiet hours.
       const result = await addScheduleEntry(db, {
         testerId: tester.id,
         dueAt,
@@ -367,6 +371,8 @@ export async function executeDesignerTool(
         createdBy: "planner",
         ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : {}),
         reason: input.reason,
+        timeZone: tester.timeZone,
+        quietClock: ctx.quietClock,
         now,
       });
       if ("ok" in result && !result.ok) return `Failed: ${(result as StoreError).error}`;

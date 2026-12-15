@@ -773,6 +773,26 @@ describe("tiered privacy checks", () => {
   });
 });
 
+// ─── #465 F31+G8: add_wakeup inside quiet hours is refused ───────────
+
+describe("#465 F31: add_wakeup inside quiet hours is refused", () => {
+  it("a text at 2 am local is refused with the allowed window", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const quietClock = { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00" };
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run", checker: new FakeClaudeModel("SAFE"), quietClock };
+
+    // 2 am ET on Dec 16 = 07:00 UTC, well inside 10pm-9am quiet hours
+    const result = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-16T02:00",
+      purpose: "Late night reminder",
+      why: "testing",
+      reason: "test",
+    });
+    expect(result).toContain("quiet hours");
+  });
+});
+
 // ─── #465 designer prompt: 4 new rules ────────────────────────────────
 
 describe("#465 designer prompt: four rules from simulation", () => {
