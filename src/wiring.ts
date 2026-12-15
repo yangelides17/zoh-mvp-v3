@@ -86,7 +86,7 @@ export function appDeps(
     webhookSecret: config.sendblue.webhookSecret,
     console: config.console,
     consoleCoach: makeConsoleCoach(config, db, { media, sendblue, watcher }),
-    checker: config.claude.apiKey ? createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 }) : undefined,
+    checker: createClaudeModel({ apiKey: config.claude.apiKey!, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 }),
     missingSettings: () => missingSettings(config),
     logger: {
       level: config.logLevel,
@@ -213,14 +213,12 @@ const PLANNER_MAX_TOKENS = 16_000;
 /** The overnight memory pass over the same database, allowed numbers and clock as the app, on the coach's model. */
 export function memoryKeeperFor(config: Config, deps: AppDeps, log: Logger, opts?: { ruleSeedFailed?: boolean; pool?: import("./memory/tester-lock.js").LockPool }): MemoryKeeper {
   const p = deps.pipeline;
-  const checkerModel = config.claude.apiKey
-    ? createClaudeModel({
-        apiKey: config.claude.apiKey,
-        model: CHECKER_MODEL,
-        maxTokens: CHECKER_MAX_TOKENS,
-        timeoutMs: 15_000,
-      })
-    : undefined;
+  const checkerModel = createClaudeModel({
+    apiKey: config.claude.apiKey!,
+    model: CHECKER_MODEL,
+    maxTokens: CHECKER_MAX_TOKENS,
+    timeoutMs: 15_000,
+  });
   // #261: the planner runs after the memory pass for each tester.
   const plannerModel = config.claude.apiKey
     ? createClaudeModel({

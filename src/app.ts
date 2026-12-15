@@ -26,8 +26,8 @@ export interface AppDeps {
   ruleSeedError?: string;
   /** #282: the onboarding call's recording reader and first-step text. */
   onboarding?: OnboardingDeps;
-  /** #465 G8: Haiku model for sensitive checks. */
-  checker?: import("./claude/replier.js").ClaudeModel;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: import("./claude/replier.js").ClaudeModel;
   version?: string;
   logger?: FastifyServerOptions["logger"];
 }

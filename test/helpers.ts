@@ -636,6 +636,7 @@ export async function makeApp(
     webhookSecret: webhookSecret === null ? undefined : (webhookSecret ?? SECRET),
     console: consoleConfig,
     consoleCoach,
+    checker: new FakeClaudeModel("SAFE"),
     ...(onboarding ? { onboarding } : {}),
     missingSettings: () => [],
     ...(logger ? { logger } : {}),

@@ -104,7 +104,7 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
   /** #465 G8: Haiku model for sensitive checks — required. */
-  checker?: import("../claude/replier.js").ClaudeModel;
+  checker: import("../claude/replier.js").ClaudeModel;
   /** #435: the numbers this app texts (`*`: everyone), so a blast's list leaves out the rest. */
   allowedNumbers?: readonly string[];
   /** #345: the pipeline's reply lines, so a console load can drain in-flight replies. */

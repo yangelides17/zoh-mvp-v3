@@ -69,8 +69,8 @@ export interface MemoryKeeperDeps {
   log: Logger;
   /** Without a model the pass never runs (and never marks a day done). */
   model?: ClaudeModel;
-  /** Haiku model for the sensitive check. Without it the pass doesn't run. */
-  checker?: ClaudeModel;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: ClaudeModel;
   /** Only these testers get memory (ALLOWED_NUMBERS). */
   allowedNumbers: string[];
   /** Staging and production (#82): only numbers this app owns. Production-only when missing. */

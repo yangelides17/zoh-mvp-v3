@@ -91,7 +91,7 @@ export async function saveCardEdit(db: Db, tester: Tester, text: string, by: str
  * "Forget X": drops every line of both notes (and the card's pinned edit) that cites a forgotten text, page or entry, or,
  * given the topic and a checker, that touches the topic. Runs before the planner's replan, so it reads them clean.
  */
-export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker?: ClaudeModel }): Promise<void> {
+export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker: ClaudeModel }): Promise<void> {
   try {
     await scrubLines(db, tester, opts);
   } catch {
@@ -100,7 +100,7 @@ export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[];
   }
 }
 
-async function scrubLines(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker?: ClaudeModel }): Promise<void> {
+async function scrubLines(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker: ClaudeModel }): Promise<void> {
   const rows = await db.select().from(personNotes).where(eq(personNotes.testerId, tester.id));
   for (const row of rows) {
     const keep = async (text: string | null) => {
