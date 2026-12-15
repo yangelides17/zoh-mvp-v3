@@ -2973,6 +2973,20 @@
    "change": "new"
   },
   {
+   "text": "Sensitive content adjusted: saved a neutral version (\"${classification.neutral}\") and noted the topic to avoid.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Not saved: the preference contained sensitive content (${rejection}). Tell them it's noted but won't be stored in detail.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
    "text": "Follow it over the team's guidance: ${clashed.join(\"; \")}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > extra",
@@ -3186,6 +3200,20 @@
    "text": "Asked to forget something on ${localDate(at, tester.timeZone)}.",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > text",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Nothing found to forget${forgetNote ? ` about \"${forgetNote}\"` : \"\"}. It may not be in memory, or try different wording.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "about \"${forgetNote}\"",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
    "kind": "tool result",
    "change": "new"
   },
@@ -4542,6 +4570,13 @@
   },
   {
    "text": "Step status is derived from its judgment. Use a judgment entry to change it.",
+   "file": "src/memory/store.ts",
+   "where": "closeEntry > error",
+   "kind": "memory block",
+   "change": "new"
+  },
+  {
+   "text": "Cannot close an accountability entry (${entry.type}) through a generic tool.",
    "file": "src/memory/store.ts",
    "where": "closeEntry > error",
    "kind": "memory block",

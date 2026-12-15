@@ -553,8 +553,11 @@ describe("waiting on someone", () => {
 
 describe("case 5: a goal ends", () => {
   const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
-  const close = (c: MemoryEntry, status: "done" | "dropped") =>
-    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
+  // #465 G9: close_item refuses accountability kinds; use closeEntry with allowAccountability directly
+  const close = async (c: MemoryEntry, status: "done" | "dropped") => {
+    const { closeEntry } = await import("../src/memory/store.js");
+    return closeEntry(db, c, status, NOW, undefined, undefined, { allowAccountability: true });
+  };
   /** The night after: 3:05 am on the 17th, with the 16th (no texts) the only day to file. */
   const night = (model: FakeClaudeModel, date = "2026-12-17") =>
     createMemoryKeeper({ db, log: noopLog, model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"] })
@@ -652,9 +655,11 @@ describe("case 5: a goal ends", () => {
 // ─── noLiveCommitment timing ─────────────────────────────────────────────
 
 describe("noLiveCommitment timing", () => {
-  const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
-  const close = (c: MemoryEntry, status: "done" | "dropped") =>
-    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
+  // #465 G9: close_item refuses accountability kinds; use closeEntry with allowAccountability directly
+  const close = async (c: MemoryEntry, status: "done" | "dropped") => {
+    const { closeEntry } = await import("../src/memory/store.js");
+    return closeEntry(db, c, status, NOW, undefined, undefined, { allowAccountability: true });
+  };
 
   it("the coach view shows noLiveCommitment immediately; the planning brief waits 3+ days", async () => {
     const c = await commit();
