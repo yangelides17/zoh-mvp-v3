@@ -465,15 +465,19 @@ describe("case 10: forgetting", () => {
     expect((await detailOf(s.id)).milestoneId).toBeNull();
   });
 
-  it("forgetting the commitment they said yes to ends it, drops its open steps, but the goal stays active until the person confirms", async () => {
+  it("forgetting the commitment they said yes to returns a confirmation warning and keeps it open (#465 F12)", async () => {
     const c = await commit();
     const s = await step(TODAY, c, { rhythm: await rhythm(c) });
 
-    expect((await forget([entryRef(c.id)])).ok).toBe(true);
+    // #465 F12: the first forget returns a warning asking for confirmation
+    const result = await forget([entryRef(c.id)]);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.message).toContain("would end");
 
-    expect(await reload(c)).toBeUndefined();
-    expect((await reload(s))!.status).toBe("dropped");
-    // The goal page stays active — code doesn't decide that a goal is done.
+    // The commitment is still there — nothing was deleted yet
+    expect(await reload(c)).toBeDefined();
+    expect((await reload(c))!.status).toBe("open");
+    // The goal page stays active.
     expect((await reloadPage(goalPage)).status).toBe("active");
   });
 });

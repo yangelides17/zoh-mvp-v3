@@ -443,7 +443,7 @@ export async function addLog(
 // ─── judge_step ───────────────────────────────────────────────────────
 
 export async function judgeStep(
-  db: Db, tester: Tester, checker: ClaudeModel, input: {
+  db: Db, tester: Tester, checker: ClaudeModel | undefined, input: {
     step: string; verdict: string; reason: string; log_ids?: string[];
     rhythm_quote?: string; constraint_break_notes?: string; source_message?: string;
   }, now: Date,

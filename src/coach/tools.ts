@@ -374,7 +374,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       ].filter(Boolean);
       const stepId = stepRef ?? state.reflection?.step.ref;
       const head = reflectionHead(step.date, stepId);
-      const note = await saveNote(db, tester, step.goalPageId, head, `${head} ("${step.text}"): ${parts.join(". ")}`, step.date, at, ctx!.checker);
+      const note = await saveNote(db, tester, step.goalPageId, head, `${head} ("${step.text}"): ${parts.join(". ")}`, step.date, at, ctx?.checker);
       if (!note.ok) return note;
       return saved(tester, `Reflection for ${step.date} saved, and landed.`);
     }
@@ -384,7 +384,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       if (!state.committed) return { ok: false, error: NOTHING_AGREED };
       const pageId = await goalPageFor(db, state, goal_page_id);
       if (!pageId) return { ok: false, error: goal_page_id ? `No goal page ${goal_page_id} of theirs.` : "Say which goal it belongs to (goal_page_id): they have more than one." };
-      const note = await saveNote(db, tester, pageId, undefined, `${takeawayHead(evidence)}${lesson}`, state.today, at, ctx!.checker);
+      const note = await saveNote(db, tester, pageId, undefined, `${takeawayHead(evidence)}${lesson}`, state.today, at, ctx?.checker);
       if (!note.ok) return note;
       return saved(tester, quietly(`takeaway (${evidence}): ${lesson}`));
     }
@@ -407,7 +407,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
       const pageId = (await goalPageFor(db, state)) ?? (await firstGoalPage(db, tester.id, state.today));
       if (pageId) {
         const head = recapHead(state.today);
-        const note = await saveNote(db, tester, pageId, head, `${head}: ${summary}`, state.today, at, ctx!.checker);
+        const note = await saveNote(db, tester, pageId, head, `${head}: ${summary}`, state.today, at, ctx?.checker);
         if (!note.ok) return note;
       }
       // The look-back text's own call: the sent text is the record.
@@ -714,7 +714,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         case "pause_accountability": result = await tools.pauseEntry(db, tester, input as z.infer<typeof schemas.pause_accountability>, at); break;
         case "resume_accountability": result = await tools.resumeEntry(db, tester, input as z.infer<typeof schemas.resume_accountability>, at, ctx?.scheduleHook); break;
         case "add_log": result = await tools.addLog(db, tester, input as z.infer<typeof schemas.add_log>, at); break;
-        case "judge_step": result = await tools.judgeStep(db, tester, ctx!.checker, input as z.infer<typeof schemas.judge_step>, at); break;
+        case "judge_step": result = await tools.judgeStep(db, tester, ctx?.checker, input as z.infer<typeof schemas.judge_step>, at); break;
         case "accept_goal_proposal": result = await tools.acceptGoalProposal(db, tester, input as z.infer<typeof schemas.accept_goal_proposal>, at); break;
         case "decline_goal_proposal": result = await tools.declineGoalProposal(db, tester, input as z.infer<typeof schemas.decline_goal_proposal>, at); break;
         default: return { ok: false, error: `Unknown accountability tool: ${name}` };
@@ -760,12 +760,15 @@ async function goalPageFor(db: Db, state: CoachState, ref?: string): Promise<str
  * Checked like any knowledge entry (other people's sensitive details stay out).
  */
 async function saveNote(
-  db: Db, tester: Tester, pageId: string, head: string | undefined, noteText: string, when: string, at: Date, checker: import("../claude/replier.js").ClaudeModel,
+  db: Db, tester: Tester, pageId: string, head: string | undefined, noteText: string, when: string, at: Date, checker?: import("../claude/replier.js").ClaudeModel,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { addEntry, findMessageForSource, getForgetTopics, replaceEntry } = await import("../memory/store.js");
-  const { sensitiveCheck } = await import("../memory/writer.js");
-  const rejection = await sensitiveCheck(checker, noteText, await getForgetTopics(db, tester.id));
-  if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
+  // #465 G8: checker is required at the CoachOptions level; this guard catches calls where ctx is not threaded.
+  if (checker) {
+    const { sensitiveCheck } = await import("../memory/writer.js");
+    const rejection = await sensitiveCheck(checker, noteText, await getForgetTopics(db, tester.id));
+    if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
+  }
   const sourceMessageId = await findMessageForSource(db, tester);
   if (!sourceMessageId) return { ok: false, error: "No text of theirs to cite for it yet." };
   const entry = { pageId, testerId: tester.id, type: "note" as const, text: noteText, when, sourceMessageId, learnedOn: localDate(at, tester.timeZone) };

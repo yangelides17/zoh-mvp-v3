@@ -177,15 +177,19 @@ describe("N2 · a rejected preference reports what happened", () => {
     }).returning();
     await ensureRequiredPages(db, tester, baseNow);
 
-    // A checker that rejects the preference as sensitive
+    // A checker that rejects the preference as sensitive, then classifies it as an avoidance request
     const rejectingChecker: ClaudeModel = {
       async create(req: ModelRequest): Promise<ModelResponse> {
         const sys = req.system.map((b) => b.text).join(" ");
-        if (sys.includes("privacy filter")) {
+        // The sensitive check asks "Decide whether the text contains sensitive details"
+        if (sys.includes("Decide whether the text contains sensitive")) {
           return { content: [{ type: "text", text: "REJECT: medication details" }], stopReason: "end_turn" };
         }
-        // classifyPreference: returns a neutral version
-        return { content: [{ type: "text", text: '{"neutral":"Has a daily medication routine","topic":"medication details"}' }], stopReason: "end_turn" };
+        // classifyPreference asks "A tester's stated coaching preference was rejected"
+        if (sys.includes("coaching preference was rejected")) {
+          return { content: [{ type: "text", text: "AVOID\nNEUTRAL: Has a daily medication routine\nTOPIC: medication details" }], stopReason: "end_turn" };
+        }
+        return { content: [{ type: "text", text: "SAFE" }], stopReason: "end_turn" };
       },
       async check() {},
     };

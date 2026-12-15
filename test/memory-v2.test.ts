@@ -1509,8 +1509,9 @@ describe("save_preference avoidance detection", () => {
       preference: "I take melatonin every night at 10",
     }, { at, budget, sourceMessageId: msgId, checker });
 
-    // The preference is still saved to v1 (styleNotes), but the entry is NOT written
-    expect(result.ok).toBe(true);
+    // #465 N2: rejected and not avoidance → NOT SAVED
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("NOT SAVED");
 
     // No v2 coaching entry for this preference (rejected, not avoidance)
     const { coaching } = await ensureRequiredPages(db, tester, at);
