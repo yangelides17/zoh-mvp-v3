@@ -775,7 +775,7 @@ describe("pause effects (integration)", () => {
 
     // Compute streak for this goal page
     const { computeStreak } = await import("../src/memory/views.js");
-    const streak = await computeStreak(db, goalPage.id, "2026-12-18");
+    const streak = await computeStreak(db, goalPage.id, "2026-12-18", "America/New_York");
     // 3 kept steps; the paused days don't break the streak
     expect(streak).toBeTruthy();
     expect(streak!.length).toBe(3);

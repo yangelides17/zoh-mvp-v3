@@ -248,7 +248,7 @@ export async function executeJudgeTool(
       judgedBy: "planning_pass",
     }, now);
     // #445: the founders hear of a streak milestone or a second miss in a row.
-    await alertOnJudgment(db, tester.id, stepId, now);
+    await alertOnJudgment(db, tester.id, stepId, tester.timeZone, now);
     return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
   } catch (err) {
     return `Judgment refused: ${err instanceof Error ? err.message : String(err)}`;

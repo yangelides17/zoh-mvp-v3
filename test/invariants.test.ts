@@ -13,10 +13,12 @@ import { makeDb, seedCommitment, FakeClaudeModel } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   ACCOUNTABILITY_ENTRY_TYPES,
-  memoryEntries, memoryEntryAccountability, memoryPages,
+  memoryEntries, memoryEntryAccountability,
   messages, plans, testers, type Tester,
 } from "../src/db/schema.js";
-import { ensureRequiredPages } from "../src/memory/store.js";
+import { deleteMemoryKeepForget, ensureRequiredPages } from "../src/memory/store.js";
+import { makeCommitment } from "../src/coach/accountability-tools.js";
+import { runWriterTool } from "../src/memory/writer.js";
 
 let db: Db;
 let tester: Tester;
@@ -50,131 +52,98 @@ beforeEach(async () => {
   tester = await insertTester();
 });
 
-// ── G2: Invariant tests ─────────────────────────────────────────────────
+// ── G2: F5 — the rebuild keeps accountability ───────────────────────────
 
 describe("G2 · the rebuild keeps accountability (F5, PR3)", () => {
-  it.fails("memory:rebuild preserves commitments, rhythms, steps, logs and verdicts", async () => {
-    // F5: memory:rebuild deletes every commitment, rhythm, step, log and verdict.
+  it.fails("deleteMemoryKeepForget preserves accountability entries", async () => {
+    // F5: memory:rebuild calls deleteMemoryKeepForget, which cascade-deletes
+    // goal pages and all their entries, including commitments, rhythms, steps.
+    // After the fix, it calls deleteMemoryKeepAccountability instead.
     const committed = await seedCommitment(db, tester, baseNow);
-    const before = await db.select().from(memoryEntryAccountability)
-      .where(eq(memoryEntryAccountability.testerId, tester.id));
-    expect(before.length).toBeGreaterThan(0);
-    // After the fix, the rebuild calls deleteMemoryKeepAccountability.
-    expect(false).toBe(true);
+    const beforeCount = (await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.testerId, tester.id))).length;
+    expect(beforeCount).toBeGreaterThan(0);
+
+    await deleteMemoryKeepForget(db, tester.id);
+
+    const afterCount = (await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.testerId, tester.id))).length;
+    // The fix: accountability rows survive the rebuild.
+    expect(afterCount).toBe(beforeCount);
   });
 });
 
-describe("G2 · forget a fact from the same text; the commitment stays (F12, PR3)", () => {
-  it.fails("forgetting a fact doesn't end a commitment that shares its source text", async () => {
-    expect(false).toBe(true);
+// ── G2: F1 — the first commitment needs a source ref the coach can't see
+
+describe("G2 · the first commitment from conversation (F1, PR2)", () => {
+  it.fails("makeCommitment succeeds with a valid inbound message", async () => {
+    // F1: the coach needs a source_message ref it never sees.
+    // After the fix, code finds the source message from recent inbounds.
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "Yes, I'll read 10 pages every day",
+      createdAt: new Date("2026-11-30T21:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    // The coach would call makeCommitment with a source_message ref.
+    // Today: it can't provide a valid m: ref, so this fails at verification.
+    // After the fix: code searches recent inbounds for the quoted text.
+    const result = await makeCommitment(db, tester, {
+      text: "Read 10 pages every day",
+      quoted_yes: "Yes, I'll read 10 pages every day",
+      source_message: `m:${msg!.id.slice(0, 8)}`,
+    }, baseNow);
+
+    expect(result.ok).toBe(true);
   });
 });
 
-describe("G2 · a duplicate commitment is refused (N8, PR2)", () => {
-  it.fails("repeat the make_commitment call; one open commitment", async () => {
-    expect(false).toBe(true);
-  });
-});
+// ── G9: generic writer tools refuse accountability kinds ────────────────
 
-describe("G2 · a yes followed by 'thanks' still saves (N9, PR2)", () => {
-  it.fails("every inbound message since ZOH last wrote is searched", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · every status x change and cancel (N4, PR4)", () => {
-  it.fails("changeEntry refuses a sent text; cancelEntry refuses a text being sent", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · drop a step; no need and no step day (N16, PR4)", () => {
-  it.fails("a dropped step doesn't count as a step day or owe a text", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · design_step twice gives one step (N18, PR4)", () => {
-  it.fails("a repeat returns the existing step", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · a second step can't use a used log (N19, PR5)", () => {
-  it.fails("one step's log proves that step only", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · shuffle the judging order; same streak (N21, PR5)", () => {
-  it.fails("the same week gives the same streak regardless of order", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · agree on Thursday; first week can't break streak (N23, PR5)", () => {
-  it.fails("mid-week agreement prorates the first week", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · two commitments; a miss on one leaves the other (N24, PR5)", () => {
-  it.fails("one streak per commitment, not per goal", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · pause stops everything (F11, PR6)", () => {
-  it.fails("pause, run three days; no text, step or verdict", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · closing a goal closes its commitments (F18, PR6)", () => {
-  it.fails("after closing, nothing open points at the goal", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · a five-milestone route in one call (N28, PR7)", () => {
-  it.fails("one 'set the whole route' tool replaces multi-insert", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-describe("G2 · run the real rebuild with two people (F30, PR8)", () => {
-  it.fails("migrate --all succeeds with multiple testers", async () => {
-    expect(false).toBe(true);
-  });
-});
-
-// ── G9: generic tools refuse accountability kinds ───────────────────────
-
-describe("G9 · the writer's add_entry schema excludes accountability kinds", () => {
+describe("G9 · the store guards its own kinds", () => {
   it("the writer add_entry Zod schema rejects every accountability kind", async () => {
     // The writer's add_entry type enum explicitly excludes accountability kinds.
-    // This is the existing guard: the nightly writer AI cannot create them.
-    const { z } = await import("zod");
-    const writerModule = await import("../src/memory/writer.js");
-    // The schemas are not exported, but we can verify structurally: every
-    // accountability kind is excluded from the writer's allowed types.
     const writerAllowedTypes = ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"];
     for (const kind of ACCOUNTABILITY_ENTRY_TYPES) {
       expect(writerAllowedTypes).not.toContain(kind);
     }
   });
+
+  it.fails("close_entry through the writer refuses a commitment (F7, PR3)", async () => {
+    // F7: the nightly writer can close a commitment with no yes.
+    // After the fix, the store refuses accountability kinds from generic tools.
+    const committed = await seedCommitment(db, tester, baseNow);
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "day text", createdAt: new Date("2026-12-01T12:00:00Z"),
+    }).returning();
+
+    const checker = new FakeClaudeModel("SAFE");
+    const goalPage = committed.goal;
+    // Build a WriterDayContext matching the interface shape
+    const ctx = {
+      db, tester, date: "2026-12-01", at: baseNow,
+      openedPages: new Set([goalPage.id]),
+      createdPages: new Set<string>(),
+      wroteDaily: false,
+      dayMessageIds: new Set([msg!.id]),
+      checker,
+      forgetTopics: [] as string[],
+      atoms: [] as any[],
+      accountedItems: new Set<number>(),
+      dismissedItems: new Set<number>(),
+      designRunIds: new Set<string>(),
+      fileIndex: new Map<string, { messageId?: string; callId?: string }>(),
+      mediaOnlyMessageIds: new Set<string>(),
+    };
+
+    const ref = `e:${committed.commitment.id.slice(0, 8)}`;
+    const result = await runWriterTool(ctx as any, "close_entry", { entry: ref, status: "dropped" });
+
+    // After the fix: the writer's close_entry should refuse accountability entries.
+    expect(result.ok).toBe(false);
+  });
 });
 
-describe("G9 · generic tools refuse accountability kinds at the store level (PR3)", () => {
-  it.fails("the store's replaceEntry refuses an accountability entry", async () => {
-    // F7: the nightly writer can rewrite or close a promise with no yes.
-    // After the fix (PR3), the store itself refuses accountability kinds
-    // from generic tools, not just the Zod schema.
-    expect(false).toBe(true);
-  });
-
-  it.fails("the store's closeEntry refuses a commitment from a generic tool", async () => {
-    // N30: close_item marks a milestone reached with no log.
-    expect(false).toBe(true);
-  });
-});
+// F14 (G11) lives in test/dispatcher.test.ts.

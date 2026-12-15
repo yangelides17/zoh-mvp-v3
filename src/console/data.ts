@@ -383,7 +383,7 @@ export async function goalPageViews(db: Db, tester: Tester, now: Date): Promise<
   const pages = await db.select().from(memoryPages).where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal"))).orderBy(desc(memoryPages.updatedAt));
   const date = localDate(now, tester.timeZone);
   const live = (p: { status: string | null }) => (p.status === "active" ? 0 : 1);
-  return Promise.all([...pages].sort((a, b) => live(a) - live(b)).map((p) => goalPageView(db, p.id, "planning_pass", date)));
+  return Promise.all([...pages].sort((a, b) => live(a) - live(b)).map((p) => goalPageView(db, p.id, "planning_pass", date, tester.timeZone)));
 }
 
 export interface ProgressTab {

@@ -1,5 +1,5 @@
 {
-  "id": "48766735-bc93-4728-99b0-0404144f90a7",
+  "id": "70b882bb-e7d5-4747-94eb-e36212850790",
   "prevId": "20c13bb4-5187-4ffa-83b6-f8c3fbb8af65",
   "version": "7",
   "dialect": "postgresql",
@@ -2258,12 +2258,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "decline_commitment_id": {
-          "name": "decline_commitment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "amount_label": {
           "name": "amount_label",
           "type": "text",
@@ -2607,19 +2601,6 @@
           "tableTo": "memory_entries",
           "columnsFrom": [
             "todo_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "memory_entry_accountability_decline_commitment_id_memory_entries_id_fk": {
-          "name": "memory_entry_accountability_decline_commitment_id_memory_entries_id_fk",
-          "tableFrom": "memory_entry_accountability",
-          "tableTo": "memory_entries",
-          "columnsFrom": [
-            "decline_commitment_id"
           ],
           "columnsTo": [
             "id"

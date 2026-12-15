@@ -131,13 +131,13 @@ export async function buildPlanningPortrait(
   const streakTexts = new Map<string, string>();
 
   for (const gp of goalPages) {
-    const gv = await goalPageView(db, gp.id, "planning_pass", date);
+    const gv = await goalPageView(db, gp.id, "planning_pass", date, tester.timeZone);
     goalViews.push(gv);
 
     // Compute streaks per commitment
     for (const cv of gv.commitments) {
       if (cv.entry.status !== "open") continue;
-      const streak = await computeStreak(db, gv.page.id, date);
+      const streak = await computeStreak(db, gv.page.id, date, tester.timeZone);
       if (streak && streak.length > 0) {
         const parts = [`streak ${streak.length}`];
         if (streak.partlyKept) parts.push(`${streak.partlyKept} partly`);

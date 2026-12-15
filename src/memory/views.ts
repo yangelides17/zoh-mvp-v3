@@ -138,6 +138,7 @@ export async function computeAdherence(
   db: Db,
   goalPageId: string,
   asOfDate: string,
+  timeZone: string,
 ): Promise<string | null> {
   const fourWeeksAgo = dateMinusDays(asOfDate, 28);
   const judgments = await getJudgmentsForGoal(db, goalPageId, fourWeeksAgo, asOfDate);
@@ -161,7 +162,7 @@ export async function computeAdherence(
   if (missed > 0) parts.push(`${missed} missed`);
 
   // #444: streak is computed separately and may be null for route-only goals
-  const streak = await computeStreak(db, goalPageId, asOfDate);
+  const streak = await computeStreak(db, goalPageId, asOfDate, timeZone);
   if (streak) {
     const streakParts: string[] = [];
     if (streak.partlyKept > 0) streakParts.push(`${streak.partlyKept} partly`);
@@ -312,7 +313,7 @@ export async function checkStallSignal(
   db: Db,
   commitmentId: string,
   asOfDate: string,
-  timeZone?: string,
+  timeZone: string,
 ): Promise<StallSignal | null> {
   const current = await getCurrentMilestone(db, commitmentId);
   if (!current) return null;
@@ -346,7 +347,7 @@ export async function checkStallSignal(
     .limit(1);
 
   // #465 N6: use the person's local date, not UTC, for the fallback.
-  const lastProgressDate = lastLog?.when ?? (timeZone ? localDate(current.entry.createdAt, timeZone) : current.entry.createdAt.toISOString().slice(0, 10));
+  const lastProgressDate = lastLog?.when ?? localDate(current.entry.createdAt, timeZone);
   const days = daysBetween(lastProgressDate, asOfDate);
 
   if (days >= 14) {
@@ -390,7 +391,7 @@ export async function computeStreak(
   db: Db,
   goalPageId: string,
   asOfDate: string,
-  timeZone?: string,
+  timeZone: string,
 ): Promise<StreakResult | null> {
   // #444: join through the step to check for rhythm_version_id
   const judgments = await db
@@ -442,7 +443,7 @@ export async function computeStreak(
   let effectiveCutoffDate: string | null = null;
   if (restartCutoff) {
     // #465 N6: use the person's local date, not UTC, for the restart cutoff.
-    effectiveCutoffDate = timeZone ? localDate(restartCutoff, timeZone) : restartCutoff.toISOString().slice(0, 10);
+    effectiveCutoffDate = localDate(restartCutoff, timeZone);
   }
   if (anchorCutoff) {
     if (!effectiveCutoffDate || anchorCutoff > effectiveCutoffDate) {
@@ -468,6 +469,7 @@ export async function goalPageView(
   goalPageId: string,
   reader: ReaderRole,
   asOfDate: string,
+  timeZone: string,
 ): Promise<GoalPageView> {
   const [page] = await db.select().from(memoryPages).where(eq(memoryPages.id, goalPageId)).limit(1);
   if (!page) throw new Error(`Goal page ${goalPageId} not found`);
@@ -534,7 +536,7 @@ export async function goalPageView(
     .filter((r) => r.detail);
 
   // Summary lines
-  const adherence = reader !== "proof_search" ? await computeAdherence(db, goalPageId, asOfDate) : null;
+  const adherence = reader !== "proof_search" ? await computeAdherence(db, goalPageId, asOfDate, timeZone) : null;
   let progress: string | null = null;
   if (commitments.length > 0 && reader !== "proof_search") {
     // Progress for the first commitment with a current milestone
@@ -553,7 +555,7 @@ export async function goalPageView(
   const stallSignals: StallSignal[] = [];
   for (const c of commitments) {
     if (c.entry.status !== "open") continue;
-    const stall = await checkStallSignal(db, c.entry.id, asOfDate);
+    const stall = await checkStallSignal(db, c.entry.id, asOfDate, timeZone);
     if (stall) stallSignals.push(stall);
   }
 

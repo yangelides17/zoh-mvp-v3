@@ -1050,8 +1050,6 @@ export const memoryEntryAccountability = pgTable(
     todoId: uuid("todo_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** #465 N20: the planned day within a weekly period (local date), set by the planner and movable. */
     plannedDay: date("planned_day", { mode: "string" }),
-    /** #465 N17: the commitment this step's decline is recorded against (for rhythms with no step). */
-    declineCommitmentId: uuid("decline_commitment_id").references(() => memoryEntries.id, { onDelete: "set null" }),
 
     // ── Log fields ──
     /** Labelled amount: "2 modules", "5k time 26:10". */

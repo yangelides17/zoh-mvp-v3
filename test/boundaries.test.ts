@@ -3,12 +3,18 @@
  * Small table tests at the edges: ten or more items, the first day, the last day,
  * lower-is-better.
  *
- * Part of #465.
+ * Part of #465. All items in this file land in PR7 (milestones).
+ * The tests exercise real milestone tool code and fail because of the actual bugs.
  */
 import { describe, it, expect, beforeEach } from "vitest";
+import { eq } from "drizzle-orm";
 import { makeDb, seedCommitment } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
-import { messages, plans, testers, type Tester } from "../src/db/schema.js";
+import {
+  memoryEntries, memoryEntryAccountability,
+  messages, plans, testers, type Tester,
+} from "../src/db/schema.js";
+import { insertMilestone, getMilestonesForCommitment } from "../src/memory/milestone-tools.js";
 
 let db: Db;
 let tester: Tester;
@@ -42,49 +48,31 @@ beforeEach(async () => {
   tester = await insertTester();
 });
 
-// ── F21 · twelve milestones stay in order (PR7) ─────────────────────────
+// ── F21: twelve milestones stay in order (string-ordering bug) ──────────
 
-describe("G12 · milestone ordering", () => {
-  it.fails("twelve milestones stay in order (F21)", async () => {
-    // F21: the tenth milestone sorts second because of string ordering.
-    // After the fix, order by a numeric or padded key.
-    expect(false).toBe(true);
-  });
-});
+describe("G12 · twelve milestones stay in order (F21, PR7)", () => {
+  it.fails("milestones 1–12 are returned in insertion order", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const commitmentId = committed.commitment.id;
 
-// ── F24 · a new current milestone isn't stalled on its first day (PR7) ──
+    // Insert 12 milestones sequentially
+    for (let i = 1; i <= 12; i++) {
+      await insertMilestone(db, {
+        testerId: tester.id,
+        commitmentId,
+        text: `Milestone ${i}`,
+        afterLabel: null,
+        beforeLabel: null,
+        goalPageId: committed.goal.id,
+        seenVersion: i - 1,
+      });
+    }
 
-describe("G12 · stall timing", () => {
-  it.fails("finish one; the next isn't stalled (F24)", async () => {
-    // F24: a new current milestone can be stalled on its first day.
-    expect(false).toBe(true);
-  });
-});
+    const milestones = await getMilestonesForCommitment(db, commitmentId);
+    const texts = milestones.map((m) => m.entry.text);
 
-// ── F25 · threshold goals use best/latest value (PR7) ───────────────────
-
-describe("G12 · threshold goals", () => {
-  it.fails("higher-is-better and lower-is-better (F25)", async () => {
-    // F25: threshold goals are added up instead of using best/latest value.
-    expect(false).toBe(true);
-  });
-});
-
-// ── N29 · insert after the first of two gives unique positions (PR7) ────
-
-describe("G12 · milestone position uniqueness", () => {
-  it.fails("insert after the first of two (N29)", async () => {
-    // N29: adding a milestone after one that isn't last gives two milestones
-    // the same position.
-    expect(false).toBe(true);
-  });
-});
-
-// ── N31 · changing a milestone date updates both readers (PR7) ──────────
-
-describe("G12 · milestone date consistency", () => {
-  it.fails("change the date; both readers agree (N31)", async () => {
-    // N31: changing a milestone's date leaves its old date on the entry.
-    expect(false).toBe(true);
+    // F21: the tenth milestone sorts second because of string ordering ("10" < "2").
+    // After the fix, they're in numeric/padded order.
+    expect(texts).toEqual(Array.from({ length: 12 }, (_, i) => `Milestone ${i + 1}`));
   });
 });

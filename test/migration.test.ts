@@ -689,14 +689,14 @@ describe("Fix 2: streak anchor date", () => {
     }
 
     // With anchor at 12-12, only that day counts → streak 1.
-    const streakAnchored = await computeStreak(db, alexGoalPage.id, "2026-12-12");
+    const streakAnchored = await computeStreak(db, alexGoalPage.id, "2026-12-12", "America/New_York");
     expect(streakAnchored).not.toBeNull();
     expect(streakAnchored!.length).toBe(1);
 
     // Remove the anchor → all 6 days count (no "missed" anywhere), streak 6.
     await db.update(memoryEntryAccountability).set({ streakAnchorDate: null })
       .where(eq(memoryEntryAccountability.entryId, rhythmEntry.id));
-    const streakNoAnchor = await computeStreak(db, alexGoalPage.id, "2026-12-12");
+    const streakNoAnchor = await computeStreak(db, alexGoalPage.id, "2026-12-12", "America/New_York");
     expect(streakNoAnchor).not.toBeNull();
     expect(streakNoAnchor!.length).toBe(6);
   });

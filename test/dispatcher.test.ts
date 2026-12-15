@@ -894,13 +894,50 @@ describe("#305 leftovers", () => {
 // ── G11 · Isolation: one person's planner never finishing doesn't block another (#465) ──
 
 describe("G11 · isolation", () => {
-  it.fails("one person's planner run never finishes; another person's text still goes out on time (F14, PR4)", async () => {
-    // F14: one person's planning run holds up everyone's texts.
-    // After the fix (DEC-32: planner runs move out of the sending loop),
-    // the dispatcher sends person B's text while person A's planner is still running.
-    // This test needs the planner to actually run inline (the current bug),
-    // which requires setting up a required need with no entry for person A.
-    // The fix decouples planner runs from the send loop entirely.
-    expect(false).toBe(true);
+  it.fails("tester B's text goes out while tester A's wake-up hangs (F14, PR4)", async () => {
+    // F14: the dispatcher processes testers sequentially.
+    // If tester A's wake-up hangs, tester B's text never goes out.
+    // After the fix (DEC-32), the loop is decoupled so one tester's hang
+    // doesn't block another.
+    const sb = new FakeSendblue();
+    const testerB = await insertTester({ phone: "+19085550199" });
+
+    // Tester A has a due entry that needs wake-up (not exact_text).
+    await addEntry(db, {
+      testerId: tester.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
+      purpose: "Morning kickoff", why: "step day",
+      createdBy: "planner", reason: "nightly",
+      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+
+    // Tester B has an exact_text entry (doesn't need wake-up).
+    await addEntry(db, {
+      testerId: testerB.id,
+      dueAt: new Date(baseNow.getTime() - 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
+      purpose: "Morning kickoff", why: "step day",
+      createdBy: "planner", reason: "nightly",
+      exactText: "Good morning!",
+      now: new Date(baseNow.getTime() - 2 * 60 * 60_000),
+    });
+
+    // Wake-up hangs for everyone (tester A triggers it; tester B doesn't need it).
+    const hangingWakeUp: WakeUpFn = async () => { await new Promise(() => {}); return { text: "never" }; };
+
+    const d = createDispatcher(deps({
+      sendblue: sb as unknown as SendblueClient,
+      wakeUp: hangingWakeUp,
+    }));
+
+    // tick() processes all testers. Tester A's wake-up hangs, blocking the loop.
+    const result = await Promise.race([
+      d.tick(baseNow),
+      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 3000)),
+    ]);
+
+    // After the fix, tester B's exact_text goes out even though A's wake-up hangs.
+    expect(sb.sent.some((s) => s.content === "Good morning!")).toBe(true);
   });
 });

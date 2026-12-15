@@ -337,7 +337,7 @@ describe("case 4: weekly count with a threshold", () => {
     const j = (await currentJudgment(s))!;
     expect(j.verdict).toBe("kept");
     expect(j.constraintBreakNotes).toBe("Ran two days in a row");
-    expect((await goalPageView(db, goalPage.id, "coach", TODAY)).patterns.constraintBreaks).toBe(1);
+    expect((await goalPageView(db, goalPage.id, "coach", TODAY, "America/New_York")).patterns.constraintBreaks).toBe(1);
   });
 });
 
@@ -367,12 +367,12 @@ describe("case 9: a new rhythm mid-week", () => {
 
   it("carry: the streak continues across the change", async () => {
     await twoKeptThenChange("carry");
-    expect((await computeStreak(db, goalPage.id, TODAY))!.length).toBe(3);
+    expect((await computeStreak(db, goalPage.id, TODAY, "America/New_York"))!.length).toBe(3);
   });
 
   it("restart: the streak starts again from the new version, and the founders are told", async () => {
     const { v2 } = await twoKeptThenChange("restart");
-    expect((await computeStreak(db, goalPage.id, TODAY))!.length).toBe(1);
+    expect((await computeStreak(db, goalPage.id, TODAY, "America/New_York"))!.length).toBe(1);
     const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "accountability_review"));
     expect(alerts.map((a) => a.eventKey)).toContain(`streak_restart:${v2.id}`);
     expect(alerts.map((a) => a.eventKey)).toContain(`rhythm:${v2.id}`);
@@ -397,7 +397,7 @@ describe("case 9: a new rhythm mid-week", () => {
     const c = await commit();
     const s = await step(TODAY, c);
     expect((await judge(s, "kept", { logs: [await log("Sent the draft", { step: s })] })).ok).toBe(true);
-    expect(await computeStreak(db, goalPage.id, TODAY)).toBeNull();
+    expect(await computeStreak(db, goalPage.id, TODAY, "America/New_York")).toBeNull();
   });
 });
 
@@ -506,7 +506,7 @@ describe("case 11: three days of silence", () => {
       expect(j.judgedBy).toBe("planning_pass");
     }
     expect(await db.select().from(memoryEntries).where(eq(memoryEntries.type, "log"))).toHaveLength(0);
-    expect((await computeStreak(db, goalPage.id, TODAY))!.length).toBe(0);
+    expect((await computeStreak(db, goalPage.id, TODAY, "America/New_York"))!.length).toBe(0);
   });
 
   it("the planning pass excuses a day when the person said why, citing their message", async () => {
@@ -530,7 +530,7 @@ describe("waiting on someone", () => {
     // The milestone is stamped by the database clock, so count the days from there.
     const created = (await getMilestonesForCommitment(db, c.id))[0]!.entry.createdAt.toISOString().slice(0, 10);
     const day20 = addDays(created, 20);
-    const stalled = async (on: string) => (await goalPageView(db, goalPage.id, "coach", on)).stallSignals.length;
+    const stalled = async (on: string) => (await goalPageView(db, goalPage.id, "coach", on, "America/New_York")).stallSignals.length;
     expect(await stalled(day20)).toBe(1);
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
@@ -661,7 +661,7 @@ describe("noLiveCommitment timing", () => {
     expect((await close(c, "done")).ok).toBe(true);
 
     // The coach's view shows it right away.
-    const coachView = await goalPageView(db, goalPage.id, "coach", TODAY);
+    const coachView = await goalPageView(db, goalPage.id, "coach", TODAY, "America/New_York");
     expect(coachView.noLiveCommitment).toBe(true);
     expect(coachView.noLiveCommitmentSince).toBe(TODAY);
 

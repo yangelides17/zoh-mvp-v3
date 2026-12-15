@@ -71,60 +71,64 @@ describe("N6 · dates use the person's time zone", () => {
 // ── G5: raw .toISOString().slice(0,10) and new Date("...T...") are banned ──
 
 describe("G5 · raw date patterns banned outside the time helper", () => {
-  it("toISOString().slice(0,10) only appears in allowlisted files", async () => {
+  /** Parse "file:line" from a grep output line (handles src// doubling). */
+  const loc = (line: string) => {
+    const m = line.replace(/^src\/\//, "src/").match(/^([^:]+):(\d+):/);
+    return m ? `${m[1]}:${m[2]}` : line;
+  };
+
+  it("toISOString().slice(0,10) only appears at allowlisted lines", async () => {
     const { execSync } = await import("child_process");
     const result = execSync(
       `grep -rn "toISOString().slice(0, 10)" src/ --include="*.ts" || true`,
       { encoding: "utf-8", cwd: process.cwd() },
     );
-    // Allowlist: the time helpers, plus files with known uses that are genuinely UTC
-    // or whose bugs are tracked in other #465 items.
+    // Every allowed line, with the reason. A new use must be added here or use localDate.
     const allowed = new Set([
-      "src/time.ts",         // the helper itself
-      "src/coach/state.ts",  // localDate definition
-      // Server-side timestamps where UTC is correct:
-      "src/index.ts",        // daily key for rule seed failure
-      "src/routes/console.ts", // export filename
-      "src/console/views/settings.ts", // display-only
-      "src/console/alerts.ts", // alert dedup key
-      "src/coach/tools.ts",  // schedule display (alongside localClock)
+      "src/time.ts:42",                       // addDays helper (pure date arithmetic on UTC noon)
+      "src/coach/state.ts:406",               // localDate definition itself
+      // Server-side keys where UTC is correct:
+      "src/index.ts:42",                      // rule_seed_failed daily key
+      "src/routes/console.ts:1139",           // export filename
+      "src/console/views/settings.ts:8",      // display-only day()
+      "src/console/alerts.ts:123",            // alert dedup key
+      "src/coach/tools.ts:796",               // schedule display (alongside localClock)
       // Known bugs tracked in #465 (other slices fix these):
-      "src/memory/store.ts", // N6-related: logAsOf fallback, message date
-      "src/memory/views.ts", // N6: noLiveCommitmentSince fallback
-      "src/memory/milestone-tools.ts", // PR7: milestone date
-      "src/memory/context.ts", // brief date display
-      // Not production code:
-      "src/synthetic/loader.ts",
-      "src/migration/migrate.ts",
-      "src/checkpoint/export-legacy-cli.ts",
-      "src/checkpoint/export-cli.ts",
+      "src/memory/store.ts:742",              // logAsOf fallback (PR5)
+      "src/memory/store.ts:1172",             // message date for writer (PR5)
+      "src/memory/views.ts:565",              // noLiveCommitmentSince (PR5 or PR8)
+      "src/memory/views.ts:617",              // dateMinusDays internal helper (UTC arithmetic)
+      "src/memory/views.ts:627",              // daysFromNow internal helper
+      "src/memory/milestone-tools.ts:412",    // milestone date (PR7)
+      "src/memory/context.ts:236",            // brief date display
+      // Not tester-facing code:
+      "src/synthetic/loader.ts:296",
+      "src/synthetic/loader.ts:333",
+      "src/synthetic/loader.ts:383",
+      "src/migration/migrate.ts:334",
+      "src/migration/migrate.ts:524",
+      "src/migration/migrate.ts:702",
+      "src/checkpoint/export-legacy-cli.ts:339",
+      "src/checkpoint/export-cli.ts:63",
     ]);
     const lines = result.trim().split("\n").filter(Boolean);
-    const violations = lines.filter((line) => {
-      const file = line.replace(/^src\/\//, "src/").split(":")[0]!;
-      return !allowed.has(file);
-    });
+    const violations = lines.filter((line) => !allowed.has(loc(line)));
     expect(violations).toEqual([]);
   });
 
-  it("new Date(`${date}T...`) without Z only appears in the time helper", async () => {
+  it("new Date(`${date}T...`) without Z only appears at allowlisted lines", async () => {
     const { execSync } = await import("child_process");
-    // Match: new Date(`${...}T followed by digits (a date+time without Z)
-    // This catches server-local parsing like new Date(`${date}T00:00:00`)
     const result = execSync(
       String.raw`grep -rn 'new Date(\x60\$.*T[0-9]' src/ --include="*.ts" | grep -v 'Z\x60)' || true`,
       { encoding: "utf-8", cwd: process.cwd() },
     );
     const allowed = new Set([
-      "src/time.ts",
-      "src/planning/judge.ts", // F6 in PR5: judged in server time instead of person's
+      "src/time.ts:40",                       // addDays (noon-safe UTC arithmetic)
+      "src/planning/judge.ts:86",             // F6 in PR5
+      "src/planning/judge.ts:87",             // F6 in PR5
     ]);
     const lines = result.trim().split("\n").filter(Boolean);
-    const violations = lines.filter((line) => {
-      const file = line.replace(/^src\/\//, "src/").split(":")[0]!;
-      return !allowed.has(file);
-    });
-    // This catches the portrait.ts bug (now fixed) and prevents new ones.
+    const violations = lines.filter((line) => !allowed.has(loc(line)));
     expect(violations).toEqual([]);
   });
 });
