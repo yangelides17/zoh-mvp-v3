@@ -29,6 +29,7 @@ import { accountabilityBlock } from "../src/coach/accountability-context.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { ensureRequiredPages, createPage, addEntry, entryRef, messageRef } from "../src/memory/store.js";
+import { computeStreak } from "../src/memory/views.js";
 import { isMigrated, migrateTester, formatReport, type MigrateOptions } from "../src/migration/migrate.js";
 import { syncRuleDefaults, copyRulesForTester } from "../src/schedule/seed.js";
 import { makeDb } from "./helpers.js";
@@ -528,7 +529,7 @@ describe("result→log status constraint", () => {
     // Run the real migration (not dry-run) — this would throw if the constraint is violated
     const result = await migrateTester(db, tester, optsWithOverride());
     expect(result.skipped).toBe(false);
-    expect(result.resultsConverted.toLogs).toBe(1);
+    expect(result.resultsStandalone).toBe(1);
     expect(result.resultsConverted.toFacts).toBe(1);
 
     // Verify the converted log has status "done" (not "current")
@@ -542,5 +543,146 @@ describe("result→log status constraint", () => {
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "fact"),
         eq(memoryEntries.text, "Practiced with the timer app")));
     expect(fact!.status).toBe("current");
+  });
+});
+
+// ─── Fix 1 (new): commitment text never uses plan.commitment ───────────
+
+describe("Fix 1: commitment text never uses plan.commitment as text", () => {
+  it("plan.commitment = 'Yes' produces goal title + destination, not 'Yes'", async () => {
+    // Set plan.commitment to a bare agreement word
+    await db.update(plans).set({ commitment: "Yes" }).where(eq(plans.testerId, tester.id));
+
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.skipped).toBe(false);
+
+    const [commitment] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.origin, "migrated")));
+    // Should NOT be "Yes"
+    expect(commitment!.text).not.toBe("Yes");
+    // Should contain the goal page title
+    expect(commitment!.text).toContain(GOAL_TITLE);
+    // Should contain the destination
+    expect(commitment!.text).toContain("Solve the cube under 2 minutes");
+  });
+});
+
+// ─── Fix 2 (new): streak anchor via computeStreak ──────────────────────
+
+describe("Fix 2: streak anchor date", () => {
+  it("computeStreak respects streakAnchorDate; without it returns the full run", async () => {
+    // Create a fresh tester "Alex" with migrated data directly (not through migrateTester).
+    const [alex] = await db.insert(testers).values({
+      phone: "+15550009999", name: "Alex", phase: "active",
+      timeZone: TZ, timeZoneStatus: "confirmed", consentAt: NOW, contextStartedAt: NOW,
+    }).returning() as [Tester];
+
+    const { root } = await ensureRequiredPages(db, alex, NOW);
+    const area = await createPage(db, alex.id, { kind: "area", title: "Goals", parentId: root.id }, NOW);
+    if (!area.ok) throw new Error(area.error);
+    const gp = await createPage(db, alex.id, { kind: "goal", title: "Fun skill", parentId: area.value.id }, NOW);
+    if (!gp.ok) throw new Error(gp.error);
+    const alexGoalPage = gp.value;
+
+    // Create a commitment
+    const commitEntry = await addEntry(db, {
+      pageId: alexGoalPage.id, testerId: alex.id, type: "commitment",
+      text: "Fun skill: get good", origin: "migrated",
+    }, new Date("2026-12-01T12:00:00Z"));
+
+    // Create a rhythm version with streakAnchorDate = 2026-12-12
+    const rhythmEntry = await addEntry(db, {
+      pageId: alexGoalPage.id, testerId: alex.id, type: "rhythm",
+      text: "every day around 18:00", origin: "migrated",
+    }, new Date("2026-12-01T12:00:00Z"));
+
+    const { addAccountabilityDetail: addDetail } = await import("../src/memory/store.js");
+    await addDetail(db, commitEntry.id, alex.id, { routeVersion: 0 });
+    await addDetail(db, rhythmEntry.id, alex.id, {
+      servesCommitments: [commitEntry.id],
+      streakChoice: "carry",
+      streakAnchorDate: "2026-12-12",
+    });
+
+    // Create steps + judgments for 12-07 through 12-12.
+    // Verdicts: kept, kept, kept, partly_kept, partly_kept, kept
+    const verdicts: Array<[string, "kept" | "partly_kept" | "missed"]> = [
+      ["2026-12-07", "kept"],
+      ["2026-12-08", "kept"],
+      ["2026-12-09", "kept"],
+      ["2026-12-10", "partly_kept"],
+      ["2026-12-11", "partly_kept"],
+      ["2026-12-12", "kept"],
+    ];
+    for (const [date, verdict] of verdicts) {
+      const stepTime = new Date(`${date}T12:00:00Z`);
+      const stepEntry = await addEntry(db, {
+        pageId: alexGoalPage.id, testerId: alex.id, type: "step",
+        text: "Practice", when: date, origin: "migrated",
+      }, stepTime);
+      await addDetail(db, stepEntry.id, alex.id, {
+        commitmentId: commitEntry.id, period: "day", rhythmVersionId: rhythmEntry.id,
+      });
+      const judgmentEntry = await addEntry(db, {
+        pageId: alexGoalPage.id, testerId: alex.id, type: "judgment",
+        text: `${verdict}: migrated`, origin: "migrated",
+      }, stepTime);
+      await addDetail(db, judgmentEntry.id, alex.id, {
+        judgmentStepId: stepEntry.id, verdict, verdictReason: "migrated", judgedBy: "migration",
+      });
+      await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, stepEntry.id));
+    }
+
+    // With anchor at 12-12, only that day counts → streak 1.
+    const streakAnchored = await computeStreak(db, alexGoalPage.id, "2026-12-12");
+    expect(streakAnchored).not.toBeNull();
+    expect(streakAnchored!.length).toBe(1);
+
+    // Remove the anchor → all 6 days count (no "missed" anywhere), streak 6.
+    await db.update(memoryEntryAccountability).set({ streakAnchorDate: null })
+      .where(eq(memoryEntryAccountability.entryId, rhythmEntry.id));
+    const streakNoAnchor = await computeStreak(db, alexGoalPage.id, "2026-12-12");
+    expect(streakNoAnchor).not.toBeNull();
+    expect(streakNoAnchor!.length).toBe(6);
+  });
+});
+
+// ─── Fix 3 (new): duplicate logs ──────────────────────────────────────
+
+describe("Fix 3: duplicate logs merged", () => {
+  it("result entry on same date as step_day proof merges into the step log", async () => {
+    // The beforeEach has a step_day on 2026-11-11 with proofSeen = "Solved it!".
+    // Add a result entry on the same date with amount data.
+    await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "result",
+      text: "5 solves completed", value: "5", unit: "solves",
+      when: "2026-11-11", origin: "stated",
+    }, new Date("2026-11-11T20:00:00Z"));
+
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.skipped).toBe(false);
+
+    // Should have merged the result into the step log, not created a second log.
+    const logsOnDate = await db.select().from(memoryEntries)
+      .where(and(
+        eq(memoryEntries.testerId, tester.id),
+        eq(memoryEntries.pageId, goalPage.id),
+        eq(memoryEntries.type, "log"),
+        eq(memoryEntries.when, "2026-11-11"),
+      ));
+    expect(logsOnDate).toHaveLength(1);
+
+    // The single log has the step linkage (from migrateStepDay)
+    const [detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, logsOnDate[0]!.id));
+    expect(detail!.stepId).toBeTruthy();
+    // AND the amount data (merged from the result)
+    expect(detail!.amountLabel).toBe("solves");
+    expect(detail!.amountValue).toBe("5");
+
+    // Report reflects the merge
+    expect(result.resultsMergedIntoStepLogs).toBe(1);
+    const report = formatReport(result);
+    expect(report).toContain("merged into step logs");
   });
 });
