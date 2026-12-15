@@ -60,6 +60,9 @@ export const REVIEW_DELAY_MS = 2 * 60_000;
 
 export const WENT_QUIET_FLAG = "went_quiet";
 
+/** Max automatic planning runs per person per day (review + needs). Nightly and founder requests don't count. */
+export const MAX_AUTO_RUNS_PER_DAY = 6;
+
 // ---- Types ----
 
 export type SendCheck =
@@ -940,7 +943,28 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   if (await activePause(deps.db, tester.id)) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
+
+  // Safety limit: at most MAX_AUTO_RUNS_PER_DAY automatic runs per person per day.
+  // Count schedule_needs rows for today as a proxy (each rhythm/rule/silence run marks one).
+  // Also count plannerRuns with trigger "review" as a belt-and-suspenders check.
+  const { plannerRuns } = await import("../db/schema.js");
+  const { todayNightlyBoundary } = await import("./planner-guard.js");
+  const boundary = todayNightlyBoundary(now, tester.timeZone);
+  const [autoCount] = await deps.db.select({ n: count() }).from(plannerRuns)
+    .where(and(eq(plannerRuns.testerId, tester.id), gte(plannerRuns.startedAt, boundary),
+      inArray(plannerRuns.trigger, ["review"])));
+  if ((autoCount?.n ?? 0) >= MAX_AUTO_RUNS_PER_DAY) {
+    const alertKey = `auto_runs_capped:${tester.id}:${date}`;
+    await raiseAlert(deps.db, { testerId: tester.id, topic: "planning_error", key: alertKey,
+      body: `${MAX_AUTO_RUNS_PER_DAY} automatic planning runs today — stopped to prevent a runaway loop`, at: now });
+    return;
+  }
   const tz = tester.timeZone;
+
+  /** Record an automatic run for the safety limit. */
+  const recordAutoRun = async () => {
+    await deps.db.insert(plannerRuns).values({ testerId: tester.id, trigger: "review", status: "started", startedAt: now });
+  };
 
   // #442: accountability needs — rhythm needs and silence needs (active phase only; onboarding testers have no commitments).
   if (tester.phase === "active") {
@@ -953,6 +977,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     for (const need of unmetRhythm) {
       deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
       let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
+      await recordAutoRun();
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
       if (outcome === "ran") {
         await markRhythmNeedReviewed(deps.db, need.id, now);
@@ -974,6 +999,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     for (const need of unmetSilence) {
       deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
       let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
+      await recordAutoRun();
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
       const sKey = await silenceKey(deps.db, need.commitmentId, date);
       if (outcome === "ran") {
@@ -1013,6 +1039,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     if (!marked) {
       deps.log.info({ contact: maskNumber(tester.phone), ruleId: unmetRule.ruleId, rule: unmetRule.ruleTitle }, "Required rule has no text planned; running planner");
       let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
+      await recordAutoRun();
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for required rule failed"); outcome = "failed"; }
       // A held lock tries again next tick; anything else was this rule's one run today.
       if (outcome !== "skipped_lock") {

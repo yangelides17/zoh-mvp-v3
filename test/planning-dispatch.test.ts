@@ -644,6 +644,7 @@ describe("#465 F17: two silences, two checks", () => {
     expect(reset!.reviewAttempts).toBe(0);
   });
 
+  // The 24h silence test stays as-is (it tests silence needs, not rhythm needs).
   it("24h of failures with nothing new gives 3 runs (not 96)", async () => {
     const { unmetSilenceNeeds, markSilenceNeedFailed, REVIEW_RETRY_MS } = await import("../src/planning/needs.js");
     await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
@@ -660,5 +661,59 @@ describe("#465 F17: two silences, two checks", () => {
     }
     // Should be exactly MAX_REVIEW_ATTEMPTS (3), not 96.
     expect(attempts).toBe(3);
+  });
+});
+
+// ---- CRITICAL: runaway planning loop ----
+
+describe("runaway planning loop: a canned planner that designs a new step every run", () => {
+  it("at most 6 automatic runs per day, with one alert, when the planner always designs a differently-worded step", async () => {
+    await createStepWithNeed("2026-12-15", ["09:00"]);
+    const { addEntry: addMemEntry, addAccountabilityDetail } = await import("../src/memory/store.js");
+    const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+
+    let runs = 0;
+    // A planner that "succeeds" by designing a new step with different text each time, but never adds a wakeup
+    const runPlanner = async () => {
+      runs++;
+      const step = await addMemEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "step",
+        text: `Study variation ${runs}`, when: "2026-12-15",
+      }, new Date());
+      await addAccountabilityDetail(db, step.id, tester.id, {
+        commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id,
+      });
+      await upsertRhythmNeed(db, tester.id, step.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["09:00"]);
+      return "ran" as const;
+    };
+
+    // Simulate a full day: tick every 10 minutes from 09:00 to 23:00
+    for (let min = 0; min < 14 * 60; min += 10) {
+      const now = zonedTime("2026-12-15", `${String(9 + Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`, TZ);
+      const d = createDispatcher(deps({ runPlanner, now: () => now }));
+      await d.tick(); await d.waitForPlanner();
+    }
+
+    expect(runs).toBeLessThanOrEqual(6);
+    // At least one founder alert (from the rhythm-need exhaustion or the daily cap)
+    const { consoleMessages } = await import("../src/db/schema.js");
+    const alerts = await db.select().from(consoleMessages)
+      .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
+    expect(alerts.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("at most 6 automatic runs when the planner always fails", async () => {
+    await createStepWithNeed("2026-12-15", ["09:00"]);
+
+    let runs = 0;
+    const runPlanner = async () => { runs++; return "failed" as const; };
+
+    for (let min = 0; min < 14 * 60; min += 10) {
+      const now = zonedTime("2026-12-15", `${String(9 + Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`, TZ);
+      const d = createDispatcher(deps({ runPlanner, now: () => now }));
+      await d.tick(); await d.waitForPlanner();
+    }
+
+    expect(runs).toBeLessThanOrEqual(6);
   });
 });
