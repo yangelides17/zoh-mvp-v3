@@ -720,7 +720,11 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
         case "decline_goal_proposal": result = await tools.declineGoalProposal(db, tester, input as z.infer<typeof schemas.decline_goal_proposal>, at); break;
         default: return { ok: false, error: `Unknown accountability tool: ${name}` };
       }
-      if (!result.ok) return result;
+      // #465: every refusal from accountability tools starts with NOT SAVED, in one place.
+      if (!result.ok) {
+        const prefix = "NOT SAVED";
+        return { ok: false, error: result.error.startsWith(prefix) ? result.error : `${prefix} — ${result.error}` };
+      }
       // A first commitment moves them to active: the reply goes on with them as they are now.
       return saved((await getTester(db, tester.id)) ?? tester, result.message);
     }

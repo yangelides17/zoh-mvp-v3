@@ -38,19 +38,31 @@ export function whatTheySaid(msg: Pick<Message, "content" | "transcript">): stri
   return c || t || undefined;
 }
 
-/** Normalize whitespace for matching: collapse runs of whitespace to a single space, trim. */
+/**
+ * Normalize for matching: collapse whitespace, strip punctuation and emoji,
+ * unify curly and straight apostrophes, lowercase.
+ */
 function normalize(s: string): string {
-  return s.replace(/\s+/g, " ").trim().toLowerCase();
+  return s
+    .replace(/[\u2018\u2019\u2032]/g, "'") // curly/prime → straight apostrophe
+    .replace(/[\u201C\u201D]/g, '"')        // curly quotes → straight
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "") // strip emoji
+    .replace(/[^\w\s']/g, " ")             // strip punctuation (keep apostrophes and word chars)
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
 /**
  * Word-boundary matching: the quote must appear as whole words, not as part of other words.
- * "yes" must not match "yesterday". Uses a regex with word boundaries.
+ * "yes" must not match "yesterday". Uses a regex with word boundaries on the normalized text
+ * (which has punctuation and emoji stripped already).
  */
 function containsWholeWords(haystack: string, needle: string): boolean {
+  if (!needle) return false; // empty quote is always refused
   // Escape regex special chars in the needle, then wrap in word boundaries.
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(?:^|\\W)${escaped}(?:$|\\W)`, "i");
+  const re = new RegExp(`(?:^|\\b)${escaped}(?:$|\\b)`, "i");
   return re.test(haystack);
 }
 
@@ -118,6 +130,7 @@ export async function findQuotedYes(
   quotedYes: string,
   now: Date,
 ): Promise<VerifyResult> {
+  if (!quotedYes.trim()) return { ok: false, error: "NOT SAVED — no quote given" };
   const cutoff = new Date(now.getTime() - SOURCE_MESSAGE_WINDOW_MS);
   const contextStart = memoryStart(tester);
   const earliest = cutoff > contextStart ? cutoff : contextStart;

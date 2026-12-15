@@ -2475,6 +2475,20 @@
       "change": "new"
     },
     {
+      "text": "NOT SAVED",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > prefix",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "${prefix} — ${result.error}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
       "text": "They haven't committed to anything yet.",
       "file": "src/coach/tools.ts",
       "where": "NOTHING_AGREED",
