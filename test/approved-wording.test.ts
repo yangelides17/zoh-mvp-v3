@@ -35,7 +35,7 @@ let tester: Tester;
 beforeEach(async () => {
   now = at(TUE, "12:00");
   model = new FakeClaudeModel("Got it.");
-  t = await makeApp({ now: () => now, replier: createCoach({ db: (await makeDb()).db, model }) });
+  t = await makeApp({ now: () => now, replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }) });
   [tester] = (await t.db
     .insert(testers)
     .values({ phone: ME, name: "Mara", goalSlug: "reading", phase: "active", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: at("2026-11-01", "10:00"), contextStartedAt: at("2026-11-01", "10:00") })
@@ -52,7 +52,7 @@ afterEach(async () => {
   await t?.close();
 });
 
-const ctx = () => ({ db: t.db, tester, founder: "Yanni", now, open: [], budget: { lookups: 0, searches: 0 } });
+const ctx = () => ({ db: t.db, tester, founder: "Yanni", now, open: [], budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
 /** The founders' Do it on a card. */
 const doIt = async (action: string, input: Record<string, unknown>) => (await CAPABILITIES[action]!.prepare(ctx(), input)).apply();
 const nextStep = (extra: Record<string, unknown> = {}) => doIt("suggest_next_step", { goal: "reading", kind: "deepen", proposal: PROPOSAL, reasoning: REASONING, text: APPROVED, when: "now", ...extra });
@@ -79,7 +79,7 @@ async function tick(when: Date): Promise<void> {
   now = when;
   const d = createDispatcher({
     db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => when,
-    wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model }) }),
+    wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") }) }),
   });
   await d.tickTester(tester, when);
 }

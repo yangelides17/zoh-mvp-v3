@@ -151,7 +151,7 @@ const reloadPage = async (p: MemoryPage) => (await db.select().from(memoryPages)
 
 const forget = (refs: string[]) => {
   const budget: LookupBudget = { lookups: 0, searches: 0 };
-  return runMemoryTool(db, tester, "forget", { facts: refs }, { at: NOW, budget, sourceMessageId: yesMsg.id });
+  return runMemoryTool(db, tester, "forget", { facts: refs }, { at: NOW, budget, sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
 };
 
 /** A nightly planning pass whose judge makes these calls (each argument is one round); the designer just writes a brief. */
@@ -536,7 +536,7 @@ describe("waiting on someone", () => {
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const added = await runMemoryTool(db, tester, "add_item", {
       type: "followup", text: "Ask whether the advisor has replied", date: addDays(created, 25), commitment: entryRef(c.id),
-    }, { at: NOW, budget, sourceMessageId: yesMsg.id });
+    }, { at: NOW, budget, sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(added.ok).toBe(true);
 
     expect(await stalled(day20)).toBe(0);
@@ -554,7 +554,7 @@ describe("waiting on someone", () => {
 describe("case 5: a goal ends", () => {
   const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
   const close = (c: MemoryEntry, status: "done" | "dropped") =>
-    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
   /** The night after: 3:05 am on the 17th, with the 16th (no texts) the only day to file. */
   const night = (model: FakeClaudeModel, date = "2026-12-17") =>
     createMemoryKeeper({ db, log: noopLog, model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"] })
@@ -573,12 +573,12 @@ describe("case 5: a goal ends", () => {
 
     // close_goal needs an inbound message from the person
     const zoh = await say("Goal done?", NOW, "outbound");
-    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(zoh.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(zoh.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(outboundResult.ok).toBe(false);
     expect((await reloadPage(goalPage)).status).toBe("active");
 
     const theirs = await say("Yes, I passed — the goal is done!");
-    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(theirs.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(theirs.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect((await reloadPage(goalPage)).status).toBe("done");
   });
@@ -592,7 +592,7 @@ describe("case 5: a goal ends", () => {
     expect((await close(c, "done")).ok).toBe(true);
     // The person confirms the goal is done.
     const done = await say("That's it, I passed the exam!");
-    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(done.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id })).ok).toBe(true);
+    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(done.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") })).ok).toBe(true);
     await db.update(memoryPages).set({ placementCheckedAt: NOW }).where(eq(memoryPages.id, goalPage.id));
 
     const model = new FakeClaudeModel("Nothing else to move.").script(
@@ -654,7 +654,7 @@ describe("case 5: a goal ends", () => {
 describe("noLiveCommitment timing", () => {
   const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
   const close = (c: MemoryEntry, status: "done" | "dropped") =>
-    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
 
   it("the coach view shows noLiveCommitment immediately; the planning brief waits 3+ days", async () => {
     const c = await commit();

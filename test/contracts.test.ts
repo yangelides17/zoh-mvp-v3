@@ -52,7 +52,7 @@ const sys = (model: FakeClaudeModel) => model.requests[0]!.system.map((b) => b.t
 describe("G1 · active reply contract", () => {
   it("the active-reply prompt includes tools and the state block", async () => {
     const model = new FakeClaudeModel();
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: baseNow });
     expect(sys(model)).toContain("STATE");
     expect(model.requests[0]!.tools.length).toBeGreaterThan(0);
@@ -90,7 +90,7 @@ describe("G1 · after-call text includes call notes (F2, PR2)", () => {
 
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "send_this_text", input: { text: "Welcome, Kira!" } }] });
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.startText!({
       tester: t!, turns: [], now: baseNow, moment: "after_call",
       goal: "First text after the onboarding call",

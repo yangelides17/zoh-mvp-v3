@@ -40,7 +40,7 @@ beforeEach(async () => {
   const handle = await makeDb();
   client = handle.client;
   model = new FakeClaudeModel();
-  t = await makeApp({ replier: createCoach({ db: handle.db, model }), now: () => NOW });
+  t = await makeApp({ replier: createCoach({ db: handle.db, model, checker: new FakeClaudeModel("SAFE") }), now: () => NOW });
   [tester] = (await t.db
     .insert(testers)
     .values({ phone: ME, name: "Sam", goalSlug: "exercise", phase: "active", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: at(SUN, "10:00"), contextStartedAt: at(SUN, "10:00") })

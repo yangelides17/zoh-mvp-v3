@@ -219,7 +219,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});

@@ -50,7 +50,7 @@ async function add(overrides: Partial<AddEntryInput> = {}): Promise<ScheduleEntr
 
 /** One dispatcher tick with the real wake-up and coach. */
 async function tick(at = now): Promise<void> {
-  const coach = createCoach({ db, model });
+  const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
   const sendblue = {
     sendMessage: async (m: { content: string }) => {
       sent.push(m.content);
@@ -220,7 +220,7 @@ describe("what ZOH is told when a planned text is due (#354)", () => {
 
 describe("a reminder they asked for, afterwards (#354)", () => {
   const sheetAfter = async () => {
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: new Date(now.getTime() + 60 * 60_000) });
     return JSON.stringify(model.requests.at(-1)!.messages);
   };
@@ -272,7 +272,7 @@ describe("moving a planned text (#354)", () => {
 
 describe("the first-step text (#354)", () => {
   it("still goes out as written: it's never a decision", async () => {
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     model.script("Alex, welcome! Your step: 10 pages at 2.");
     expect(await coach.startText!({ tester, turns: [], now, moment: "after_call" })).toBe("Alex, welcome! Your step: 10 pages at 2.");
   });

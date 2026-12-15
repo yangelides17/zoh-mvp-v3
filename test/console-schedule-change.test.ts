@@ -43,7 +43,7 @@ beforeEach(async () => {
     now: () => now,
     consoleCoach: { answer: (id, at) => coach!.answer(id, at) },
   });
-  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT" });
+  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT", checker: new FakeClaudeModel("SAFE") });
   await syncRuleDefaults(t.db);
   [tester] = (await t.db
     .insert(testers)

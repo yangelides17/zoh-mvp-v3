@@ -1279,7 +1279,7 @@ describe("v2 forget", () => {
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const result = await runMemoryTool(db, tester, "forget", {
       note: longTopic,
-    }, { at, budget, sourceMessageId: msgId });
+    }, { at, budget, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
 
     expect(result.ok).toBe(true);
   });
@@ -1292,7 +1292,7 @@ describe("v2 forget", () => {
     const result = await runMemoryTool(db, tester, "forget", {
       pages: [pageRef(root.id)],
       note: "root",
-    }, { at, budget, sourceMessageId: msgId });
+    }, { at, budget, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
 
     // The v1 forget will fail on this ref (not found in v1) and the v2 deletePage rejects root
     // But the note still gets recorded, so it returns ok
@@ -1527,7 +1527,7 @@ describe("save_preference avoidance detection", () => {
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const result = await runMemoryTool(db, tester, "save_preference", {
       preference: "no emojis please",
-    }, { at, budget });
+    }, { at, budget, checker: new FakeClaudeModel("SAFE") });
 
     expect(result.ok).toBe(true);
 
@@ -1545,7 +1545,7 @@ describe("save_preference avoidance detection", () => {
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const result = await runMemoryTool(db, noMsgTester, "save_preference", {
       preference: "no emojis",
-    }, { at, budget });
+    }, { at, budget, checker: new FakeClaudeModel("SAFE") });
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("source message");
@@ -1619,7 +1619,7 @@ describe("#410 progress, extraction, tools", () => {
     await addEntry(db, { pageId: root.id, testerId: tester.id, type: "milestone", text: "This week milestone", when: "2025-10-10", sourceMessageId: msgId }, at);
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const result = await runMemoryTool(db, tester, "open_items", {}, { at, budget });
+    const result = await runMemoryTool(db, tester, "open_items", {}, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.message).toContain("OVERDUE");
@@ -1647,7 +1647,7 @@ describe("#410 progress, extraction, tools", () => {
     }, at);
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const result = await runMemoryTool(db, tester, "results", { goal: "study" }, { at, budget });
+    const result = await runMemoryTool(db, tester, "results", { goal: "study" }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.message).toContain("Section 3 score");
@@ -1662,7 +1662,7 @@ describe("#410 progress, extraction, tools", () => {
     const e2 = await replaceEntry(db, e1, { pageId: root.id, testerId: tester.id, type: "fact", text: "Chose Clemson", sourceMessageId: m2.id }, at);
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const result = await runMemoryTool(db, tester, "history", { entry: entryRef(e2.id) }, { at, budget });
+    const result = await runMemoryTool(db, tester, "history", { entry: entryRef(e2.id) }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.message).toContain("Heading to Clemson");
@@ -1701,7 +1701,7 @@ describe("#410 progress, extraction, tools", () => {
   it("save_preference replaces via replacesId, source text not forgotten", async () => {
     const { coaching } = await ensureRequiredPages(db, tester, at);
     const budget1: LookupBudget = { lookups: 0, searches: 0 };
-    await runMemoryTool(db, tester, "save_preference", { preference: "fewer emojis" }, { at, budget: budget1, sourceMessageId: msgId });
+    await runMemoryTool(db, tester, "save_preference", { preference: "fewer emojis" }, { at, budget: budget1, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
     const entries1 = await getEntries(db, coaching.id);
     const old = entries1.find((e) => e.text === "fewer emojis");
     expect(old).toBeDefined();
@@ -1710,7 +1710,7 @@ describe("#410 progress, extraction, tools", () => {
     await runMemoryTool(db, tester, "save_preference", {
       preference: "shorter texts",
       replaces: [entryRef(old!.id)],
-    }, { at, budget: budget2, sourceMessageId: msgId });
+    }, { at, budget: budget2, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
 
     const entries2 = await getEntries(db, coaching.id);
     const newPref = entries2.find((e) => e.text === "shorter texts" && e.status === "current");
@@ -1776,7 +1776,7 @@ describe("#410 progress, extraction, tools", () => {
   it("styleNotes not read or written by save_preference", async () => {
     await ensureRequiredPages(db, tester, at);
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    await runMemoryTool(db, tester, "save_preference", { preference: "no emojis" }, { at, budget, sourceMessageId: msgId });
+    await runMemoryTool(db, tester, "save_preference", { preference: "no emojis" }, { at, budget, sourceMessageId: msgId, checker: new FakeClaudeModel("SAFE") });
     const [t] = await db.select().from(testers).where(eq(testers.id, tester.id));
     // styleNotes defaults to "" (the column is NOT NULL with default ""); confirm it stays empty
     expect(t!.styleNotes).toBe("");
@@ -1859,12 +1859,12 @@ describe("#411 files and chunks", () => {
     const budget: LookupBudget = { lookups: 0, searches: 0 };
 
     // search_files
-    const searchResult = await runMemoryTool(db, tester, "search_files", { query: "organic chemistry" }, { at, budget });
+    const searchResult = await runMemoryTool(db, tester, "search_files", { query: "organic chemistry" }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(searchResult.ok).toBe(true);
     if (searchResult.ok) expect(searchResult.message).toContain("document");
 
     // read_file
-    const readResult = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    const readResult = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(readResult.ok).toBe(true);
     if (readResult.ok) {
       expect(readResult.message).toContain("Organic chemistry");
@@ -2832,7 +2832,7 @@ describe("#426 forgotten media can't come back through files", () => {
     expect(await isFileVisible(db, tester, file)).toBe(true);
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const readBefore = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    const readBefore = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(readBefore.ok).toBe(true);
 
     // Forget the message
@@ -2843,7 +2843,7 @@ describe("#426 forgotten media can't come back through files", () => {
     expect(after.length).toBe(0);
     expect(await isFileVisible(db, tester, file)).toBe(false);
 
-    const readAfter = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    const readAfter = await runMemoryTool(db, tester, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(readAfter.ok).toBe(false);
   });
 
@@ -2884,7 +2884,7 @@ describe("#426 forgotten media can't come back through files", () => {
     expect(hits.length).toBe(0);
 
     const budget: LookupBudget = { lookups: 0, searches: 0 };
-    const readResult = await runMemoryTool(db, reset, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget });
+    const readResult = await runMemoryTool(db, reset, "read_file", { file: `f:${file.id.slice(0, 8)}` }, { at, budget, checker: new FakeClaudeModel("SAFE") });
     expect(readResult.ok).toBe(false);
   });
 

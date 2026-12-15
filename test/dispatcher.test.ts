@@ -845,7 +845,7 @@ describe("#305 leftovers", () => {
 
   it("a scheduled text is written under the wake-up rules, end to end; a reply isn't", async () => {
     const model = new FakeClaudeModel("Morning Alex! 10 pages at 2?");
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     const sb = new FakeSendblue();
     const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: createWakeUpFn({ db, log, replier: coach }) }));
     await addEntry(db, entryInput());

@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { makeDb, noopDayKeeper, echoWakeUp } from "./helpers.js";
+import { FakeClaudeModel, makeDb, noopDayKeeper, echoWakeUp } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   messages, plans, scheduleEntries, testers,
@@ -398,7 +398,7 @@ describe("request_replan", () => {
     const s = makeState({ tester });
     const result = await runTool(db, s, "request_replan", {
       reason: "They broke their ankle",
-    }, baseNow, { replan: () => { replanCalled = true; } });
+    }, baseNow, { replan: () => { replanCalled = true; }, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect(replanCalled).toBe(true);
   });

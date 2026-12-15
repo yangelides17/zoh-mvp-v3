@@ -56,7 +56,7 @@ beforeEach(async () => {
   const { db } = await makeDb();
   model = new FakeClaudeModel();
   watcher = new FakeWatcher();
-  t = await makeApp({ replier: createCoach({ db, model, watcher }), watcher });
+  t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE"), watcher }), watcher });
   // #282: a number waiting for its onboarding call has no web tools; these run where every new number used to start.
   await onTextOnboarding(db, ME);
 });
@@ -214,7 +214,7 @@ describe("a paused search (pause_turn)", () => {
     const { db } = await makeDb();
     await t.close();
     model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
     model.script({ web: [{ search: "q1", results: ["https://a.com/1"] }], pause: true }, { web: [{ search: "q2", results: ["https://b.com/2"] }], text: "Both: https://a.com/1 and https://b.com/2" });
     await text("research this for me");
     expect(model.requests).toHaveLength(2);
@@ -274,7 +274,7 @@ describe("status texts", () => {
     await t.close();
     model = new FakeClaudeModel();
     t = await makeApp({
-      replier: createCoach({ db, model, watcher }),
+      replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE"), watcher }),
       watcher,
       holdingAfterMs: HOLDING_AFTER_MS,
       fetchMedia: async () => ({ bytes: new Uint8Array([0, 0, 0]), contentType: "video/quicktime" }),

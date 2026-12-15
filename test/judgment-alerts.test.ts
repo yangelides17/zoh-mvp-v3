@@ -13,7 +13,7 @@ import { runMemoryTool } from "../src/memory/coach-tools.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { entryRef, messageRef, pageRef } from "../src/memory/store.js";
 import { addDays, zonedTime } from "../src/time.js";
-import { makeDb, seedCommitment, seedJudgedStep, seedStep, type Committed } from "./helpers.js";
+import { FakeClaudeModel, makeDb, seedCommitment, seedJudgedStep, seedStep, type Committed } from "./helpers.js";
 
 const TZ = "America/New_York";
 const DAY1 = "2026-12-01";
@@ -113,7 +113,7 @@ describe("a first commitment toward a new goal", () => {
     expect(await tool("add_log", { source_message: messageRef(did.id), amount_value: "12", amount_label: "pages" }, at(DAY1, "21:01"))).toMatchObject({ ok: true });
 
     expect(await memoryBlock(db, await fresh(), at(DAY1, "21:02"))).toContain(`${pageRef(goal!.id)} Read more than I scroll [goal, focus]`);
-    const results = await runMemoryTool(db, await fresh(), "results", { goal: pageRef(goal!.id) }, { at: at(DAY1, "21:02"), budget: { lookups: 0, searches: 0 } });
+    const results = await runMemoryTool(db, await fresh(), "results", { goal: pageRef(goal!.id) }, { at: at(DAY1, "21:02"), budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
     expect(results).toMatchObject({ ok: true, message: expect.stringMatching(/\[log\] .*\(12 pages\)/) });
   });
 });

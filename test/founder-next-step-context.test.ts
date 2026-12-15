@@ -40,7 +40,7 @@ let tester: Tester;
 beforeEach(async () => {
   now = at(TUE, "12:00");
   model = new FakeClaudeModel("Got it.");
-  t = await makeApp({ now: () => now, replier: createCoach({ db: (await makeDb()).db, model }) });
+  t = await makeApp({ now: () => now, replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }) });
   [tester] = (await t.db
     .insert(testers)
     .values({ phone: ME, name: "Mara", goalSlug: "reading", phase: "active", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: at("2026-11-01", "10:00"), contextStartedAt: at("2026-11-01", "10:00") })
@@ -57,7 +57,7 @@ afterEach(async () => {
   await t?.close();
 });
 
-const ctx = () => ({ db: t.db, tester, founder: "Yanni", now, open: [], budget: { lookups: 0, searches: 0 } });
+const ctx = () => ({ db: t.db, tester, founder: "Yanni", now, open: [], budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
 
 /** The founders' Do it on a next step card. */
 async function nextStep(when?: "naturally" | "morning" | "now"): Promise<Suggestion> {
@@ -91,7 +91,7 @@ async function tick(when: Date, morning = false): Promise<void> {
   now = when;
   const d = createDispatcher({
     db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => when,
-    wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model }), ...(morning ? { momentOverride: "kickoff" as const } : {}) }),
+    wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") }), ...(morning ? { momentOverride: "kickoff" as const } : {}) }),
   });
   await d.tickTester(tester, when);
 }
@@ -214,7 +214,7 @@ describe("a card never says queued with nothing behind it (#404)", () => {
     }
     const prepared = await CAPABILITIES[action]!.prepare(ctx(), input);
     const draft = await createDraft(t.db, { testerId: tester.id, author: "Yanni", action, input, summary: prepared.summary, at: now });
-    const done = await confirmDraft(t.db, { testerId: tester.id, draftId: draft.id, founder: "Yanni", now });
+    const done = await confirmDraft(t.db, { testerId: tester.id, draftId: draft.id, founder: "Yanni", now, checker: new FakeClaudeModel("SAFE") });
     expect(done).toMatchObject({ ok: false });
     expect(done.ok ? "" : done.error).toContain("couldn't be scheduled");
     const [after] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, draft.id));

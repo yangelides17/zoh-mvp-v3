@@ -103,6 +103,8 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker?: import("../claude/replier.js").ClaudeModel;
   /** #435: the numbers this app texts (`*`: everyone), so a blast's list leaves out the rest. */
   allowedNumbers?: readonly string[];
   /** #345: the pipeline's reply lines, so a console load can drain in-flight replies. */
@@ -888,10 +890,10 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // #434: what's on the card when the button is pressed is what's confirmed, edits included.
     const form = cardForm(request.body);
     if (form) {
-      const saved = "error" in form ? { ok: false as const, error: form.error } : await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), change: cardChange(form) });
+      const saved = "error" in form ? { ok: false as const, error: form.error } : await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), checker: opts.checker!, change: cardChange(form) });
       if (!saved.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${saved.error}.`, 409)) ? reply : reply.code(409).send({ error: saved.error });
     }
-    const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), files: { media: opts.media, sendblue: opts.sendblue } });
+    const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), checker: opts.checker!, files: { media: opts.media, sendblue: opts.sendblue } });
     if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
@@ -904,7 +906,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     // #434: the switch sits on the card, so whatever else is typed there is kept with it.
     const form = cardForm(request.body);
     const typed = form && !("error" in form) ? cardChange(form) : undefined;
-    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input, action) => ({ ...(typed ? typed(input, action) : input), alert_on_answer: on }) });
+    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), checker: opts.checker!, change: (input, action) => ({ ...(typed ? typed(input, action) : input), alert_on_answer: on }) });
     if (!done.ok) return reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
@@ -919,7 +921,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     if ("error" in form) return reply.code(400).send({ error: form.error });
     const [draft] = await opts.db.select().from(consoleMessages).where(and(eq(consoleMessages.id, did), eq(consoleMessages.testerId, id), eq(consoleMessages.kind, "draft")));
     if (!draft || !cardFields(draft.draftAction, (draft.draftInput ?? {}) as Record<string, unknown>)) return reply.code(409).send({ error: "only a message to them can be edited here" });
-    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: cardChange(form) });
+    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), checker: opts.checker!, change: cardChange(form) });
     if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));

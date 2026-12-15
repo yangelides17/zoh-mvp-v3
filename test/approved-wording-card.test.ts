@@ -45,9 +45,9 @@ beforeEach(async () => {
     console: { password: PASSWORD, sessionSecret: SECRET, names: ["Yanni", "Stamati"] },
     now: () => now,
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
-    replier: createCoach({ db: (await makeDb()).db, model: zoh }),
+    replier: createCoach({ db: (await makeDb()).db, model: zoh, checker: new FakeClaudeModel("SAFE") }),
   });
-  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT" });
+  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT", checker: new FakeClaudeModel("SAFE") });
   [tester] = (await t.db
     .insert(testers)
     .values({ phone: ME, name: "Mara", goalSlug: "reading", phase: "active", timeZone: TZ, timeZoneStatus: "confirmed", consentAt: at("2026-11-01", "10:00"), contextStartedAt: at("2026-11-01", "10:00") })
@@ -90,7 +90,7 @@ async function tick(when: Date): Promise<void> {
   now = when;
   const d = createDispatcher({
     db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => when,
-    wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model: zoh }) }),
+    wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model: zoh, checker: new FakeClaudeModel("SAFE") }) }),
   });
   await d.tickTester(tester, when);
 }
