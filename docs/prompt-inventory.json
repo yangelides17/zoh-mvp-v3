@@ -2980,10 +2980,10 @@
    "change": "new"
   },
   {
-   "text": "Not saved: the preference contained sensitive content (${rejection}). Tell them it's noted but won't be stored in detail.",
+   "text": "NOT SAVED: the preference contained sensitive content (${rejection}).",
    "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool > message",
-   "kind": "tool result",
+   "where": "runMemoryTool > error",
+   "kind": "tool error",
    "change": "new"
   },
   {
@@ -3106,9 +3106,16 @@
    "change": "new"
   },
   {
-   "text": "ended commitments/rhythms: ${ended.join(\", \")}",
+   "text": "${w.type}: \"${w.text}\"",
    "file": "src/memory/coach-tools.ts",
-   "where": "runMemoryTool",
+   "where": "runMemoryTool > list",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "This would end ${wouldEnd.length === 1 ? \"a\" : wouldEnd.length} commitment${wouldEnd.length > 1 ? \"s\" : \"\"} or rhythm${wouldEnd.length > 1 ? \"s\" : \"\"}: ${list}. Confirm with them before proceeding.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > message",
    "kind": "tool result",
    "change": "new"
   },
@@ -3218,11 +3225,18 @@
    "change": "new"
   },
   {
-   "text": "Forgotten${removed.length ? `: ${removed.join(\"; \")}` : \"\"}${forgetNote ? ` (won't keep: ${forgetNote})` : \"\"}.",
+   "text": "Not fully forgotten: daily summaries on ${failedRewrites.join(\", \")} still mention it and will be retried tonight.",
+   "file": "src/memory/coach-tools.ts",
+   "where": "runMemoryTool > partial",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "Forgotten${removed.length ? `: ${removed.join(\"; \")}` : \"\"}${forgetNote ? ` (won't keep: ${forgetNote})` : \"\"}.${partial}",
    "file": "src/memory/coach-tools.ts",
    "where": "runMemoryTool > message",
    "kind": "tool result",
-   "change": "unchanged"
+   "change": "new"
   },
   {
    "text": ": ${removed.join(\"; \")}",
