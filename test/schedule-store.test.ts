@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import { addEntry, changeEntry, cancelEntry, changeRule, stopRule, addRule, pendingEntries } from "../src/schedule/store.js";
-import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, memoryForgotten, messages } from "../src/db/schema.js";
+import { testers, rules, ruleDefaults, scheduleEntries, scheduleEvents, scheduleNeeds, memoryPages, memoryEntries, memoryEntryAccountability, memoryForgotten, messages, rhythmNeeds } from "../src/db/schema.js";
+import { eq } from "drizzle-orm";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
 let db: Db;
@@ -510,6 +511,27 @@ describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => 
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("future");
+  });
+});
+
+describe("#465 N16: dropped steps don't count as step days or owe texts", () => {
+  it("a dropped step is excluded from loadStepSchedule", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedStep } = await import("./helpers.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const c = await seedCommitment(db, t!, baseNow);
+    const step = await seedStep(db, t!, c, "2026-12-01", ["09:00"]);
+
+    // Open step: loadStepSchedule should see it
+    const before = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(before["2026-12-01"]).toBeDefined();
+
+    // Drop the step
+    await db.update(memoryEntries).set({ status: "dropped" }).where(eq(memoryEntries.id, step.id));
+
+    // Dropped step: loadStepSchedule should NOT see it
+    const after = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(after["2026-12-01"]).toBeUndefined();
   });
 });
 

@@ -11,7 +11,7 @@
 import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { Rule } from "../db/schema.js";
-import { rhythmNeeds } from "../db/schema.js";
+import { memoryEntries, rhythmNeeds } from "../db/schema.js";
 import { addDays, dayBounds, weekdayOf, zonedTime, type QuietClock } from "../time.js";
 
 const MINUTE = 60_000;
@@ -50,13 +50,17 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
 
   // Day-period needs: periodDate is the date itself.
   // Week-period needs: periodDate is the week's Monday; the step covers all 7 days.
+  // #465 N16: join to memoryEntries so dropped steps don't count as step days.
   const rows = await db.select({
     periodDate: rhythmNeeds.periodDate,
     period: rhythmNeeds.period,
     expectedWorkTimes: rhythmNeeds.expectedWorkTimes,
-  }).from(rhythmNeeds).where(and(
+  }).from(rhythmNeeds)
+    .innerJoin(memoryEntries, eq(rhythmNeeds.stepId, memoryEntries.id))
+    .where(and(
     eq(rhythmNeeds.testerId, testerId),
     isNull(rhythmNeeds.declinedReason),
+    eq(memoryEntries.status, "open"),
     // Day needs whose date is in range, OR week needs whose 7-day span overlaps.
     sql`(${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} IN (${sql.join(dates.map((d) => sql`${d}`), sql`, `)}))
      OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${latest} AND ${rhythmNeeds.periodDate}::date + 6 >= ${earliest}::date)`,
