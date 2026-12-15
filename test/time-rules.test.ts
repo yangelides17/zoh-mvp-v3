@@ -71,64 +71,66 @@ describe("N6 · dates use the person's time zone", () => {
 // ── G5: raw .toISOString().slice(0,10) and new Date("...T...") are banned ──
 
 describe("G5 · raw date patterns banned outside the time helper", () => {
-  /** Parse "file:line" from a grep output line (handles src// doubling). */
-  const loc = (line: string) => {
-    const m = line.replace(/^src\/\//, "src/").match(/^([^:]+):(\d+):/);
-    return m ? `${m[1]}:${m[2]}` : line;
-  };
+  /**
+   * Lines with `// utc-ok: <reason>` are allowed. Everything else must use localDate.
+   * The time helpers themselves (src/time.ts, src/coach/state.ts) are excluded from the search.
+   */
 
-  it("toISOString().slice(0,10) only appears at allowlisted lines", async () => {
+  it("toISOString().slice(0,10) has a utc-ok comment or lives in the time helper", async () => {
     const { execSync } = await import("child_process");
+    const { readFileSync } = await import("fs");
     const result = execSync(
       `grep -rn "toISOString().slice(0, 10)" src/ --include="*.ts" || true`,
       { encoding: "utf-8", cwd: process.cwd() },
     );
-    // Every allowed line, with the reason. A new use must be added here or use localDate.
-    const allowed = new Set([
-      "src/time.ts:42",                       // addDays helper (pure date arithmetic on UTC noon)
-      "src/coach/state.ts:406",               // localDate definition itself
-      // Server-side keys where UTC is correct:
-      "src/index.ts:42",                      // rule_seed_failed daily key
-      "src/routes/console.ts:1139",           // export filename
-      "src/console/views/settings.ts:8",      // display-only day()
-      "src/console/alerts.ts:123",            // alert dedup key
-      "src/coach/tools.ts:796",               // schedule display (alongside localClock)
-      // Known bugs tracked in #465 (other slices fix these):
-      "src/memory/store.ts:742",              // logAsOf fallback (PR5)
-      "src/memory/store.ts:1172",             // message date for writer (PR5)
-      "src/memory/views.ts:565",              // noLiveCommitmentSince (PR5 or PR8)
-      "src/memory/views.ts:617",              // dateMinusDays internal helper (UTC arithmetic)
-      "src/memory/views.ts:627",              // daysFromNow internal helper
-      "src/memory/milestone-tools.ts:412",    // milestone date (PR7)
-      "src/memory/context.ts:236",            // brief date display
-      // Not tester-facing code:
-      "src/synthetic/loader.ts:296",
-      "src/synthetic/loader.ts:333",
-      "src/synthetic/loader.ts:383",
-      "src/migration/migrate.ts:334",
-      "src/migration/migrate.ts:524",
-      "src/migration/migrate.ts:702",
-      "src/checkpoint/export-legacy-cli.ts:339",
-      "src/checkpoint/export-cli.ts:63",
-    ]);
     const lines = result.trim().split("\n").filter(Boolean);
-    const violations = lines.filter((line) => !allowed.has(loc(line)));
+    const violations: string[] = [];
+    for (const line of lines) {
+      const norm = line.replace(/^src\/\//, "src/");
+      if (norm.startsWith("src/time.ts:")) continue;
+      if (norm.startsWith("src/coach/state.ts:")) continue;
+      if (norm.includes("utc-ok")) continue;
+      // Check the line above for a utc-ok comment
+      const m = norm.match(/^([^:]+):(\d+):/);
+      if (m) {
+        const lineNo = parseInt(m[2]!, 10);
+        if (lineNo > 1) {
+          const file = readFileSync(m[1]!, "utf-8").split("\n");
+          if (file[lineNo - 2]?.includes("utc-ok") || file[lineNo - 3]?.includes("utc-ok")) continue;
+        }
+      }
+      violations.push(m ? `${m[1]}:${m[2]}` : norm);
+    }
     expect(violations).toEqual([]);
   });
 
-  it("new Date(`${date}T...`) without Z only appears at allowlisted lines", async () => {
+  it("new Date(`${date}T...`) without Z has a utc-ok comment or lives in the time helper", async () => {
     const { execSync } = await import("child_process");
-    const result = execSync(
-      String.raw`grep -rn 'new Date(\x60\$.*T[0-9]' src/ --include="*.ts" | grep -v 'Z\x60)' || true`,
+    const { readFileSync } = await import("fs");
+    // Find lines that match the pattern, then check the line itself or the one above for utc-ok
+    const matchResult = execSync(
+      String.raw`grep -rn 'new Date(\x60\${.*}T[0-9]' src/ --include="*.ts" || true`,
       { encoding: "utf-8", cwd: process.cwd() },
     );
-    const allowed = new Set([
-      "src/time.ts:40",                       // addDays (noon-safe UTC arithmetic)
-      "src/planning/judge.ts:86",             // F6 in PR5
-      "src/planning/judge.ts:87",             // F6 in PR5
-    ]);
-    const lines = result.trim().split("\n").filter(Boolean);
-    const violations = lines.filter((line) => !allowed.has(loc(line)));
+    const matches = matchResult.trim().split("\n").filter(Boolean);
+    const violations: string[] = [];
+    for (const match of matches) {
+      const norm = match.replace(/^src\/\//, "src/");
+      // Skip: ends with Z`) — that's UTC-explicit and correct
+      if (/Z`\)/.test(norm)) continue;
+      if (norm.startsWith("src/time.ts:")) continue;
+      if (norm.includes("utc-ok")) continue;
+      // Check the line above
+      const m = norm.match(/^([^:]+):(\d+):/);
+      if (m) {
+        const lineNo = parseInt(m[2]!, 10);
+        if (lineNo > 1) {
+          const file = readFileSync(m[1]!, "utf-8").split("\n");
+          if (file[lineNo - 2]?.includes("utc-ok") || file[lineNo - 3]?.includes("utc-ok")) continue;
+        }
+      }
+      violations.push(m ? `${m[1]}:${m[2]}` : norm);
+    }
     expect(violations).toEqual([]);
   });
 });

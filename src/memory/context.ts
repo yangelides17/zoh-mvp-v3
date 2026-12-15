@@ -233,6 +233,7 @@ const fileKind = (type: string | null) =>
 async function briefSection(db: Db, tester: Tester): Promise<string[]> {
   const brief = await currentBrief(db, tester.id);
   if (!brief || brief.at < memoryStart(tester)) return [];
+  // utc-ok: display-only brief timestamp
   return [`${BRIEF_LABEL}, as of ${brief.at.toISOString().slice(0, 10)}\n${brief.brief}`];
 }
 

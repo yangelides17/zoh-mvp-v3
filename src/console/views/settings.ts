@@ -5,7 +5,7 @@ import type { DeleteCounts } from "../../testers/delete.js";
 import { layout } from "./layout.js";
 import { esc } from "./shared.js";
 
-const day = (at: Date) => at.toISOString().slice(0, 10);
+const day = (at: Date) => at.toISOString().slice(0, 10); // utc-ok: display-only day helper
 
 /** Settings: the numbers a founder blocked, each with who, when and Unblock. */
 export function settingsView(blocked: BlockedNumber[], name: string): string {

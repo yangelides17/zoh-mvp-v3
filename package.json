@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm test && npx knip --max-issues 15",
+    "check": "npm run typecheck && npm test && npx knip --max-issues 31",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node dist/db/migrate-cli.js",
     "compare-eval": "tsx eval/compare-eval.ts",

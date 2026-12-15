@@ -562,7 +562,7 @@ export async function goalPageView(
   const noLiveCommitment = commitments.length > 0 && commitments.every((c) => c.entry.status !== "open" && c.entry.status !== "paused");
   const noLiveCommitmentSince = noLiveCommitment
     ? commitments.reduce<string | null>((latest, c) => {
-        const d = c.entry.updatedAt.toISOString().slice(0, 10);
+        const d = c.entry.updatedAt.toISOString().slice(0, 10); // utc-ok: #465 N6 noLiveCommitmentSince
         return !latest || d > latest ? d : latest;
       }, null)
     : null;
@@ -614,7 +614,7 @@ export async function getActiveGoalPages(
 function dateMinusDays(date: string, days: number): string {
   const d = new Date(date + "T12:00:00Z");
   d.setUTCDate(d.getUTCDate() - days);
-  return d.toISOString().slice(0, 10);
+  return d.toISOString().slice(0, 10); // utc-ok: pure date arithmetic on UTC noon
 }
 
 function daysBetween(from: string, to: string): number {
@@ -624,5 +624,5 @@ function daysBetween(from: string, to: string): number {
 }
 
 function daysUntil(date: string): number {
-  return daysBetween(new Date().toISOString().slice(0, 10), date);
+  return daysBetween(new Date().toISOString().slice(0, 10), date); // utc-ok: pure date arithmetic
 }

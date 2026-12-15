@@ -120,6 +120,7 @@ export async function alertFailure(db: Db, testerId: string, what: string, at: D
 export async function alertGaps(db: Db, testerId: string, missing: Map<string, string>, what: string, at: Date): Promise<void> {
   for (const [piece, error] of missing) {
     try {
+      // utc-ok: server-side alert dedup key
       await raiseAlert(db, { testerId, topic: "failure", key: `gap:${testerId}:${piece}:${at.toISOString().slice(0, 10)}`, body: `Couldn't load ${piece}; ${what} (${error.slice(0, 120)})`, at });
     } catch {
       // The alert is best effort: the text it's about still goes out.

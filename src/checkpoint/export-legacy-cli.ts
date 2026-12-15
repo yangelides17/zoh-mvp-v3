@@ -335,7 +335,7 @@ async function main() {
 
     const bundle = await exportTester(dbHandle.db, media, discovered, testerId, testerPhone, migrationIdx, at);
 
-    // Write to bucket
+    // utc-ok: server-side export filename
     const exportName = `export-${testerPhone.slice(-4)}-${now.toISOString().slice(0, 10)}`;
     const bundleKey = `exports/${exportName}.json`;
     const bundleBytes = new TextEncoder().encode(JSON.stringify(bundle));

@@ -60,6 +60,7 @@ async function main() {
     const now = new Date();
     const testerAt = testerNow(tester, now);
     const migrationIdx = currentMigrationIdx(migrationsFolder);
+    // utc-ok: server-side export filename
     const exportName = `export-${tester.phone.slice(-4)}-${now.toISOString().slice(0, 10)}`;
 
     console.log(`Exporting ${tester.name ?? maskNumber(tester.phone)} (checkpoint_ok: ${tester.checkpointOk})...`);

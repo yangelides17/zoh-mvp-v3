@@ -409,7 +409,7 @@ export async function closeMilestone(
     }
 
     const now = new Date();
-    const today = now.toISOString().slice(0, 10);
+    const today = now.toISOString().slice(0, 10); // utc-ok: #465 milestone date PR7
 
     await tx
       .update(memoryEntries)

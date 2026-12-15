@@ -1136,6 +1136,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       db: opts.db, media: opts.media, testerId: tester.id, testerPhone: tester.phone,
       migrationIdx: currentMigrationIdx(migrationsFolder), takenAt: testerNow(tester, now),
     });
+    // utc-ok: server-side export key
     const exportKey = `exports/export-${tester.phone.slice(-4)}-${now.toISOString().slice(0, 10)}.json`;
     await opts.media.put(exportKey, new TextEncoder().encode(JSON.stringify(bundle)), "application/json");
     const url = await opts.media.presign(exportKey, 3600);

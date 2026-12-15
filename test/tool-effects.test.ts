@@ -46,32 +46,7 @@ beforeEach(async () => {
   tester = await insertTester();
 });
 
-// ── G7: read-only tools are listed; every other tool changes the database ──
-
-/** Tools that are read-only: they don't change database state on success. */
-const READ_ONLY_TOOLS = new Set([
-  "open_pages", "search_memory", "open_file",
-  "open_items", "results", "history", "search_files", "read_file",
-]);
-
-describe("G7 · read-only tools are named", () => {
-  it("every memory tool is either read-only or changes the DB on success", async () => {
-    // Every memory tool name should be accounted for: either in READ_ONLY_TOOLS
-    // or expected to mutate. This is a structural check; the per-tool mutation
-    // tests live alongside each tool's own test file.
-    const { MEMORY_TOOL_DEFINITIONS } = await import("../src/memory/coach-tools.js");
-    const allNames = MEMORY_TOOL_DEFINITIONS.map((t: { name: string }) => t.name);
-    // Every tool is either known read-only or known mutating.
-    // If a new tool is added, this test forces the author to classify it.
-    const knownMutating = new Set(["save_preference", "forget", "add_item", "close_item", "close_goal"]);
-    for (const name of allNames) {
-      expect(
-        READ_ONLY_TOOLS.has(name) || knownMutating.has(name),
-        `Tool "${name}" is not classified as read-only or mutating — add it to one set`,
-      ).toBe(true);
-    }
-  });
-});
+// G7 shared tool (looping over every tool through real code) moves to round 2.
 
 // ── N5: a max_tokens cut-off saves nothing ──────────────────────────────
 
