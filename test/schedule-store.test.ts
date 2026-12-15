@@ -530,7 +530,7 @@ describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => 
   });
 });
 
-describe("#465 N16: dropped steps don't count as step days or owe texts", () => {
+describe("#465 N16: dropped steps excluded, done steps included", () => {
   it("a dropped step is excluded from loadStepSchedule", async () => {
     const { loadStepSchedule } = await import("../src/schedule/needs.js");
     const { seedCommitment, seedStep } = await import("./helpers.js");
@@ -538,16 +538,66 @@ describe("#465 N16: dropped steps don't count as step days or owe texts", () => 
     const c = await seedCommitment(db, t!, baseNow);
     const step = await seedStep(db, t!, c, "2026-12-01", ["09:00"]);
 
-    // Open step: loadStepSchedule should see it
     const before = await loadStepSchedule(db, testerId, ["2026-12-01"]);
     expect(before["2026-12-01"]).toBeDefined();
 
-    // Drop the step
     await db.update(memoryEntries).set({ status: "dropped" }).where(eq(memoryEntries.id, step.id));
 
-    // Dropped step: loadStepSchedule should NOT see it
     const after = await loadStepSchedule(db, testerId, ["2026-12-01"]);
     expect(after["2026-12-01"]).toBeUndefined();
+  });
+
+  it("a done step still counts as a step day", async () => {
+    const { loadStepSchedule } = await import("../src/schedule/needs.js");
+    const { seedCommitment, seedStep } = await import("./helpers.js");
+    const [t] = await db.select().from(testers).limit(1);
+    const c = await seedCommitment(db, t!, baseNow);
+    const step = await seedStep(db, t!, c, "2026-12-01", ["09:00"]);
+
+    // Mark the step done (they did it)
+    await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, step.id));
+
+    const after = await loadStepSchedule(db, testerId, ["2026-12-01"]);
+    expect(after["2026-12-01"]).toBeDefined();
+  });
+});
+
+describe("#465 F28+G10: one link format", () => {
+  it("pointerRef produces 8-char lowercase hex", async () => {
+    const { pointerRef, pointerMatches } = await import("../src/schedule/store.js");
+    expect(pointerRef("e0924df3-1234-5678-abcd-123456789abc")).toBe("e0924df3");
+    expect(pointerRef("e:e0924df3")).toBe("e0924df3");
+    expect(pointerRef("p:ABCDEF01")).toBe("abcdef01");
+    expect(pointerRef("E0924DF3-XXXX")).toBe("e0924df3");
+    expect(pointerMatches("e0924df3", "e0924df3-1234-5678-abcd-123456789abc")).toBe(true);
+    expect(pointerMatches("e:e0924df3", "e0924df3-xxxx")).toBe(true);
+    expect(pointerMatches("aaaaaaaa", "bbbbbbbb-xxxx")).toBe(false);
+  });
+
+  it("DB rejects a pointer ref with e: prefix", async () => {
+    const { addEntry: add } = await import("../src/schedule/store.js");
+    const { schedulePointers } = await import("../src/db/schema.js");
+    const r = await add(db, {
+      testerId, dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner", reason: "test", now: baseNow,
+    });
+    const entryId = "entry" in r ? r.entry.id : "";
+    await expect(
+      db.insert(schedulePointers).values({ entryId, kind: "memory_entry", ref: "e:e0924df3" }),
+    ).rejects.toThrow();
+  });
+
+  it("DB accepts a valid 8-char hex ref", async () => {
+    const { addEntry: add } = await import("../src/schedule/store.js");
+    const { schedulePointers } = await import("../src/db/schema.js");
+    const r = await add(db, {
+      testerId, dueAt: new Date(baseNow.getTime() + 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner", reason: "test", now: baseNow,
+    });
+    const entryId = "entry" in r ? r.entry.id : "";
+    await expect(
+      db.insert(schedulePointers).values({ entryId, kind: "memory_entry", ref: "e0924df3" }),
+    ).resolves.toBeDefined();
   });
 });
 

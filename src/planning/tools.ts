@@ -471,10 +471,24 @@ export async function executeDesignerTool(
     case "decline_rhythm_need": {
       const rhythmId = await resolveEntryRef(db, tester.id, input.rhythm_id);
       if (!rhythmId) return `Rhythm not found: ${input.rhythm_id}`;
-      await db
-        .update(rhythmNeeds)
-        .set({ declinedReason: input.reason })
-        .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)));
+      // #465 N17: upsert — a decline with no step has no existing rhythm_needs row.
+      const [existing] = await db.select({ id: rhythmNeeds.id })
+        .from(rhythmNeeds)
+        .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)))
+        .limit(1);
+      if (existing) {
+        await db.update(rhythmNeeds).set({ declinedReason: input.reason }).where(eq(rhythmNeeds.id, existing.id));
+      } else {
+        // Find the rhythm's commitment from its detail
+        const [detail] = await db.select({ serves: memoryEntryAccountability.servesCommitments })
+          .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, rhythmId)).limit(1);
+        const commitmentId = detail?.serves?.[0];
+        await db.insert(rhythmNeeds).values({
+          rhythmId, commitmentId: commitmentId ?? rhythmId, testerId: tester.id,
+          period: "day", periodDate: input.period_date, stepId: null,
+          declinedReason: input.reason,
+        }).onConflictDoNothing();
+      }
       return `Rhythm need declined for ${input.period_date}: ${input.reason}`;
     }
 

@@ -8,7 +8,7 @@
  * when `daySemantics` is null.
  */
 
-import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { Rule } from "../db/schema.js";
 import { memoryEntries, rhythmNeeds } from "../db/schema.js";
@@ -60,7 +60,7 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
     .where(and(
     eq(rhythmNeeds.testerId, testerId),
     isNull(rhythmNeeds.declinedReason),
-    eq(memoryEntries.status, "open"),
+    ne(memoryEntries.status, "dropped"),
     // Day needs whose date is in range, OR week needs whose 7-day span overlaps.
     sql`(${rhythmNeeds.period} = 'day' AND ${rhythmNeeds.periodDate} IN (${sql.join(dates.map((d) => sql`${d}`), sql`, `)}))
      OR (${rhythmNeeds.period} = 'week' AND ${rhythmNeeds.periodDate} <= ${latest} AND ${rhythmNeeds.periodDate}::date + 6 >= ${earliest}::date)`,

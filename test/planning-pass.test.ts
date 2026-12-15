@@ -1012,6 +1012,26 @@ describe("#465 N17: decline records", () => {
     const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.rhythmId, rhythmEntry.id));
     expect(need!.declinedReason).toBe("They're at a conference today");
   });
+
+  it("declining a rhythm with no step and no existing row creates a row", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+
+    // No step, no rhythm_needs row — just the rhythm entry
+    const result = await executeDesignerTool(ctx, "decline_rhythm_need", {
+      rhythm_id: eref(rhythmEntry.id),
+      period_date: "2026-12-15",
+      reason: "Rest day",
+    });
+    expect(result).toContain("declined");
+
+    // A row should now exist
+    const [need] = await db.select().from(rhythmNeeds)
+      .where(and(eq(rhythmNeeds.rhythmId, rhythmEntry.id), eq(rhythmNeeds.periodDate, "2026-12-15")));
+    expect(need).toBeTruthy();
+    expect(need!.declinedReason).toBe("Rest day");
+  });
 });
 
 // ─── #465 F20: run success requires coverage ──────────────────────────
