@@ -2172,6 +2172,20 @@
    "change": "new"
   },
   {
+   "text": "${founder} asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > asked",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "tester asked",
+   "file": "src/coach/tools.ts",
+   "where": "runTool > asked",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > result > why)"
+  },
+  {
    "text": "due_at is required for create_reminder.",
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
@@ -2183,20 +2197,6 @@
    "file": "src/coach/tools.ts",
    "where": "runTool > error",
    "kind": "tool error",
-   "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > result > why",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > result > reason",
-   "kind": "tool result",
    "change": "new"
   },
   {
@@ -2235,13 +2235,6 @@
    "change": "new"
   },
   {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > ruleResult > reason",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
    "text": "rule: ${title}",
    "file": "src/coach/tools.ts",
    "where": "runTool > why",
@@ -2263,49 +2256,7 @@
    "change": "new"
   },
   {
-   "text": "| from the team: not yours to change",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > whose",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "| they asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > whose",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${what}${whose}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "- rule ${r.key ?? r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"on\" : \"off\"}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "- rule ${EXTRAS} | texts the planner adds on its own, beyond these | ${tester.plannerExtras ? \"on\" : \"off\"}",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "Planned texts, then repeating texts:",
-   "file": "src/coach/tools.ts",
-   "where": "runTool",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "tester asked a change",
+   "text": "${asked} a change",
    "file": "src/coach/tools.ts",
    "where": "runTool > changeResult > reason",
    "kind": "tool result",
@@ -2326,7 +2277,7 @@
    "change": "new"
   },
   {
-   "text": "tester asked a change",
+   "text": "${asked} a change",
    "file": "src/coach/tools.ts",
    "where": "runTool > rChange > reason",
    "kind": "tool result",
@@ -2384,13 +2335,6 @@
   {
    "text": "tester asked",
    "file": "src/coach/tools.ts",
-   "where": "runTool > cancelResult",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
    "where": "runTool",
    "kind": "tool result",
    "change": "moved from src/coach/tools.ts (runTool > result > why)"
@@ -2431,13 +2375,6 @@
    "change": "new"
   },
   {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > stopResult",
-   "kind": "tool result",
-   "change": "new"
-  },
-  {
    "text": "The ${other} is now their one text around the step: it can't be turned off while this one is off; when it goes is theirs to choose.",
    "file": "src/coach/tools.ts",
    "where": "runTool > last",
@@ -2473,13 +2410,6 @@
    "change": "new"
   },
   {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > startResult",
-   "kind": "tool result",
-   "change": "moved from src/coach/tools.ts (runTool > result > why)"
-  },
-  {
    "text": "Nothing goes from it today; it starts on its next day.",
    "file": "src/coach/tools.ts",
    "where": "runTool > today",
@@ -2492,13 +2422,6 @@
    "where": "runTool > added > why",
    "kind": "tool result",
    "change": "new"
-  },
-  {
-   "text": "tester asked",
-   "file": "src/coach/tools.ts",
-   "where": "runTool > added > reason",
-   "kind": "tool result",
-   "change": "moved from src/coach/tools.ts (runTool > result > why)"
   },
   {
    "text": "Today's goes at ${localClock(dueAt, tester.timeZone)}.",
@@ -2569,6 +2492,62 @@
    "where": "NO_RULE",
    "kind": "tool error",
    "change": "new"
+  },
+  {
+   "text": "${rule.title}: ${e.purpose}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > what",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "| from the team",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > whose",
+   "kind": "tool result",
+   "change": "new"
+  },
+  {
+   "text": "| from the team: not yours to change",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > whose",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > whose)"
+  },
+  {
+   "text": "| they asked",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList > whose",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool > whose)"
+  },
+  {
+   "text": "- ${e.id} | ${localClock(e.dueAt, tester.timeZone)} ${e.dueAt.toISOString().slice(0, 10)} | ${what}${whose}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
+  },
+  {
+   "text": "- rule ${r.key ?? r.id} | ${r.title} | ${JSON.stringify(r.days)} ${r.window.from}-${r.window.to} | ${r.active ? \"on\" : \"off\"}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
+  },
+  {
+   "text": "- rule ${EXTRAS} | texts the planner adds on its own, beyond these | ${tester.plannerExtras ? \"on\" : \"off\"}",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
+  },
+  {
+   "text": "Planned texts, then repeating texts:",
+   "file": "src/coach/tools.ts",
+   "where": "scheduleList",
+   "kind": "tool result",
+   "change": "moved from src/coach/tools.ts (runTool)"
   },
   {
    "text": "That text is from the team: it isn't yours to change or cancel.",

@@ -58,6 +58,9 @@ beforeEach(async () => {
   });
   await t.db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: "hi", createdAt: new Date("2026-11-30T20:00:00Z") });
   await copyRulesForTester(t.db, tester.id);
+  // #445: seed a step with its expected work time so manage_schedule's loadStepSchedule finds step days.
+  const { seedCommittedDays } = await import("./helpers.js");
+  await seedCommittedDays(t.db, tester, et("12:00", "2026-11-30"), TUE, 7, "14:00");
 });
 afterEach(async () => {
   await t.close();
