@@ -32,8 +32,8 @@ const PAGE = splitVoicePage(loadVoiceDoc());
 // designer, the judge and the nightly writer. Banned terms are scanned here.
 // ---------------------------------------------------------------------------
 
-const toolText = (t: { name: string; description: string; input_schema: unknown }) =>
-  [t.name, t.description, JSON.stringify(t.input_schema)].join(" ");
+const toolText = (t: { name: string; description?: string; input_schema: unknown }) =>
+  [t.name, t.description ?? "", JSON.stringify(t.input_schema)].join(" ");
 
 const ALL_TOOLS = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL, ...DESIGNER_TOOLS, ...JUDGE_TOOLS, ...WRITER_TOOLS];
 
