@@ -1787,7 +1787,7 @@
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > judge_step > description",
    "kind": "tool description",
-   "change": "new"
+   "reason": "a verdict has to rest on what they agreed or sent"
   },
   {
    "text": "e: ref",
@@ -1818,7 +1818,7 @@
    "file": "src/coach/tools.ts",
    "where": "TOOL_DEFINITIONS > judge_step > description",
    "kind": "tool description",
-   "change": "new"
+   "rule": false
   },
   {
    "text": "Accept a goal proposal from the planning pass. Create the goal page and commitment next.",
