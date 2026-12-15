@@ -94,7 +94,7 @@ export async function getMilestonesForCommitment(db: Db, commitmentId: string): 
         eq(memoryEntries.type, "milestone"),
       ),
     )
-    .orderBy(asc(memoryEntryAccountability.orderKey));
+    .orderBy(asc(sql`cast(${memoryEntryAccountability.orderKey} as double precision)`));
   return rows.map((r, i) => ({ entry: r.entry, detail: r.detail, label: `M${i + 1}` }));
 }
 
@@ -234,9 +234,11 @@ export async function insertMilestone(
       highKey = milestones[beforeIdx]!.detail.orderKey;
       lowKey = null;
     } else if (opts.beforeLabel === null) {
-      // Insert after the last
+      // N29: insert after afterLabel — use the real next milestone as the upper bound
+      // when afterLabel isn't last, so the new key falls between them.
       lowKey = milestones[afterIdx]!.detail.orderKey;
-      highKey = null;
+      const nextIdx = afterIdx + 1;
+      highKey = nextIdx < milestones.length ? milestones[nextIdx]!.detail.orderKey : null;
     } else {
       lowKey = milestones[afterIdx]!.detail.orderKey;
       highKey = milestones[beforeIdx]!.detail.orderKey;
@@ -376,6 +378,12 @@ export async function replaceMilestone(
       detailPatch.byDate = opts.date.by ?? null;
       detailPatch.fromDate = opts.date.from ?? null;
       detailPatch.toDate = opts.date.to ?? null;
+      // N31: keep the entry's `when` in sync with the primary date
+      const newWhen = opts.date.by ?? opts.date.from ?? null;
+      await tx
+        .update(memoryEntries)
+        .set({ when: newWhen, updatedAt: new Date() })
+        .where(eq(memoryEntries.id, target.entry.id));
     }
     if (Object.keys(detailPatch).length > 0) {
       await updateAccountabilityDetail(tx, target.entry.id, detailPatch);
@@ -419,6 +427,7 @@ export async function closeMilestone(
     await updateAccountabilityDetail(tx, target.entry.id, {
       closedByLogId: opts.logEntryId,
       closedOn: today,
+      orderKey: null, // free the unique slot
     });
 
     return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
@@ -460,6 +469,7 @@ export async function dropMilestone(
 
     await updateAccountabilityDetail(tx, target.entry.id, {
       dropReason: opts.reason,
+      orderKey: null, // free the unique slot
     });
 
     return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
@@ -467,6 +477,153 @@ export async function dropMilestone(
   if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
     const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
     if (detail) await opts.scheduleHook.onAccountabilityChange(db, detail.testerId, new Date());
+  }
+  return txResult;
+}
+
+// ─── Set route (N28, DEC-21) ──────────────────────────────────────────
+
+export interface SetRouteMilestone {
+  /** Existing label (M1, M2…) to keep, or null for a new milestone. */
+  label?: string;
+  text: string;
+  measure?: MeasureInput;
+  date?: MilestoneDateInput;
+  isFinal?: boolean;
+}
+
+/**
+ * N28, DEC-21: set the entire route in one call, replacing insert-one-at-a-time.
+ * Existing milestones matched by label are updated in place (text, measure, date, position).
+ * New milestones (no label) are created. Existing milestones not in the list are dropped.
+ * One route-version bump for the whole operation.
+ */
+export async function setRoute(
+  db: Db,
+  opts: {
+    commitmentId: string;
+    goalPageId: string;
+    testerId: string;
+    milestones: SetRouteMilestone[];
+    seenVersion: number;
+    sourceMessageId?: string;
+    changelog?: ChangelogCtx;
+    scheduleHook?: ScheduleHook;
+  },
+): Promise<MilestoneResult> {
+  const hadMilestonesBefore = (await getMilestonesForCommitment(db, opts.commitmentId)).length > 0;
+
+  const txResult: MilestoneResult = await db.transaction(async (tx) => {
+    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (versionErr) return versionErr;
+
+    const existing = await getMilestonesForCommitment(tx, opts.commitmentId);
+    const existingMap = new Map(existing.map((m) => [m.label, m]));
+
+    // Validate: at most one isFinal and it must be last
+    const finalIdx = opts.milestones.findIndex((m) => m.isFinal);
+    if (finalIdx !== -1 && finalIdx !== opts.milestones.length - 1) {
+      return { ok: false, error: "A final milestone must be last in the order.", currentOrder: existing };
+    }
+
+    // Validate: no duplicate labels
+    const labels = opts.milestones.filter((m) => m.label).map((m) => m.label!);
+    if (new Set(labels).size !== labels.length) {
+      return { ok: false, error: "Duplicate labels in the route.", currentOrder: existing };
+    }
+
+    // Validate: all referenced labels exist
+    for (const m of opts.milestones) {
+      if (m.label && !existingMap.has(m.label)) {
+        return { ok: false, error: `Label ${m.label} not found.`, currentOrder: existing };
+      }
+    }
+
+    // Drop milestones no longer in the route (clear orderKey to free the unique slot)
+    const keptLabels = new Set(labels);
+    for (const m of existing) {
+      if (!keptLabels.has(m.label) && m.entry.status === "open") {
+        await tx
+          .update(memoryEntries)
+          .set({ status: "dropped", updatedAt: new Date() })
+          .where(eq(memoryEntries.id, m.entry.id));
+        await updateAccountabilityDetail(tx, m.entry.id, { dropReason: "replaced by set_route", orderKey: null });
+      }
+    }
+
+    // Move kept milestones to temporary negative keys to avoid unique-constraint
+    // collisions when reassigning positions (e.g. M3 key "3" → new position "2").
+    for (const m of existing) {
+      if (keptLabels.has(m.label)) {
+        await updateAccountabilityDetail(tx, m.entry.id, { orderKey: `-${m.detail.orderKey}` });
+      }
+    }
+
+    // Create or update each milestone in order
+    for (let i = 0; i < opts.milestones.length; i++) {
+      const spec = opts.milestones[i]!;
+      const orderKey = String(i + 1);
+
+      if (spec.label) {
+        // Update existing milestone
+        const ex = existingMap.get(spec.label)!;
+        const entryPatch: { text?: string; when?: string | null; updatedAt: Date } = { updatedAt: new Date() };
+        if (spec.text !== ex.entry.text) entryPatch.text = spec.text;
+        if (spec.date) entryPatch.when = spec.date.by ?? spec.date.from ?? null;
+        await tx.update(memoryEntries).set(entryPatch).where(eq(memoryEntries.id, ex.entry.id));
+
+        const detailPatch: Partial<MemoryEntryAccountability> = { orderKey };
+        if (spec.measure) {
+          detailPatch.measureType = spec.measure.type;
+          detailPatch.measureLabel = spec.measure.label;
+          detailPatch.measureAmount = String(spec.measure.amount);
+          detailPatch.measureDirection = spec.measure.direction ?? null;
+        }
+        if (spec.date) {
+          detailPatch.byDate = spec.date.by ?? null;
+          detailPatch.fromDate = spec.date.from ?? null;
+          detailPatch.toDate = spec.date.to ?? null;
+        }
+        detailPatch.isFinal = spec.isFinal ?? null;
+        await updateAccountabilityDetail(tx, ex.entry.id, detailPatch);
+      } else {
+        // Create new milestone
+        const entry = await addEntry(tx, {
+          pageId: opts.goalPageId,
+          testerId: opts.testerId,
+          type: "milestone",
+          text: spec.text,
+          when: spec.date?.by ?? spec.date?.from ?? undefined,
+          sourceMessageId: opts.sourceMessageId,
+        }, new Date(), opts.changelog);
+
+        await addAccountabilityDetail(tx, entry.id, opts.testerId, {
+          commitmentId: opts.commitmentId,
+          orderKey,
+          measureType: spec.measure?.type ?? null,
+          measureLabel: spec.measure?.label ?? null,
+          measureAmount: spec.measure ? String(spec.measure.amount) : null,
+          measureDirection: spec.measure?.direction ?? null,
+          isFinal: spec.isFinal ?? null,
+          byDate: spec.date?.by ?? null,
+          fromDate: spec.date?.from ?? null,
+          toDate: spec.date?.to ?? null,
+        });
+      }
+    }
+
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+  });
+
+  if (txResult.ok) {
+    // Create pre-milestone rules when a commitment gets its first milestone
+    if (!hadMilestonesBefore && txResult.milestones.length > 0) {
+      const { createPreMilestoneRules } = await import("../planning/rules.js");
+      await createPreMilestoneRules(db, opts.testerId, opts.commitmentId);
+    }
+    if (opts.scheduleHook?.onAccountabilityChange) {
+      await opts.scheduleHook.onAccountabilityChange(db, opts.testerId, new Date());
+    }
   }
   return txResult;
 }
