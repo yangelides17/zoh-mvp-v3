@@ -59,14 +59,14 @@ export async function syncRuleDefaults(db: Db): Promise<RuleDefault[]> {
         const now = new Date();
         const [updated] = await db
           .update(ruleDefaults)
-          .set({ guidance: def.guidance, days: def.days, window: def.window, required: def.required, phase: def.phase, version, updatedAt: now })
+          .set({ guidance: def.guidance, days: def.days, window: def.window, required: def.required, phase: def.phase, windowType: def.windowType, daySemantics: def.daySemantics, version, updatedAt: now })
           .where(eq(ruleDefaults.id, row.id))
           .returning();
         saved.push(updated!);
         // Uncustomized copies follow the new default entirely.
         await db
           .update(rules)
-          .set({ guidance: def.guidance, days: def.days, window: def.window, required: def.required, phase: def.phase, defaultVersion: version, updatedAt: now })
+          .set({ guidance: def.guidance, days: def.days, window: def.window, required: def.required, phase: def.phase, windowType: def.windowType, daySemantics: def.daySemantics, defaultVersion: version, updatedAt: now })
           .where(and(eq(rules.defaultId, row.id), eq(rules.customized, false)));
         // A customized copy whose wording is still the old default's gets the new wording, keeping its own times,
         // days and settings (Yanni, Dec 5); one whose wording was changed keeps it.
@@ -87,6 +87,8 @@ export async function syncRuleDefaults(db: Db): Promise<RuleDefault[]> {
           window: def.window,
           required: def.required,
           phase: def.phase,
+          windowType: def.windowType,
+          daySemantics: def.daySemantics,
           version: def.version,
         })
         .returning();
@@ -126,6 +128,8 @@ export async function copyRulesForTester(db: Db, testerId: string, defaults?: Ru
       window: def.window as { from: string; to: string },
       required: def.required,
       phase: def.phase,
+      windowType: def.windowType,
+      daySemantics: def.daySemantics,
       active: true,
     });
   }

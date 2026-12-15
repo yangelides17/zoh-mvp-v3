@@ -138,3 +138,13 @@ export function isPastMemoryRunAt(now: Date, timeZone: string): boolean {
 }
 
 export { MAX_NIGHTLY_ATTEMPTS, RETRY_AFTER_MS, INACTIVE_DAYS };
+
+/** Sonnet 5.5 cost per API response. usage.input already excludes cache reads/writes. */
+export function plannerCost(usage: { input: number; cacheRead?: number; cacheWrite?: number; output: number }): number {
+  return (
+    usage.input * 3 / 1_000_000 +
+    (usage.cacheRead ?? 0) * 0.3 / 1_000_000 +
+    (usage.cacheWrite ?? 0) * 3.75 / 1_000_000 +
+    usage.output * 15 / 1_000_000
+  );
+}

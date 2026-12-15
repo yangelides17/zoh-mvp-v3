@@ -1162,52 +1162,18 @@ describe("nightly writer tools", () => {
 // ─── writeDay integration ─────────────────────────────────────────
 
 describe("writeDay", () => {
-  it("missing goal page triggers end-of-pass prompt", async () => {
-    // Update tester's contextStartedAt to before the day we're filing
-    const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
-    await db.update(testers).set({ contextStartedAt: earlyAt, consentAt: earlyAt }).where(eq(testers.id, tester.id));
-    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
-
-    // Insert an inbound message on the right day
-    const dayAt = zonedTime("2025-10-06", "10:00", TZ);
-    const [dayMsg] = await db.insert(messages).values({
-      direction: "inbound", contactNumber: PHONE, content: "Hey coach",
-      sentAt: dayAt, createdAt: dayAt,
-    }).returning();
-
-    // Set up a tester with a tracker goal but no goal page
-    await db.insert(testerGoals).values({
-      testerId: tester.id, goalSlug: "exercise", role: "focus",
-    });
-
-    const { root } = await ensureRequiredPages(db, tester, at);
-    const rootRef = `p:${root.id.slice(0, 8)}`;
-
-    // The writer model: first the compare step, then rounds of tool calls
-    const writer = new FakeClaudeModel();
-    writer.script(
-      // Compare step response (no atoms)
-      "[]",
-      // Round 1: open root
-      { tools: [{ name: "open_pages", input: { pages: [rootRef] } }] },
-      // Round 2: write daily summary
-      { tools: [{ name: "write_daily_summary", input: { text: "Sam texted about his day." } }] },
-      // Round 3 (goal page prompt): create area
-      { tools: [{ name: "create_page", input: { parent: rootRef, kind: "area", title: "Exercise" } }] },
-      // Round 4: done
-      "Done",
+  it("#445: is shown that day's steps as they stand, each with its verdict and what they logged, so counted proof is never filed as missing", async () => {
+    const { seedCommitment, seedJudgedStep, seedStep } = await import("./helpers.js");
+    const { loadDaySteps } = await import("../src/coach/today.js");
+    const { stepLine } = await import("../src/memory/keeper.js");
+    const { weekStart } = await import("../src/coach/week.js");
+    const c = await seedCommitment(db, tester, zonedTime("2026-12-01", "12:00", TZ));
+    expect(stepLine(await loadDaySteps(db, tester.id, "2026-12-02", weekStart("2026-12-02")))).toBe("THEIR STEPS THAT DAY: none on record");
+    await seedJudgedStep(db, tester, c, "2026-12-02", "kept", { text: "Read 10 pages", log: "Read 12 pages on the train", amount: ["12", "pages"] });
+    await seedStep(db, tester, c, "2026-12-02", ["21:00"], "One line about what you read");
+    expect(stepLine(await loadDaySteps(db, tester.id, "2026-12-02", weekStart("2026-12-02")))).toBe(
+      'THEIR STEPS THAT DAY:\n- "Read 10 pages": kept; logged: "Read 12 pages on the train" (12 pages)\n- "One line about what you read": not judged yet',
     );
-
-    const checker = new FakeClaudeModel("SAFE");
-    const result = await writeDay(db, writer, checker, tester, "2025-10-06", at);
-    expect(result).toBe(true);
-
-    // Check that the writer received a prompt about missing goal pages
-    const allUserMsgs = writer.requests.flatMap((r) =>
-      r.messages.filter((m) => m.role === "user").map((m) => (typeof m.content === "string" ? m.content : "")),
-    );
-    const goalPrompt = allUserMsgs.some((content) => content.includes("tracker goals still need a goal page"));
-    expect(goalPrompt).toBe(true);
   });
 });
 
@@ -1784,7 +1750,7 @@ describe("#410 progress, extraction, tools", () => {
     expect(filed!.unit).toBe("%");
   });
 
-  it("overnight ordering: stepDesign runs after writeDay", async () => {
+  it("overnight ordering: planningPass runs after writeDay", async () => {
     const order: string[] = [];
     const fakeModel = new FakeClaudeModel("I will write a summary.");
     const keeper = createMemoryKeeper({
@@ -1793,8 +1759,7 @@ describe("#410 progress, extraction, tools", () => {
       model: fakeModel,
       checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [PHONE],
-      stepDesign: async () => { order.push("stepDesign"); },
-      afterMemoryPass: async () => { order.push("afterMemoryPass"); },
+      planningPass: async () => { order.push("planningPass"); },
     });
 
     const dayAt = zonedTime("2025-10-08", "03:00", TZ);
@@ -1805,9 +1770,7 @@ describe("#410 progress, extraction, tools", () => {
     });
 
     await keeper.tick(dayAt);
-    expect(order).toContain("stepDesign");
-    expect(order).toContain("afterMemoryPass");
-    expect(order.indexOf("stepDesign")).toBeLessThan(order.indexOf("afterMemoryPass"));
+    expect(order).toContain("planningPass");
   });
 
   it("styleNotes not read or written by save_preference", async () => {

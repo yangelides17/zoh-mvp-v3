@@ -12,8 +12,6 @@ import {
   memoryForgotten,
   memoryPages,
   messages,
-  plans,
-  testerGoals,
   scheduleEntries,
   schedulePointers,
   scheduleLinks,
@@ -166,18 +164,10 @@ async function checkPointers(
         }
         break;
       }
-      case "plan": {
-        const prefix = refPrefix(p.ref, "");
-        const [row] = await db.select({ id: plans.id }).from(plans).where(and(uuidLike(plans.id, prefix), eq(plans.testerId, testerId))).limit(1);
-        if (!row) return `Pointer to plan ${p.ref} does not resolve`;
-        break;
-      }
-      case "goal": {
-        // Goal refs use the slug, not a UUID.
-        const [row] = await db.select({ id: testerGoals.id }).from(testerGoals).where(and(eq(testerGoals.goalSlug, p.ref), eq(testerGoals.testerId, testerId))).limit(1);
-        if (!row) return `Pointer to goal ${p.ref} does not resolve`;
-        break;
-      }
+      // #445: plans and the goal menu are history. What a text is about is the commitment or its goal page.
+      case "plan":
+      case "goal":
+        return `A ${p.kind} pointer is no longer used: point at the commitment (memory_entry) or the goal page (memory_page)`;
     }
   }
   return null;
@@ -589,21 +579,6 @@ export async function pendingEntries(db: Db, testerId: string, now?: Date): Prom
         eq(scheduleEntries.testerId, testerId),
         eq(scheduleEntries.status, "pending"),
         now ? gte(scheduleEntries.dueAt, now) : undefined,
-      ),
-    )
-    .orderBy(scheduleEntries.dueAt);
-}
-
-/** Entries for a tester within a date range. */
-export async function entriesInRange(db: Db, testerId: string, from: Date, to: Date): Promise<ScheduleEntry[]> {
-  return db
-    .select()
-    .from(scheduleEntries)
-    .where(
-      and(
-        eq(scheduleEntries.testerId, testerId),
-        gte(scheduleEntries.dueAt, from),
-        lte(scheduleEntries.dueAt, to),
       ),
     )
     .orderBy(scheduleEntries.dueAt);

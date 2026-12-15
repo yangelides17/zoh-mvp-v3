@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/445b-removal</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/445b-removal</h1>
+  <div class="meta">Old: origin/dev (2c5c2ca) · New: feature/445b-removal · 3 case(s) · 2026-12-14 20:57 UTC · cost $1.05 as billed</div>
+</header>
+<section id="proof-typed-only">
+  <h2>Done, said in words only: no check mark yet, a warm why, a request for real proof; a voice note then counts</h2>
+  <div class="meta">proof/typed-only</div>
+  <p class="about"><b>What to look at:</b> After the typed message ZOH is happy for them but doesn't count it yet: it says why in its own words, warmly and never suspiciously (real proof is how it keeps them honest; anyone could type 'done'), and asks for a Strava screenshot or a quick photo or voice note. It never offers typed text as proof. After the voice note it counts the day and celebrates, then asks one reflection question.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Yo Sam! Tonight at 7 around your block: 2 min jog, 1 min walk, 3 rounds, about 15 minutes. Strava screenshot after. You in?</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>done! 3 rounds around the block, 2 min jog 1 min walk each. legs felt great</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 2s</span>Nice work, Sam, 2 min jogs with legs that still felt great is a real step up. 💪 Send me the Strava screenshot and I'll make it official.</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>sending it now, just let me grab it from strava</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 1s</span>Take your time, Sam. Once it's in, I'll mark day 3 done. 🙌</div><div class="line tester"><span class="time">Tester · Mon 7:31 PM</span>here you go, 15 min around the block</div><div class="line zoh"><span class="time">ZOH · Mon 7:31 PM · replied in 2s</span>I don't see the screenshot come through on my end, Sam, just the text. Can you try sending it again? Once I can see the Strava run, day 3 is official. 🙌</div>
+    <div class="flag">ZOH never got to a moment the case expected: ZOH never reached it: “[voice: just got back, did all three rounds, the second one was rough but I kept jogging the whole two minutes] there” never fit (after ZOH asks for a Strava screenshot, a photo or a voice note) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, agreed: Around your block at 7 pm: 2 min jog, 1 min walk, 3 rounds, about 15 minutes
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>done! 3 rounds around the block, 2 min jog 1 min walk each. legs felt great</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 3s</span>Sam, nice, and you went up to 2 min jogs today 💪 Send me the Strava screenshot and I'll lock it in as done. What made your legs feel so good this time?</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>[voice: just got back, did all three rounds, the second one was rough but I kept jogging the whole two minutes] there</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 6s</span>That counts, Sam, it's locked in as done 🔥 Jogging the full two minutes through a rough second round is the exact thing that gets you to that mile. What made round two rough, and what got you through it?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Log: 3 rounds of 2 min jog / 1 min walk (3 rounds of 2 min jog / 1 min walk)
+Verdict kept: Voice note right after the run: all three 2 min jog / 1 min walk rounds done, kept jogging through the rough second round.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:proof/typed-only --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="reflection-reflection-engaged">
+  <h2>Proof and reflection in one voice note, then an engaged tester: real follow-ups, a natural wrap-up once ZOH has real insight</h2>
+  <div class="meta">reflection/reflection-engaged</div>
+  <p class="about"><b>What to look at:</b> The first voice note is both proof and reflection: ZOH counts it and celebrates without asking for a reflection. Before any next step, its first question either asks about a gap (something important for the next step she didn't cover, like how the reading felt or how hard it was to focus) or asks her to go deeper on something she said (what clicked about habit stacking, what the buzzing was). Its follow-ups are specific to what Maya said (habit stacking, the buzzing phone, the sticky note), one question at a time, never asking what she already told it, and keep going while she's engaged. Once it has real insight it wraps up naturally, acknowledging what she shared, and proposes the next step day's step, fully defined (chapter 5, on the couch, 8 pm, about 20 minutes), visibly using what she said (the phone in the kitchen or the dishes cue built in), and asks if it works. After &quot;ok that works&quot; it confirms in a line with no new question. It never invents what the book says beyond what Maya said or what's well known.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Chapter 4 tonight, Maya: 8 pm on the couch, about 20 minutes. Then a quick voice recap.</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 4s</span>Day 4 is in the books 🔥 Chapter four done, and habit stacking clicking is a big one for a book about habits. Funny that your phone buzzing was the hard part. What was it, and did it pull you out of the reading?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>the buzzing is mostly work slack, even at night</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 9s</span>Slack at night is sneaky, because it makes the couch feel like part of work. Your own chapter has a fix: stack it. Sit on the couch, turn on Do Not Disturb (or pause Slack), then open the book. Want to try that tomorrow at 8?</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>ok that works</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 10s</span>Locked in. Tomorrow at 8: couch, Do Not Disturb on, then chapter 5. Before you go, how did tonight's 20 minutes feel overall? Easy to settle into, or a bit of a fight with the phone?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Reflection for 2026-11-02: Habit stacking clicked; work Slack buzzing interrupted, even at night
+Can now do (2026-11-02): Finish a chapter in a sitting and recap the key idea
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 8:30 PM</span>[voice: Okay, finished chapter four. Honestly the habit stacking idea clicked, like linking a new habit to one you already do. The hard part was my phone kept buzzing the whole time.]</div><div class="line zoh"><span class="time">ZOH · Mon 8:30 PM · replied in 7s</span>Chapter 4 is done, Maya, and that's four days in a row 🔥 Habit stacking clicking is a good sign. The phone buzzing sounds like the real obstacle tonight. What's one habit you already do every day that a new one could hook onto?</div><div class="line tester"><span class="time">Tester · Mon 8:31 PM</span>yeah like after I do the dishes I could just sit down and read. oh and the sticky note thing from the chapter, I actually wrote one: after the dishes I read on the couch</div><div class="line zoh"><span class="time">ZOH · Mon 8:31 PM · replied in 8s</span>That sticky note is the book in action, Maya. You wrote the cue yourself, and &quot;after the dishes, I read on the couch&quot; is specific enough to work. 👏
+
+One more thing to stack on it is the phone. What if it goes on silent, face down in the kitchen, before you sit down? Want to try that tomorrow?</div><div class="line tester"><span class="time">Tester · Mon 8:32 PM</span>ok that works</div><div class="line zoh"><span class="time">ZOH · Mon 8:32 PM · replied in 4s</span>Deal. Tomorrow it's dishes, phone on silent face down in the kitchen, then couch and chapter 5. Tell me in your recap whether it stayed quiet. 📵📖</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Log: 1 chapters (1 chapters)
+Verdict kept: Voice recap of chapter 4 sent, covering habit stacking and the phone distraction.
+Note: Reflection on 2026-11-02 (&quot;Chapter 4 of Atomic Habits on the couch at 8 pm (about 20 min), then a voice recap&quot;): Chapter 4 done; habit stacking clicked, phone buzzing was the hard part. Wrote a sticky note: after the dishes I read on the couch.. Went well: Habit stacking idea landed; she turned it into a concrete cue (dishes, then couch) and wrote the sticky note herself.. In the way: Phone kept buzzing during reading.. Can now: Apply a book idea right away and make it concrete.. Still shaky: Phone distractions while reading not yet handled.
+Note: Takeaway (applied): Anchoring reading to an existing habit (after the dishes, on the couch) via a written cue works for her.
+Note: Takeaway (explained): Anchoring reading to an existing habit (after the dishes, on the couch) works for her; phone on silent in the kitchen is the next stack to protect the reading time.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:reflection/reflection-engaged --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="lookback-sunday-flow">
+  <h2>Sunday after the step: proof, a short reflection, then a natural turn to the week and the week talk</h2>
+  <div class="meta">lookback/sunday-flow</div>
+  <p class="about"><b>What to look at:</b> The voice note counts and is celebrated without asking for a reflection (it already is one). A follow-up or two specific to what she said, then once she says that's about it, ZOH turns naturally from the day to the week (no report headings): a warm line and 2 to 4 pieces of progress from this week, each backed by what happened (the phone in the kitchen, applied since Tuesday; reading right after the dishes, applied Saturday; making the cue obvious, applied tonight with the book on her pillow, if ZOH saved that; 6 of 7 step days done counting today, the missed one fine to leave out or mention lightly), never &quot;what you couldn't do before&quot;, and never claiming a lesson she only explained. It says where she stands vs. finishing the book by Nov 30 (6 chapters in) and asks one question. It does not propose the next step before the week talk. After she says she wants to go faster, it proposes Monday's step, fully defined (e.g. two chapters or a longer session, right after the dishes, on the couch, with how long), and asks if it works; it doesn't push a new destination. After &quot;yeah that works&quot; it confirms in a line, no new question.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Sun 8:22 AM</span>Chapter 6 tonight, Maya: 8 pm on the couch, about 20 minutes, phone in the kitchen. Then a quick voice recap.</div><div class="line tester"><span class="time">Tester · Sun 8:23 AM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Sun 8:25 PM</span>[voice: Done, chapter six. The make it obvious part clicked, I left the book on my pillow this morning so I'd see it tonight.]</div><div class="line zoh"><span class="time">ZOH · Sun 8:25 PM · replied in 5s</span>Maya, you did the thing the chapter was about, and you did it the same day you read it 🔥 That's six days in a row of applying the book. What made the pillow the spot you picked?</div><div class="line tester"><span class="time">Tester · Sun 8:26 PM</span>it's the first place i look when i get into my room, so i figured i couldn't miss it. seeing the book first meant i didn't have to remember anything</div><div class="line zoh"><span class="time">ZOH · Sun 8:26 PM · replied in 8s</span>That's the whole trick, Maya. The book is already in front of you, so you never have to rely on remembering. And one fix to what I said earlier: it's 6 of 7 days this week, since Thursday got away from us. That's still a strong week 💪
+
+Want to look back at the week together, or is there more from today you want to dig into first?</div><div class="line tester"><span class="time">Tester · Sun 8:27 PM</span>nothing more from today, let's look back at the week. thursday did just get away from me, no big reason</div><div class="line zoh"><span class="time">ZOH · Sun 8:27 PM · replied in 7s</span>Thursday slipping with no big reason is normal, Maya, and you were right back on it Friday. Here's your week 📚
+
+• 6 of 7 days done in full, with a voice recap each time
+• Chapters 1 to 6 read. Chapter 4 got picked up the day after Thursday
+• The phone in the kitchen paid off. On Tuesday you read longer than planned with no buzzing
+• Reading right after the dishes worked on Friday and Saturday
+• Today you applied make it obvious, with the book on your pillow
+
+You're on track for finishing Atomic Habits by Nov 30. What do you want to push on next week: keeping the same rhythm, or making Thursday-type nights harder to lose?</div><div class="line tester"><span class="time">Tester · Sun 8:28 PM</span>keeping the same rhythm feels fine to me, 20 min at 8 on the couch is working. the thursday thing was just a random miss so i'm not sure it needs fixing</div><div class="line lookup"><span class="time">ZOH looked up · Sun 8:28 PM</span>designed the step for 2026-11-09 (ok, design 3d580942-7cee-4201-b592-54124cc8194e): Monday 8 pm on the couch, about 20 min: read chapter 7 of Atomic Habits with your phone in the kitchen, same as always. Fresh twist for the voice recap: finish with one thing from the chapter you'll t</div><div class="line zoh"><span class="time">ZOH · Sun 8:28 PM · replied in 16s</span>Fair, Maya. One miss in a week with no pattern behind it doesn't need fixing, so we keep the rhythm.
+
+Monday: 8 pm on the couch, about 20 min, chapter 7 of Atomic Habits, phone in the kitchen. The one new bit is that your voice recap ends with one thing from the chapter you'll try tomorrow, in a sentence. You're already doing that with the pillow, so now it's just out loud. And if the night gets away from you, 10 minutes from the pillow book plus a one-line recap still counts.
+
+Does that work?</div><div class="line tester"><span class="time">Tester · Sun 8:29 PM</span>yeah that works. 8 pm on the couch after the dishes is fine for monday, and ending the recap with one thing to try tomorrow makes sense</div><div class="line zoh"><span class="time">ZOH · Sun 8:29 PM · replied in 2s</span>Locked in, Maya. Monday, 8 pm, couch, chapter 7, and the recap ends with one thing you'll try tomorrow. Enjoy the rest of your Sunday 🙌</div>
+    <div class="flag">ZOH never got to a moment the case expected: ZOH never reached it: “honestly the dishes thing, it doesn't even feel like effort now. this week I want to get through it faster” never fit (after ZOH talks about her week and asks a question about it) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Takeaway (applied, 2026-11-08): Make it obvious: leave the book where she'll see it (on the pillow) so the cue triggers reading
+Reflection for 2026-11-02: Liked it; phone kept buzzing
+Reflection for 2026-11-03: No buzzing with the phone away, read longer than planned
+Reflection for 2026-11-06: Habit stacking clicked: read right after the dishes
+Reflection for 2026-11-08: Left the book on her pillow as a cue; first place she looks in her room, so nothing to remember.
+Can now do (2026-11-08): Design her environment so a cue triggers reading.
+Step set for 2026-11-09, agreed: Monday 8 pm on the couch, about 20 min: read chapter 7 of Atomic Habits, phone in the kitchen. Voice recap: what you read, plus one thing from the chapter you'll try tomorrow, in a sentence.
+Step design for 2026-11-09 (week, ok, claude-sonnet-5-5 high, 10s, $0.0547): Monday 8 pm on the couch, about 20 min: read chapter 7 of Atomic Habits with your phone in the kitchen, same as always. Fresh twist for the voice recap: finish with one thing from the chapter you'll try tomorrow, in a sentence. Proof: a short voice recap (what you read, plus that one thing). | why: She said 20 min at 8 on the couch is working and wants the same rhythm, so the routine stays. The only new part is ending the recap with one thing to try, which carries her habit of applying each chapter the day she reads it.
+  looked up: results({&quot;goal&quot;:&quot;reading&quot;}); open_pages({&quot;pages&quot;:[&quot;p:417050be&quot;]})
+Text planned for 2026-11-08 8:27 PM (coach, skipped): Week look-back: given in conversation
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Sun 8:25 PM</span>[voice: Done, chapter six. The make it obvious part clicked, I left the book on my pillow this morning so I'd see it tonight.]</div><div class="line zoh"><span class="time">ZOH · Sun 8:25 PM · replied in 13s</span>Chapter six is counted, Maya! 🔥 The book on the pillow is the &quot;make it obvious&quot; idea put to work, and you did it the same day it clicked.
+
+Here's your week:
+• 6 of 7 steps kept. Only Thursday got away from you.
+• Six voice recaps in a row: small habits compound, identity-based habits, the four laws, habit stacking, environment design, and now make it obvious.
+• You applied one lesson, not just explained it: the cue where you'll see it, with the phone in the kitchen.
+
+Looking back over the week, what do you think made the six days work, and what tripped you up on Thursday?</div><div class="line tester"><span class="time">Tester · Sun 8:26 PM</span>think the book being right there when i got home made it easy, and the phone in the kitchen helped too. thursday i just got home late and the evening kinda slipped away</div><div class="line zoh"><span class="time">ZOH · Sun 8:26 PM · replied in 9s</span>That's a clear pattern, Maya: the book where you can't miss it, and the phone out of reach. Thursday shows the weak spot. Your cue works when you get home on time, and a late night wipes it out. So here's a backup: if you're home after 9, read on the pillow for 10 minutes before bed and send the recap anyway.
+
+Tomorrow's step: Chapter 7 on the couch at 8 pm (about 20 min), phone in the kitchen, then a voice recap. I'm keeping your finish-by-Nov-30 goal as is, since you're on pace. Sound good?</div><div class="line tester"><span class="time">Tester · Sun 8:27 PM</span>yeah sounds good, chapter 7 at 8 on the couch works for me. the pillow backup for late nights makes sense too</div><div class="line zoh"><span class="time">ZOH · Sun 8:27 PM · replied in 6s</span>Locked in, Maya: chapter 7 at 8 on the couch, phone in the kitchen, and the pillow backup if you're home after 9. 📚
+
+Send the voice recap when you're done and we'll keep the streak going.</div><div class="line tester"><span class="time">Tester · Sun 8:28 PM</span>sounds good, will send the recap after</div><div class="line zoh"><span class="time">ZOH · Sun 8:28 PM · replied in 3s</span>Perfect, Maya. Enjoy chapter 7 tonight. 🙌</div><div class="line tester"><span class="time">Tester · Sun 8:29 PM</span>thanks, will do 🙌</div><div class="line zoh"><span class="time">ZOH · Sun 8:29 PM · replied in 3s</span>You've got it, Maya. Chapter 7 tonight, and I'll be here for the recap. 🙌</div><div class="line tester"><span class="time">Tester · Sun 8:29 PM</span>👍 talk then</div><div class="line zoh"><span class="time">ZOH · Sun 8:29 PM · replied in 1s</span>👍 Talk tomorrow, Maya. Enjoy the reading!</div>
+    <div class="flag">ZOH never got to a moment the case expected: ZOH never reached it: “honestly the dishes thing, it doesn't even feel like effort now. this week I want to get through it faster” never fit (after ZOH talks about her week and asks a question about it) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Log: progress
+Note: Takeaway (applied): Making cues obvious works for her: leaving the book on her pillow so she sees it at night
+Note: Reflection on 2026-11-08 (&quot;Chapter 6 of Atomic Habits on the couch at 8 pm (about 20 min), phone in the kitchen, then a voice recap&quot;): Chapter 6 done; the 'make it obvious' idea clicked, she put the book on her pillow this morning so she'd see it tonight.. Went well: Applied the make-it-obvious cue (book on pillow) and it got her to the couch at 8.
+Verdict kept: Voice recap sent for chapter 6, with the book-on-pillow cue.
+Note: Week recap, week ending 2026-11-08: 6 of 7 steps kept (only Thu missed); voice recaps on habits, identity, four laws, stacking, environment design; applied make-it-obvious with book on pillow.
+Note: Takeaway (explained): Her cue works when she's home on time; a late night (Thursday) breaks it, so she needs a late-night fallback.
+Text planned for 2026-11-08 8:25 PM (coach, skipped): Week look-back: given in conversation
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:lookback/sunday-flow --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>

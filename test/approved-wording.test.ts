@@ -7,7 +7,6 @@
 import { and, asc, eq, gt } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
-import { suggestionRef } from "../src/coach/next-steps.js";
 import { CAPABILITIES } from "../src/console/chat.js";
 import { ANSWER_ALERT, requestRef } from "../src/console/requests.js";
 import { consoleMessages, messages, plans, scheduleEntries, suggestions, testers, type Tester } from "../src/db/schema.js";
@@ -15,7 +14,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type FakeStep, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, noopDayKeeper, postWebhook, type FakeStep, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const TUE = "2026-11-03";
@@ -46,6 +45,8 @@ beforeEach(async () => {
     days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "photo", reason: "Ten pages a night builds the habit.", minutes: 20,
     startDate: "2026-11-02", lockedAt: at("2026-11-01", "12:00"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester, at("2026-11-01", "11:00"), "2026-11-02", 10, "19:00");
 });
 afterEach(async () => {
   await t?.close();
@@ -247,13 +248,4 @@ describe("every type works both ways (#434)", () => {
     expect(alerts).toHaveLength(1);
   });
 
-  it("a plan change with approved wording: raised when it's out, and their yes changes the plan", async () => {
-    await doIt("propose_plan_change", { time: "18:15", why: REASONING, when: "now", text: "Want to move the pages to 6:15, right after dinner?" });
-    await tick(new Date(now.getTime() + 60_000));
-    const s = await theSuggestion();
-    expect(s).toMatchObject({ outcome: "delivered" });
-    model.script({ tools: [{ name: "change_plan", input: { suggestion: suggestionRef(s.id) } }] }, "Done: 6:15 from tonight.");
-    await texts("yes let's do that", new Date(now.getTime() + 30 * 60_000));
-    expect(await theSuggestion()).toMatchObject({ outcome: "agreed" });
-  });
 });

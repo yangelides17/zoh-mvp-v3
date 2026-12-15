@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   ACCOUNTABILITY_ENTRY_TYPES,
@@ -15,6 +15,9 @@ import {
   memoryPages,
   personNotes,
   messages,
+  scheduleEntries,
+  schedulePointers,
+  testers,
   type MemoryChangeKind,
   type MemoryDaily,
   type MemoryEntry,
@@ -240,6 +243,35 @@ export async function updatePage(
   return updated;
 }
 
+/** #444: move a page under another parent, under the same placement rules as creating it there. Its entries and subpages come with it. */
+export async function movePage(db: Db, page: MemoryPage, parent: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<StoreResult<MemoryPage>> {
+  if (PROTECTED_KINDS.includes(page.kind)) return { ok: false, error: `Cannot move a ${page.kind} page (protected).` };
+  const err = page.testerId !== parent.testerId ? "That parent belongs to someone else." : validatePagePlacement(parent, page.kind, page.tier);
+  if (err) return { ok: false, error: err };
+  // Cycle check: walk up from the proposed parent — if we meet the page itself, it's a cycle.
+  let ancestor: MemoryPage | undefined = parent;
+  while (ancestor) {
+    if (ancestor.id === page.id) return { ok: false, error: "Moving a page under itself or one of its descendants would create a cycle." };
+    ancestor = ancestor.parentId ? await getPage(db, ancestor.parentId) : undefined;
+  }
+  const [moved] = await db.update(memoryPages).set({ parentId: parent.id, updatedAt: at }).where(eq(memoryPages.id, page.id)).returning();
+  if (!moved) throw new Error("movePage found no row");
+  if (changelog) {
+    await recordChange(db, page.testerId, changelog.timeZone, "corrected", `moved page "${page.title}" under "${parent.title}"`, at, { pageId: page.id });
+  }
+  return { ok: true, value: moved };
+}
+
+/** #444: move an entry, with its history, to another of the tester's pages. Its source and dates are unchanged. */
+export async function moveEntry(db: Db, entry: MemoryEntry, target: MemoryPage, at: Date, changelog?: ChangelogCtx): Promise<void> {
+  if (entry.testerId !== target.testerId) throw new Error("Cannot move an entry to a page belonging to another tester.");
+  const ids = [entry.id, ...(await getReplacesChain(db, entry.id))];
+  await db.update(memoryEntries).set({ pageId: target.id, updatedAt: at }).where(inArray(memoryEntries.id, ids));
+  if (changelog) {
+    await recordChange(db, entry.testerId, changelog.timeZone, "corrected", `moved to ${target.title}: ${entry.text.slice(0, 150)}`, at, { entryId: entry.id, pageId: target.id });
+  }
+}
+
 export async function deletePage(db: Db, page: MemoryPage): Promise<StoreResult<void>> {
   if (PROTECTED_KINDS.includes(page.kind)) {
     return { ok: false, error: `Cannot delete ${page.kind} page (protected). Delete its entries instead.` };
@@ -454,9 +486,13 @@ export interface ScheduleHook {
   onReplace?: (db: Db, testerId: string, oldEntryId: string, newEntryId: string, now: Date) => Promise<void>;
   onClose?: (db: Db, testerId: string, entryId: string, now: Date) => Promise<void>;
   onPlanChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
+  /** #442: fires when a commitment, milestone, or rhythm is created, replaced, or closed. Triggers an immediate review run. */
+  onAccountabilityChange?: (db: Db, testerId: string, now: Date) => Promise<void>;
 }
 
-/** Replace an entry (the world changed). New entry with replaces_id; old one expired. */
+/** Replace an entry (the world changed). New entry with replaces_id; old one becomes history.
+ *  Commitments and rhythms use "expired" (a version change, not an ending — scoped rules stay).
+ *  Other open types use "dropped". Knowledge types use "expired". */
 export async function replaceEntry(
   db: Db,
   oldEntry: MemoryEntry,
@@ -465,17 +501,79 @@ export async function replaceEntry(
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
 ): Promise<MemoryEntry> {
-  // Types with open/done/dropped status → close as "dropped".
-  // Types with current/expired status → close as "expired".
-  const openDroppedTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "step", "log"];
-  const closeStatus = openDroppedTypes.includes(oldEntry.type) ? "dropped" : "expired";
+  // #443: commitment and rhythm version changes use "expired" (history, not an ending).
+  // A real end (done/dropped/forgotten) goes through closeEntry, which stops scoped rules.
+  const VERSION_CHANGE_TYPES = new Set(["commitment", "rhythm"]);
+  const openDroppedTypes = ["todo", "event", "followup", "milestone", "step", "log"];
+  const closeStatus = VERSION_CHANGE_TYPES.has(oldEntry.type) ? "expired"
+    : openDroppedTypes.includes(oldEntry.type) ? "dropped"
+    : "expired";
   await db.update(memoryEntries).set({ status: closeStatus, updatedAt: at }).where(eq(memoryEntries.id, oldEntry.id));
-  // Pass changelog so addEntry records a "replaced" row (not a separate "added").
   const newEntry = await addEntry(db, { ...newInput, replacesId: oldEntry.id }, at, changelog);
+
+  // #443: for commitment/rhythm version changes, move everything that points at the old entry.
+  if (VERSION_CHANGE_TYPES.has(oldEntry.type)) {
+    await migrateReferences(db, oldEntry, newEntry);
+  }
+
   // #334: notify the schedule about the replacement.
   await scheduleHook?.onReplace?.(db, oldEntry.testerId, oldEntry.id, newEntry.id, at);
+  // #442: accountability kind changes trigger a review run of the planning pass.
+  const ACCOUNTABILITY_CHANGE_TYPES = new Set(["commitment", "milestone", "rhythm"]);
+  if (ACCOUNTABILITY_CHANGE_TYPES.has(oldEntry.type)) {
+    await scheduleHook?.onAccountabilityChange?.(db, oldEntry.testerId, at);
+  }
+  // #443: no stopScopedRules on replace — only closeEntry (a real end) stops them.
   return newEntry;
 }
+
+/**
+ * #443: move all references from the old commitment/rhythm to the new version.
+ * Runs inside replaceEntry so the old version's milestones, rhythms, steps, rules
+ * and needs all point at the new version.
+ */
+async function migrateReferences(db: Db, oldEntry: MemoryEntry, newEntry: MemoryEntry): Promise<void> {
+  if (oldEntry.type === "commitment") {
+    // All commitment_id references (milestones, steps, etc.) — move all, including closed
+    // steps, since the commitment_id is useful for history queries.
+    await db.update(memoryEntryAccountability)
+      .set({ commitmentId: newEntry.id })
+      .where(and(eq(memoryEntryAccountability.commitmentId, oldEntry.id)));
+
+    // Rhythms: serves_commitments array
+    const { rhythmNeeds: rnTable, silenceNeeds: snTable } = await import("../db/schema.js");
+    const rhythmRows = await db.select({ entryId: memoryEntryAccountability.entryId, serves: memoryEntryAccountability.servesCommitments })
+      .from(memoryEntryAccountability)
+      .where(sql`${oldEntry.id} = ANY(${memoryEntryAccountability.servesCommitments})`);
+    for (const r of rhythmRows) {
+      const updated = (r.serves ?? []).map((id: string) => id === oldEntry.id ? newEntry.id : id);
+      await db.update(memoryEntryAccountability).set({ servesCommitments: updated }).where(eq(memoryEntryAccountability.entryId, r.entryId));
+    }
+
+    // Scoped rules
+    const { rules } = await import("../db/schema.js");
+    await db.update(rules).set({ scope: newEntry.id }).where(eq(rules.scope, oldEntry.id));
+
+    // Silence needs
+    await db.update(snTable).set({ commitmentId: newEntry.id }).where(eq(snTable.commitmentId, oldEntry.id));
+
+    // Rhythm needs
+    await db.update(rnTable).set({ commitmentId: newEntry.id }).where(eq(rnTable.commitmentId, oldEntry.id));
+
+    // route_version is carried by the caller (changeCommitment) after creating the detail row,
+    // since the detail doesn't exist yet at this point.
+  }
+
+  if (oldEntry.type === "rhythm") {
+    // Rhythm needs: rhythm_id
+    const { rhythmNeeds: rnTable } = await import("../db/schema.js");
+    await db.update(rnTable).set({ rhythmId: newEntry.id }).where(eq(rnTable.rhythmId, oldEntry.id));
+
+    // Serves_commitments stays on the new version's detail (the coach provides it)
+    // Open steps keep their recorded rhythm_version_id (by design — judged against their version)
+  }
+}
+
 
 /** Close a dated entry (todo/event/followup): done or dropped. */
 export async function closeEntry(
@@ -511,7 +609,56 @@ export async function closeEntry(
   }
   // #334: notify the schedule about the close.
   await scheduleHook?.onClose?.(db, entry.testerId, entry.id, at);
+  // #442: accountability kind changes trigger a review run.
+  if (["commitment", "milestone", "rhythm"].includes(entry.type)) {
+    await scheduleHook?.onAccountabilityChange?.(db, entry.testerId, at);
+  }
+  // #442: stop scoped rules when a commitment ends
+  if (entry.type === "commitment") {
+    const { stopScopedRules } = await import("../planning/rules.js");
+    await stopScopedRules(db, entry.testerId, entry.id, at);
+    // #443: cancel pending wake-ups pointing at this commitment, its milestones, or its steps.
+    await cancelCommitmentWakeups(db, entry.testerId, entry.id, at);
+  }
   return { ok: true, value: updated };
+}
+
+/**
+ * #443: cancel pending schedule entries whose pointers reference a commitment,
+ * any of its milestones, or any of its steps.
+ */
+async function cancelCommitmentWakeups(db: Db, testerId: string, commitmentId: string, at: Date): Promise<void> {
+  // Collect the commitment ref + all milestone and step refs under it
+  const refs = new Set<string>();
+  refs.add(commitmentId.slice(0, REF_LENGTH));
+  const linked = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntryAccountability.commitmentId, commitmentId),
+      inArray(memoryEntries.type, ["milestone", "step"]),
+    ));
+  for (const r of linked) refs.add(r.id.slice(0, REF_LENGTH));
+
+  if (refs.size === 0) return;
+
+  // Find pending entries with pointers matching any of these refs
+  const pending = await db
+    .select({ id: scheduleEntries.id })
+    .from(scheduleEntries)
+    .where(and(eq(scheduleEntries.testerId, testerId), eq(scheduleEntries.status, "pending")));
+
+  const { cancelEntry } = await import("../schedule/store.js");
+  for (const entry of pending) {
+    const pointers = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry.id));
+    const matchesCommitment = pointers.some((p) =>
+      p.kind === "memory_entry" && refs.has(p.ref.slice(0, REF_LENGTH)),
+    );
+    if (matchesCommitment) {
+      await cancelEntry(db, entry.id, "commitment ended", "system", at);
+    }
+  }
 }
 
 export async function getEntries(db: Db, pageId: string): Promise<MemoryEntry[]> {
@@ -570,44 +717,33 @@ export async function getOpenItems(db: Db, testerId: string, today: string): Pro
   };
 }
 
-/** #410: result entries combined with step_days for a goal, by date. */
+/** #410, #445: what they've logged toward a goal, newest first: logs with their labelled amounts, and any result entries still filed. */
 export async function getResults(
   db: Db,
   testerId: string,
   goalSlug: string,
-): Promise<{ date: string; kind: "result" | "step_day"; text: string; source: string }[]> {
-  const { stepDays, plans } = await import("../db/schema.js");
-  // Get the goal page and its subpages
-  const goalPage = await getGoalPage(db, testerId, goalSlug);
+): Promise<{ date: string; kind: "result" | "log"; text: string; source: string }[]> {
+  // Get the goal page and its subpages. A goal page made with their first commitment has no slug: its p: ref finds it.
+  const byRef = await findPage(db, testerId, goalSlug);
+  const goalPage = (await getGoalPage(db, testerId, goalSlug)) ?? (byRef?.kind === "goal" ? byRef : undefined);
   const goalPageIds = goalPage ? [goalPage.id, ...(await getChildren(db, goalPage.id)).map((c) => c.id)] : [];
+  if (goalPageIds.length === 0) return [];
 
-  // Result entries on the goal page and subpages
-  const resultEntries = goalPageIds.length > 0
-    ? await db.select().from(memoryEntries)
-        .where(and(inArray(memoryEntries.pageId, goalPageIds), eq(memoryEntries.type, "result"), eq(memoryEntries.status, "current")))
-        .orderBy(desc(memoryEntries.when))
-    : [];
+  const entries = await db.select().from(memoryEntries)
+    .where(and(inArray(memoryEntries.pageId, goalPageIds), or(and(eq(memoryEntries.type, "result"), eq(memoryEntries.status, "current")), eq(memoryEntries.type, "log"))))
+    .orderBy(desc(memoryEntries.createdAt));
+  const details = await getAccountabilityDetailBatch(db, entries.filter((e) => e.type === "log").map((e) => e.id));
 
-  // Step days for plans with this goal slug
-  const goalPlans = await db.select({ id: plans.id }).from(plans)
-    .where(and(eq(plans.testerId, testerId), eq(plans.goalSlug, goalSlug)));
-  const planIds = goalPlans.map((p) => p.id);
-  const days = planIds.length > 0
-    ? await db.select().from(stepDays)
-        .where(and(eq(stepDays.testerId, testerId), inArray(stepDays.planId, planIds)))
-        .orderBy(desc(stepDays.date))
-        .limit(30)
-    : [];
-
-  const results: { date: string; kind: "result" | "step_day"; text: string; source: string }[] = [];
-  for (const e of resultEntries) {
-    const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
-    results.push({ date: e.when ?? e.learnedOn ?? "", kind: "result", text: `${e.text}${val ? ` (${val})` : ""}`, source: entryRef(e.id) });
-  }
-  for (const d of days) {
-    if (!d.status) continue;
-    const how = d.note ? ` — ${d.note}` : "";
-    results.push({ date: d.date, kind: "step_day", text: `${d.step ?? "step"}: ${d.status}${how}`, source: `sd:${d.id.slice(0, 8)}` });
+  const results: { date: string; kind: "result" | "log"; text: string; source: string }[] = [];
+  for (const e of entries) {
+    if (e.type === "log") {
+      const d = details.get(e.id);
+      const amount = d?.amountLabel ? ` (${[d.amountValue, d.amountLabel].filter(Boolean).join(" ")})` : "";
+      results.push({ date: d?.logAsOf ?? e.when ?? e.learnedOn ?? e.createdAt.toISOString().slice(0, 10), kind: "log", text: `${e.text}${amount}`, source: entryRef(e.id) });
+    } else {
+      const val = e.value ? `${e.value}${e.outOf ? `/${e.outOf}` : ""}${e.unit ?? ""}` : "";
+      results.push({ date: e.when ?? e.learnedOn ?? "", kind: "result", text: `${e.text}${val ? ` (${val})` : ""}`, source: entryRef(e.id) });
+    }
   }
   results.sort((a, b) => b.date.localeCompare(a.date));
   return results.slice(0, 50);
@@ -676,6 +812,21 @@ export async function scrubChangesForPage(db: Db, pageId: string): Promise<void>
     .update(memoryChanges)
     .set({ summary: "(forgotten)" })
     .where(eq(memoryChanges.pageId, pageId));
+}
+
+/**
+ * #443: Collects the source message IDs from an entry's replace chain WITHOUT deleting anything.
+ * Used by the forget tool to know which messages will be forgotten before any destructive work,
+ * so endForgottenCommitmentsAndRhythms can run first (all-or-nothing for quoted yeses).
+ */
+export async function collectEntryMessageIds(db: Db, entryId: string): Promise<string[]> {
+  const allIds = [entryId, ...(await getReplacesChain(db, entryId))];
+  const msgIds: string[] = [];
+  for (const id of allIds) {
+    const [e] = await db.select({ sourceMessageId: memoryEntries.sourceMessageId }).from(memoryEntries).where(eq(memoryEntries.id, id)).limit(1);
+    if (e?.sourceMessageId) msgIds.push(e.sourceMessageId);
+  }
+  return msgIds;
 }
 
 /**
@@ -930,6 +1081,7 @@ export async function updateAccountabilityDetail(
 /**
  * #420: Write a judgment for a step, deriving the step's status in the same operation.
  * Any verdict → step status "done". Replaces any existing current judgment (via replace chain).
+ * Atomic: judgment + step status update happen in a single transaction.
  * Returns the new judgment entry.
  */
 export async function writeJudgment(
@@ -941,68 +1093,154 @@ export async function writeJudgment(
     verdict: string;
     verdictReason: string;
     verdictLogIds?: string[];
+    rhythmQuote?: string;
     constraintBreakNotes?: string;
     sourceMessageId?: string;
+    judgedBy?: "coach" | "planning_pass";
   },
   at: Date,
   changelog?: ChangelogCtx,
 ): Promise<MemoryEntry> {
-  // Check if there's an existing current judgment to replace
-  const [existingJudgment] = await db
-    .select()
-    .from(memoryEntries)
-    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
-    .where(
-      and(
-        eq(memoryEntries.type, "judgment"),
-        eq(memoryEntries.status, "current"),
-        eq(memoryEntryAccountability.judgmentStepId, opts.stepEntryId),
-      ),
-    )
-    .limit(1);
+  const verdict = opts.verdict as MemoryEntryAccountability["verdict"];
 
-  let judgmentEntry: MemoryEntry;
-  if (existingJudgment) {
-    // Replace the existing judgment (old one becomes expired via replaceEntry)
-    judgmentEntry = await replaceEntry(db, existingJudgment.memory_entries, {
-      pageId: opts.goalPageId,
-      testerId: opts.testerId,
-      type: "judgment",
-      text: `${opts.verdict}: ${opts.verdictReason}`,
-      sourceMessageId: opts.sourceMessageId,
-    }, at, changelog);
-    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
-      judgmentStepId: opts.stepEntryId,
-      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-      verdictReason: opts.verdictReason,
-      verdictLogIds: opts.verdictLogIds ?? null,
-      constraintBreakNotes: opts.constraintBreakNotes ?? null,
-    });
-  } else {
-    // Create a new judgment
-    judgmentEntry = await addEntry(db, {
-      pageId: opts.goalPageId,
-      testerId: opts.testerId,
-      type: "judgment",
-      text: `${opts.verdict}: ${opts.verdictReason}`,
-      sourceMessageId: opts.sourceMessageId,
-    }, at, changelog);
-    await addAccountabilityDetail(db, judgmentEntry.id, opts.testerId, {
-      judgmentStepId: opts.stepEntryId,
-      verdict: opts.verdict as MemoryEntryAccountability["verdict"],
-      verdictReason: opts.verdictReason,
-      verdictLogIds: opts.verdictLogIds ?? null,
-      constraintBreakNotes: opts.constraintBreakNotes ?? null,
-    });
+  // ── #444 Structural checks (like quoted-yes: code-enforced, not prompt-only) ──
+
+  // 1. kept/partly_kept require at least one log
+  if ((verdict === "kept" || verdict === "partly_kept") && (!opts.verdictLogIds || opts.verdictLogIds.length === 0)) {
+    throw new Error(`${verdict} requires at least one log (verdictLogIds)`);
   }
 
-  // Derive step status: any verdict → done
-  await db
-    .update(memoryEntries)
-    .set({ status: "done", updatedAt: at })
-    .where(eq(memoryEntries.id, opts.stepEntryId));
+  const [stepRow] = await db
+    .select({ period: memoryEntryAccountability.period, when: memoryEntries.when, rhythmVersionId: memoryEntryAccountability.rhythmVersionId })
+    .from(memoryEntryAccountability)
+    .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(eq(memoryEntryAccountability.entryId, opts.stepEntryId))
+    .limit(1);
 
-  return judgmentEntry;
+  // 2. Each log belongs to this tester and is linked to this step, or falls within its period
+  //    (the step's day, or any day of its week).
+  if (opts.verdictLogIds?.length) {
+    const periodStart = stepRow?.when;
+    const periodEnd = periodStart && stepRow?.period === "week" ? addDays(periodStart, 6) : periodStart;
+    for (const logId of opts.verdictLogIds) {
+      const [log] = await db.select({
+        testerId: memoryEntries.testerId, stepId: memoryEntryAccountability.stepId, when: memoryEntries.when,
+      })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.id, logId), eq(memoryEntries.type, "log")))
+        .limit(1);
+      if (!log) throw new Error(`Log ${logId} not found`);
+      if (log.testerId !== opts.testerId) throw new Error(`Log ${logId} belongs to another tester`);
+      const linkedToStep = log.stepId === opts.stepEntryId;
+      const withinPeriod = !!periodStart && !!periodEnd && !!log.when && log.when >= periodStart && log.when <= periodEnd;
+      if (!linkedToStep && !withinPeriod) {
+        throw new Error(`Log ${logId} is not linked to this step and not within its period`);
+      }
+    }
+  }
+
+  // 3. A rhythm_quote must appear in the step's rhythm version text. A step with no rhythm has nothing to quote.
+  if (opts.rhythmQuote) {
+    if (!stepRow?.rhythmVersionId) throw new Error("rhythm_quote given, but this step has no rhythm to quote");
+    const [rhythm] = await db.select({ text: memoryEntries.text })
+      .from(memoryEntries).where(eq(memoryEntries.id, stepRow.rhythmVersionId)).limit(1);
+    const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!rhythm || !normalize(rhythm.text).includes(normalize(opts.rhythmQuote))) {
+      throw new Error("rhythm_quote is not a substring of the step's rhythm version text");
+    }
+  }
+
+  // 4. Excused needs a verified rhythm_quote, or a message from the person themselves within a window.
+  if (verdict === "excused" && !opts.rhythmQuote) {
+    const [msg] = opts.sourceMessageId
+      ? await db.select({ direction: messages.direction, sentAt: messages.sentAt, createdAt: messages.createdAt })
+          .from(messages)
+          .innerJoin(testers, eq(testers.phone, messages.contactNumber))
+          .where(and(eq(messages.id, opts.sourceMessageId), eq(testers.id, opts.testerId)))
+          .limit(1)
+      : [];
+    if (msg?.direction !== "inbound") {
+      throw new Error("Excused requires either a rhythm_quote (citing the rhythm's exception text) or a source_message from the person");
+    }
+    // The message must fall within 14 days before the step's period starts to 7 days after it ends.
+    if (stepRow?.when) {
+      const periodStart = stepRow.when;
+      const periodEnd = stepRow.period === "week" ? addDays(periodStart, 6) : periodStart;
+      const windowStart = addDays(periodStart, -14);
+      const windowEnd = addDays(periodEnd, 7);
+      const msgDate = (msg.sentAt ?? msg.createdAt).toISOString().slice(0, 10);
+      if (msgDate < windowStart || msgDate > windowEnd) {
+        throw new Error(`Excused message is outside the allowed window (${windowStart} to ${windowEnd})`);
+      }
+    }
+  }
+
+  return db.transaction(async (tx) => {
+    // Check if there's an existing current judgment to replace
+    const [existingJudgment] = await tx
+      .select()
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(
+        and(
+          eq(memoryEntries.type, "judgment"),
+          eq(memoryEntries.status, "current"),
+          eq(memoryEntryAccountability.judgmentStepId, opts.stepEntryId),
+        ),
+      )
+      .limit(1);
+
+    // 5. Changing a judgment needs at least one piece of evidence the old one didn't use
+    if (existingJudgment) {
+      const oldLogIds = new Set(existingJudgment.memory_entry_accountability.verdictLogIds ?? []);
+      const oldSourceMsg = existingJudgment.memory_entries.sourceMessageId;
+      const newLogs = (opts.verdictLogIds ?? []).filter((id) => !oldLogIds.has(id));
+      const newSource = opts.sourceMessageId && opts.sourceMessageId !== oldSourceMsg;
+      if (newLogs.length === 0 && !newSource) {
+        throw new Error("Changing a judgment requires at least one new piece of evidence (a log or message the old judgment didn't use)");
+      }
+    }
+
+    const detailFields = {
+      judgmentStepId: opts.stepEntryId,
+      verdict,
+      verdictReason: opts.verdictReason,
+      verdictLogIds: opts.verdictLogIds ?? null,
+      rhythmQuote: opts.rhythmQuote ?? null,
+      constraintBreakNotes: opts.constraintBreakNotes ?? null,
+      judgedBy: opts.judgedBy ?? null,
+    };
+
+    let judgmentEntry: MemoryEntry;
+    if (existingJudgment) {
+      judgmentEntry = await replaceEntry(tx, existingJudgment.memory_entries, {
+        pageId: opts.goalPageId,
+        testerId: opts.testerId,
+        type: "judgment",
+        text: `${opts.verdict}: ${opts.verdictReason}`,
+        sourceMessageId: opts.sourceMessageId,
+      }, at, changelog);
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
+    } else {
+      judgmentEntry = await addEntry(tx, {
+        pageId: opts.goalPageId,
+        testerId: opts.testerId,
+        type: "judgment",
+        text: `${opts.verdict}: ${opts.verdictReason}`,
+        sourceMessageId: opts.sourceMessageId,
+      }, at, changelog);
+      await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
+    }
+
+    // Derive step status: any verdict → done
+    await tx
+      .update(memoryEntries)
+      .set({ status: "done", updatedAt: at })
+      .where(eq(memoryEntries.id, opts.stepEntryId));
+
+    return judgmentEntry;
+  });
 }
 
 // ─── #420: Replace chain ────────────────────────────────────────────────

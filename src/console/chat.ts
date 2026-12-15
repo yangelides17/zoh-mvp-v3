@@ -17,17 +17,15 @@ import {
   PLAN_ADJUST,
   plans,
   PROOF_METHODS,
-  stepDays,
   SUGGESTION_KINDS,
   testers,
   WEEKDAYS,
   type ConsoleMessage,
   type Message,
-  type Plan,
   type PlanChanges,
   type RequestDelivery,
-  type StepDayStatus,
   type Tester,
+  memoryEntries,
 } from "../db/schema.js";
 import { awaitingAnswer as raisedAwaiting, findSuggestion, readyToRaise, suggestionRef } from "../coach/next-steps.js";
 import { MAX_CONTINUATIONS, runWatchVideo, WATCH_VIDEO_TOOL, webBudget, webTools } from "../coach/web.js";
@@ -41,12 +39,13 @@ import { coachHistory, memoryBlock, usesMemory } from "../memory/context.js";
 import { planningNotesBlock } from "../memory/person.js";
 import { messageTime } from "../memory/helpers.js";
 import { addDays, dayBounds, localClock, quietNow, quietOn, serviceDate, zonedTime, type QuietClock } from "../time.js";
-import { isStepDay } from "../tracker/plan.js";
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
 import { goalTitles } from "./data.js";
 import { addRequest, addThreadLine, APP_AUTHOR, awaitingAnswer, cancelRequest, COACH_AUTHOR, findRequest, founderTime, moveRequest, openRequests, requestRef } from "./requests.js";
 import { markAlertSeen, PLAN_REVIEW_TOPIC } from "./alerts.js";
+import { accountabilityBlock } from "../coach/accountability-context.js";
+import { judgedSteps } from "../memory/views.js";
 import { cancelDraft, createDraft, draftRef, findDraft, openDrafts } from "./drafts.js";
 import { addFounderSuggestion, cancelSuggestion, decided, decideSuggestion, identicalOpen, listSuggestions, SuggestionError, withdrawSuggestion, type Decision } from "./suggestions.js";
 import { createSendTextEntry, createOwnTextEntry, createNowEntry, createMorningEntry } from "../schedule/founder-entries.js";
@@ -1401,7 +1400,8 @@ async function recordBlock(db: Db, tester: Tester, now: Date): Promise<string> {
   return [
     `THE TESTER (as the texting coach sees them; its instructions there are for texting, not for you)\n${buildStateBlock(state, { full: true })}`,
     `RECENT TEXTS (oldest first, their local time)\n${texts.map((m) => textLine(m, tester)).join("\n") || "(none yet)"}`,
-    ...(state.plan ? [`STEP LOG (their focus goal, one line per local day; count from this, never work dates out yourself)\n${await stepLog(db, tester, state.plan, state.today)}`] : []),
+    // #445: what they've agreed to, as the coach reads it, and their steps day by day.
+    ...(state.committed ? [await accountabilityBlock(db, tester, now), `STEP LOG (one line per step; count from this, never work dates out yourself)\n${await stepLog(db, tester, state.today)}`] : []),
     `OPEN REQUESTS\n${requests.join("\n") || "(none)"}`,
     `SCHEDULE (change_schedule, by the id or name shown; times are theirs)\n${await scheduleList(db, tester, { forFounders: true })}`,
     `YOUR OPEN DRAFTS (waiting for a founder's go-ahead; newest last)\n${(await openDrafts(db, tester.id)).map((d) => `- [${draftRef(d.id)}] ${d.createdAt.getTime() === now.getTime() ? "you just drafted it in this answer" : `for ${d.author ?? "the team"}`}: ${d.body}`).join("\n") || "(none)"}`,
@@ -1422,38 +1422,23 @@ export const STEP_LOG_NEXT_DAYS = 7;
  * next week's step days. Dated with weekdays so the console coach reads counts and "tomorrow"
  * off the page (eval: it miscounted streaks and step days when it worked them out itself).
  */
-export async function stepLog(db: Db, tester: Tester, plan: Plan, today: string): Promise<string> {
-  const from = addDays(today, -STEP_LOG_PAST_DAYS);
-  const rows = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), gte(stepDays.date, from), lte(stepDays.date, today)));
-  const byDate = new Map(rows.map((r) => [r.date, r]));
+export async function stepLog(db: Db, tester: Tester, today: string): Promise<string> {
   const label = (date: string) =>
     new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${date}T12:00:00Z`));
-  const lines: string[] = [];
-  for (let i = -STEP_LOG_PAST_DAYS; i <= STEP_LOG_NEXT_DAYS; i++) {
-    const date = addDays(today, i);
-    const row = byDate.get(date);
-    const step = isStepDay(plan, date, row);
-    let status: string;
-    if (plan.startDate && date < plan.startDate) {
-      if (i > 0) continue;
-      status = row?.status ? STEP_STATUS[row.status] : "before this plan";
-    } else if (row?.status) status = STEP_STATUS[row.status];
-    else if (!step) status = "rest day";
-    else if (i < 0) status = "step day, nothing recorded";
-    else if (i === 0) status = "step day, not done yet";
-    else status = "step day";
-    const time = step && i >= 0 ? ` at ${row?.movedTime ?? plan.stepTime}` : "";
-    // #88: how hard the step was vs. the one before, when recorded.
-    const own = row?.step ? `, step${row.stepKind ? ` (${row.stepKind})` : ""}: ${row.step}` : "";
-    lines.push(`${label(date)}${i === 0 ? " (today)" : i === 1 ? " (tomorrow)" : i === -1 ? " (yesterday)" : ""}: ${status}${time}${own}${row?.note ? ` (${row.note})` : ""}`);
-  }
-  return lines.join("\n");
+  const day = (date: string) => `${label(date)}${date === today ? " (today)" : date === addDays(today, 1) ? " (tomorrow)" : date === addDays(today, -1) ? " (yesterday)" : ""}`;
+  // #445: judged steps of the last two weeks with their verdicts, then the open ones designed for today and ahead.
+  const judged = await judgedSteps(db, tester.id, addDays(today, -STEP_LOG_PAST_DAYS), today);
+  const open = await db
+    .select({ date: memoryEntries.when, text: memoryEntries.text })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), eq(memoryEntries.status, "open"), gte(memoryEntries.when, addDays(today, -STEP_LOG_PAST_DAYS)), lte(memoryEntries.when, addDays(today, STEP_LOG_NEXT_DAYS))))
+    .orderBy(asc(memoryEntries.when));
+  const lines = [
+    ...judged.map((j) => `${day(j.date)}: ${j.verdict.replace("_", " ")}, step: ${j.text}${j.reason ? ` (${j.reason})` : ""}`),
+    ...open.map((s) => `${day(s.date!)}: ${s.date! < today ? "not judged yet" : "open"}, step: ${s.text}`),
+  ];
+  return lines.join("\n") || "(no steps yet)";
 }
-
-const STEP_STATUS: Record<StepDayStatus, string> = { done: "done", done_reduced: "done (smaller version)", missed: "missed" };
 
 function textLine(m: Message, tester: Tester): string {
   const who = m.direction === "inbound" ? "Them" : "ZOH";

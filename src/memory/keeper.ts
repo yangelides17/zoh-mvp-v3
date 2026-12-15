@@ -1,9 +1,10 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
+import type { TodayStep } from "../coach/today.js";
 import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryEntries, onboardingCalls, testers, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { memoryEntries, onboardingCalls, testers, type Message, type Tester } from "../db/schema.js";
 import { alertFailure } from "../console/alerts.js";
 import { safeError } from "../errors.js";
 import { localDate } from "../coach/state.js";
@@ -11,7 +12,7 @@ import { addDays, localClock } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester, updateTester } from "../testers/testers.js";
-import { fileCall, writeDay } from "./writer.js";
+import { fileCall, reviewGoals, writeDay } from "./writer.js";
 import { callPieces, getCall, toFile } from "../onboarding/call.js";
 import { tryLockTester } from "./tester-lock.js";
 import { mediaLabel, messageRef, messageTime } from "./helpers.js";
@@ -40,15 +41,15 @@ export function transcriptLine(m: Message, tester: Tester): string {
   return `[${localClock(messageTime(m), tester.timeZone)}] ${messageRef(m.id)} ${who}: ${media}${m.content ?? ""}`.trimEnd();
 }
 
-/** #219: what the app recorded for the day's step, so counted proof is never filed as missing. */
-export function stepLine(row: StepDay | undefined): string {
-  if (!row) return "THE STEP THAT DAY: none recorded";
-  const step = row.step ? `"${row.step}"` : "the plan's step";
-  const labels: Record<string, string> = { done: "marked done", done_reduced: "marked done (a smaller version)", missed: "missed" };
-  const status = (row.status && labels[row.status]) ?? "not marked done or missed";
-  const proof = row.status && row.status !== "missed" && row.proofSeen ? `; the proof that counted: ${row.proofSeen}` : "";
-  const note = row.note ? ` (ZOH's note: ${row.note})` : "";
-  return `THE STEP THAT DAY: ${step}, ${status}${proof}${note}`;
+/** #219, #445: what's on record for that day's steps (each with its verdict and logs), so counted proof is never filed as missing. */
+export function stepLine(steps: TodayStep[]): string {
+  if (steps.length === 0) return "THEIR STEPS THAT DAY: none on record";
+  const labels: Record<string, string> = { kept: "kept", partly_kept: "partly kept", missed: "missed", excused: "excused" };
+  const lines = steps.map((st) => {
+    const logs = st.logs.length ? `; logged: ${st.logs.map((l) => `"${l.text}"${l.amount ? ` (${l.amount})` : ""}`).join("; ")}` : "";
+    return `- "${st.text}": ${st.verdict ? labels[st.verdict] : "not judged yet"}${logs}`;
+  });
+  return `THEIR STEPS THAT DAY:\n${lines.join("\n")}`;
 }
 
 /** The days a tester's memory still needs, oldest first, as of `now`. */
@@ -74,12 +75,10 @@ export interface MemoryKeeperDeps {
   allowedNumbers: string[];
   /** Staging and production (#82): only numbers this app owns. Production-only when missing. */
   routing?: Routing;
-  /** #261: runs after the memory pass for each tester (the planner). Runs even if the memory pass failed. */
-  afterMemoryPass?: (tester: Tester, now: Date, memoryFailed: boolean) => Promise<void>;
   /** #311: the person notes, after the day is filed and before the planner; only when the pass didn't fail. */
   personNotes?: (tester: Tester, now: Date) => Promise<void>;
-  /** #312: today's kickoff step designed, after the person notes and before the planner. Runs even if the pass failed. */
-  stepDesign?: (tester: Tester, now: Date) => Promise<void>;
+  /** #442: the planning pass (judge + design). Runs once per local day after 3 am. */
+  planningPass?: (tester: Tester, now: Date) => Promise<void>;
   now?: () => Date;
   /** Connection pool for advisory locks. Required for the default lock; ignored when tryLock is overridden. */
   pool?: import("./tester-lock.js").LockPool;
@@ -192,6 +191,15 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         failed = true;
       }
     }
+    // #444: on a night a day was filed, goals that ended get their closing review and new goal pages a placement
+    // check, once each. After the day's texts, so tonight's filing is on the pages; before the notes and the planner.
+    if (!failed && written.length) {
+      try {
+        await reviewGoals(deps.db, deps.model, deps.checker, tester, now);
+      } catch (err) {
+        deps.log.error({ ...ctx, err: safeError(err) }, "Goal review failed; it runs again tomorrow night");
+      }
+    }
     // #311: the person card and Current priorities, from what was just filed; the planner then reads them.
     if (!failed && deps.personNotes) {
       try {
@@ -200,24 +208,17 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
         deps.log.error({ ...ctx, err: safeError(err) }, "Person notes step failed");
       }
     }
-    if (deps.stepDesign) {
-      try {
-        await deps.stepDesign(tester, now);
-      } catch (err) {
-        deps.log.error({ ...ctx, err: safeError(err) }, "Overnight step design failed");
-      }
-    }
     // #301: structured log for the memory pass.
     if (written.length || failed) {
       deps.log.info({ event: "memory.pass", contact: maskNumber(tester.phone), days_written: written.length, failed }, "memory.pass");
     }
-    // #267: the nightly planner runs once per local day after 3 am, once the memory pass
-    // has tried (filed, nothing due, or failed).
-    if (deps.afterMemoryPass) {
+    // #442: the planning pass (judge + design). Runs once per local day after 3 am.
+    // The daily gate (nightlyAllowed) is in the callback — the keeper just calls it.
+    if (deps.planningPass) {
       try {
-        await deps.afterMemoryPass(tester, now, failed);
+        await deps.planningPass(tester, now);
       } catch (err) {
-        deps.log.error({ ...ctx, err: safeError(err) }, "Planner run failed");
+        deps.log.error({ ...ctx, err: safeError(err) }, "Planning pass failed");
       }
     }
     return written;

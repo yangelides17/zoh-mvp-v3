@@ -5,9 +5,7 @@
 
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { rules, ruleDefaults, scheduleEvents, type Plan, type Rule, type ScheduleEntry, type StepDay } from "../db/schema.js";
-import { addDays, dayBounds, serviceDate, type QuietClock } from "../time.js";
-import { isStepDay } from "../tracker/plan.js";
+import { rules, ruleDefaults, scheduleEvents, type Rule, type ScheduleEntry } from "../db/schema.js";
 
 /** Map a rule's key to the StartMoment the coach uses for that moment's rules and state. */
 const RULE_KEY_TO_MOMENT: Record<string, StartMoment> = {
@@ -68,8 +66,8 @@ export const START_MOMENTS = [
   "reminder",
   /** #314: a text the planner added on its own, or from a custom rule it made. */
   "planned",
-  /** #282: ZOH joins the onboarding call with the first step (the voice page's "The first step" defines it). */
-  "call_first_step",
+  /** #445: after the onboarding call: ZOH texts the summary and asks for their yes to start. */
+  "after_call",
 ] as const;
 export type StartMoment = (typeof START_MOMENTS)[number];
 
@@ -86,27 +84,3 @@ export const LOOKBACK_MIN_STEP_DAYS = 3;
 /** What a reply carries besides the step (1c: "riding in a reply"). */
 export type ReplyCarry = { suggestionId: string } | { requestId: string };
 
-/**
- * Step days that have ended (quiet hours started) with nothing marked done: they become misses.
- * Looks at yesterday and today, so a restart over midnight still closes yesterday.
- */
-export function daysToClose(input: {
-  now: Date;
-  tester: QuietClock;
-  plan: Pick<Plan, "days" | "startDate" | "lockedAt">;
-  /** Rows for those days, by date. */
-  rows: Record<string, Pick<StepDay, "status" | "movedTime"> | undefined>;
-}): string[] {
-  const { now, tester, plan } = input;
-  const today = serviceDate(now, tester);
-  const out: string[] = [];
-  for (const date of [addDays(today, -1), today]) {
-    if (!isStepDay(plan, date, input.rows[date]) || input.rows[date]?.status) continue;
-    const end = dayBounds(date, tester).end;
-    if (now.getTime() < end) continue;
-    // Locked after that day had already ended: it was never theirs to miss.
-    if (plan.lockedAt && plan.lockedAt.getTime() >= end) continue;
-    out.push(date);
-  }
-  return out;
-}

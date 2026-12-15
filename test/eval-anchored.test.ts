@@ -230,7 +230,7 @@ describe("eval: case lines that wait for their moment (#230)", () => {
     const plan = planConversations([], [c], { runs: 1 })[0]!;
     const result = await runConversation(plan, scriptedTester(["hi"]), { maxTurns: 2, index: 5, env: {}, replier: new EchoReplier() });
     expect(result.knew).toContain("1,050 words total");
-    expect(result.knew).toMatch(/Streak: \d+ step day/);
+    expect(result.knew).toMatch(/streak \d+/);
     const prompt = graderUserPrompt({ plan: result.plan, transcript: result.transcript, context: result.context, knew: result.knew });
     expect(prompt).toContain("What ZOH could see about the tester before this conversation");
     expect(prompt).toContain("1,050 words total");

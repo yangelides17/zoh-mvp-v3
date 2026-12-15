@@ -11,7 +11,7 @@
  */
 
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, asc, desc, eq, gte, inArray, lt, lte, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryDaily,
@@ -21,9 +21,6 @@ import {
   pauses,
   personNoteRuns,
   personNotes,
-  plans,
-  stepDays,
-  takeaways,
   type PersonNote,
   type PersonNoteKind,
   type Tester,
@@ -36,11 +33,11 @@ import { safeError } from "../errors.js";
 import { getCall } from "../onboarding/call.js";
 import { plannedTexts } from "../schedule/planned.js";
 import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
-import { plannerCost } from "../schedule/planner.js";
-import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
-import { forgottenMessageIds } from "../schedule/portrait.js";
+import { isTesterActiveForPlanner, plannerCost } from "../schedule/planner-guard.js";
+import { forgottenMessageIds } from "../schedule/texts.js";
 import { memoryStart, messageRef, messageTime } from "./helpers.js";
 import { entryRef, getForgetTopics, pageRef } from "./store.js";
+import { judgedSteps } from "./views.js";
 import { sensitiveCheck } from "./writer.js";
 import { MEMORY_RUN_AT } from "./keeper.js";
 
@@ -236,35 +233,17 @@ export async function notesMaterial(db: Db, tester: Tester, now: Date, opts: { r
     .orderBy(asc(memoryDaily.date));
   if (dailies.length) sections.push(`DAILY SUMMARIES\n${dailies.map((d) => `${d.date}: ${d.summary}`).join("\n")}`);
 
-  const days = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), gte(stepDays.date, from), lt(stepDays.date, today)))
-    .orderBy(asc(stepDays.date));
-  const dayLines = days
-    .filter((d) => d.status)
-    .map((d) => {
-      const said = [
-        d.reflection && `how it went: ${d.reflection}`,
-        d.wentWell && `went well: ${d.wentWell}`,
-        d.inTheWay && `in the way: ${d.inTheWay}`,
-        d.differently && `differently: ${d.differently}`,
-        d.gaps && `still shaky: ${d.gaps}`,
-      ].filter(Boolean);
-      return `${d.date} ${d.status}${d.step ? ` "${d.step}"` : ""}${said.length ? `: ${said.join("; ")}` : ""}`;
-    });
-  if (dayLines.length) sections.push(`STEP DAYS\n${dayLines.join("\n")}`);
+  // #445: how their steps went (each with its verdict and why), and what they've committed to since.
+  const judged = await judgedSteps(db, tester.id, from, addDays(today, -1));
+  if (judged.length) sections.push(`STEPS\n${judged.map((j) => `${j.date} ${j.verdict.replace("_", " ")} "${j.text}"${j.reason ? `: ${j.reason}` : ""}`).join("\n")}`);
 
-  const taken = await db.select().from(takeaways).where(and(eq(takeaways.testerId, tester.id), gte(takeaways.day, from))).orderBy(asc(takeaways.day));
-  if (taken.length) sections.push(`TAKEAWAYS\n${taken.map((t) => `${t.day}: ${t.text}`).join("\n")}`);
-
-  const planRows = await db
+  const agreed = await db
     .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, tester.id), eq(plans.status, "locked"), gte(plans.createdAt, start)))
-    .orderBy(asc(plans.createdAt));
-  if (planRows.length) {
-    sections.push(`PLAN HISTORY\n${planRows.map((p) => `v${p.version ?? "?"} ${localDate(p.createdAt, tester.timeZone)} ${p.goalSlug}: "${p.step}"${p.destination ? ` toward "${p.destination}"` : ""}; why: ${p.reason}`).join("\n")}`);
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), inArray(memoryEntries.type, ["commitment", "rhythm"]), gte(memoryEntries.createdAt, start)))
+    .orderBy(asc(memoryEntries.createdAt));
+  if (agreed.length) {
+    sections.push(`WHAT THEY'VE COMMITTED TO\n${agreed.map((e) => `${localDate(e.createdAt, tester.timeZone)} ${e.type} (${e.status === "expired" ? "since replaced" : e.status}): "${e.text}"`).join("\n")}`);
   }
 
   const breaks = await db.select().from(pauses).where(and(eq(pauses.testerId, tester.id), gte(pauses.startedAt, start))).orderBy(asc(pauses.startedAt));

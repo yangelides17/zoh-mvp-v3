@@ -1,0 +1,486 @@
+/**
+ * #442: Planning pass tool definitions and execution.
+ *
+ * Two call phases use different tool sets:
+ * - Judge: write_judgment
+ * - Designer: design_step, add_wakeup, write_brief, flag_route_at_risk,
+ *   decline_rhythm_need, decline_silence, propose_goal, plus discovery tools
+ *
+ * Execution converts model tool_use blocks into real writes.
+ */
+
+import type Anthropic from "@anthropic-ai/sdk";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import {
+  goalProposals,
+  memoryEntries,
+  memoryEntryAccountability,
+  rhythmNeeds,
+  silenceNeeds,
+  type Tester,
+} from "../db/schema.js";
+import { writeJudgment, addEntry, addAccountabilityDetail, getEntries, findMessage, findPage, getForgetTopics } from "../memory/store.js";
+import { alertOnJudgment } from "../memory/judgment-alerts.js";
+import { writeBrief } from "../schedule/brief.js";
+import { addEntry as addScheduleEntry, declineNeed, type StoreError } from "../schedule/store.js";
+import { ruleNeedLine, ruleNeeds, ruleNeedsSection, type RuleNeed } from "./rule-needs.js";
+import { entryRef, pageRef } from "../memory/store.js";
+import { searchMemory, sensitiveCheck, accountabilitySensitiveCheck } from "../memory/writer.js";
+import { parseLocalDateTime } from "../time.js";
+
+// ─── Helpers ──────────────────────────────────────────────────────────
+
+function str(description?: string): { type: "string"; description?: string } {
+  return description ? { type: "string", description } : { type: "string" };
+}
+function obj(properties: Record<string, unknown>, required: string[]): Anthropic.Tool.InputSchema {
+  return { type: "object" as const, properties, required };
+}
+
+// ─── Tool definitions ─────────────────────────────────────────────────
+
+export const JUDGE_TOOLS: Anthropic.Tool[] = [
+  {
+    name: "write_judgment",
+    description: "Judge a step whose period has ended. Verdict: kept, partly_kept, missed, or excused. Kept and partly_kept need at least one log. Excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message); without one, it's missed.",
+    input_schema: obj({
+      step_id: str("The step entry ref (e:xxxxxxxx)"),
+      verdict: str("kept | partly_kept | missed | excused"),
+      reason: str("Why, citing the rhythm text and the logs used"),
+      log_ids: { type: "array", items: str(), description: "Log entry refs used for this judgment" },
+      rhythm_quote: str("The exact words of the rhythm the verdict relies on, copied from its text"),
+      source_message: str("The m: ref of the person's message the verdict relies on (for excused)"),
+      constraint_break_notes: str("If kept but a constraint was broken, note it here"),
+    }, ["step_id", "verdict", "reason"]),
+  },
+];
+
+export const DESIGNER_TOOLS: Anthropic.Tool[] = [
+  {
+    name: "design_step",
+    description: "Design a step for a commitment. The step is an action with no clock time. Daily rhythms: through tomorrow. Weekly: coming week. Include the rhythm version ref so the step is judged against it.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref (e:xxxxxxxx)"),
+      goal_page_id: str("The goal page ref (p:xxxxxxxx)"),
+      text: str("The step's action text"),
+      period: str("day | week"),
+      period_date: str("YYYY-MM-DD: the day, or the week's Monday"),
+      rhythm_version_id: str("The rhythm version entry ref"),
+      milestone_id: str("The milestone this step advances (optional)"),
+      todo_id: str("The to-do this step fulfils (optional)"),
+      expected_work_times: { type: "array", items: str(), description: "Expected work times for this rhythm on this day, e.g. [\"09:00\", \"13:00\"]. Read from the rhythm text." },
+    }, ["commitment_id", "goal_page_id", "text", "period", "period_date", "rhythm_version_id"]),
+  },
+  {
+    name: "add_wakeup",
+    description: "Add a wake-up schedule entry. Include step_id to link this wake-up to its step (and automatically to the step's commitment for silence checks).",
+    input_schema: obj({
+      due_at: str("Tester's local time: YYYY-MM-DDTHH:MM"),
+      too_late_at: str("Missed after this (default: due_at + 2h)"),
+      purpose: str("What this wake-up is for"),
+      why: str("Why, citing pointers (e:/p:/m: refs)"),
+      wrong_if: str("What would make this text wrong"),
+      rule_id: str("The rule this text is planned from, as the portrait gives it. The text then follows that rule: it's written for that moment, and it's off when they turn the rule off"),
+      need_date: str("YYYY-MM-DD: the day it's for (with rule_id)"),
+      step_id: str("The step entry ref this wake-up is for"),
+      commitment_id: str("The commitment ref (inferred from step_id when possible)"),
+      reason: str("One-line reason"),
+    }, ["due_at", "purpose", "why", "reason"]),
+  },
+  {
+    name: "write_brief",
+    description: "Write the situation brief. ~150 words, forward-looking, every claim citing its source ref.",
+    input_schema: obj({
+      brief: str("The brief text (~150 words)"),
+      refs: { type: "object", description: "What each claim cites: { 'claim summary': 'source ref (m:/e:/p:)' }" },
+    }, ["brief", "refs"]),
+  },
+  {
+    name: "flag_route_at_risk",
+    description: "Flag a commitment's route as at risk. The model decides; code supplies the mechanical facts.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref (e:xxxxxxxx)"),
+      reason: str("Why the route can't be met within the rhythm"),
+    }, ["commitment_id", "reason"]),
+  },
+  {
+    name: "clear_route_at_risk",
+    description: "Clear a route-at-risk flag when progress or a change resolves it.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref"),
+    }, ["commitment_id"]),
+  },
+  {
+    name: "decline_rhythm_need",
+    description: "Decline a rhythm need — the planning pass chose not to design a step for this period.",
+    input_schema: obj({
+      rhythm_id: str("The rhythm entry ref"),
+      period_date: str("YYYY-MM-DD"),
+      reason: str("Why no step is needed"),
+    }, ["rhythm_id", "period_date", "reason"]),
+  },
+  {
+    name: "decline_rule_need",
+    description: "Pass on an optional text their rules call for, with why (the portrait lists them under \"Texts their rules call for\"). A required one can't be declined: it's the text they count on, so plan it.",
+    input_schema: obj({
+      rule_id: str("The rule's id, as the portrait gives it"),
+      need_date: str("YYYY-MM-DD"),
+      reason: str("Why this text shouldn't go that day"),
+    }, ["rule_id", "need_date", "reason"]),
+  },
+  {
+    name: "decline_silence",
+    description: "Decline a silence need — it's acceptable that this commitment has no upcoming wake-up.",
+    input_schema: obj({
+      commitment_id: str("The commitment entry ref"),
+      reason: str("Why silence is acceptable"),
+    }, ["commitment_id", "reason"]),
+  },
+  {
+    name: "propose_goal",
+    description: "Propose a new goal from repeated signals across conversations. The coach will raise it naturally; nothing is created without a yes.",
+    input_schema: obj({
+      signal: str("What you noticed repeating"),
+      refs: { type: "object", description: "Message/entry refs showing the signal" },
+    }, ["signal"]),
+  },
+  // Discovery tools (read-only)
+  {
+    name: "open_pages",
+    description: "Read memory pages in full (p: refs). Shows every entry with its e: ref.",
+    input_schema: obj({ pages: { type: "array", items: str() } }, ["pages"]),
+  },
+  {
+    name: "search_memory",
+    description: "Search the person's memory.",
+    input_schema: obj({ query: str() }, ["query"]),
+  },
+  {
+    name: "read_texts",
+    description: "Read texts between two dates in the tester's local time (YYYY-MM-DDTHH:MM).",
+    input_schema: obj({
+      from: str("Start: YYYY-MM-DDTHH:MM"),
+      to: str("End: YYYY-MM-DDTHH:MM"),
+    }, ["from", "to"]),
+  },
+];
+
+// ─── Ref resolution ───────────────────────────────────────────────────
+
+const REF_LENGTH = 8;
+
+/** Resolve an e:xxxxxxxx ref to a full UUID by prefix match. */
+async function resolveEntryRef(db: Db, testerId: string, ref: string): Promise<string | null> {
+  const prefix = ref.replace(/^e:/, "").slice(0, REF_LENGTH).toLowerCase();
+  // Use SQL LIKE for prefix match on uuid cast to text
+  const { sql } = await import("drizzle-orm");
+  const rows = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, testerId), sql`${memoryEntries.id}::text LIKE ${prefix + "%"}`))
+    .limit(1);
+  return rows[0]?.id ?? null;
+}
+
+/** Resolve a p:xxxxxxxx ref to a full page UUID. */
+async function resolvePageRef(db: Db, testerId: string, ref: string): Promise<string | null> {
+  const cleaned = ref.replace(/^p:/, "").slice(0, REF_LENGTH);
+  const page = await findPage(db, testerId, cleaned);
+  return page?.id ?? null;
+}
+
+// ─── Tool execution ───────────────────────────────────────────────────
+
+export interface ToolContext {
+  db: Db;
+  tester: Tester;
+  now: Date;
+  runId: string;
+  checker?: import("../claude/replier.js").ClaudeModel;
+}
+
+/** Execute a judge tool call. Returns the text result. */
+export async function executeJudgeTool(
+  ctx: ToolContext,
+  name: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- model tool inputs are untyped
+  input: any,
+): Promise<string> {
+  if (name !== "write_judgment") return `Unknown tool: ${name}`;
+  const { db, tester, now } = ctx;
+
+  const stepId = await resolveEntryRef(db, tester.id, input.step_id);
+  if (!stepId) return `Step not found: ${input.step_id}`;
+
+  // Find the step's goal page
+  const [step] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, stepId)).limit(1);
+  if (!step) return `Step entry not found`;
+
+  // Tier 2 narrower check: the person's own health OK, other people's sensitive details blocked
+  if (ctx.checker) {
+    const forgetTopics = await getForgetTopics(db, tester.id);
+    const rejection = await accountabilitySensitiveCheck(ctx.checker, input.reason, forgetTopics);
+    if (rejection) return `Blocked by accountability check: ${rejection}`;
+  }
+
+  const logIds: string[] = [];
+  for (const ref of input.log_ids ?? []) {
+    const id = await resolveEntryRef(db, tester.id, ref);
+    if (id) logIds.push(id);
+  }
+
+  const sourceMessage = input.source_message ? await findMessage(db, tester, input.source_message) : undefined;
+
+  // #444: writeJudgment refuses a verdict its evidence doesn't support; the judge gets the reason back.
+  try {
+    const entry = await writeJudgment(db, {
+      stepEntryId: stepId,
+      goalPageId: step.pageId,
+      testerId: tester.id,
+      verdict: input.verdict,
+      verdictReason: input.reason,
+      verdictLogIds: logIds.length > 0 ? logIds : undefined,
+      rhythmQuote: input.rhythm_quote,
+      constraintBreakNotes: input.constraint_break_notes,
+      sourceMessageId: sourceMessage?.id,
+      judgedBy: "planning_pass",
+    }, now);
+    // #445: the founders hear of a streak milestone or a second miss in a row.
+    await alertOnJudgment(db, tester.id, stepId, now);
+    return `Judgment written: ${input.verdict} for step ${entryRef(stepId)} → ${entryRef(entry.id)}`;
+  } catch (err) {
+    return `Judgment refused: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+/** Execute a designer tool call. Returns the text result. */
+export async function executeDesignerTool(
+  ctx: ToolContext,
+  name: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- model tool inputs are untyped
+  input: any,
+): Promise<string> {
+  const { db, tester, now } = ctx;
+
+  switch (name) {
+    case "design_step": {
+      // Tier 2 narrower check: the person's own health OK, other people's sensitive details blocked
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await accountabilitySensitiveCheck(ctx.checker, input.text, forgetTopics);
+        if (rejection) return `Blocked by accountability check: ${rejection}`;
+      }
+
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
+      if (!goalPageId) return `Goal page not found: ${input.goal_page_id}`;
+      const rhythmVersionId = await resolveEntryRef(db, tester.id, input.rhythm_version_id);
+      const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
+      const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
+
+      // Fix 4: step + detail + rhythm_need in one transaction
+      const entry = await db.transaction(async (tx) => {
+        const e = await addEntry(tx, {
+          pageId: goalPageId,
+          testerId: tester.id,
+          type: "step",
+          text: input.text,
+          when: input.period_date,
+        }, now);
+        await addAccountabilityDetail(tx, e.id, tester.id, {
+          commitmentId,
+          period: input.period,
+          rhythmVersionId: rhythmVersionId ?? undefined,
+          milestoneId: milestoneId ?? undefined,
+          todoId: todoId ?? undefined,
+        });
+
+        // Upsert the rhythm_need for this step (the model provides expected_work_times)
+        if (rhythmVersionId) {
+          const { upsertRhythmNeed } = await import("./needs.js");
+          await upsertRhythmNeed(tx, tester.id, e.id, rhythmVersionId, commitmentId, input.period_date, input.period, input.expected_work_times ?? []);
+        }
+        return e;
+      });
+
+      // #445: the texts their rules call for around this step, now that it has its time.
+      const calls = input.period === "day" ? ruleNeedsSection(await ruleNeeds(db, tester, [input.period_date], now), tester.timeZone) : [];
+      return [`Step designed: ${entryRef(entry.id)} "${input.text}" for ${input.period_date}`, ...calls].join("\n");
+    }
+
+    case "add_wakeup": {
+      const dueAt = parseLocalDateTime(input.due_at, tester.timeZone);
+      const tooLateAt = input.too_late_at
+        ? parseLocalDateTime(input.too_late_at, tester.timeZone)
+        : new Date(dueAt.getTime() + 2 * 60 * 60_000);
+
+      // Sensitive check on the brief-visible fields (full check, tier 3)
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await sensitiveCheck(ctx.checker, `${input.purpose}: ${input.why}`, forgetTopics);
+        if (rejection) return `Blocked by sensitive check: ${rejection}`;
+      }
+
+      // #445: a text planned from one of their rules carries the rule, so it's written for that moment and goes off
+      // with the rule; the store refuses one for a rule they turned off, or outside the rule's window that day.
+      let ruleNeed: RuleNeed | undefined;
+      if (input.rule_id) {
+        if (!input.need_date) return "Failed: rule_id needs need_date (the day this text is for).";
+        const needs = (await ruleNeeds(db, tester, [input.need_date], now)).filter((n) => n.ruleId === input.rule_id || n.ruleTitle === input.rule_id);
+        if (needs.length === 0) return `Failed: their rules call for no "${input.rule_id}" text on ${input.need_date} (the portrait lists what they call for).`;
+        ruleNeed = needs.find((n) => !n.windowEmpty && dueAt.getTime() >= n.windowFrom && dueAt.getTime() <= n.windowTo);
+        if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
+      }
+      const result = await addScheduleEntry(db, {
+        testerId: tester.id,
+        dueAt,
+        tooLateAt,
+        purpose: input.purpose,
+        why: input.why,
+        wrongIf: input.wrong_if,
+        createdBy: "planner",
+        ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : {}),
+        reason: input.reason,
+        now,
+      });
+      if ("ok" in result && !result.ok) return `Failed: ${(result as StoreError).error}`;
+      const entry = result as { entry: import("../db/schema.js").ScheduleEntry; warnings: string[] };
+
+      // Link to step and commitment via pointers (code reads the step's detail row)
+      const { schedulePointers: spTable } = await import("../db/schema.js");
+      if (input.step_id) {
+        const sid = await resolveEntryRef(db, tester.id, input.step_id);
+        if (sid) {
+          await db.insert(spTable).values({ entryId: entry.entry.id, kind: "memory_entry", ref: sid.slice(0, 8) });
+          // Read the step's detail to find its commitment and add that pointer too
+          const { getAccountabilityDetail } = await import("../memory/store.js");
+          const detail = await getAccountabilityDetail(db, sid);
+          if (detail?.commitmentId) {
+            await db.insert(spTable).values({ entryId: entry.entry.id, kind: "memory_entry", ref: detail.commitmentId.slice(0, 8) });
+          }
+        }
+      } else if (input.commitment_id) {
+        // Fallback: commitment_id directly (no step)
+        const cid = await resolveEntryRef(db, tester.id, input.commitment_id);
+        if (cid) {
+          await db.insert(spTable).values({ entryId: entry.entry.id, kind: "memory_entry", ref: cid.slice(0, 8) });
+        }
+      }
+
+      return `Wake-up added: ${entry.entry.id} at ${input.due_at} — ${input.purpose}`;
+    }
+
+    case "write_brief": {
+      if (ctx.checker) {
+        const forgetTopics = await getForgetTopics(db, tester.id);
+        const rejection = await sensitiveCheck(ctx.checker, input.brief, forgetTopics);
+        if (rejection) return `Brief blocked by sensitive check: ${rejection}`;
+      }
+      const brief = await writeBrief(db, {
+        testerId: tester.id,
+        brief: input.brief,
+        refs: input.refs ?? {},
+        runId: ctx.runId,
+        at: now,
+      });
+      return `Brief written (${input.brief.length} chars)`;
+    }
+
+    case "flag_route_at_risk": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      const today = now.toISOString().slice(0, 10);
+      await db
+        .update(memoryEntryAccountability)
+        .set({ riskSince: today, riskReason: input.reason })
+        .where(eq(memoryEntryAccountability.entryId, commitmentId));
+      return `Route flagged at risk for ${entryRef(commitmentId)}: ${input.reason}`;
+    }
+
+    case "clear_route_at_risk": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      await db
+        .update(memoryEntryAccountability)
+        .set({ riskSince: null, riskReason: null })
+        .where(eq(memoryEntryAccountability.entryId, commitmentId));
+      return `Route risk cleared for ${entryRef(commitmentId)}`;
+    }
+
+    case "decline_rhythm_need": {
+      const rhythmId = await resolveEntryRef(db, tester.id, input.rhythm_id);
+      if (!rhythmId) return `Rhythm not found: ${input.rhythm_id}`;
+      await db
+        .update(rhythmNeeds)
+        .set({ declinedReason: input.reason })
+        .where(and(eq(rhythmNeeds.rhythmId, rhythmId), eq(rhythmNeeds.periodDate, input.period_date)));
+      return `Rhythm need declined for ${input.period_date}: ${input.reason}`;
+    }
+
+    case "decline_rule_need": {
+      const needs = (await ruleNeeds(db, tester, [input.need_date], now)).filter((n) => n.ruleId === input.rule_id || n.ruleTitle === input.rule_id);
+      if (needs.length === 0) return `Nothing to decline: their rules call for no "${input.rule_id}" text on ${input.need_date}.`;
+      if (needs[0]!.required) return `"${needs[0]!.ruleTitle}" is required on ${input.need_date}: it's the text they count on. Plan it with add_wakeup inside its window.`;
+      await declineNeed(db, needs[0]!.ruleId, tester.id, input.need_date, input.reason);
+      return `Declined "${needs[0]!.ruleTitle}" for ${input.need_date}: ${input.reason}`;
+    }
+
+    case "decline_silence": {
+      const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
+      if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      await db
+        .update(silenceNeeds)
+        .set({ declinedReason: input.reason })
+        .where(eq(silenceNeeds.commitmentId, commitmentId));
+      return `Silence declined for ${entryRef(commitmentId)}: ${input.reason}`;
+    }
+
+    case "propose_goal": {
+      await db.insert(goalProposals).values({
+        testerId: tester.id,
+        signal: input.signal,
+        refs: input.refs ?? {},
+      });
+      return `Goal proposed: ${input.signal}`;
+    }
+
+    // Discovery tools
+    case "open_pages": {
+      const results: string[] = [];
+      for (const ref of input.pages ?? []) {
+        const pageId = await resolvePageRef(db, tester.id, ref);
+        if (!pageId) { results.push(`Page not found: ${ref}`); continue; }
+        const entries = await getEntries(db, pageId);
+        results.push(`## ${ref}\n${entries.map((e) => `[${entryRef(e.id)}] ${e.type}: ${e.text} (${e.status})`).join("\n")}`);
+      }
+      return results.join("\n\n") || "No pages found.";
+    }
+
+    case "search_memory": {
+      const results = await searchMemory(db, tester, input.query, 10);
+      if (results.length === 0) return "No results.";
+      return results.map((r) => `[${r.ref}] ${r.where}: ${r.text}`).join("\n");
+    }
+
+    case "read_texts": {
+      const from = parseLocalDateTime(input.from, tester.timeZone);
+      const to = parseLocalDateTime(input.to, tester.timeZone);
+      const { messages: msgs } = await import("../db/schema.js");
+      const { and: andOp, gte, lte, eq: eqOp } = await import("drizzle-orm");
+      const rows = await db
+        .select()
+        .from(msgs)
+        .where(andOp(eqOp(msgs.contactNumber, tester.phone), gte(msgs.createdAt, from), lte(msgs.createdAt, to)))
+        .orderBy(msgs.createdAt);
+      return rows.map((m) => {
+        const who = m.direction === "inbound" ? "Tester" : "ZOH";
+        return `[${m.createdAt.toISOString()}] ${who}: ${m.content ?? ""}`;
+      }).join("\n") || "No texts in this range.";
+    }
+
+    default:
+      return `Unknown tool: ${name}`;
+  }
+}

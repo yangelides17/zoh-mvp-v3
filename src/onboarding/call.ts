@@ -1,11 +1,9 @@
-import { and, asc, desc, eq, gte, max } from "drizzle-orm";
+import { and, asc, eq, gte } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { goals, messages, onboardingCalls, plans, PROOF_METHODS, stepDays, testers, WEEKDAYS, type CallBox, type OnboardingCall, type Plan, type Tester } from "../db/schema.js";
+import { goals, memoryEntries, messages, onboardingCalls, PROOF_METHODS, testers, type CallBox, type OnboardingCall, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import type { MediaStore } from "../media/storage.js";
-import { localClock } from "../time.js";
-import { setFocusGoal } from "../testers/goals.js";
 import { updateTester } from "../testers/testers.js";
 import { isStepDay, nextStepDay } from "../tracker/plan.js";
 import type { RecordingTranscriber } from "../transcription/recordings.js";
@@ -295,48 +293,25 @@ function validZone(zone: string): boolean {
 }
 
 /**
- * A founder's Confirm: their goal and time zone, a first plan locked with the first step as today's (every day at
- * this time to start; settled by text in #283), and the hold. The first-step text is the caller's to send.
+ * A founder's Confirm: saves the goal and time zone, marks the call confirmed, and fires the after-call text.
+ * #445: no plan or step_day inserts. The tester stays in onboarding; `make_commitment` from the person's
+ * reply to the after-call text moves them to active and queues the first review run.
  */
 export async function confirmCall(db: Db, tester: Tester, founder: string, at: Date): Promise<Tester | string> {
   const call = await getCall(db, tester.id);
   if (call?.confirmedAt) return "Already confirmed.";
   if (tester.phase !== "call") return "They're not waiting for an onboarding call.";
   const box = call?.box ?? {};
-  const step = box.step?.trim();
   if (!box.goalSlug) return "Pick their goal first.";
-  if (!step) return "Write their first step first.";
+  if (!box.step?.trim()) return "Write their first step first.";
   const [goal] = await db.select().from(goals).where(eq(goals.slug, box.goalSlug));
   if (!goal) return "That goal isn't on the list.";
   const timeZone = box.timeZone && validZone(box.timeZone) ? box.timeZone : tester.timeZone;
-  const today = localDate(at, timeZone);
-  // All or nothing: a half-done confirm would read "Already confirmed" while they still wait, with no first step.
+  // #445: the tester moves to onboarding (not active). The after-call text asks for their yes;
+  // make_commitment from their reply moves them to active.
   return db.transaction(async (tx) => {
-    const [row] = await tx.select({ v: max(plans.version) }).from(plans).where(eq(plans.testerId, tester.id));
-    const [plan] = await tx
-      .insert(plans)
-      .values({
-        testerId: tester.id,
-        goalSlug: goal.slug,
-        status: "locked",
-        version: (row?.v ?? 0) + 1,
-        step,
-        stepTime: localClock(at, timeZone),
-        days: [...WEEKDAYS],
-        proof: box.proof ?? "photo",
-        reason: "Agreed on the onboarding call",
-        minutes: box.minutes ?? null,
-        startDate: today,
-        lockedAt: at,
-        createdAt: at,
-        updatedAt: at,
-      })
-      .returning();
-    // Locking is their yes to day 1's step, as when a plan locks by text.
-    await tx.insert(stepDays).values({ testerId: tester.id, date: today, step, stepKind: "first", planId: plan!.id, agreedAt: at, updatedAt: at });
-    await setFocusGoal(tx, tester.id, goal.slug, at, "remove");
     await upsertCall(tx, tester.id, { confirmedAt: at, confirmedBy: founder }, at);
-    return updateTester(tx, tester.id, { phase: "active", goalSlug: goal.slug, timeZone, timeZoneStatus: box.timeZone ? "confirmed" : tester.timeZoneStatus });
+    return updateTester(tx, tester.id, { phase: "onboarding", goalSlug: goal.slug, timeZone, timeZoneStatus: box.timeZone ? "confirmed" : tester.timeZoneStatus });
   });
 }
 
@@ -346,42 +321,19 @@ export async function endHold(db: Db, testerId: string, at: Date): Promise<void>
 }
 
 /**
- * #370: a yes on the call (theirs through `lock_plan`, or a founder's lock) is to the plan and its first day together.
- * When the plan shown carries their next step (not the call's first step again), that step is saved, agreed, for the
- * plan's first day after the call's: today itself when the yes comes on a later day. Returns the day, if one was saved.
- */
-export async function agreeNextStep(db: Db, plan: Pick<Plan, "id" | "testerId" | "step" | "days" | "startDate">, today: string, at: Date): Promise<string | undefined> {
-  if (!plan.startDate) return undefined;
-  const [first] = await db.select({ step: stepDays.step }).from(stepDays).where(and(eq(stepDays.testerId, plan.testerId), eq(stepDays.date, plan.startDate)));
-  if (plan.step === first?.step) return undefined;
-  const date = today > plan.startDate && isStepDay(plan, today) ? today : nextStepDay(plan, today);
-  if (!date) return undefined;
-  const next = { step: plan.step, planId: plan.id, agreedAt: at, updatedAt: at };
-  await db
-    .insert(stepDays)
-    .values({ testerId: plan.testerId, date, ...next })
-    .onConflictDoUpdate({ target: [stepDays.testerId, stepDays.date], set: next });
-  return date;
-}
-
-/**
- * #300: a founder locks the plan they agreed on the call when ZOH didn't: as `lock_plan` does on the call (the
- * schedule runs from now, the hold lifts, the next step they were shown is agreed), without their quoted words or a
- * plan review. A string says why not.
+ * #300, #445: the hold lifts with their first commitment (`make_commitment`, on their yes by text). A founder can lift
+ * one that's still on once that commitment exists; a founder's click never stands in for their yes. A string says why not.
  */
 export async function founderLock(db: Db, tester: Tester, at: Date): Promise<string | undefined> {
   const call = await getCall(db, tester.id);
   if (!call?.confirmedAt) return "Confirm the first step first.";
   if (call.planLockedAt) return "Their plan is already locked.";
-  const [plan] = await db
-    .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, tester.id), eq(plans.status, "locked")))
-    .orderBy(desc(plans.version))
+  const [commitment] = await db
+    .select({ id: memoryEntries.id })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")))
     .limit(1);
-  if (!plan) return "They have no plan to lock.";
-  await db.update(plans).set({ lockedAt: at, updatedAt: at }).where(eq(plans.id, plan.id));
-  await agreeNextStep(db, plan, localDate(at, tester.timeZone), at);
+  if (!commitment) return "They haven't agreed to anything by text yet: their yes to ZOH's summary is what locks it.";
   await endHold(db, tester.id, at);
   return undefined;
 }

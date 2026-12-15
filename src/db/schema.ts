@@ -787,6 +787,10 @@ export const memoryPages = pgTable(
     goalSlug: text("goal_slug").references(() => goals.slug),
     /** #420: optional link to the goal page that produced this one (e.g. "decided on UX" → new goal "Land a UX job"). */
     linkedGoalPageId: uuid("linked_goal_page_id").references((): AnyPgColumn => memoryPages.id, { onDelete: "set null" }),
+    /** #444: goal pages only. When the nightly pass checked where the page sits (once, the night after it's created). */
+    placementCheckedAt: timestamp("placement_checked_at", { withTimezone: true }),
+    /** #444: goal pages only. When the nightly pass reviewed the page after the goal ended (once per ending). */
+    closingReviewedAt: timestamp("closing_reviewed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -824,7 +828,7 @@ export const ACCOUNTABILITY_ENTRY_TYPES = new Set<MemoryEntryType>(["commitment"
 export const KNOWLEDGE_ENTRY_TYPES = new Set<MemoryEntryType>(["fact", "note", "unsure", "decision", "event", "followup", "result"]);
 export const MEMORY_ENTRY_STATUSES = ["current", "expired", "open", "done", "dropped", "paused"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
-export const MEMORY_ORIGINS = ["stated", "inferred"] as const;
+export const MEMORY_ORIGINS = ["stated", "inferred", "migrated"] as const;
 export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
 
 /**
@@ -877,7 +881,7 @@ export const memoryEntries = pgTable(
     check(
       "memory_entries_type_status_check",
       sql`(${t.type} in ('fact', 'note', 'unsure', 'result', 'decision', 'judgment') and ${t.status} in ('current', 'expired'))
-          or (${t.type} in ('commitment', 'rhythm') and ${t.status} in ('open', 'done', 'dropped', 'paused'))
+          or (${t.type} in ('commitment', 'rhythm') and ${t.status} in ('open', 'done', 'dropped', 'paused', 'expired'))
           or (${t.type} in ('todo', 'event', 'followup', 'milestone', 'step', 'log') and ${t.status} in ('open', 'done', 'dropped'))`,
     ),
     // Dated types require a when. Undated: fact/note/unsure + commitment/rhythm/judgment/milestone (milestones hold dates in the detail table)
@@ -885,7 +889,7 @@ export const memoryEntries = pgTable(
       "memory_entries_when_check",
       sql`${t.type} in ('fact', 'note', 'unsure', 'commitment', 'rhythm', 'judgment', 'milestone') or ${t.when} is not null`,
     ),
-    check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred')`),
+    check("memory_entries_origin_check", sql`${t.origin} in ('stated', 'inferred', 'migrated')`),
     // #410: source check dropped. sourceMessageId/sourceCallId stay for message/call sources (forget reads them).
     // file/step_day/design_run sources go in memory_entry_sources. Application code enforces at least one source
     // across the columns and the sources table.
@@ -957,6 +961,8 @@ export type MeasureDirection = (typeof MEASURE_DIRECTIONS)[number];
 export const STEP_PERIODS = ["day", "week"] as const;
 export type StepPeriod = (typeof STEP_PERIODS)[number];
 export const VERDICTS = ["kept", "partly_kept", "missed", "excused"] as const;
+export const JUDGED_BY = ["coach", "planning_pass", "migration"] as const;
+export type JudgedBy = (typeof JUDGED_BY)[number];
 export type Verdict = (typeof VERDICTS)[number];
 export const STREAK_CHOICES = ["carry", "restart"] as const;
 export type StreakChoice = (typeof STREAK_CHOICES)[number];
@@ -981,10 +987,15 @@ export const memoryEntryAccountability = pgTable(
     quotedYes: text("quoted_yes"),
     /** The message the quote came from. */
     quoteMessageId: uuid("quote_message_id").references(() => messages.id, { onDelete: "set null" }),
+    /** #445: true when the migration couldn't find a verified yes; the coach gets a fresh one in conversation. */
+    needsConfirmation: boolean("needs_confirmation"),
     /** ended_reason: done | dropped | forgotten. Null while active/paused. */
     endedReason: text("ended_reason", { enum: ENDED_REASONS }),
     /** Route version: incremented on any milestone write for this commitment. For concurrency. */
     routeVersion: integer("route_version").default(0),
+    /** #442: route at risk — the model decides, code supplies the mechanical facts. */
+    riskSince: date("risk_since", { mode: "string" }),
+    riskReason: text("risk_reason"),
 
     // ── Milestone fields ──
     /** The commitment entry this milestone belongs to. */
@@ -1039,6 +1050,8 @@ export const memoryEntryAccountability = pgTable(
     stepId: uuid("step_id").references(() => memoryEntries.id, { onDelete: "set null" }),
     /** The milestone it counts toward. */
     logMilestoneId: uuid("log_milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** #444: true when the log's amount pushes the milestone total past its measure target. */
+    overDelivery: boolean("over_delivery"),
 
     // ── Judgment fields (separate judgment entry, one current per step) ──
     /** The step this judgment is about. */
@@ -1046,10 +1059,14 @@ export const memoryEntryAccountability = pgTable(
     /** Verdict: kept, partly_kept, missed, excused. */
     verdict: text("verdict", { enum: VERDICTS }),
     verdictReason: text("verdict_reason"),
+    /** #444: the rhythm text the verdict relies on (code checks it's a substring of the step's rhythm version). */
+    rhythmQuote: text("rhythm_quote"),
     /** Log entry refs used for this judgment. */
     verdictLogIds: text("verdict_log_ids").array(),
     /** Constraint break notes. */
     constraintBreakNotes: text("constraint_break_notes"),
+    /** Who made this judgment: "coach" (on proof/report) or "planning_pass" (period-end). */
+    judgedBy: text("judged_by", { enum: JUDGED_BY }),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1346,6 +1363,12 @@ export const scheduleEvents = pgTable(
 
 export const RULE_DAYS = ["step_days", "rest_days", "every_day"] as const;
 export const RULE_PHASES = ["onboarding", "active"] as const;
+export const WINDOW_TYPES = ["clock", "relative_rhythm", "relative_milestone"] as const;
+export type WindowType = (typeof WINDOW_TYPES)[number];
+export const DAY_SEMANTICS = ["rhythm_applies", "rhythm_doesnt", "weekdays"] as const;
+export type DaySemantics = (typeof DAY_SEMANTICS)[number];
+export const GOAL_PROPOSAL_STATUSES = ["proposed", "raised", "dismissed"] as const;
+export type GoalProposalStatus = (typeof GOAL_PROPOSAL_STATUSES)[number];
 
 /** #261: the starting set of rules, versioned and upserted at startup from the seed file. Read-only in the console. */
 export const ruleDefaults = pgTable("rule_defaults", {
@@ -1358,6 +1381,12 @@ export const ruleDefaults = pgTable("rule_defaults", {
   window: jsonb("window").$type<{ from: string; to: string }>().notNull(),
   required: boolean("required").notNull(),
   phase: text("phase", { enum: RULE_PHASES }).notNull().default("active"),
+  /** #442: clock (absolute times), relative_rhythm (offset from expected work time), relative_milestone (offset from milestone date). */
+  windowType: text("window_type", { enum: WINDOW_TYPES }).notNull().default("clock"),
+  /** #442: when the rule applies. Replaces the step_days/rest_days interpretation. */
+  daySemantics: text("day_semantics", { enum: DAY_SEMANTICS }),
+  /** #442: for relative_milestone rules — offset in days from the milestone date. */
+  offsetDays: integer("offset_days"),
   version: integer("version").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1382,6 +1411,14 @@ export const rules = pgTable(
     window: jsonb("window").$type<{ from: string; to: string }>().notNull(),
     required: boolean("required").notNull(),
     phase: text("phase", { enum: RULE_PHASES }).notNull().default("active"),
+    /** #442: clock, relative_rhythm, or relative_milestone. */
+    windowType: text("window_type", { enum: WINDOW_TYPES }).notNull().default("clock"),
+    /** #442: when the rule applies. */
+    daySemantics: text("day_semantics", { enum: DAY_SEMANTICS }),
+    /** #442: optional scope — a rhythm or commitment entry ID this rule is scoped to. */
+    scope: uuid("scope").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** #442: for relative_milestone rules — offset in days from the milestone date (-3 = 3 days before, 0 = on the day). */
+    offsetDays: integer("offset_days"),
     active: boolean("active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1389,6 +1426,7 @@ export const rules = pgTable(
   (t) => [
     index("rules_tester_idx").on(t.testerId),
     index("rules_default_idx").on(t.defaultId),
+    index("rules_scope_idx").on(t.scope),
   ],
 );
 
@@ -1414,6 +1452,99 @@ export const scheduleNeeds = pgTable(
     index("schedule_needs_tester_date_idx").on(t.testerId, t.date),
   ],
 );
+
+/** #442: one row per rhythm per period (day/week) a rhythm applies. The planning pass populates expected_work_times; the dispatcher checks met_by. */
+export const rhythmNeeds = pgTable(
+  "rhythm_needs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    rhythmId: uuid("rhythm_id")
+      .notNull()
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
+    commitmentId: uuid("commitment_id")
+      .notNull()
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** day or week. */
+    period: text("period", { enum: STEP_PERIODS }).notNull(),
+    /** The local date (day) or the week's Monday (week). */
+    periodDate: date("period_date", { mode: "string" }).notNull(),
+    /** The step this need is for. One need per step. */
+    stepId: uuid("step_id").references(() => memoryEntries.id, { onDelete: "cascade" }),
+    /** Expected work times for this rhythm on this day, e.g. ["09:00", "13:00", "18:00"]. Rhythm-relative rules anchor to these. */
+    expectedWorkTimes: text("expected_work_times").array(),
+    /** Display cache only — not used for the unmet check. */
+    metBy: text("met_by").array(),
+    /** Why it was declined (the planning pass chose not to design a step). */
+    declinedReason: text("declined_reason"),
+    /** Timestamp of the last dispatcher review attempt for this need. */
+    reviewRanAt: timestamp("review_ran_at", { withTimezone: true }),
+    /** How many dispatcher review attempts have been made (0 = none, 3 = exhausted). */
+    reviewAttempts: integer("review_attempts").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("rhythm_needs_step_unique").on(t.stepId),
+    index("rhythm_needs_tester_date_idx").on(t.testerId, t.periodDate),
+    index("rhythm_needs_commitment_idx").on(t.commitmentId),
+  ],
+);
+export type RhythmNeed = typeof rhythmNeeds.$inferSelect;
+
+/** #442: every active commitment must have an upcoming wake-up before its current milestone's date (7 days if undated). */
+export const silenceNeeds = pgTable(
+  "silence_needs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    commitmentId: uuid("commitment_id")
+      .notNull()
+      .references(() => memoryEntries.id, { onDelete: "cascade" }),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    milestoneId: uuid("milestone_id").references(() => memoryEntries.id, { onDelete: "set null" }),
+    /** The schedule entry that satisfies this need. */
+    nextWakeupEntryId: uuid("next_wakeup_entry_id").references(() => scheduleEntries.id, { onDelete: "set null" }),
+    /** Why silence is acceptable (the planning pass or coach declined). */
+    declinedReason: text("declined_reason"),
+    /** The key the last review ran for: milestone ID, or "undated:<week-start>". Eligible when different from current. */
+    reviewedFor: text("reviewed_for"),
+    /** Timestamp of the last dispatcher review attempt. */
+    lastReviewAt: timestamp("last_review_at", { withTimezone: true }),
+    /** How many dispatcher review attempts (0 = none, 3 = exhausted). */
+    reviewAttempts: integer("review_attempts").notNull().default(0),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("silence_needs_commitment_unique").on(t.commitmentId),
+    index("silence_needs_tester_idx").on(t.testerId),
+  ],
+);
+export type SilenceNeed = typeof silenceNeeds.$inferSelect;
+
+/** #442: the planning pass proposes goals from repeated signals. The coach raises them naturally. */
+export const goalProposals = pgTable(
+  "goal_proposals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testerId: uuid("tester_id")
+      .notNull()
+      .references(() => testers.id, { onDelete: "cascade" }),
+    /** What repeated signal the planning pass noticed. */
+    signal: text("signal").notNull(),
+    /** Message/entry refs that show the signal. */
+    refs: jsonb("refs").$type<Record<string, string>>(),
+    status: text("status", { enum: GOAL_PROPOSAL_STATUSES }).notNull().default("proposed"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("goal_proposals_tester_idx").on(t.testerId),
+    index("goal_proposals_status_idx").on(t.testerId, t.status),
+  ],
+);
+export type GoalProposal = typeof goalProposals.$inferSelect;
 
 export const PLANNER_TRIGGERS = ["nightly", "console", "replan", "review", "rebuild"] as const;
 export type PlannerTrigger = (typeof PLANNER_TRIGGERS)[number];

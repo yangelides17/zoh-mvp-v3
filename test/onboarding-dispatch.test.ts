@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
-import { makeDb, noopDayKeeper } from "./helpers.js";
+import { makeDb, noopDayKeeper, seedCommitment } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   consoleMessages, messages, onboardingCalls, plans, scheduleEntries, scheduleEvents,
@@ -25,6 +25,7 @@ import type { SendblueClient } from "../src/sendblue/client.js";
 import type { Replier } from "../src/claude/replier.js";
 import type { Routing } from "../src/testers/env.js";
 
+const noopLog: Logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as unknown as Logger;
 let db: Db;
 const baseNow = new Date("2026-12-01T14:00:00Z"); // 9 am ET
 
@@ -263,20 +264,21 @@ describe("firstStep", () => {
     expect(alerts.some((a) => a.body?.includes("first-step text didn't go out"))).toBe(true);
   });
 
-  it("first-step writes through the replier with the call_first_step moment", async () => {
+  it("after-call writes through the replier with the after_call moment", async () => {
     const sb = new FakeSendblue();
     const requests: import("../src/claude/replier.js").StartTextRequest[] = [];
     const replier: Replier = {
       reply: async () => "reply",
-      startText: async (req) => { requests.push(req); return "Hey Alex! Let's read 10 pages."; },
+      startText: async (req) => { requests.push(req); return "Hey Alex! Here's what we agreed on the call."; },
       check: async () => {},
     };
     const tester = await insertTester({ confirmed: true });
-    await runFirstStep(firstStepDeps({ db, sendblue: sb as unknown as SendblueClient, replier }), tester, baseNow);
+    const { runAfterCall } = await import("../src/schedule/after-call.js");
+    await runAfterCall({ db, log: noopLog, sendblue: sb as unknown as SendblueClient, replier }, tester, baseNow);
 
     expect(sb.sent).toHaveLength(1);
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.moment).toBe("call_first_step");
+    expect(requests[0]!.moment).toBe("after_call");
     expect(requests[0]!.wakeUp).toBeUndefined();
   });
 
@@ -340,10 +342,15 @@ describe("firstStep", () => {
     expect(sb.sent[0]!.content).toBe("Good morning!");
   });
 
-  it("founder lock from #304 ends the hold", async () => {
+  it("founder lock from #304 ends the hold, once they've committed by text (#445)", async () => {
     const tester = await insertTester({ phase: "active", confirmed: true });
 
-    // Lock the plan as a founder
+    // No commitment yet: a founder's click doesn't stand in for their yes.
+    expect(await founderLock(db, tester, baseNow)).toContain("haven't agreed to anything by text yet");
+    expect((await sendChecks(db, tester, baseNow)).blocked).toBe(true);
+
+    // With their commitment on record, a founder can lift a hold that's still on.
+    await seedCommitment(db, tester, new Date(baseNow.getTime() - 60 * 60_000));
     const err = await founderLock(db, tester, baseNow);
     expect(err).toBeUndefined();
 

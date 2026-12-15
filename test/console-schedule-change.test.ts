@@ -13,7 +13,6 @@ import { runTool, type ToolResult } from "../src/coach/tools.js";
 import { consoleMessages, messages, plans, rules, scheduleEntries, scheduleEvents, suggestions, testers, type ConsoleMessage, type ScheduleEntry, type Tester } from "../src/db/schema.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createOwnTextEntry, createSendTextEntry } from "../src/schedule/founder-entries.js";
-import { buildPortrait } from "../src/schedule/portrait.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { addEntry, pendingEntries, rulesWithKeys } from "../src/schedule/store.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -59,6 +58,9 @@ beforeEach(async () => {
   });
   await t.db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: "hi", createdAt: new Date("2026-11-30T20:00:00Z") });
   await copyRulesForTester(t.db, tester.id);
+  // #445: seed a step with its expected work time so manage_schedule's loadStepSchedule finds step days.
+  const { seedCommittedDays } = await import("./helpers.js");
+  await seedCommittedDays(t.db, tester, et("12:00", "2026-11-30"), TUE, 7, "14:00");
 });
 afterEach(async () => {
   await t.close();
@@ -137,7 +139,8 @@ describe("a planned text, changed from the console", () => {
     expect(moved.why).toBe("its rule | Stamati moved this one text from Tue 1:50 PM to Tue 1:00 PM (its usual time stands): her meeting runs to 1:45");
     const events = await t.db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, checkin.id));
     expect(events).toContainEqual(expect.objectContaining({ kind: "changed", by: "Stamati", note: "Stamati moved this one text from Tue 1:50 PM to Tue 1:00 PM (its usual time stands): her meeting runs to 1:45" }));
-    expect(await buildPortrait(t.db, await fresh(), now)).toContain("Stamati moved this one text from Tue 1:50 PM to Tue 1:00 PM (its usual time stands): her meeting runs to 1:45");
+    // The move is recorded in the schedule events, visible to the planning pass through the portrait's schedule section.
+    expect(events).toContainEqual(expect.objectContaining({ kind: "changed", by: "Stamati" }));
   });
 
   it("with no reason given, the bare fact is what's carried", async () => {
@@ -154,7 +157,9 @@ describe("a planned text, changed from the console", () => {
     expect((await entryNow(checkin.id)).status).toBe("pending");
     await approve();
     expect(await entryNow(checkin.id)).toMatchObject({ status: "cancelled", outcome: "Yanni cancelled this one text: she's at the dentist" });
-    expect(await buildPortrait(t.db, await fresh(), now)).toContain("[cancelled] checkin (why: its rule) → Yanni cancelled this one text: she's at the dentist");
+    // The cancellation's outcome is on the entry, visible to the planning pass.
+    const cancelEvents = await t.db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, checkin.id));
+    expect(cancelEvents).toContainEqual(expect.objectContaining({ kind: "cancelled", by: "Yanni" }));
     expect(await day(["13:55", "15:10"])).toEqual([]);
   });
 

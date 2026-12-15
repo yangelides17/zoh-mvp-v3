@@ -12,6 +12,7 @@ import { updateTester } from "../testers/testers.js";
 import type { VideoWatcher } from "../video/gemini.js";
 import { findMessage, mediaLabel, messageTime } from "./helpers.js";
 import {
+  addAccountabilityDetail,
   addEntry,
   addForgetTopic,
   clearForgetTopics,
@@ -22,6 +23,7 @@ import {
   findEntry,
   findMessageForSource,
   findPage,
+  updatePage,
   getDailiesWithMessages,
   getEntries,
   getForgetTopics,
@@ -60,8 +62,9 @@ const schemas = {
       everything: z.boolean().optional(),
     })
     .strict(),
-  add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional() }).strict(),
+  add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional(), commitment: text(40).optional() }).strict(),
   close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
+  close_goal: z.object({ page: text(40), status: z.enum(["done", "dropped"]), source_message: text(40) }).strict(),
   // #410: read-only query tools
   open_items: z.object({}).strict(),
   results: z.object({ goal: text(40) }).strict(),
@@ -138,17 +141,27 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
         text: { type: "string" },
         date: { type: "string", description: "YYYY-MM-DD" },
         page: { type: "string", description: "p: ref (optional, default root)" },
+        commitment: { type: "string", description: "e: ref of the commitment it belongs to (optional). While it is open and not yet due, that commitment isn't flagged as stalled: use it when they're waiting on someone." },
       },
       required: ["type", "text", "date"],
     },
   },
   {
     name: "close_item",
-    description: "Close an open item (todo or followup) when it's done or no longer relevant. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+    description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
     input_schema: {
       type: "object",
       properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] } },
       required: ["ref", "status"],
+    },
+  },
+  {
+    name: "close_goal",
+    description: "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Needs their message saying so. The goal leaves the coach's daily view and gets a nightly closing review.",
+    input_schema: {
+      type: "object",
+      properties: { page: { type: "string", description: "p: ref of the goal page" }, status: { type: "string", enum: ["done", "dropped"] }, source_message: { type: "string", description: "m: ref of the person's message confirming it" } },
+      required: ["page", "status", "source_message"],
     },
   },
   {
@@ -158,8 +171,8 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "results",
-    description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first. goal: the goal's slug.",
-    input_schema: { type: "object", properties: { goal: { type: "string", description: "The goal slug" } }, required: ["goal"] },
+    description: "A goal's progress: what they've logged toward it, with amounts, and reported scores (result entries), newest first. goal: the goal page's p: ref, or its slug.",
+    input_schema: { type: "object", properties: { goal: { type: "string", description: "The goal page's p: ref, or the goal slug" } }, required: ["goal"] },
   },
   {
     name: "history",
@@ -330,6 +343,7 @@ export async function runMemoryTool(
       const forgottenMsgIds: string[] = [];
       const forgottenPageIds: string[] = [];
       const forgottenEntryIds: string[] = [];
+      let cascade: import("./forget-cascade.js").ForgetCascade = { commitmentIds: [], milestoneIds: [] };
 
       {
         const {
@@ -340,37 +354,41 @@ export async function runMemoryTool(
         const { renderMemory } = await import("./writer.js");
         const topicText = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
 
-        // 1. Delete entries/pages by ref (when the caller passes e:/p: refs, e.g. from the lab)
+        // ── Phase 1: Collect ────────────────────────────────────────────
+        // Determine what will be forgotten and collect all message IDs BEFORE
+        // any destructive work, so endForgottenCommitmentsAndRhythms runs first.
+        // If ending a commitment fails, nothing is forgotten and the coach is told.
+
+        const { collectEntryMessageIds } = await import("./store.js");
+        /** Entries resolved from direct refs, to delete in the execute phase. */
+        const directEntries: { id: string; text: string }[] = [];
+        /** Pages resolved from direct refs, with their entries, to delete in the execute phase. */
+        const directPages: { page: typeof import("../db/schema.js").memoryPages.$inferSelect; entries: typeof import("../db/schema.js").memoryEntries.$inferSelect[] }[] = [];
+
+        // 1a. Collect from direct entry refs
         for (const ref of facts ?? []) {
           const entry = await findEntry(db, tester.id, ref);
           if (!entry) continue;
           forgottenEntryIds.push(entry.id);
-          forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
-          removed.push(entry.text);
+          forgottenMsgIds.push(...(await collectEntryMessageIds(db, entry.id)));
+          directEntries.push({ id: entry.id, text: entry.text });
         }
+        // 1b. Collect from direct page refs
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
           forgottenPageIds.push(page.id);
           const entries = await getEntries(db, page.id);
           forgottenEntryIds.push(...entries.map((e) => e.id));
-          // #307: scrub change summaries before page delete cascades entry_id/page_id to null
-          const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
-          if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
-          await scrubChangesForPage(db, page.id);
           for (const e of entries) {
-            if (e.sourceMessageId) {
-              await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-              forgottenMsgIds.push(e.sourceMessageId);
-            }
+            if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
           }
-          const result = await deletePage(db, page);
-          if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
+          directPages.push({ page, entries });
         }
 
+        // 2. Model-based identification (non-destructive: only identifies what to delete)
         const rewrittenDailies = new Set<string>();
-        // 2. Model-based identification: ask Haiku which entries, pages and summaries
-        //    are ABOUT the topic, then delete/rewrite only those.
+        let identified: { entries?: string[]; pages?: string[]; summaries?: string[] } | undefined;
         if (topicText && ctx.checker) {
           const memTree = await renderMemory(db, tester);
           const identifyPrompt = `The tester asked to forget: "${topicText}"
@@ -382,8 +400,6 @@ Return JSON only:
 
 MEMORY:
 ${memTree}`;
-          // Try up to 2 attempts to get valid JSON from the identification model.
-          let identified: { entries?: string[]; pages?: string[]; summaries?: string[] } | undefined;
           for (let attempt = 0; attempt < 2; attempt++) {
             const response = await ctx.checker.create({
               system: [{ type: "text", text: "Identify memory items about a topic to forget. Return JSON only." }],
@@ -402,60 +418,103 @@ ${memTree}`;
               }
             }
           }
-
+          // Collect message IDs from identified items (without deleting)
           if (identified) {
-            // Delete identified entries
             for (const ref of identified.entries ?? []) {
               const entry = await findEntry(db, tester.id, ref);
               if (!entry) continue;
               forgottenEntryIds.push(entry.id);
-              forgottenMsgIds.push(...(await deleteEntryWithHistory(db, tester.id, entry.id)));
+              forgottenMsgIds.push(...(await collectEntryMessageIds(db, entry.id)));
             }
-            // Delete identified pages
             for (const ref of identified.pages ?? []) {
               const page = await findPage(db, tester.id, ref);
               if (!page) continue;
               forgottenPageIds.push(page.id);
               const entries = await getEntries(db, page.id);
               forgottenEntryIds.push(...entries.map((e) => e.id));
-              // #307: scrub change summaries before page delete cascades entry_id/page_id to null
-              const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
-              if (entries.length) await scrubChangesForEntries(db, entries.map((e) => e.id));
-              await scrubChangesForPage(db, page.id);
               for (const e of entries) {
-                if (e.sourceMessageId) {
-                  await db.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
-                  forgottenMsgIds.push(e.sourceMessageId);
-                }
+                if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
               }
-              await deletePage(db, page);
-            }
-            // Rewrite identified daily summaries
-            for (const dateStr of identified.summaries ?? []) {
-              const allDailies = await getDailies(db, tester.id, 1000);
-              const daily = allDailies.find((d) => d.date === dateStr);
-              if (!daily) continue;
-              const rwResp = await ctx.checker.create({
-                system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
-                messages: [{ role: "user", content: `Rewrite removing any mention of "${topicText}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
-                tools: [], toolChoice: "none",
-              });
-              const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
-              const fTopics = await getForgetTopics(db, tester.id);
-              const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);
-              await updateDailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
-              rewrittenDailies.add(dateStr);
+              directPages.push({ page, entries });
             }
           }
         }
 
-        // Also rewrite any summaries with matching forgotten message IDs
-        // (only those not already rewritten by the model identification above)
+        // ── Phase 2: Accountability (before any destruction) ──────────
+        // #443: end commitments/rhythms whose quoted-yes message will be forgotten.
+        // If this fails, nothing is forgotten and the coach is told — never a partial forget.
+        if (forgottenMsgIds.length) {
+          const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
+          const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, forgottenMsgIds, at);
+          if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+        }
+
+        // #444: what leans on the entries about to go, read while they still exist.
+        cascade = await (await import("./forget-cascade.js")).collectForgetCascade(db, tester.id, forgottenEntryIds);
+
+        // ── Phase 3: Execute (deletes + cascade in one transaction, so a cascade failure leaves nothing deleted) ──
+
+        const { applyForgetCascade } = await import("./forget-cascade.js");
+        const { scrubChangesForEntries, scrubChangesForPage } = await import("./store.js");
+        await db.transaction(async (tx) => {
+          const txDb = tx as unknown as Db;
+          // 3a. Delete direct-ref entries
+          for (const { id, text } of directEntries) {
+            await deleteEntryWithHistory(txDb, tester.id, id);
+            removed.push(text);
+          }
+          // 3b. Delete direct-ref and identified pages
+          for (const { page, entries } of directPages) {
+            if (entries.length) await scrubChangesForEntries(txDb, entries.map((e) => e.id));
+            await scrubChangesForPage(txDb, page.id);
+            for (const e of entries) {
+              if (e.sourceMessageId) {
+                await tx.insert(memoryForgotten).values({ testerId: tester.id, messageId: e.sourceMessageId }).onConflictDoNothing();
+              }
+            }
+            const result = await deletePage(txDb, page);
+            if (result.ok) { removed.push(page.title); pageTitles.push(page.title); }
+          }
+          // 3c. Delete identified entries (from model identification, not already in directEntries)
+          if (identified) {
+            for (const ref of identified.entries ?? []) {
+              const entry = await findEntry(txDb, tester.id, ref);
+              if (!entry) continue;
+              await deleteEntryWithHistory(txDb, tester.id, entry.id);
+            }
+          }
+          // #444: steps and milestones that leaned on a forgotten log reopen; a forgotten milestone bumps its route.
+          if (forgottenEntryIds.length) {
+            const reopened = await applyForgetCascade(txDb, tester.id, forgottenEntryIds, cascade, at);
+            if (reopened.length) removed.push(`reopened: ${reopened.join(", ")}`);
+          }
+        });
+
+        // 3d. Rewrite identified daily summaries (model calls, outside the transaction)
+        if (identified) {
+          for (const dateStr of identified.summaries ?? []) {
+            const allDailies = await getDailies(db, tester.id, 1000);
+            const daily = allDailies.find((d) => d.date === dateStr);
+            if (!daily) continue;
+            const rwResp = await ctx.checker!.create({
+              system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
+              messages: [{ role: "user", content: `Rewrite removing any mention of "${topicText}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
+              tools: [], toolChoice: "none",
+            });
+            const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
+            const fTopics = await getForgetTopics(db, tester.id);
+            const rejection = await doSensitiveCheck(ctx.checker!, rewritten, fTopics);
+            await updateDailySummary(db, daily, rejection ? "No notable events." : rewritten, at);
+            rewrittenDailies.add(dateStr);
+          }
+        }
+
+        // 3e. Rewrite any summaries with matching forgotten message IDs
         if (forgottenMsgIds.length > 0 && ctx.checker) {
           const topic = topicText ?? "the forgotten content";
           const affected = await getDailiesWithMessages(db, tester.id, forgottenMsgIds);
           for (const daily of affected) {
-            if (rewrittenDailies.has(daily.date)) continue; // already handled by model identification
+            if (rewrittenDailies.has(daily.date)) continue;
             const rwResp = await ctx.checker.create({
               system: [{ type: "text", text: "Rewrite the summary without the specified topic. Output only the rewritten summary, nothing else." }],
               messages: [{ role: "user", content: `Rewrite removing any mention of "${topic}". Keep everything else. If nothing remains, write "No notable events."\n\nOriginal: ${daily.summary}` }],
@@ -468,10 +527,10 @@ ${memTree}`;
           }
         }
 
-        // 3. Record the forget topic
+        // 3f. Record the forget topic
         if (topicText) await addForgetTopic(db, tester.id, topicText, at);
 
-        // 4. Neutral note on Coaching ("asked to forget something on <date>")
+        // 3g. Neutral note on Coaching ("asked to forget something on <date>")
         const { coaching } = await ensureRequiredPages(db, tester, at);
         const sourceForNote = ctx.sourceMessageId ?? await findMessageForSource(db, tester);
         if (sourceForNote) {
@@ -482,7 +541,6 @@ ${memTree}`;
           }, at);
         }
       }
-
       // #411: delete files and chunks for forgotten messages
       if (forgottenMsgIds.length) {
         const { deleteFilesByMessage } = await import("./files.js");
@@ -509,16 +567,21 @@ ${memTree}`;
     }
 
     case "add_item": {
-      const { type: itemType, text: itemText, date, page } = parsed.data as z.infer<typeof schemas.add_item>;
+      const { type: itemType, text: itemText, date, page, commitment } = parsed.data as z.infer<typeof schemas.add_item>;
       // Validate date format
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: "date must be YYYY-MM-DD." };
       const doSensitiveCheck = await loadSensitiveCheck();
       const fTopics = await getForgetTopics(db, tester.id);
       const rejection = ctx.checker ? await doSensitiveCheck(ctx.checker, itemText, fTopics) : null;
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
+      // #444: an item linked to a commitment sits on that commitment's goal page unless a page is given.
+      const linked = commitment ? await findEntry(db, tester.id, commitment) : undefined;
+      if (commitment && linked?.type !== "commitment") return { ok: false, error: `No commitment ${commitment} for this tester.` };
       // Find the target page (default to root)
       let targetPageId: string;
-      if (page) {
+      if (linked && !page) {
+        targetPageId = linked.pageId;
+      } else if (page) {
         const p = await findPage(db, tester.id, page);
         if (!p) return { ok: false, error: `No page ${page} for this tester.` };
         targetPageId = p.id;
@@ -534,6 +597,7 @@ ${memTree}`;
         text: itemText, when: date,
         sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
       }, at, cl);
+      if (linked) await addAccountabilityDetail(db, entry.id, tester.id, { commitmentId: linked.id });
       return { ok: true, message: `Added ${entryRef(entry.id)} [${itemType}] "${itemText}" due ${date}.`, tester, memoryChanged: true };
     }
 
@@ -544,6 +608,19 @@ ${memTree}`;
       const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+    }
+
+    case "close_goal": {
+      const { page: ref, status, source_message } = parsed.data as z.infer<typeof schemas.close_goal>;
+      const goalPage = await findPage(db, tester.id, ref);
+      if (!goalPage) return { ok: false, error: `No page ${ref} for this tester.` };
+      if (goalPage.kind !== "goal") return { ok: false, error: "Only goal pages can be closed this way." };
+      if (goalPage.status !== "active") return { ok: false, error: `Goal is already ${goalPage.status}.` };
+      const msg = await findMessage(db, tester, source_message);
+      if (!msg) return { ok: false, error: `Message not found: ${source_message}` };
+      if (msg.direction !== "inbound") return { ok: false, error: "That message is from ZOH, not from them." };
+      await updatePage(db, goalPage, { status }, at);
+      return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 
     case "open_items": {

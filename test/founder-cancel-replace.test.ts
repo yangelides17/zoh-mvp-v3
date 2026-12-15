@@ -17,7 +17,7 @@ import type { Logger } from "../src/pipeline/inbound.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { zonedTime } from "../src/time.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
-import { DEV, echoWakeUp, FakeClaudeModel, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { DEV, echoWakeUp, FakeClaudeModel, LINE, ME, makeApp, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const SECRET = "console-test-secret";
@@ -53,6 +53,8 @@ beforeEach(async () => {
     days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "photo", reason: "Ten pages a night builds the habit.", minutes: 20,
     startDate: "2026-11-02", lockedAt: at("2026-11-01", "12:00"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester, at("2026-11-01", "11:00"), "2026-11-02", 10, "19:00");
   await t.db.insert(messages).values([
     { direction: "inbound", contactNumber: ME, content: "10 down, page 40", createdAt: at("2026-11-02", "19:30"), sentAt: at("2026-11-02", "19:30") },
     { direction: "outbound", contactNumber: ME, content: "Love it Sam", createdAt: at("2026-11-02", "19:31"), sentAt: at("2026-11-02", "19:31") },

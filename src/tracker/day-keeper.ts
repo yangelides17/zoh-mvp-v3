@@ -1,25 +1,20 @@
 import { and, eq, gte, inArray, isNull, max, sql } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
-import { loadCurrentPlan } from "../coach/state.js";
-import { alertSecondMiss } from "../coach/tools.js";
 import { alertUnanswered, cancelStuckRequests, expireRequests } from "../console/requests.js";
 import { raiseAlert } from "../console/alerts.js";
 import type { Db } from "../db/client.js";
-import { messages, stepDays, testers, type Tester } from "../db/schema.js";
+import { memoryEntries, messages, testers, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
-import { daysToClose } from "../schedule/moments.js";
 import { startedTextsSince } from "../schedule/store.js";
 import { MAX_UNANSWERED } from "../schedule/moments.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
-import { activePause, endPause, lastPauseEnd, pausedOn, pauseEnds, pausesSince } from "../testers/pauses.js";
+import { activePause, endPause, lastPauseEnd, pauseEnds } from "../testers/pauses.js";
 import { isJumping, testerNow } from "../testers/clock.js";
 import { getTester } from "../testers/testers.js";
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
 import { addDays, quietNow, serviceDate, zonedTime } from "../time.js";
 import { withDaySteps } from "./quiet.js";
 
-/** Pauses that ended this long ago can still cover yesterday, the oldest day a tick closes. */
-const PAUSE_LOOKBACK_MS = 3 * 24 * 60 * 60_000;
 /** Whole local days without a text from them before the founders get a "went quiet" alert. */
 const QUIET_ALERT_DAYS = 2;
 
@@ -40,7 +35,8 @@ export interface DayKeeper {
 
 /**
  * #260: Bookkeeping that runs every 60 s, before the nudge loop, on the same tick.
- * Records missed step days, ends pauses at their end date, alerts founders, and expires requests.
+ * Ends pauses at their end date, alerts founders, and expires requests. #445: a step with nothing done is judged
+ * missed by the planning pass, no longer here.
  * None of this decides whether to send a text — the nudge loop does that.
  */
 export function createDayKeeper(deps: DayKeeperDeps): DayKeeper {
@@ -83,11 +79,14 @@ export async function tickTesters(db: Db, allowedNumbers: string[]): Promise<Tes
 const sentTime = sql<Date>`coalesce(${messages.sentAt}, ${messages.createdAt})`;
 const delivered = () => sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`;
 
-/** The five bookkeeping operations, extracted from forTester (#260). */
+/** The bookkeeping operations, extracted from forTester (#260). */
 async function bookkeep(db: Db, log: Logger, stored: Tester, now: Date): Promise<void> {
   const tester = await withDaySteps(db, stored, now);
   const date = serviceDate(now, tester);
-  const plan = tester.phase === "active" ? await loadCurrentPlan(db, tester, date) : undefined;
+  // #445: what "their plan is running" means now: a commitment they agreed to that's still open.
+  const [committed] = tester.phase === "active"
+    ? await db.select({ id: memoryEntries.id }).from(memoryEntries).where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open"))).limit(1)
+    : [];
 
   // 1. A break they asked for: it lifts on its own once their end date's quiet hours are over.
   let pause = await activePause(db, tester.id);
@@ -99,31 +98,8 @@ async function bookkeep(db: Db, log: Logger, stored: Tester, now: Date): Promise
   // 2. A team question ZOH asked a day ago with no answer yet: the founders hear so, once.
   await alertUnanswered(db, tester, now);
 
-  // 3. A step day that ended with nothing done is a miss, whatever else happens, unless it ended inside a pause.
-  if (plan && !tester.stoppedAt) {
-    const rows = await db
-      .select()
-      .from(stepDays)
-      .where(and(eq(stepDays.testerId, tester.id), inArray(stepDays.date, [addDays(date, -1), date])));
-    const recentPauses = await pausesSince(db, tester.id, new Date(now.getTime() - PAUSE_LOOKBACK_MS));
-    const missed = daysToClose({ now, tester, plan, rows: Object.fromEntries(rows.map((r) => [r.date, r])) }).filter(
-      (day) => !pausedOn(recentPauses, day, tester),
-    );
-    for (const day of missed) {
-      await db
-        .insert(stepDays)
-        .values({ testerId: tester.id, date: day, planId: plan.id, status: "missed", updatedAt: now })
-        .onConflictDoUpdate({
-          target: [stepDays.testerId, stepDays.date],
-          set: { status: "missed", planId: plan.id, updatedAt: now },
-          setWhere: isNull(stepDays.status),
-        });
-      await alertSecondMiss(db, tester.id, plan.goalSlug, day, now);
-    }
-  }
-
-  // 4. Two whole days without a word from them, after the plan is locked: one alert per silence.
-  if (plan && !tester.stoppedAt && !pause) {
+  // 3. Two whole days without a word from them, once they have a commitment: one alert per silence.
+  if (committed && !tester.stoppedAt && !pause) {
     const pauseEndedAt = await lastPauseEnd(db, tester.id);
     const [inRow] = await db
       .select({ at: max(sentTime) })
@@ -145,7 +121,7 @@ async function bookkeep(db: Db, log: Logger, stored: Tester, now: Date): Promise
     }
   }
 
-  // 5. Expire and cancel stuck requests.
+  // 4. Expire and cancel stuck requests.
   // Compute blockedBy the same way as the scheduler did: unanswered is checked before quiet.
   const quiet = quietNow(now, tester);
   let unanswered = 0;

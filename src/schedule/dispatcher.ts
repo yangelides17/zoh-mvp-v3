@@ -33,10 +33,8 @@ import { markRaised, raisedAt, unraise, waitingToRaise } from "../console/sugges
 import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
-import { needsForDays } from "./needs.js";
 import { activeRules, pendingEntries } from "./store.js";
-import { summarizeDays } from "../tracker/streak.js";
-import { loadCurrentPlan, loadRecentDays } from "../coach/state.js";
+import { missesInARow } from "../memory/views.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UNANSWERED } from "./moments.js";
@@ -53,7 +51,7 @@ export const STALE_CLAIM_MS = 10 * 60_000;
 export const WAKE_TOGETHER_MS = 30 * 60_000;
 /** Max wake-up attempts before marking an entry failed. */
 export const MAX_WAKEUP_ATTEMPTS = 3;
-/** After 2+ consecutive missed step days, at most 1 planned entry per local day. */
+/** After 2+ steps missed in a row, at most 1 planned entry per local day. */
 export const SLIP_LADDER_MISSES = 2;
 /** Consecutive days with no inbound text while texts were sent → went-quiet pause. */
 export const WENT_QUIET_DAYS = 3;
@@ -93,8 +91,8 @@ export interface DispatcherDeps {
   dayKeeper: DayKeeper;
   /** The wake-up writes the text; undefined means the dispatcher only handles exact_text. */
   wakeUp?: WakeUpFn;
-  /** Run the planner for a tester (on-demand, through the guard). */
-  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<void>;
+  /** Run the planner for a tester (on-demand, through the guard). Returns outcome if available. */
+  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "failed" | void>;
   /**
    * #312: whether a reply to this number is being written right now. A step design can take minutes, past the
    * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
@@ -220,6 +218,8 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!tester.reviewQueuedAt || !deps.runPlanner) return;
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
+  // #445: a review queued during a break waits for them to be back.
+  if (await activePause(deps.db, tester.id)) return;
   deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone) }, "review_queue");
   try {
     await deps.runPlanner(tester, now, "review");
@@ -763,12 +763,8 @@ function groupEntries(entries: ScheduleEntry[]): ScheduleEntry[][] {
 
 async function isSlipCapped(db: Db, tester: Tester, date: string, now: Date): Promise<boolean> {
   if (tester.phase !== "active") return false;
-  const plan = await loadCurrentPlan(db, tester, date);
-  if (!plan?.lockedAt) return false;
-  const sinceLock = serviceDate(plan.lockedAt, tester);
-  const recent = (await loadRecentDays(db, tester, date)).filter((d) => !sinceLock || d.date >= sinceLock);
-  const { missesInARow } = summarizeDays(recent, []);
-  if (missesInARow < SLIP_LADDER_MISSES) return false;
+  // #445: misses are the planning pass's verdicts on their steps, counted back from the newest.
+  if ((await missesInARow(db, tester.id, date)) < SLIP_LADDER_MISSES) return false;
 
   // Already sent a planned entry today?
   const [sentToday] = await db
@@ -831,51 +827,106 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
 
 async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!deps.runPlanner || tester.phase !== "active" || tester.stoppedAt) return;
+  // #445: on a break they asked for, nothing is owed: no steps, no texts, so no needs to chase.
+  if (await activePause(deps.db, tester.id)) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
-  const plan = await loadCurrentPlan(deps.db, tester, date);
-  if (!plan) return;
+  const tz = tester.timeZone;
 
-  const testerRules = await activeRules(deps.db, tester.id);
-  const needs = needsForDays(testerRules, plan, tester, [date]);
-  const pending = await pendingEntries(deps.db, tester.id);
+  // #442: accountability needs — rhythm needs and silence needs.
+  // "ran" burns the single attempt. "failed" retries up to MAX_REVIEW_ATTEMPTS, 15 min apart.
+  // "skipped_lock" retries on next tick (nothing marked).
+  // After the run, re-check the need and alert only if still unmet.
+  const { unmetRhythmNeeds, unmetSilenceNeeds, markRhythmNeedReviewed, markRhythmNeedFailed, markSilenceNeedReviewed, markSilenceNeedFailed, silenceKey, isRhythmNeedMet, isSilenceUnmet } = await import("../planning/needs.js");
 
-  for (const need of needs) {
-    if (!need.required) continue;
-    // Window has opened?
-    if (now.getTime() < need.windowFrom) continue;
-    // Any entry (pending or sent) meeting this need?
-    const met = pending.some((e) => e.ruleId === need.ruleId);
-    if (met) continue;
-    // Check in schedule_needs if already met or declined.
-    const existing = await deps.db
-      .select()
-      .from(scheduleNeeds)
-      .where(
-        and(
-          eq(scheduleNeeds.ruleId, need.ruleId),
-          eq(scheduleNeeds.testerId, tester.id),
-          eq(scheduleNeeds.date, date),
-        ),
-      );
-    if (existing.length > 0) continue;
-
-    // Run the planner (through the guard).
-    deps.log.info({ contact: maskNumber(tester.phone), ruleId: need.ruleId }, "Required need unmet; running planner");
-    try {
-      await deps.runPlanner(tester, now);
-    } catch (err) {
-      deps.log.error({ err: safeError(err) }, "Planner run for unmet need failed");
+  const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
+  for (const need of unmetRhythm) {
+    deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
+    let outcome: "ran" | "skipped_lock" | "failed" | void;
+    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
+    if (outcome === "ran") {
+      await markRhythmNeedReviewed(deps.db, need.id, now);
+      // Re-derive directly (not through the filtered query, which excludes exhausted needs)
+      if (!(await isRhythmNeedMet(deps.db, tester.id, need.stepId))) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after planning pass`, at: now });
+      }
+    } else if (outcome === "failed") {
+      const exhausted = await markRhythmNeedFailed(deps.db, need.id, now);
+      if (exhausted) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rhythm_need_unmet:${need.stepId}:${need.periodDate}`, body: `Rhythm need for step on ${need.periodDate} still unmet after 3 attempts`, at: now });
+      }
     }
-    // One alert per need.
-    await raiseAlert(deps.db, {
-      testerId: tester.id,
-      topic: "need_unmet",
-      key: `need_unmet:${need.ruleId}:${date}`,
-      body: `Required need "${need.ruleTitle}" has no entry and its window has opened`,
-      at: now,
-    });
-    break; // One planner run per tick.
+    // "skipped_lock" → retries on next tick (nothing marked)
+    break;
+  }
+
+  const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, now, tz);
+  for (const need of unmetSilence) {
+    deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
+    let outcome: "ran" | "skipped_lock" | "failed" | void;
+    try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
+    const sKey = await silenceKey(deps.db, need.commitmentId, date);
+    if (outcome === "ran") {
+      await markSilenceNeedReviewed(deps.db, need.id, need.commitmentId, date);
+      // Re-derive directly
+      if (await isSilenceUnmet(deps.db, tester.id, need.commitmentId, date, tz)) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after planning pass`, at: now });
+      }
+    } else if (outcome === "failed") {
+      const exhausted = await markSilenceNeedFailed(deps.db, need.id, now);
+      if (exhausted) {
+        await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `silence_need_unmet:${need.commitmentId}:${sKey}`, body: `Active commitment still has no upcoming wake-up after 3 attempts`, at: now });
+      }
+    }
+    break;
+  }
+
+  // #445: required rules (the kickoff, or the one text around the step they've kept). A required need whose window
+  // has opened with no text planned from its rule: one review run for that rule that day, then an alert if it's
+  // still unmet. The mark is a schedule_needs row (no entry, no decline), as for milestone rules below.
+  const { ruleNeeds } = await import("../planning/rule-needs.js");
+  const unmetRule = (await ruleNeeds(deps.db, tester, [date], now)).find((n) => n.required && n.status === "open" && !n.windowEmpty && n.windowFrom <= now.getTime() && n.windowTo > now.getTime());
+  if (unmetRule) {
+    const [marked] = await deps.db.select({ id: scheduleNeeds.id }).from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, unmetRule.ruleId), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
+    if (!marked) {
+      deps.log.info({ contact: maskNumber(tester.phone), ruleId: unmetRule.ruleId, rule: unmetRule.ruleTitle }, "Required rule has no text planned; running planner");
+      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for required rule failed"); outcome = "failed"; }
+      // A held lock tries again next tick; anything else was this rule's one run today.
+      if (outcome !== "skipped_lock") {
+        await deps.db.insert(scheduleNeeds).values({ ruleId: unmetRule.ruleId, testerId: tester.id, date }).onConflictDoNothing();
+        const still = (await ruleNeeds(deps.db, tester, [date], now)).some((n) => n.ruleId === unmetRule.ruleId && n.required && n.status === "open");
+        if (still) await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `rule_need_unmet:${unmetRule.ruleId}:${date}`, body: `Their "${unmetRule.ruleTitle}" text for ${date} has nothing planned after a planning run`, at: now });
+      }
+    }
+  }
+
+  // #442: relative_milestone rules — fire only on their offset day.
+  // Dedupe: a pending wake-up with that rule_id, or a schedule_needs row (entryId set = met).
+  // Insert a schedule_needs row with null declined (not shown as a decline in the console).
+  const { milestoneRuleFiresOn } = await import("../planning/rules.js");
+  const allRules = await activeRules(deps.db, tester.id);
+  const milestoneRules = allRules.filter((r) => (r as { windowType?: string }).windowType === "relative_milestone");
+  const pending = await pendingEntries(deps.db, tester.id);
+  for (const rule of milestoneRules) {
+    const scope = (rule as { scope?: string }).scope;
+    const offset = (rule as { offsetDays?: number }).offsetDays;
+    if (!scope || offset == null) continue;
+    const fires = await milestoneRuleFiresOn(deps.db, scope, offset, date);
+    if (!fires) continue;
+    if (pending.some((e) => e.ruleId === rule.id)) continue;
+    const existing = await deps.db.select().from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, rule.id), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
+    if (existing.length > 0) continue;
+    // Mark triggered (null declined = not shown as decline in console)
+    await deps.db.insert(scheduleNeeds).values({ ruleId: rule.id, testerId: tester.id, date }).onConflictDoNothing();
+    deps.log.info({ contact: maskNumber(tester.phone), ruleId: rule.id, offset }, "Milestone rule fires today; running planner");
+    try { await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for milestone rule failed"); }
+    // Alert if no wake-up with this rule_id after the run
+    const afterPending = await pendingEntries(deps.db, tester.id);
+    if (!afterPending.some((e) => e.ruleId === rule.id)) {
+      await raiseAlert(deps.db, { testerId: tester.id, topic: "need_unmet", key: `milestone_rule_unmet:${rule.id}:${date}`, body: `Milestone rule "${rule.title}" had no wake-up after planning pass`, at: now });
+    }
+    break;
   }
 }
 

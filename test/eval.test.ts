@@ -325,7 +325,6 @@ describe("eval: seeds for the team, a pause and a lighter plan (#196)", () => {
     expect(state).toContain("FROM THE TEAM, notes:");
     expect(state).toContain("Sam's mom is in hospital this week");
     expect(state).toMatch(/FROM THE TEAM, request \[\w+\], not done yet: Suggest the Dune audiobook for the drive/);
-    expect(state).toMatch(/This is a temporary lighter plan through \d{4}-\d{2}-\d{2}; then their usual plan comes back\./);
     expect(state).toContain("PAUSED");
     expect(result.savedState).toMatchObject({ plans: [{ version: 1, step: "10 pages" }, { version: 2, step: "5 pages", change_kind: "other" }] });
   });
@@ -858,8 +857,9 @@ describe("eval: console lines (console feature)", () => {
     ]);
     expect(asked).toHaveLength(2);
     // The grader gets the step log ZOH saw, so true facts about his days aren't marked made up.
-    expect(result.record).toContain("Sat, Oct 31: missed");
-    expect(result.record).toContain("Mon, Nov 2 (today): step day, not done yet at 18:00");
+    // #445: the seed is migrated, so the log reads from verdicts, and today's step is open.
+    expect(result.record).toMatch(/Sat, Oct 31: missed, step: /);
+    expect(result.record).toMatch(/Mon, Nov 2 \(today\): open, step: /);
   });
 
   it("shows the grader which lines are the founders' console chat", () => {

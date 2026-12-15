@@ -1,23 +1,23 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { memoryDaily, memoryPages, plannerBriefs, stepDays, stepDesigns, testerGoals, type MemoryPage, type Message, type StepDay, type Tester } from "../db/schema.js";
+import { KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryPage, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
-import { addDays, localClock, weekdayOf } from "../time.js";
+import { weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
-import { messageTime } from "./helpers.js";
 import { stepLine, transcriptLine } from "./keeper.js";
 import {
   addEntry,
   addEntrySource,
   deleteEntryWithHistory,
-  getEntrySources,
   getEntrySourcesBatch,
   REF_LENGTH,
-  addLink,
   closeEntry,
+  getPage,
+  moveEntry,
+  movePage,
   correctEntry,
   createPage,
   ensureRequiredPages,
@@ -29,8 +29,6 @@ import {
   getEntries,
   getEntriesByTester,
   getEntryPeople,
-  getGoalPage,
-  getGoalSlugs,
   getLinks,
   getOpenDated,
   getPages,
@@ -233,6 +231,9 @@ const schemas = {
   write_daily_summary: z.object({ text: text(2000) }).strict(),
   dismiss_items: z.object({ items: z.array(z.number().int().min(1)).min(1).max(50), reason: text(300) }).strict(),
   delete_entry: z.object({ entry: ref, why: text(300) }).strict(),
+  // #444: the goal reviews only
+  move_entry: z.object({ entry: ref, to: ref }).strict(),
+  move_page: z.object({ page: ref, parent: ref }).strict(),
   // #410: read-only query tools (shared with coach, designer, planner)
   open_items: z.object({}).strict(),
   results: z.object({ goal: text(40) }).strict(),
@@ -277,7 +278,7 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "write_daily_summary", description: "Write the day's summary. Exactly once, required. What happened with their step, how they sounded, anything new. Passing mentions go here as one line, not as entries. Blocked until all atoms are filed or dismissed.", input_schema: obj({ text: str("A few sentences") }, ["text"]) },
   { name: "dismiss_items", description: "Dismiss atoms you chose not to file (already in memory, too vague, a passing mention, or the tracker already holds it). Give the item numbers and a brief reason.", input_schema: obj({ items: { type: "array", items: { type: "integer" } }, reason: str("Why these items don't need entries") }, ["items", "reason"]) },
   { name: "open_items", description: "All open items (todos, events, follow-ups, milestones) grouped by urgency: overdue, today, this week, undated.", input_schema: obj({}, []) },
-  { name: "results", description: "A goal's progress: tracker step days interleaved with reported scores (result entries), newest first.", input_schema: obj({ goal: str("goal slug") }, ["goal"]) },
+  { name: "results", description: "A goal's progress: what they've logged toward it, with amounts, and reported scores (result entries), newest first.", input_schema: obj({ goal: str("the goal page's p: ref, or the goal slug") }, ["goal"]) },
   { name: "history", description: "An entry's replacement chain: what it replaced and what replaced it.", input_schema: obj({ entry: str("e: ref") }, ["entry"]) },
 ];
 
@@ -285,6 +286,13 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
 const CALL_TOOLS: Anthropic.Tool[] = [
   ...WRITER_TOOLS.filter((t) => t.name !== "write_daily_summary"),
   { name: "delete_entry", description: "Delete an entry the approved card lists under \"Not true:\" (it's wrong). Only on opened pages.", input_schema: obj({ entry: str("e: ref"), why: str("The card's line it matches") }, ["entry", "why"]) },
+];
+
+/** #444: the goal reviews' tools: read, make a page when none fits, and move. Nothing is added, replaced or deleted. */
+const GOAL_REVIEW_TOOLS: Anthropic.Tool[] = [
+  ...WRITER_TOOLS.filter((t) => t.name === "open_pages" || t.name === "create_page"),
+  { name: "move_entry", description: "Move a knowledge entry (fact, note, unsure, decision, event, followup, result) to another page, with its history. Both pages must be opened or created this pass. The goal's own record (commitments, milestones, rhythms, steps, logs, judgments, to-dos) can't move.", input_schema: obj({ entry: str("e: ref"), to: str("p: ref of the page it belongs on") }, ["entry", "to"]) },
+  { name: "move_page", description: "Move a goal page under another area. Everything on the page moves with it.", input_schema: obj({ page: str("p: ref of the goal page"), parent: str("p: ref of the area it belongs under") }, ["page", "parent"]) },
 ];
 
 function str(description?: string) {
@@ -479,6 +487,11 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (["todo", "event", "followup", "result", "decision", "milestone"].includes(input.type) && !input.when) {
         return { ok: false, error: `${input.type} entries require a 'when' date.` };
       }
+      // #443: call filing never creates accountability kinds — the coach does that in conversation
+      const CALL_FILING_BLOCKED_TYPES = new Set(["commitment", "rhythm", "milestone", "step"]);
+      if (ctx.callId && CALL_FILING_BLOCKED_TYPES.has(input.type)) {
+        return { ok: false, error: `${input.type} entries are created by the coach in conversation, not from the call filing.` };
+      }
       // Sensitive check: tiered by entry type (#420)
       const textToCheck = [input.text, input.detail].filter(Boolean).join(" ");
       let rejection: string | null = null;
@@ -562,9 +575,17 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
-      // Sensitive check on new text
+      // #443: tiered sensitive check on correct — same tiers as add_entry and replace_entry
       const newText = input.text ?? entry.text;
-      const rejection = await sensitiveCheck(ctx.checker, [newText, input.detail].filter(Boolean).join(" "), ctx.forgetTopics);
+      const textToCheck = [newText, input.detail].filter(Boolean).join(" ");
+      let rejection: string | null;
+      if (SENSITIVE_CHECK_SKIP_TYPES.has(entry.type)) {
+        rejection = null;
+      } else if (SENSITIVE_CHECK_NARROW_TYPES.has(entry.type)) {
+        rejection = await accountabilitySensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      } else {
+        rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      }
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       const people = await resolvePersonPages(ctx, input.people);
@@ -579,8 +600,16 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const src = await validateSource(ctx, input.source);
       if (!src.ok) return { ok: false, error: src.error };
-      // Sensitive check
-      const rejection = await sensitiveCheck(ctx.checker, [input.text, input.detail].filter(Boolean).join(" "), ctx.forgetTopics);
+      // #443: tiered sensitive check on replace — same tiers as add_entry
+      const textToCheck = [input.text, input.detail].filter(Boolean).join(" ");
+      let rejection: string | null;
+      if (SENSITIVE_CHECK_SKIP_TYPES.has(entry.type)) {
+        rejection = null; // commitments, rhythms: skip (quoted yes)
+      } else if (SENSITIVE_CHECK_NARROW_TYPES.has(entry.type)) {
+        rejection = await accountabilitySensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      } else {
+        rejection = await sensitiveCheck(ctx.checker, textToCheck, ctx.forgetTopics);
+      }
       if (rejection) return { ok: false, error: `Not saved: ${rejection}` };
 
       // #422: validate file pointer if present
@@ -741,6 +770,31 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       await deleteEntryWithHistory(ctx.db, ctx.tester.id, entry.id);
       return { ok: true, message: `Deleted ${entryRef(entry.id)}: ${entry.text}` };
+    }
+
+    case "move_entry": {
+      const input = parsed.data as z.infer<typeof schemas.move_entry>;
+      const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
+      if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      if (!KNOWLEDGE_ENTRY_TYPES.has(entry.type)) return { ok: false, error: `A ${entry.type} is part of the goal's record and stays on its page.` };
+      const target = await findPage(ctx.db, ctx.tester.id, input.to);
+      if (!target) return { ok: false, error: `No page ${input.to} for this tester.` };
+      if (target.id === entry.pageId) return { ok: false, error: `${input.entry} is already on that page.` };
+      if (!isWritable(ctx, entry.pageId) || !isWritable(ctx, target.id)) return { ok: false, error: "Open both pages before moving an entry between them." };
+      await moveEntry(ctx.db, entry, target, ctx.at, { timeZone: ctx.tester.timeZone });
+      return { ok: true, message: `Moved ${entryRef(entry.id)} to ${pageRef(target.id)} ${target.title}` };
+    }
+
+    case "move_page": {
+      const input = parsed.data as z.infer<typeof schemas.move_page>;
+      const page = await findPage(ctx.db, ctx.tester.id, input.page);
+      if (!page) return { ok: false, error: `No page ${input.page} for this tester.` };
+      if (page.kind !== "goal") return { ok: false, error: "Only goal pages move." };
+      const parent = await findPage(ctx.db, ctx.tester.id, input.parent);
+      if (!parent) return { ok: false, error: `No page ${input.parent} for this tester.` };
+      const result = await movePage(ctx.db, page, parent, ctx.at, { timeZone: ctx.tester.timeZone });
+      if (!result.ok) return { ok: false, error: result.error };
+      return { ok: true, message: `Moved ${pageRef(page.id)} ${page.title} under ${pageRef(parent.id)} ${parent.title}` };
     }
 
     // #410: read-only query tools (same logic as coach-tools.ts, without the budget)
@@ -991,19 +1045,8 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
   const dailies = await getDailies(db, tester.id, 7);
   const dailyLines = dailies.map((d) => `${d.date}: ${d.summary}`);
 
-  // Tracker goals (so the writer knows the slugs)
-  const goalRows = await db.select().from(testerGoals).where(eq(testerGoals.testerId, tester.id));
-  const goalSlugs = goalRows.map((r) => r.goalSlug);
-  const goalInfos: string[] = [];
-  for (const slug of goalSlugs) {
-    const title = await getGoalTitle(db, slug);
-    const hasPage = await getGoalPage(db, tester.id, slug);
-    goalInfos.push(`${slug} "${title ?? slug}" (role: ${goalRows.find((r) => r.goalSlug === slug)?.role ?? "unknown"}${hasPage ? ", has goal page" : ", needs goal page"})`);
-  }
-
   const sections = [
     `TESTER: ${tester.name ?? "(name not given)"}, phase ${tester.phase}. Today you're filing ${weekdayOf(date)} ${date} (their time).`,
-    goalInfos.length > 0 ? `TRACKER GOALS (use the slug as goal_slug when creating a goal page)\n${goalInfos.join("\n")}` : "",
     `TREE MAP (every page's path, kind, status, About — no entries; use open_pages to read)\n${treeLines.join("\n") || "(no pages yet)"}`,
     openDated.length > 0 ? `OPEN DATED ITEMS (todos, events, follow-ups, milestones)\n${datedLines.join("\n")}` : "",
     dailies.length > 0 ? `LAST ${dailies.length} DAILY SUMMARIES\n${dailyLines.join("\n")}` : "",
@@ -1036,17 +1079,6 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
   }
 
   return sections.filter(Boolean).join("\n\n");
-}
-
-// ─── Goal page check (end of pass) ─────────────────────────────────────
-
-/** Check that every tracker goal has a goal page. Returns missing slugs. */
-async function missingGoalPages(db: Db, tester: Tester): Promise<string[]> {
-  // Get all tracker goals for this tester
-  const testerGoalRows = await db.select({ goalSlug: testerGoals.goalSlug }).from(testerGoals).where(eq(testerGoals.testerId, tester.id));
-  const trackerSlugs = testerGoalRows.map((r) => r.goalSlug);
-  const existingSlugs = await getGoalSlugs(db, tester.id);
-  return trackerSlugs.filter((s) => !existingSlugs.includes(s));
 }
 
 // ─── Compare step (#421) ──────────────────────────────────────────────
@@ -1295,8 +1327,8 @@ const CALL_FILING_ONE_PASS = `FILING AN ONBOARDING CALL (not a day of texts): th
 - Coaching holds only how they want to be coached (timing, tone, how hard to push, what not to do). Their life, job, schedule and habits go on the root or their area, by the same placement rules as texts.
 - No daily summary.`;
 
-/** The call's pass context: its source is the call, and there's no day of texts. */
-async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string, at: Date): Promise<WriterDayContext> {
+/** A pass context with no day of texts: the call's (its source is the call), or a goal review's (#444). */
+async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId: string | undefined, at: Date): Promise<WriterDayContext> {
   await ensureRequiredPages(db, tester, at);
   // #422: build file index for file pointer validation
   const { getTesterFiles } = await import("./files.js");
@@ -1358,6 +1390,59 @@ export async function fileCall(
   await runWriterRounds(ctx, writerModel, system, messages, CALL_TOOLS);
 }
 
+// ─── #444: the goal reviews ─────────────────────────────────────────────
+
+const GOAL_CLOSING_REVIEW = `REVIEWING A GOAL THAT JUST ENDED (not a day of texts): the goal "{TITLE}" was marked {STATUS}. While they worked on it, what ZOH learned was filed on its page, close to the work. From now on the page is history and the coach stops reading it each day, so anything on it that is still true about their life would be lost unless it moves somewhere ZOH still reads. This is the one chance to rescue it.
+- The goal page is below, already open. For each knowledge entry, ask: with the goal gone, would this still be true and useful a month from now? If so, open the page it belongs on and move_entry it there: the goal's parent topic, or higher when it's about them in general.
+- Leave what only mattered while the goal was running. It stays as the goal's history.
+- An entry that was filed here by mistake (a fact about their sister, say) moves to the page it belongs on, for the same reason.
+- If something worth keeping has no page that fits, create one under the placement rules above, then move it there.
+- The goal's own record (commitments, milestones, rhythms, steps, logs, judgments) stays: it is what happened, and code refuses to move it.
+Two examples from an exam goal. "Studies best before 7 am, before the kids are up" is about how they work, so it moves up to their root page. "Section 3's practice set is the hardest" only mattered for that exam, so it stays.
+When nothing needs moving, do nothing: most of a goal page is history, and that's fine.`;
+
+const GOAL_PLACEMENT_CHECK = `CHECKING WHERE A NEW GOAL PAGE SITS (not a day of texts): the goal page "{TITLE}" was just created under "{PARENT}". The tree is how ZOH finds things: a goal under the wrong topic gets read next to the wrong part of their life, and what's learned around it lands in the wrong place. Its spot was chosen in the moment, from a text or two; you have the whole tree and time to look.
+- Ask which part of their life this goal belongs to, by meaning. An exam for work belongs under their career, even if it was first mentioned between two texts about the gym.
+- Where it sits is usually right. Then do nothing.
+- If another area clearly fits better, move_page it there. If no area fits, create one under the root (create_page, kind "area") and move it. Everything on the page moves with it.
+- If two places fit about equally, leave it where it is: a move should have a clear reason, because the coach has already been reading it there.`;
+
+/** One review of one goal page: the writer's rules, the tree, the page in full, and the tools to move things. */
+async function reviewGoalPage(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, page: MemoryPage, instructions: string, at: Date): Promise<void> {
+  const ctx = await callContext(db, checker, tester, undefined, at);
+  ctx.openedPages.add(page.id);
+  const system: Anthropic.TextBlockParam[] = [
+    { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
+    { type: "text", text: await writerContextBlock(db, tester, ctx.date) },
+    { type: "text", text: instructions },
+  ];
+  await runWriterRounds(ctx, writerModel, system, [{ role: "user", content: await renderPageFull(db, tester, page) }], GOAL_REVIEW_TOOLS);
+}
+
+/**
+ * #444 (§12.2, §12.6): once per goal, in the nightly memory pass. A goal that ended has its durable knowledge moved
+ * up the tree; every active goal page without a placement check gets one. A page is marked reviewed only
+ * after its review ran, so a failed night tries again. Returns how many reviews ran.
+ */
+export async function reviewGoals(db: Db, writerModel: ClaudeModel, checker: ClaudeModel, tester: Tester, at: Date): Promise<number> {
+  const goalPages = and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "goal"));
+  const ended = await db.select().from(memoryPages).where(and(goalPages, inArray(memoryPages.status, ["done", "dropped"]), isNull(memoryPages.closingReviewedAt)));
+  for (const page of ended) {
+    await reviewGoalPage(db, writerModel, checker, tester, page, GOAL_CLOSING_REVIEW.replaceAll("{TITLE}", page.title).replaceAll("{STATUS}", page.status), at);
+    await db.update(memoryPages).set({ closingReviewedAt: at }).where(eq(memoryPages.id, page.id));
+  }
+  const unchecked = await db.select().from(memoryPages).where(and(
+    goalPages, eq(memoryPages.status, "active"), isNull(memoryPages.placementCheckedAt),
+    lt(memoryPages.createdAt, at), // a page this very pass just made waits for tomorrow night
+  ));
+  for (const page of unchecked) {
+    const parent = page.parentId ? await getPage(db, page.parentId) : undefined;
+    await reviewGoalPage(db, writerModel, checker, tester, page, GOAL_PLACEMENT_CHECK.replaceAll("{TITLE}", page.title).replaceAll("{PARENT}", parent?.title ?? "the root"), at);
+    await db.update(memoryPages).set({ placementCheckedAt: at }).where(eq(memoryPages.id, page.id));
+  }
+  return ended.length + unchecked.length;
+}
+
 export async function writeDay(
   db: Db,
   writerModel: ClaudeModel,
@@ -1375,12 +1460,9 @@ export async function writeDay(
   // Collect inbound message IDs for source validation
   const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
 
-  // #410: fetch design runs and planner briefs from today
-  const designRows = await db.select().from(stepDesigns).where(and(eq(stepDesigns.testerId, tester.id), eq(stepDesigns.day, date)));
-  const designRuns = designRows
-    .filter((d) => d.result?.step)
-    .map((d) => ({ id: d.id, purpose: d.purpose, step: d.result!.step, why: d.result!.why }));
-  const designRunIds = new Set(designRows.map((d) => d.id));
+  // #445: steps are designed by the planning pass and filed as entries, so there are no design runs to file from.
+  const designRuns: { id: string; purpose: string; step: string; why: string }[] = [];
+  const designRunIds = new Set<string>();
 
   const [briefRow] = await db.select().from(plannerBriefs)
     .where(eq(plannerBriefs.testerId, tester.id))
@@ -1454,7 +1536,6 @@ export async function writeDay(
     log?.warn({ contact: maskNumber(tester.phone), date, unjudged: unjudgedFiles }, "Files with no atom from compare step");
   }
 
-  const [day] = await db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.date, date)));
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
@@ -1467,38 +1548,14 @@ export async function writeDay(
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
     { type: "text", text: await writerContextBlock(db, tester, date, contextOpts) },
   ];
+  const { loadDaySteps } = await import("../coach/today.js");
+  const { weekStart } = await import("../coach/week.js");
+  const daySteps = await loadDaySteps(db, tester.id, date, weekStart(date));
   const claudeMessages: Anthropic.MessageParam[] = [
-    { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(day)}` },
+    { role: "user", content: `TEXTS ON ${weekdayOf(date).toUpperCase()} ${date}\n${transcript}\n\n${stepLine(daySteps)}` },
   ];
 
   await runWriterRounds(ctx, writerModel, system, claudeMessages, WRITER_TOOLS);
-
-  // End-of-pass: check for missing goal pages
-  const missing = await missingGoalPages(db, tester);
-  if (missing.length > 0) {
-    const goalDescs: string[] = [];
-    for (const slug of missing) {
-      const title = await getGoalTitle(db, slug);
-      goalDescs.push(`"${title ?? slug}" (goal_slug: "${slug}")`);
-    }
-    const suffix = ctx.wroteDaily ? "" : " Then write the daily summary and stop.";
-    const prompt = `These tracker goals still need a goal page (create each under the right area, creating the area if needed; use the goal_slug shown): ${goalDescs.join(", ")}.${suffix}`;
-    claudeMessages.push({ role: "user", content: prompt });
-    for (let round = 0; round < 4; round++) {
-      const response = await writerModel.create({ system, messages: claudeMessages, tools: WRITER_TOOLS, toolChoice: round === 3 ? "none" : "auto" });
-      const calls = response.content.filter((b) => b.type === "tool_use");
-      if (calls.length === 0) break;
-      const results: Anthropic.ToolResultBlockParam[] = [];
-      for (const call of calls) {
-        let outcome: ToolOutcome;
-        try { outcome = await runWriterTool(ctx, call.name, call.input); }
-        catch (err) { outcome = { ok: false, error: `Internal error: ${err instanceof Error ? err.message : String(err)}` }; }
-        results.push({ type: "tool_result", tool_use_id: call.id, ...(outcome.ok ? { content: outcome.message } : { content: outcome.error, is_error: true }) });
-      }
-      claudeMessages.push({ role: "assistant", content: response.raw ?? (response.content as Anthropic.ContentBlockParam[]) });
-      claudeMessages.push({ role: "user", content: results });
-    }
-  }
 
   // If writer never wrote the daily summary, write a plain one
   if (!ctx.wroteDaily) {
