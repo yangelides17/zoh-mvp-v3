@@ -334,6 +334,16 @@ export async function runMemoryTool(
         await deleteFiles(db, tester.id);
         await clearForgetTopics(db, tester.id);
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+        // #465 N13: clear old plan tables too (DEC-28, DEC-29)
+        const { planInputs, testerGoals, maintenanceCheckins, stepDays, takeaways, pauses, plans, stepDesigns } = await import("../db/schema.js");
+        await db.delete(planInputs).where(eq(planInputs.testerId, tester.id));
+        await db.delete(testerGoals).where(eq(testerGoals.testerId, tester.id));
+        await db.delete(maintenanceCheckins).where(eq(maintenanceCheckins.testerId, tester.id));
+        await db.delete(stepDays).where(eq(stepDays.testerId, tester.id));
+        await db.delete(takeaways).where(eq(takeaways.testerId, tester.id));
+        await db.delete(pauses).where(eq(pauses.testerId, tester.id));
+        await db.delete(stepDesigns).where(eq(stepDesigns.testerId, tester.id));
+        await db.delete(plans).where(eq(plans.testerId, tester.id));
         // #410: styleNotes no longer written (Coaching entries are the single source).
         const updated = await updateTester(db, tester.id, { memorySince: at });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);

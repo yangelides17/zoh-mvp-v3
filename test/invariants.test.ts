@@ -250,6 +250,42 @@ describe("G9 · the store refuses accountability kinds from generic tools", () =
   });
 });
 
+// ── G2: N13 — forget everything clears old plan tables ────────────────
+
+describe("G2 · forget everything clears old plan tables (N13)", () => {
+  it("no row for that person is left in any old table after forget everything", async () => {
+    const { planInputs, plans: plansTable, stepDays, takeaways, pauses: pausesTable } = await import("../src/db/schema.js");
+
+    // The insertTester already creates a plans row. Add rows in the other old tables.
+    await db.insert(planInputs).values({ testerId: tester.id, goalSlug: "reading", what: "Read more books" });
+    await db.insert(stepDays).values({
+      testerId: tester.id, planId: (await db.select().from(plansTable).where(eq(plansTable.testerId, tester.id)))[0]!.id,
+      date: "2026-12-01", status: "done",
+    });
+    await db.insert(takeaways).values({ testerId: tester.id, goalSlug: "reading", day: "2026-12-01", text: "Reading helps", evidence: "explained" });
+
+    // Insert a message so forget everything has a source
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "forget everything", createdAt: new Date("2026-12-01T12:00:00Z"),
+    }).returning();
+    await ensureRequiredPages(db, tester, baseNow);
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "forget", { everything: true }, {
+      at: baseNow, budget, sourceMessageId: msg!.id, checker,
+    });
+    expect(result.ok).toBe(true);
+
+    // Every old plan table should be empty for this tester
+    expect((await db.select().from(plansTable).where(eq(plansTable.testerId, tester.id))).length).toBe(0);
+    expect((await db.select().from(planInputs).where(eq(planInputs.testerId, tester.id))).length).toBe(0);
+    expect((await db.select().from(stepDays).where(eq(stepDays.testerId, tester.id))).length).toBe(0);
+    expect((await db.select().from(takeaways).where(eq(takeaways.testerId, tester.id))).length).toBe(0);
+  });
+});
+
 // ── G2: F29 — forgetting an area collects child pages ─────────────────
 
 describe("G2 · forgetting an area cleans up child pages (F29)", () => {
