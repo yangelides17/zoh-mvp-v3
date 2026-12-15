@@ -127,5 +127,5 @@ async function getModel(app: EvalApp) {
   const { evalApiKey } = await import("../cli.js");
   const apiKey = evalApiKey(process.env);
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is needed for the sim");
-  return createClaudeModel({ apiKey, model: process.env.CLAUDE_MODEL ?? "claude-sonnet-4-20250514", maxTokens: 12_000, effort: "medium" as const, timeoutMs: 180_000 });
+  return createClaudeModel({ apiKey, model: process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5", maxTokens: 12_000, effort: "medium" as const, timeoutMs: 180_000 });
 }
