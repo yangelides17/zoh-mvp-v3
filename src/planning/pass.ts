@@ -40,7 +40,7 @@ export async function nightlyGate(
   return true;
 }
 
-export type PlanningPassOutcome = "ran" | "skipped_lock" | "failed";
+export type PlanningPassOutcome = "ran" | "skipped_lock" | "skipped_break" | "failed";
 
 export interface PlanningPassResult {
   outcome: PlanningPassOutcome;
@@ -53,7 +53,8 @@ export interface PlanningPassResult {
 export interface PlanningPassDeps {
   db: Db;
   model: ClaudeModel;
-  checker?: ClaudeModel;
+  /** #465 G8: required — leaving it out doesn't compile. */
+  checker: ClaudeModel;
   log: Logger;
   trigger: PlannerTrigger;
 }
@@ -69,22 +70,22 @@ export async function runPlanningPass(
   const isReview = trigger === "review";
 
   // #445: a break they asked for freezes their plan: nothing is judged or designed until they're back
-  // (coming back queues a review run).
+  // (coming back queues a review run). #465 F9: returns its own outcome, not skipped_lock.
   if (await activePause(db, tester.id)) {
     log.info({ ...ctx, event: "planning.on_break", trigger }, "Planning pass skipped: they're on a break");
-    return { outcome: "skipped_lock", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { outcome: "skipped_break", judge: { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   // Per-tester in-memory lock (same as the old planner guard)
   if (!acquireLock(tester.id)) {
     log.info({ ...ctx, event: "planning.lock_held" }, "Planning pass already running, skipping");
-    return { outcome: "skipped_lock", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { outcome: "skipped_lock", judge: { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   const runId = await recordRunStart(db, tester.id, trigger, now);
   log.info({ ...ctx, event: "planning.start", trigger, runId }, "Planning pass started");
 
-  let judge: JudgeResult = { stepsJudged: 0, rounds: 0, costUsd: 0 };
+  let judge: JudgeResult = { stepsJudged: 0, stepsExpected: 0, partial: false, rounds: 0, costUsd: 0 };
   let designer: DesignerResult = { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 };
   let failed = false;
 
@@ -103,11 +104,18 @@ export async function runPlanningPass(
       try {
         judge = await runJudge(db, tester, model, checker, now, runId, log);
         log.info({ ...ctx, event: "planning.judge", stepsJudged: judge.stepsJudged, rounds: judge.rounds }, "Judge phase complete");
+        // #465 N26: a partial judge (not all ended steps judged) makes the run failed so it retries.
+        if (judge.partial) {
+          const date = serviceDate(now, tester);
+          await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `judge_partial:${tester.id}:${date}`, body: `The judge only judged ${judge.stepsJudged} of ${judge.stepsExpected} ended steps for ${maskNumber(tester.phone)} on ${date}`, at: now });
+          failed = true;
+        }
       } catch (err) {
         log.error({ ...ctx, err, event: "planning.judge.error" }, "Judge phase failed");
         const date = serviceDate(now, tester);
         await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `judge_failed:${tester.id}:${date}`, body: `The judge failed for ${maskNumber(tester.phone)} on ${date}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500), at: now });
-        // Continue to designer even if judge fails — record as partial later
+        // #465 F20: a judge that throws makes the run failed. Continue to designer so steps are still planned.
+        failed = true;
       }
     }
 
@@ -126,6 +134,20 @@ export async function runPlanningPass(
       const date = serviceDate(now, tester);
       await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `designer_failed:${tester.id}:${date}`, body: `The designer failed for ${maskNumber(tester.phone)} on ${date}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500), at: now });
       failed = true;
+    }
+
+    // Phase 2b (#465 F20, DEC-36): a nightly run must leave every active rhythm with a step or
+    // a recorded decline for today. A run that leaves one uncovered isn't a success.
+    // Review runs are exempt — they adjust, not cover everything.
+    if (!failed && !isReview) {
+      const dateF20 = serviceDate(now, tester);
+      const uncovered = await uncoveredRhythms(db, tester.id, dateF20);
+      if (uncovered.length > 0) {
+        const names = uncovered.map((u) => u.text.slice(0, 60)).join("; ");
+        log.warn({ ...ctx, event: "planning.uncovered_rhythms", count: uncovered.length }, `Active rhythms with no step or decline: ${names}`);
+        await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `uncovered_rhythms:${tester.id}:${dateF20}`, body: `${uncovered.length} active rhythm(s) with no step or decline after the planning pass: ${names}`.slice(0, 500), at: now });
+        failed = true;
+      }
     }
 
     // Phase 3: Silence needs (rhythm needs are created by design_step, not code)
@@ -152,6 +174,67 @@ export async function runPlanningPass(
   }
 
   return { outcome: failed ? "failed" : "ran", judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
+}
+
+/**
+ * #465 F20 (DEC-36): active rhythms that have no step or recorded decline for the current period.
+ *
+ * "Covered" means:
+ * - A non-dropped step for this rhythm (via rhythmVersionId) whose period includes today:
+ *   daily step with when = today, or weekly step with when = this Monday (covers Mon–Sun).
+ *   Done/closed steps count. Only dropped ones don't.
+ * - Or a declined rhythm_need for this rhythm and date.
+ */
+async function uncoveredRhythms(
+  db: Db, testerId: string, date: string,
+): Promise<{ id: string; text: string }[]> {
+  const { memoryEntries: me, memoryEntryAccountability: mea, rhythmNeeds: rn } = await import("../db/schema.js");
+  const { and: andOp, eq: eqOp, ne: neOp, inArray, isNotNull, sql: sqlTag } = await import("drizzle-orm");
+
+  // Active rhythms for this tester
+  const rhythms = await db.select({ id: me.id, text: me.text })
+    .from(me)
+    .where(andOp(eqOp(me.testerId, testerId), eqOp(me.type, "rhythm"), eqOp(me.status, "open")));
+
+  const uncovered: { id: string; text: string }[] = [];
+  for (const r of rhythms) {
+    // Does it serve any open commitment? (A rhythm without one is inactive.)
+    const [detail] = await db.select({ serves: mea.servesCommitments })
+      .from(mea).where(eqOp(mea.entryId, r.id)).limit(1);
+    if (!detail?.serves?.length) continue;
+    const openCommitments = await db.select({ id: me.id }).from(me)
+      .where(andOp(inArray(me.id, detail.serves), eqOp(me.status, "open")));
+    if (openCommitments.length === 0) continue;
+
+    // A step for this rhythm whose period includes today? Match by rhythmVersionId (not only commitment).
+    // Daily: when = today. Weekly: when (Monday) <= today AND when + 6 >= today.
+    // Non-dropped: open, done, or any status except "dropped".
+    const [step] = await db.select({ id: me.id })
+      .from(me)
+      .innerJoin(mea, eqOp(me.id, mea.entryId))
+      .where(andOp(
+        eqOp(me.testerId, testerId),
+        eqOp(me.type, "step"),
+        neOp(me.status, "dropped"),
+        eqOp(mea.rhythmVersionId, r.id),
+        // Period includes today: daily when = date, weekly when <= date AND when+6 >= date
+        // #465: outer parens so the OR doesn't escape the AND.
+        sqlTag`((${mea.period} = 'day' AND ${me.when} = ${date})
+            OR (${mea.period} = 'week' AND ${me.when} <= ${date} AND ${me.when}::date + 6 >= ${date}::date))`,
+      ))
+      .limit(1);
+    if (step) continue;
+
+    // A decline for this rhythm + date?
+    const [declined] = await db.select({ id: rn.id })
+      .from(rn)
+      .where(andOp(eqOp(rn.rhythmId, r.id), eqOp(rn.periodDate, date), isNotNull(rn.declinedReason)))
+      .limit(1);
+    if (declined) continue;
+
+    uncovered.push({ id: r.id, text: r.text });
+  }
+  return uncovered;
 }
 
 /**

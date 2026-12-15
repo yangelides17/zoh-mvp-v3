@@ -170,8 +170,9 @@ describe("legacy export → #345 import compatibility", () => {
       ));
 
       // schedule_pointers
-      await prodPg.query(`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES ($1,$2,$3)`, [schedEntryId, "memory_page", areaPageId]);
-      await prodPg.query(`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES ($1,$2,$3)`, [schedEntryId, "memory_entry", entry1Id]);
+      // #465 G10: refs are 8-char hex prefixes
+      await prodPg.query(`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES ($1,$2,$3)`, [schedEntryId, "memory_page", areaPageId.slice(0, 8)]);
+      await prodPg.query(`INSERT INTO schedule_pointers (entry_id, kind, ref) VALUES ($1,$2,$3)`, [schedEntryId, "memory_entry", entry1Id.slice(0, 8)]);
 
       // Onboarding call
       await prodPg.query(
@@ -398,9 +399,10 @@ describe("legacy export → #345 import compatibility", () => {
         expect(pointers.rows.length).toBe(2);
         for (const ptr of pointers.rows as { kind: string; ref: string }[]) {
           if (ptr.kind === "memory_page") {
-            expect(loadedPageIds).toContain(ptr.ref);
+            // #465 G10: refs are 8-char prefixes; match by prefix
+            expect(loadedPageIds.some((id: string) => id.startsWith(ptr.ref))).toBe(true);
           } else if (ptr.kind === "memory_entry") {
-            expect(loadedEntryIds).toContain(ptr.ref);
+            expect(loadedEntryIds.some((id: string) => id.startsWith(ptr.ref))).toBe(true);
           }
         }
 

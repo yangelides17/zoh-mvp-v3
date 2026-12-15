@@ -584,14 +584,16 @@ export async function goalPageView(
 
 // ─── Multi-goal view (for the coach's memory block) ─────────────────────
 
-/** Get active goal pages for a tester, sorted by priority for the coach. */
+/**
+ * Get active goal pages for a tester, sorted by most recent activity.
+ * #465 F13: no default limit — returns all active goals. Callers that need a subset pass a limit.
+ */
 export async function getActiveGoalPages(
   db: Db,
   testerId: string,
   asOfDate: string,
-  limit = 3,
+  limit?: number,
 ): Promise<MemoryPage[]> {
-  // Get all active goal pages
   const goalPages = await db
     .select()
     .from(memoryPages)
@@ -603,10 +605,7 @@ export async function getActiveGoalPages(
       ),
     )
     .orderBy(desc(memoryPages.updatedAt));
-
-  // TODO (layer 2/3): priority = steps due/overdue → nearest milestone → most recent activity
-  // For now, return by most recent activity (updatedAt)
-  return goalPages.slice(0, limit);
+  return limit ? goalPages.slice(0, limit) : goalPages;
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────

@@ -1331,6 +1331,12 @@ export const schedulePointers = pgTable(
   (t) => [
     index("schedule_pointers_entry_idx").on(t.entryId),
     check("schedule_pointers_kind_check", sql`${t.kind} in ('memory_entry', 'memory_page', 'message', 'plan', 'goal')`),
+    // #465 G10: exactly 8 hex chars for memory_entry, memory_page, and message kinds.
+    // plan and goal kinds keep their original format (they're only in un-migrated rows).
+    check("schedule_pointers_ref_format", sql`
+      (${t.kind} IN ('memory_entry', 'memory_page', 'message') AND ${t.ref} ~ '^[0-9a-f]{8}$')
+      OR ${t.kind} IN ('plan', 'goal')
+    `),
   ],
 );
 
@@ -1532,6 +1538,8 @@ export const silenceNeeds = pgTable(
     lastReviewAt: timestamp("last_review_at", { withTimezone: true }),
     /** How many dispatcher review attempts (0 = none, 3 = exhausted). */
     reviewAttempts: integer("review_attempts").notNull().default(0),
+    /** #465 F17: the key the attempts were counted for. Reset only when it changes. */
+    attemptedForKey: text("attempted_for_key"),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

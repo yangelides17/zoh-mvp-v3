@@ -891,4 +891,138 @@ describe("#305 leftovers", () => {
   });
 });
 
-// G11 shared isolation tool (planner doesn't block dispatch) moves to round 2.
+// ---- #465 N1: onboarding follow-up cap (DEC-30) ----
+
+describe("#465 N1: onboarding follow-up cap with evening confirm, hour by hour", () => {
+  it("confirmed Monday 7 pm ET → fires Tue, Wed, Fri; 1 alert; nothing else", async () => {
+    const { onboardingCalls, consoleMessages } = await import("../src/db/schema.js");
+    const { copyRulesForTester } = await import("../src/schedule/seed.js");
+
+    // Monday Dec 1 at 7 pm ET = Tue Dec 2 00:00 UTC
+    const confirmAt = new Date("2026-12-02T00:00:00Z");
+    const onbTester = await insertTester({ phone: "+19085550300", phase: "onboarding" });
+    await db.insert(onboardingCalls).values({ testerId: onbTester.id, confirmedAt: confirmAt });
+    await copyRulesForTester(db, onbTester.id);
+
+    let plannerCalls = 0;
+    const runPlanner = async () => { plannerCalls++; return "ran" as const; };
+    const fireDays: string[] = [];
+
+    // Hour by hour from confirm through 20 days
+    for (let h = 0; h < 20 * 24; h++) {
+      const now = new Date(confirmAt.getTime() + h * 60 * 60_000);
+      const prevCalls = plannerCalls;
+      const d = createDispatcher(deps({ runPlanner, now: () => now }));
+      const t = (await db.select().from(testers).where(eq(testers.id, onbTester.id)))[0]!;
+      await d.tickTester(t, now);
+      await d.waitForPlanner();
+      if (plannerCalls > prevCalls) {
+        // Record the local date
+        const localDate = now.toLocaleString("en-CA", { timeZone: "America/New_York" }).split(",")[0]!;
+        if (!fireDays.includes(localDate)) fireDays.push(localDate);
+      }
+    }
+
+    // Days 1, 2, 4 from confirm on Mon Dec 1 ET: Tue Dec 2, Wed Dec 3, Fri Dec 5
+    expect(fireDays).toEqual(["2026-12-02", "2026-12-03", "2026-12-05"]);
+    expect(plannerCalls).toBe(3);
+
+    // Exactly 1 alert
+    const alerts = await db.select().from(consoleMessages).where(
+      require("drizzle-orm").eq(consoleMessages.topic, "onboarding_stall"),
+    );
+    expect(alerts).toHaveLength(1);
+  });
+});
+
+// ---- #465 F9: review flag, retries, break outcome ----
+
+describe("#465 F9: review queue retries and break outcome", () => {
+  it("keeps the flag when the run fails and clears it on success", async () => {
+    const queuedAt = new Date(baseNow.getTime() - 5 * 60_000); // 5 min ago
+    await db.update(testers).set({ reviewQueuedAt: queuedAt, phase: "active" }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    let callCount = 0;
+    // First call fails, second succeeds.
+    const runPlanner = async () => { callCount++; return callCount === 1 ? "failed" as const : "ran" as const; };
+    const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
+
+    // First tick: planner fails → flag stays, retries incremented
+    await d.tick(baseNow);
+    await d.waitForPlanner();
+    let t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(t.reviewQueuedAt).toBeTruthy();
+    expect(t.reviewRetries).toBe(1);
+
+    // Second tick within backoff: skipped
+    const soon = new Date(baseNow.getTime() + 60_000);
+    await d.tick(soon);
+    await d.waitForPlanner();
+    expect(callCount).toBe(1); // not called again
+
+    // Third tick after backoff: succeeds → flag cleared
+    const afterBackoff = new Date(baseNow.getTime() + 6 * 60_000);
+    await d.tick(afterBackoff);
+    await d.waitForPlanner();
+    t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(t.reviewQueuedAt).toBeNull();
+    expect(t.reviewRetries).toBeNull();
+    expect(callCount).toBe(2);
+  });
+
+  it("caps retries and alerts", async () => {
+    const queuedAt = new Date(baseNow.getTime() - 5 * 60_000);
+    await db.update(testers).set({ reviewQueuedAt: queuedAt, reviewRetries: 3, phase: "active" }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    const runPlanner = async () => "failed" as const;
+    const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
+    await d.tick(baseNow);
+    await d.waitForPlanner();
+
+    const t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    // Flag cleared after exhausting retries
+    expect(t.reviewQueuedAt).toBeNull();
+  });
+});
+
+// ---- #465 G11: isolation test — one person's planner run doesn't block another's text ----
+
+describe("#465 G11: one slow planner doesn't block another's text", () => {
+  it("person A's planner hangs; person B's text due on the NEXT tick still goes out", async () => {
+    // Person A: onboarding, will trigger a planner run that hangs.
+    const personA = await insertTester({ phone: "+19085550400", phase: "onboarding" });
+    const { onboardingCalls } = await import("../src/db/schema.js");
+    const { copyRulesForTester } = await import("../src/schedule/seed.js");
+    await db.insert(onboardingCalls).values({ testerId: personA.id, confirmedAt: new Date(baseNow.getTime() - 24 * 60 * 60_000) });
+    await copyRulesForTester(db, personA.id);
+
+    const sb = new FakeSendblue();
+    // runPlanner hangs forever for person A.
+    const runPlanner = async (t: { id: string }) => {
+      if (t.id === personA.id) {
+        await new Promise(() => {}); // never resolves
+      }
+      return "ran" as const;
+    };
+
+    const d = createDispatcher(deps({
+      sendblue: sb as unknown as SendblueClient,
+      wakeUp: async () => ({ text: "Good morning!" }),
+      runPlanner,
+      now: () => baseNow,
+    }));
+
+    // First tick: A's planner hangs in the background.
+    await d.tick(baseNow);
+
+    // Person B: add a text due for the next tick.
+    const nextTick = new Date(baseNow.getTime() + 61_000);
+    await addEntry(db, entryInput({ dueAt: new Date(baseNow.getTime() + 30_000), now: baseNow }));
+
+    // Second tick: A's planner is still hanging, but B's text goes out.
+    await d.tick(nextTick);
+    expect(sb.sent.some((s) => s.number === tester.phone)).toBe(true);
+  });
+});

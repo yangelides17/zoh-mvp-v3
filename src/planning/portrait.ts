@@ -222,7 +222,27 @@ export async function buildPlanningPortrait(
   }
 
   // #445: the texts their rules call for today and tomorrow, resolved against the steps' expected times.
-  sections.push(...ruleNeedsSection(await ruleNeeds(db, tester, [date, addDays(date, 1)], now), tz));
+  // #465 N1: filter out onboarding_followup on non-fire days. Check each date separately,
+  // so a fire day today doesn't leak tomorrow's follow-up (and vice versa).
+  const tomorrow = addDays(date, 1);
+  let needs = await ruleNeeds(db, tester, [date, tomorrow], now);
+  if (tester.phase === "onboarding") {
+    const { onboardingFollowupAllowed } = await import("../schedule/dispatcher.js");
+    const { rulesWithKeys } = await import("../schedule/store.js");
+    const keyed = await rulesWithKeys(db, tester.id);
+    const followupRuleId = keyed.find((r) => r.key === "onboarding_followup")?.id;
+    if (followupRuleId) {
+      // Check today and tomorrow independently
+      const todayAllowed = await onboardingFollowupAllowed(db, tester, now);
+      const tomorrowNow = new Date(now.getTime() + 24 * 60 * 60_000);
+      const tomorrowAllowed = await onboardingFollowupAllowed(db, tester, tomorrowNow);
+      needs = needs.filter((n) => {
+        if (n.ruleId !== followupRuleId) return true;
+        return n.date === date ? todayAllowed : tomorrowAllowed;
+      });
+    }
+  }
+  sections.push(...ruleNeedsSection(needs, tz));
 
   // Goal proposals pending
   const { goalProposals } = await import("../db/schema.js");

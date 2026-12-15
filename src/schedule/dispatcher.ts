@@ -60,6 +60,9 @@ export const REVIEW_DELAY_MS = 2 * 60_000;
 
 export const WENT_QUIET_FLAG = "went_quiet";
 
+/** Max automatic planning runs per person per day (review + needs). Nightly and founder requests don't count. */
+export const MAX_AUTO_RUNS_PER_DAY = 6;
+
 // ---- Types ----
 
 export type SendCheck =
@@ -92,7 +95,7 @@ export interface DispatcherDeps {
   /** The wake-up writes the text; undefined means the dispatcher only handles exact_text. */
   wakeUp?: WakeUpFn;
   /** Run the planner for a tester (on-demand, through the guard). Returns outcome if available. */
-  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "failed" | void>;
+  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "skipped_break" | "failed" | void>;
   /**
    * #312: whether a reply to this number is being written right now. A step design can take minutes, past the
    * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
@@ -115,9 +118,13 @@ export interface Dispatcher {
   tickTester(tester: Tester, now: Date): Promise<void>;
   start(intervalMs?: number): void;
   stop(): Promise<void>;
+  /** #465 F14: wait for all queued planner work to finish (for tests and the sim). */
+  waitForPlanner(): Promise<void>;
 }
 
 const DEFAULT_TICK_MS = 60_000;
+/** Max concurrent planner runs across all testers. */
+const MAX_CONCURRENT_PLANNER = 2;
 
 // ---- Dispatcher ----
 
@@ -126,7 +133,49 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   let chain: Promise<unknown> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
 
+  // #465 F14/G11: planner work runs outside the tick chain so a hanging planner never blocks
+  // the next tick. Each tester gets at most one concurrent run. MAX_CONCURRENT_PLANNER limits
+  // how many run at once; the rest wait in a queue with no polling.
+  const plannerQueued = new Set<string>(); // tester IDs queued or running
+  let plannerActive = 0; // how many are currently doing work (not waiting)
+  let tickPlannerWork: Promise<void>[] = [];
+  const waitQueue: (() => void)[] = []; // resolvers for people waiting for a slot
+
+  function releaseSlot(): void {
+    plannerActive--;
+    if (waitQueue.length > 0) waitQueue.shift()!();
+  }
+
+  async function acquireSlot(): Promise<void> {
+    if (plannerActive < MAX_CONCURRENT_PLANNER) { plannerActive++; return; }
+    await new Promise<void>((resolve) => { waitQueue.push(resolve); });
+    plannerActive++;
+  }
+
+  function enqueuePlannerWork(tester: Tester, now: Date): void {
+    if (plannerQueued.has(tester.id)) return; // already queued/running for this person
+    plannerQueued.add(tester.id);
+    const work = (async () => {
+      await acquireSlot();
+      try {
+        await checkRequiredNeeds(deps, tester, now);
+        await processReviewQueue(deps, tester, now);
+      } catch (err) {
+        deps.log.error({ contact: maskNumber(tester.phone), err: safeError(err) }, "Planner work failed for a tester");
+      } finally {
+        plannerQueued.delete(tester.id);
+        releaseSlot();
+      }
+    })();
+    tickPlannerWork.push(work);
+  }
+
   async function run(now: Date): Promise<void> {
+    // Prune settled planner work so the array doesn't grow forever in production.
+    if (tickPlannerWork.length > 0) {
+      const settled = await Promise.allSettled(tickPlannerWork.map((p) => Promise.race([p, Promise.resolve("pending")])));
+      tickPlannerWork = tickPlannerWork.filter((_, i) => settled[i]!.status === "fulfilled" && (settled[i] as PromiseFulfilledResult<unknown>).value === "pending");
+    }
     // Day-keeper runs first (bookkeeping before dispatch).
     await deps.dayKeeper.tick(now);
 
@@ -137,7 +186,10 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       if (isJumping(row.id) || isLoading(row.id)) continue;
       try {
         const tester = (row.isTestUser && (await getTester(deps.db, row.id))) || row;
-        await dispatchTester(deps, tester, testerNow(tester, now));
+        const tNow = testerNow(tester, now);
+        await dispatchTester(deps, tester, tNow);
+        // #465 F14: planner work is enqueued, not awaited, so the next tester's texts go immediately.
+        enqueuePlannerWork(tester, tNow);
       } catch (err) {
         deps.log.error({ contact: maskNumber(row.phone), err: safeError(err) }, "Dispatcher tick failed for a tester");
       }
@@ -152,6 +204,9 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     },
     async tickTester(tester, now) {
       await dispatchTester(deps, tester, now);
+      // A single-tester tick (a jump) also enqueues planner work, but callers who need
+      // it done can await waitForPlanner().
+      enqueuePlannerWork(tester, now);
     },
     start(intervalMs = DEFAULT_TICK_MS) {
       if (timer) return;
@@ -168,6 +223,13 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       if (timer) clearInterval(timer);
       timer = undefined;
       await chain;
+      await Promise.allSettled(tickPlannerWork);
+      tickPlannerWork = [];
+    },
+    async waitForPlanner() {
+      // Await all queued work, then prune so the array doesn't grow forever in production.
+      await Promise.allSettled(tickPlannerWork);
+      tickPlannerWork = [];
     },
   };
 }
@@ -185,12 +247,7 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 
   // 3. Find pending entries that are due.
   const due = await dueEntries(db, stored.id, now);
-  if (due.length === 0) {
-    await checkRequiredNeeds(deps, stored, now);
-    // #334: review queue — run after entries are processed, even when none were due.
-    await processReviewQueue(deps, stored, now);
-    return;
-  }
+  if (due.length === 0) return;
 
   // 4. Slip-ladder check: after 2+ consecutive misses, at most 1 planned entry per local day.
   const tester = await withDaySteps(db, stored, now);
@@ -206,27 +263,59 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
     await dispatchGroup(deps, tester, toSend, now);
   }
 
-  await checkRequiredNeeds(deps, stored, now);
-
-  // #334: review queue — run after entries are processed.
-  await processReviewQueue(deps, stored, now);
+  // #465 F14: planner work (checkRequiredNeeds, processReviewQueue) moved to the second pass
+  // in run(), so one person's slow planner never delays another's text.
 }
 
 // ---- #334: review queue ----
 
-/** If review_queued_at is set and older than REVIEW_DELAY_MS, trigger a planner review and clear the flag only on success. */
+/** Max review retries before the flag is cleared and founders alerted. */
+export const MAX_REVIEW_RETRIES = 3;
+/** Minimum time between review retry attempts (5 minutes). */
+export const REVIEW_RETRY_BACKOFF_MS = 5 * 60_000;
+
+/**
+ * #334/#465 F9: If review_queued_at is set and older than REVIEW_DELAY_MS, trigger a planner
+ * review. Clear the flag only on success ("ran"). On failure, increment review_retries with
+ * backoff; after MAX_REVIEW_RETRIES, clear the flag and alert. A break waits.
+ */
 async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!tester.reviewQueuedAt || !deps.runPlanner) return;
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
   // #445: a review queued during a break waits for them to be back.
   if (await activePause(deps.db, tester.id)) return;
-  deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone) }, "review_queue");
+  // Daily limit (same as checkRequiredNeeds)
+  if (await autoRunsExhausted(deps.db, tester, now)) return;
+  // #465 F9: backoff — wait between retries.
+  const retries = tester.reviewRetries ?? 0;
+  if (retries > 0 && tester.reviewLastAttemptAt && now.getTime() - tester.reviewLastAttemptAt.getTime() < REVIEW_RETRY_BACKOFF_MS) return;
+  // #465 F9: cap retries.
+  if (retries >= MAX_REVIEW_RETRIES) {
+    deps.log.warn({ contact: maskNumber(tester.phone), retries }, "Review retries exhausted; clearing flag and alerting");
+    await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null }).where(eq(testers.id, tester.id));
+    await raiseAlert(deps.db, { testerId: tester.id, topic: "review_exhausted", key: `review_exhausted:${tester.id}:${serviceDate(now, tester)}`, body: `Review planner failed ${MAX_REVIEW_RETRIES} times; the queued review was dropped`, at: now });
+    return;
+  }
+  deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone), attempt: retries + 1 }, "review_queue");
+  let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
   try {
-    await deps.runPlanner(tester, now, "review");
-    // Clear only after success — the planner guard's daily attempt limit prevents loops.
-    await deps.db.update(testers).set({ reviewQueuedAt: null }).where(eq(testers.id, tester.id));
+    outcome = await deps.runPlanner(tester, now, "review");
   } catch (err) {
-    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry next sweep");
+    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry");
+    outcome = "failed";
+  }
+  if (outcome === "ran" || outcome === undefined) {
+    // Success: clear the flag and retries. #465 F9: only if reviewQueuedAt hasn't changed
+    // (a new review queued during the run should not be lost).
+    await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null })
+      .where(and(eq(testers.id, tester.id), eq(testers.reviewQueuedAt, tester.reviewQueuedAt!)));
+  } else if (outcome === "skipped_lock") {
+    // Lock held: retry next tick (don't count as a failure).
+  } else if (outcome === "skipped_break") {
+    // On a break: wait for them to come back (don't count as a failure).
+  } else {
+    // Failed: increment retries.
+    await deps.db.update(testers).set({ reviewRetries: retries + 1, reviewLastAttemptAt: now }).where(eq(testers.id, tester.id));
   }
 }
 
@@ -823,6 +912,59 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
   return true;
 }
 
+// ---- #465 N1: onboarding follow-up cap (DEC-30) ----
+
+/** Days after founder's confirm when the onboarding follow-up fires: 1, 2, 4. After that, stop and alert. */
+export const FOLLOWUP_DAYS = [1, 2, 4] as const;
+/** After this many days with no commitment, alert the founders and stop. */
+const FOLLOWUP_ALERT_DAY = FOLLOWUP_DAYS[FOLLOWUP_DAYS.length - 1]! + 1; // day 5
+
+/**
+ * Is the onboarding follow-up allowed today? #465 N1 (DEC-30): days 1, 2, 4 from confirm.
+ * Uses local calendar days. Exported so the portrait can filter the rule out on other days.
+ */
+export async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Date, log?: Logger): Promise<boolean> {
+  const { onboardingCalls } = await import("../db/schema.js");
+  const [call] = await db.select({ confirmedAt: onboardingCalls.confirmedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id)).limit(1);
+  if (!call?.confirmedAt) return true; // No confirm yet — the first run is always allowed.
+  // Local calendar days since confirm
+  const { localDate: ld } = await import("../coach/state.js");
+  const confirmDate = ld(call.confirmedAt, tester.timeZone);
+  const todayDate = ld(now, tester.timeZone);
+  // Date diff in days via UTC noon to avoid DST issues
+  const diff = Math.round((new Date(`${todayDate}T12:00:00Z`).getTime() - new Date(`${confirmDate}T12:00:00Z`).getTime()) / (24 * 60 * 60_000));
+  if (FOLLOWUP_DAYS.includes(diff as 1 | 2 | 4)) return true;
+  if (diff >= FOLLOWUP_ALERT_DAY) {
+    await raiseAlert(db, {
+      testerId: tester.id, topic: "onboarding_stall",
+      key: `onboarding_stall:${tester.id}`,
+      body: `${diff} days since confirmation and no commitment yet. Follow-ups capped.`,
+      at: now,
+    });
+    log?.warn({ contact: maskNumber(tester.phone), daysSinceConfirm: diff }, "Onboarding follow-up capped");
+  }
+  return false;
+}
+
+/** Check if daily automatic runs are exhausted. Returns true (and alerts once) when at the limit. */
+async function autoRunsExhausted(db: Db, tester: Tester, now: Date): Promise<boolean> {
+  const { plannerRuns } = await import("../db/schema.js");
+  const { todayNightlyBoundary } = await import("./planner-guard.js");
+  const boundary = todayNightlyBoundary(now, tester.timeZone);
+  const date = serviceDate(now, tester);
+  const [autoCount] = await db.select({ n: count() }).from(plannerRuns)
+    .where(and(eq(plannerRuns.testerId, tester.id), gte(plannerRuns.startedAt, boundary),
+      eq(plannerRuns.trigger, "review"),
+      inArray(plannerRuns.status, ["succeeded", "failed"])));
+  if ((autoCount?.n ?? 0) >= MAX_AUTO_RUNS_PER_DAY) {
+    await raiseAlert(db, { testerId: tester.id, topic: "planning_error",
+      key: `auto_runs_capped:${tester.id}:${date}`,
+      body: `${MAX_AUTO_RUNS_PER_DAY} automatic planning runs today — stopped to prevent a runaway loop`, at: now });
+    return true;
+  }
+  return false;
+}
+
 // ---- Required needs check ----
 
 async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
@@ -833,6 +975,9 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   if (await activePause(deps.db, tester.id)) return;
   const clock = await withDaySteps(deps.db, tester, now);
   const date = serviceDate(now, clock);
+
+  // Safety limit: at most MAX_AUTO_RUNS_PER_DAY automatic runs per person per day.
+  if (await autoRunsExhausted(deps.db, tester, now)) return;
   const tz = tester.timeZone;
 
   // #442: accountability needs — rhythm needs and silence needs (active phase only; onboarding testers have no commitments).
@@ -845,7 +990,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     const unmetRhythm = await unmetRhythmNeeds(deps.db, tester.id, date, now, tz);
     for (const need of unmetRhythm) {
       deps.log.info({ contact: maskNumber(tester.phone), rhythmId: need.rhythmId, stepId: need.stepId }, "Rhythm need unmet; running planner");
-      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for rhythm need failed"); outcome = "failed"; }
       if (outcome === "ran") {
         await markRhythmNeedReviewed(deps.db, need.id, now);
@@ -866,7 +1011,7 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
     const unmetSilence = await unmetSilenceNeeds(deps.db, tester.id, date, now, tz);
     for (const need of unmetSilence) {
       deps.log.info({ contact: maskNumber(tester.phone), commitmentId: need.commitmentId }, "Silence need unmet; running planner");
-      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for silence need failed"); outcome = "failed"; }
       const sKey = await silenceKey(deps.db, need.commitmentId, date);
       if (outcome === "ran") {
@@ -889,12 +1034,23 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   // has opened with no text planned from its rule: one review run for that rule that day, then an alert if it's
   // still unmet. The mark is a schedule_needs row (no entry, no decline), as for milestone rules below.
   const { ruleNeeds } = await import("../planning/rule-needs.js");
-  const unmetRule = (await ruleNeeds(deps.db, tester, [date], now)).find((n) => n.required && n.status === "open" && !n.windowEmpty && n.windowFrom <= now.getTime() && n.windowTo > now.getTime());
+  let unmetRule = (await ruleNeeds(deps.db, tester, [date], now)).find((n) => n.required && n.status === "open" && !n.windowEmpty && n.windowFrom <= now.getTime() && n.windowTo > now.getTime());
+  // #465 N1 (DEC-30): the onboarding follow-up fires on days 1, 2, 4 after confirm, then stops.
+  if (unmetRule && tester.phase === "onboarding") {
+    const { rulesWithKeys } = await import("./store.js");
+    const keyed = await rulesWithKeys(deps.db, tester.id);
+    const followupRule = keyed.find((r) => r.key === "onboarding_followup");
+    if (followupRule && unmetRule.ruleId === followupRule.id) {
+      if (!(await onboardingFollowupAllowed(deps.db, tester, now, deps.log))) {
+        unmetRule = undefined;
+      }
+    }
+  }
   if (unmetRule) {
     const [marked] = await deps.db.select({ id: scheduleNeeds.id }).from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, unmetRule.ruleId), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
     if (!marked) {
       deps.log.info({ contact: maskNumber(tester.phone), ruleId: unmetRule.ruleId, rule: unmetRule.ruleTitle }, "Required rule has no text planned; running planner");
-      let outcome: "ran" | "skipped_lock" | "failed" | void;
+      let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
       try { outcome = await deps.runPlanner(tester, now, "review"); } catch (err) { deps.log.error({ err: safeError(err) }, "Planner run for required rule failed"); outcome = "failed"; }
       // A held lock tries again next tick; anything else was this rule's one run today.
       if (outcome !== "skipped_lock") {

@@ -236,8 +236,9 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
           await app.keeper.tick(clock.now());
         }
 
-        // Tick dispatcher
+        // Tick dispatcher + wait for any planner work it enqueued
         await app.dispatcher.tick(clock.now());
+        await app.dispatcher.waitForPlanner();
 
         // Check for new ZOH texts
         const newTexts = getNewTexts(app, entries);
@@ -292,6 +293,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
         // After persona action, tick dispatcher once more for immediate reactions
         await app.dispatcher.tick(clock.now());
+        await app.dispatcher.waitForPlanner();
         const moreTexts = getNewTexts(app, entries);
         for (const text of moreTexts) {
           entries.push({
