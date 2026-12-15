@@ -17,6 +17,7 @@ import {
   scheduleEntries,
   schedulePointers,
   stepDays,
+  takeaways,
   testers,
   testerGoals,
   type MemoryPage,
@@ -47,8 +48,15 @@ let goalPage: MemoryPage;
 let plan1: Plan;
 let plan2: Plan;
 
-const opts: MigrateOptions = { dryRun: false, goalPageOverrides: new Map() };
-const dryOpts: MigrateOptions = { dryRun: true, goalPageOverrides: new Map() };
+/** Build opts with --goal-page override for the main tester's existing goal page. */
+function optsWithOverride(): MigrateOptions {
+  return { dryRun: false, goalPageOverrides: new Map([[`${tester.id}:${GOAL_SLUG}`, `p:${goalPage.id.slice(0, 8)}`]]) };
+}
+function dryOptsWithOverride(): MigrateOptions {
+  return { dryRun: true, goalPageOverrides: new Map([[`${tester.id}:${GOAL_SLUG}`, `p:${goalPage.id.slice(0, 8)}`]]) };
+}
+
+const noOverrideOpts: MigrateOptions = { dryRun: false, goalPageOverrides: new Map() };
 
 beforeEach(async () => {
   const handle = await makeDb();
@@ -105,19 +113,21 @@ beforeEach(async () => {
     lockedAt: new Date("2026-12-01T18:00:00Z"), createdAt: new Date("2026-12-01T18:00:00Z"), updatedAt: new Date("2026-12-01T18:00:00Z"),
   }).returning() as [Plan];
 
-  for (const [date, status, planId, proof] of [
-    ["2026-11-11", "done", plan1.id, "Solved it!"] as const,
-    ["2026-11-12", "done", plan1.id, "White cross done in 30 seconds"] as const,
-    ["2026-11-13", "missed", plan1.id, null] as const,
-    ["2026-11-14", "done_reduced", plan1.id, null] as const,
-    ["2026-11-15", "done", plan1.id, "Full solve!"] as const,
-    ["2026-12-02", "done", plan2.id, "1:45 on the timer"] as const,
-    ["2026-12-03", "done", plan2.id, "1:30!"] as const,
+  // Fix 4: proofVerdict added to some rows — only "clear" and "plausible" count as logsWithProof.
+  for (const [date, status, planId, proof, proofVerdict] of [
+    ["2026-11-11", "done", plan1.id, "Solved it!", "clear"] as const,
+    ["2026-11-12", "done", plan1.id, "White cross done in 30 seconds", "plausible"] as const,
+    ["2026-11-13", "missed", plan1.id, null, null] as const,
+    ["2026-11-14", "done_reduced", plan1.id, null, null] as const,
+    ["2026-11-15", "done", plan1.id, "Full solve!", null] as const,
+    ["2026-12-02", "done", plan2.id, "1:45 on the timer", "unclear"] as const,
+    ["2026-12-03", "done", plan2.id, "1:30!", "clear"] as const,
   ] as const) {
     await db.insert(stepDays).values({
       testerId: tester.id, date, status, planId,
       step: "Practice", proofSeen: proof, updatedAt: NOW,
       ...(proof ? { doneAt: new Date(`${date}T19:00:00Z`) } : {}),
+      ...(proofVerdict ? { proofVerdict } : {}),
     });
   }
 });
@@ -126,7 +136,7 @@ beforeEach(async () => {
 
 describe("migration round-trip", () => {
   it("plan versions → commitment + rhythm versions; step_days → steps + migration judgments", async () => {
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, optsWithOverride());
 
     expect(result.skipped).toBe(false);
     expect(result.goalPageAdopted).toBe(true);
@@ -136,6 +146,8 @@ describe("migration round-trip", () => {
     expect(result.steps).toBe(7);
     expect(result.judgments).toEqual({ kept: 5, partly_kept: 1, missed: 1 });
     expect(result.logs).toBe(5);
+    // Fix 4: only clear/plausible count — 2 clear + 1 plausible = 3
+    expect(result.logsWithProof).toBe(3);
 
     const [commitment] = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.origin, "migrated")));
@@ -152,6 +164,15 @@ describe("migration round-trip", () => {
     expect(rhythms[0]!.status).toBe("expired");
     expect(rhythms[1]!.status).toBe("open");
 
+    // Fix 3: rhythm text contains only schedule info, not step text
+    expect(rhythms[0]!.text).not.toContain("Solve the white cross");
+    expect(rhythms[0]!.text).toContain("every weekday");
+    expect(rhythms[0]!.text).toContain("around 18:00");
+    expect(rhythms[0]!.text).toContain("proof: video");
+    expect(rhythms[1]!.text).not.toContain("Timed practice");
+    expect(rhythms[1]!.text).toContain("proof: screenshot");
+    expect(rhythms[1]!.text).toContain("about 20 minutes");
+
     // Historical times: rhythm createdAt = plan.lockedAt
     expect(rhythms[0]!.createdAt.getTime()).toBe(plan1.lockedAt!.getTime());
     expect(rhythms[1]!.createdAt.getTime()).toBe(plan2.lockedAt!.getTime());
@@ -162,17 +183,21 @@ describe("migration round-trip", () => {
     for (const j of judgments) {
       expect(j.memory_entry_accountability.judgedBy).toBe("migration");
     }
+
+    // Fix 5: streak anchor date is set
+    expect(result.streakAnchorDate).toBeTruthy();
   });
 
   it("upgrade streak is preserved: streakRuns equals computeStreak", async () => {
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, optsWithOverride());
     expect(result.streakOld).toBe(2);
     expect(result.streakNew).toBe(2);
+    // Fix 5: streakMismatch only when new < old; here they're equal so no mismatch
     expect(result.streakMismatch).toBe(false);
   });
 
   it("quoted yes from last inbound before lockedAt, or needs_confirmation", async () => {
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, optsWithOverride());
     expect(result.needsConfirmation).toBe(false);
     expect(result.quotedYesSource).toMatch(/^m:/);
 
@@ -188,7 +213,8 @@ describe("migration round-trip", () => {
       proof: "photo", reason: "Call", lockedAt: new Date("2026-11-01T18:00:00Z"),
       createdAt: NOW, updatedAt: NOW,
     });
-    const result2 = await migrateTester(db, tester2, opts);
+    // tester2 has no goal pages (only ensureRequiredPages), so noOverrideOpts is fine
+    const result2 = await migrateTester(db, tester2, noOverrideOpts);
     expect(result2.needsConfirmation).toBe(true);
     const [c] = await db.select().from(memoryEntryAccountability)
       .innerJoin(memoryEntries, eq(memoryEntries.id, memoryEntryAccountability.entryId))
@@ -223,17 +249,26 @@ describe("migration round-trip", () => {
 // ─── Transaction safety ──────────────────────────────────────────────────
 
 describe("transaction safety", () => {
-  it("an ambiguous goal page means nothing is written — not even the first goal's data", async () => {
-    await db.insert(testerGoals).values({ testerId: tester.id, goalSlug: GOAL2_SLUG, role: "maintenance" });
-    const area = (await db.select().from(memoryPages).where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "area"))))[0]!;
-    await createPage(db, tester.id, { kind: "goal", title: GOAL2_TITLE, parentId: area.id }, NOW);
-    await createPage(db, tester.id, { kind: "goal", title: GOAL2_TITLE, parentId: area.id }, new Date(NOW.getTime() + 1000));
-
+  it("Fix 1: existing goal pages without --goal-page override → skip with diagnostic info", async () => {
+    // The beforeEach already created a goal page. Without an override, migration should skip.
     const before = await db.select({ id: memoryEntries.id }).from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
 
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, noOverrideOpts);
     expect(result.skipped).toBe(true);
+    expect(result.skipReason).toContain("--goal-page");
+    // Fix 1: diagnostic fields populated
+    expect(result.oldGoals.length).toBeGreaterThan(0);
+    expect(result.oldGoals[0]!.slug).toBe(GOAL_SLUG);
+    expect(result.existingGoalPages.length).toBeGreaterThan(0);
+    expect(result.existingGoalPages[0]!.title).toBe(GOAL_TITLE);
+    expect(result.existingGoalPages[0]!.parentTitle).toBe("Hobbies");
+
+    // Fix 6: skip report includes old goals and goal pages
+    const report = formatReport(result);
+    expect(report).toContain("Old goals:");
+    expect(report).toContain(GOAL_SLUG);
+    expect(report).toContain("Goal pages:");
 
     const after = await db.select({ id: memoryEntries.id }).from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.origin, "migrated")));
@@ -254,7 +289,7 @@ describe("transaction safety", () => {
     });
 
     try {
-      await expect(migrateTester(db, tester, opts)).rejects.toThrow("simulated step failure");
+      await expect(migrateTester(db, tester, optsWithOverride())).rejects.toThrow("simulated step failure");
     } finally {
       spy.mockRestore();
     }
@@ -272,7 +307,7 @@ describe("transaction safety", () => {
 describe("dropped goal", () => {
   it("a dropped goal creates commitment and rhythm as dropped, with no steps or needs", async () => {
     await db.update(testerGoals).set({ role: "dropped" }).where(eq(testerGoals.testerId, tester.id));
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, optsWithOverride());
 
     expect(result.commitments).toBe(1);
     expect(result.rhythmVersions).toBe(2);
@@ -305,7 +340,7 @@ describe("rules and pointers", () => {
     expect(kickoffBefore!.scope).toBeNull();
     expect(kickoffBefore!.windowType).toBe("clock");
 
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, optsWithOverride());
     // kickoff, checkin, followup: step-relative ends → relative_rhythm
     // rest_day: clock ends, but days "rest_days" → daySemantics set
     expect(result.rulesReScoped).toBeGreaterThanOrEqual(4);
@@ -344,7 +379,7 @@ describe("rules and pointers", () => {
       entryId: entry!.id, kind: "plan", ref: plan1.id,
     });
 
-    const result = await migrateTester(db, tester, opts);
+    const result = await migrateTester(db, tester, optsWithOverride());
     expect(result.pointersRewritten).toBeGreaterThan(0);
 
     const [ptr] = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry!.id));
@@ -356,9 +391,9 @@ describe("rules and pointers", () => {
 
 describe("idempotent", () => {
   it("running migrate twice is a no-op the second time", async () => {
-    const first = await migrateTester(db, tester, opts);
+    const first = await migrateTester(db, tester, optsWithOverride());
     expect(first.skipped).toBe(false);
-    const second = await migrateTester(db, tester, opts);
+    const second = await migrateTester(db, tester, optsWithOverride());
     expect(second.skipped).toBe(true);
     expect(second.skipReason).toBe("already migrated");
   });
@@ -369,7 +404,7 @@ describe("idempotent", () => {
 describe("dry run", () => {
   it("equals the apply report and writes nothing", async () => {
     const before = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
-    const dryResult = await migrateTester(db, tester, dryOpts);
+    const dryResult = await migrateTester(db, tester, dryOptsWithOverride());
 
     expect(dryResult.skipped).toBe(false);
     expect(dryResult.commitments).toBe(1);
@@ -384,10 +419,93 @@ describe("dry run", () => {
     const report = formatReport(dryResult);
     expect(report).toContain("adopted");
 
-    const applyResult = await migrateTester(db, tester, opts);
+    const applyResult = await migrateTester(db, tester, optsWithOverride());
     expect(applyResult.commitments).toBe(dryResult.commitments);
     expect(applyResult.steps).toBe(dryResult.steps);
     expect(applyResult.streakOld).toBe(dryResult.streakOld);
     expect(applyResult.streakNew).toBe(dryResult.streakNew);
+  });
+});
+
+// ─── Fix 1: goal matching with zero pages → creates ─────────────────────
+
+describe("Fix 1: goal matching", () => {
+  it("creates a goal page when tester has zero existing goal pages", async () => {
+    // Remove the goal page created by beforeEach
+    await db.delete(memoryPages).where(eq(memoryPages.id, goalPage.id));
+
+    const result = await migrateTester(db, tester, noOverrideOpts);
+    expect(result.skipped).toBe(false);
+    expect(result.goalPageCreated).toBe(true);
+    expect(result.goalPageAdopted).toBe(false);
+  });
+});
+
+// ─── Fix 2: commitment text ─────────────────────────────────────────────
+
+describe("Fix 2: commitment text fallback", () => {
+  it("uses goal page title + destination when plan.commitment is null", async () => {
+    // Clear the commitment field on both plans
+    await db.update(plans).set({ commitment: null }).where(eq(plans.testerId, tester.id));
+
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.skipped).toBe(false);
+    // Fix 2: commitment text should contain goal title, not step text
+    const [commitment] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.origin, "migrated")));
+    expect(commitment!.text).toContain(GOAL_TITLE);
+    expect(commitment!.text).toContain("Solve the cube under 2 minutes");
+    // Should NOT contain the step text
+    expect(commitment!.text).not.toContain("Solve the white cross");
+    expect(result.commitmentText).toContain(GOAL_TITLE);
+  });
+});
+
+// ─── Fix 5: streak anchoring ────────────────────────────────────────────
+
+describe("Fix 5: streak anchoring", () => {
+  it("new >= old is not a mismatch; anchor date is set", async () => {
+    const result = await migrateTester(db, tester, optsWithOverride());
+    // The new system is more lenient (partly_kept counts), so new >= old
+    expect(result.streakNew).toBeGreaterThanOrEqual(result.streakOld);
+    expect(result.streakMismatch).toBe(false);
+    expect(result.streakAnchorDate).toBeTruthy();
+
+    // Fix 5: check the first rhythm version has the anchor in its reason
+    const rhythms = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.origin, "migrated")))
+      .orderBy(asc(memoryEntries.createdAt));
+    const [firstDetail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, rhythms[0]!.id));
+    expect(firstDetail!.streakChoiceReason).toContain("anchor:");
+  });
+});
+
+// ─── Fix 7: takeaways ──────────────────────────────────────────────────
+
+describe("Fix 7: takeaways migration", () => {
+  it("takeaway rows become note entries on the goal page", async () => {
+    // Insert synthetic takeaway rows
+    await db.insert(takeaways).values([
+      { testerId: tester.id, goalSlug: GOAL_SLUG, day: "2026-11-12", text: "Timing matters for the cross", evidence: "explained", createdAt: new Date("2026-11-12T20:00:00Z") },
+      { testerId: tester.id, goalSlug: GOAL_SLUG, day: "2026-11-15", text: "Finger tricks speed it up", evidence: "applied", createdAt: new Date("2026-11-15T20:00:00Z") },
+    ]);
+
+    const result = await migrateTester(db, tester, optsWithOverride());
+    expect(result.skipped).toBe(false);
+    expect(result.takeawaysMigrated).toBe(2);
+
+    // Verify note entries were created on the goal page
+    const notes = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.origin, "migrated")));
+    expect(notes).toHaveLength(2);
+    expect(notes.some((n) => n.text.includes("Takeaway (explained): Timing matters for the cross"))).toBe(true);
+    expect(notes.some((n) => n.text.includes("Takeaway (applied): Finger tricks speed it up"))).toBe(true);
+    // Each should be on the goal page
+    for (const n of notes) expect(n.pageId).toBe(goalPage.id);
+
+    // Report mentions takeaways
+    const report = formatReport(result);
+    expect(report).toContain("Takeaways migrated: 2");
   });
 });
