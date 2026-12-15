@@ -182,7 +182,7 @@ describe("after the call", () => {
   });
 
   it("approving completes onboarding: the panel goes away, the call moves to the Artifacts tab, and nothing is filed yet", async () => {
-    const tester = await afterCall({ withCommitment: false });
+    const tester = await afterCall();
     // A photo sent after the call: newest first, so it comes before the call (#324 follow-up: no pinning).
     const photoAt = async (time: string) =>
       (await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", mediaUrl: "https://cdn.example/cube.jpg", mediaKey: "media/cube.jpg", mediaContentType: "image/jpeg", createdAt: zonedTime("2026-11-10", time, TZ) }).returning())[0]!;
@@ -216,7 +216,10 @@ describe("after the call", () => {
     expect(item).toContain(`src="/console/testers/${tester.id}/onboarding/recording/2"`);
     // …and no longer the Memory tab.
     expect(await page("memory")).not.toContain("Onboarding call");
-    expect(await t.db.select().from(memoryEntries)).toHaveLength(0);
+    // #465 N12: accountability entries (commitment, rhythm) exist from the commitment seed,
+    // but no call-filed entries (sourceCallId would be set by the nightly pass).
+    const entries = await t.db.select().from(memoryEntries);
+    expect(entries.filter((e) => e.sourceCallId !== null)).toHaveLength(0);
     // Nothing reaches the tester.
     expect(t.sendblue.sends.length).toBe(sends);
   });
