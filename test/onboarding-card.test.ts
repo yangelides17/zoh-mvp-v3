@@ -342,7 +342,7 @@ describe("filing the call into memory overnight", () => {
   });
 
   it("a card never approved changes nothing for the tester: ZOH keeps the notes, their plan stands, nothing is sent", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     await t.db.insert(plans).values({ testerId: tester.id, goalSlug: "fun_skill", status: "locked", version: 1, step: "The white cross", stepTime: "20:00", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "video", reason: "call", startDate: "2026-11-10", lockedAt: now });
     await form("card/make");
     const writer = new FakeClaudeModel("Done");
