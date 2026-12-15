@@ -281,6 +281,28 @@ export async function executeDesignerTool(
       const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
       const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
 
+      // #465 N18: idempotent — if an open step with the same text, commitment, period, and date
+      // exists, return it. (Multiple different steps for the same commitment+period+date are fine,
+      // e.g. "3 quiz questions a day" produces 3 steps with different texts.)
+      const [existing] = await db
+        .select({ id: memoryEntries.id })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(
+          eq(memoryEntries.testerId, tester.id),
+          eq(memoryEntries.type, "step"),
+          eq(memoryEntries.status, "open"),
+          eq(memoryEntries.text, input.text),
+          eq(memoryEntries.when, input.period_date),
+          eq(memoryEntryAccountability.commitmentId, commitmentId),
+          eq(memoryEntryAccountability.period, input.period),
+        ))
+        .limit(1);
+      if (existing) {
+        const calls = input.period === "day" ? ruleNeedsSection(await ruleNeeds(db, tester, [input.period_date], now), tester.timeZone) : [];
+        return [`Step already exists: ${entryRef(existing.id)} for ${input.period_date} (same step text + commitment + period)`, ...calls].join("\n");
+      }
+
       // Fix 4: step + detail + rhythm_need in one transaction
       const entry = await db.transaction(async (tx) => {
         const e = await addEntry(tx, {

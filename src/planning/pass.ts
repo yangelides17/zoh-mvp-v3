@@ -128,6 +128,20 @@ export async function runPlanningPass(
       failed = true;
     }
 
+    // Phase 2b (#465 F20, DEC-36): a nightly run must leave every active rhythm with a step or
+    // a recorded decline for today. A run that leaves one uncovered isn't a success.
+    // Review runs are exempt — they adjust, not cover everything.
+    if (!failed && !isReview) {
+      const dateF20 = serviceDate(now, tester);
+      const uncovered = await uncoveredRhythms(db, tester.id, dateF20);
+      if (uncovered.length > 0) {
+        const names = uncovered.map((u) => u.text.slice(0, 60)).join("; ");
+        log.warn({ ...ctx, event: "planning.uncovered_rhythms", count: uncovered.length }, `Active rhythms with no step or decline: ${names}`);
+        await raiseAlert(db, { testerId: tester.id, topic: "planning_error", key: `uncovered_rhythms:${tester.id}:${dateF20}`, body: `${uncovered.length} active rhythm(s) with no step or decline after the planning pass: ${names}`.slice(0, 500), at: now });
+        failed = true;
+      }
+    }
+
     // Phase 3: Silence needs (rhythm needs are created by design_step, not code)
     const date = serviceDate(now, tester);
     await populateSilenceNeeds(db, tester.id, date, tester.timeZone);
@@ -152,6 +166,58 @@ export async function runPlanningPass(
   }
 
   return { outcome: failed ? "failed" : "ran", judge, designer, totalCostUsd: judge.costUsd + designer.costUsd, runId };
+}
+
+/**
+ * #465 F20 (DEC-36): active rhythms that have no step or recorded decline for the current period.
+ * A rhythm that already has a step for the current period (from a prior run or this one) is covered.
+ */
+async function uncoveredRhythms(
+  db: Db, testerId: string, date: string,
+): Promise<{ id: string; text: string }[]> {
+  const { memoryEntries: me, memoryEntryAccountability: mea, rhythmNeeds: rn } = await import("../db/schema.js");
+  const { and: andOp, eq: eqOp, inArray, isNotNull } = await import("drizzle-orm");
+
+  // Active rhythms for this tester
+  const rhythms = await db.select({ id: me.id, text: me.text })
+    .from(me)
+    .where(andOp(eqOp(me.testerId, testerId), eqOp(me.type, "rhythm"), eqOp(me.status, "open")));
+
+  const uncovered: { id: string; text: string }[] = [];
+  for (const r of rhythms) {
+    // Does it serve any open commitment? (A rhythm without one is inactive.)
+    const [detail] = await db.select({ serves: mea.servesCommitments })
+      .from(mea).where(eqOp(mea.entryId, r.id)).limit(1);
+    if (!detail?.serves?.length) continue;
+    // Check if any served commitment is still open
+    const openCommitments = await db.select({ id: me.id }).from(me)
+      .where(andOp(inArray(me.id, detail.serves), eqOp(me.status, "open")));
+    if (openCommitments.length === 0) continue;
+
+    // A step for this period? (open step whose commitment matches and period_date matches)
+    const [step] = await db.select({ id: me.id })
+      .from(me)
+      .innerJoin(mea, eqOp(me.id, mea.entryId))
+      .where(andOp(
+        eqOp(me.testerId, testerId),
+        eqOp(me.type, "step"),
+        eqOp(me.status, "open"),
+        eqOp(me.when, date),
+        inArray(mea.commitmentId, detail.serves),
+      ))
+      .limit(1);
+    if (step) continue;
+
+    // A decline for this rhythm + date?
+    const [declined] = await db.select({ id: rn.id })
+      .from(rn)
+      .where(andOp(eqOp(rn.rhythmId, r.id), eqOp(rn.periodDate, date), isNotNull(rn.declinedReason)))
+      .limit(1);
+    if (declined) continue;
+
+    uncovered.push({ id: r.id, text: r.text });
+  }
+  return uncovered;
 }
 
 /**

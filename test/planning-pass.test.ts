@@ -35,6 +35,7 @@ import { runPlanningPass, type PlanningPassDeps } from "../src/planning/pass.js"
 import { createPreMilestoneRules, stopScopedRules, milestoneRuleFiresOn } from "../src/planning/rules.js";
 import { onAccountabilityChange } from "../src/schedule/hooks.js";
 import { computeRouteFacts } from "../src/planning/risk.js";
+import type { ToolContext } from "../src/planning/tools.js";
 import { judgedSteps } from "../src/memory/views.js";
 import { endPause, startPause } from "../src/testers/pauses.js";
 import { FakeClaudeModel, makeDb } from "./helpers.js";
@@ -143,8 +144,10 @@ describe("case 1: route + rhythm", () => {
 
     // No ended steps → judge returns immediately (no model call).
     // Designer: round 1 tools, round 2 end_turn.
+    // #465 F20: a step must be designed for today's date to pass the coverage check.
     const model = new FakeClaudeModel().script(
       { tools: [
+        { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Study for AUD", period: "day", period_date: "2026-12-15", rhythm_version_id: eref(rhythmEntry.id) } },
         { name: "flag_route_at_risk", input: { commitment_id: eref(commitmentEntry.id), reason: "Only 1 of 6 sections done" } },
         { name: "write_brief", input: { brief: "Behind on AUD exam.", refs: {} } },
       ]},
@@ -457,8 +460,10 @@ describe("case 14: ZOH-delivered work", () => {
   it("3 design_step calls produce exactly 3 steps", async () => {
     await setupGoalStructure({ rhythmText: "3 quiz questions a day" });
 
+    // #465 F20: a step for today covers the coverage check; the 3 quiz steps are for tomorrow.
     const model = new FakeClaudeModel().script(
       { tools: [
+        { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Today's quiz", period: "day", period_date: "2026-12-15", rhythm_version_id: eref(rhythmEntry.id) } },
         { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Quiz 1", period: "day", period_date: "2026-12-16", rhythm_version_id: eref(rhythmEntry.id) } },
         { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Quiz 2", period: "day", period_date: "2026-12-16", rhythm_version_id: eref(rhythmEntry.id) } },
         { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Quiz 3", period: "day", period_date: "2026-12-16", rhythm_version_id: eref(rhythmEntry.id) } },
@@ -468,7 +473,7 @@ describe("case 14: ZOH-delivered work", () => {
     );
 
     const result = await runPlanningPass(makeDeps(model), tester, NOW);
-    expect(result.designer.stepsDesigned).toBe(3);
+    expect(result.designer.stepsDesigned).toBe(4);
 
     const steps = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), eq(memoryEntries.when, "2026-12-16")));
@@ -505,9 +510,13 @@ describe("daily gate", () => {
 
     // The planningPass callback includes the nightlyAllowed gate.
     // After the first successful run, nightlyAllowed blocks the second.
+    // #465 F20: a step for today is needed for the coverage check.
     const model = new FakeClaudeModel().script(
-      // First run: designer writes brief
-      { tools: [{ name: "write_brief", input: { brief: "Morning brief.", refs: {} } }] },
+      // First run: designer designs a step and writes brief
+      { tools: [
+        { name: "design_step", input: { commitment_id: eref(commitmentEntry.id), goal_page_id: pref(goalPage.id), text: "Study for AUD", period: "day", period_date: "2026-12-15", rhythm_version_id: eref(rhythmEntry.id) } },
+        { name: "write_brief", input: { brief: "Morning brief.", refs: {} } },
+      ] },
       "Done.",
       // If a second call gets through (it shouldn't), handle gracefully
       { tools: [{ name: "write_brief", input: { brief: "Second brief.", refs: {} } }] },
@@ -761,5 +770,99 @@ describe("tiered privacy checks", () => {
     const steps = await db.select().from(memoryEntries)
       .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step")));
     expect(steps).toHaveLength(0);
+  });
+});
+
+// ─── #465 N18: design_step is idempotent ──────────────────────────────
+
+describe("#465 N18: design_step called twice, one step", () => {
+  it("same commitment + period + date returns the existing step", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+
+    const stepInput = {
+      commitment_id: eref(commitmentEntry.id),
+      goal_page_id: pref(goalPage.id),
+      text: "Study 2 hours",
+      period: "day",
+      period_date: "2026-12-15",
+      rhythm_version_id: eref(rhythmEntry.id),
+    };
+
+    const result1 = await executeDesignerTool(ctx, "design_step", stepInput);
+    expect(result1).toContain("Step designed:");
+
+    // Call again with same parameters
+    const result2 = await executeDesignerTool(ctx, "design_step", stepInput);
+    expect(result2).toContain("Step already exists:");
+
+    // Only one step in the DB
+    const steps = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), eq(memoryEntries.status, "open")));
+    expect(steps).toHaveLength(1);
+  });
+});
+
+// ─── #465 N17: decline_rhythm_need records something real ─────────────
+
+describe("#465 N17: decline records", () => {
+  it("decline_rhythm_need writes to rhythm_needs and is queryable", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+    const ctx: ToolContext = { db, tester, now: NOW, runId: "test-run" };
+
+    // Create a step so there's a rhythm need to decline
+    const step = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "step", text: "Study", when: "2026-12-15" }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, { commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id });
+    await upsertRhythmNeed(db, tester.id, step.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", []);
+
+    const result = await executeDesignerTool(ctx, "decline_rhythm_need", {
+      rhythm_id: eref(rhythmEntry.id),
+      period_date: "2026-12-15",
+      reason: "They're at a conference today",
+    });
+    expect(result).toContain("declined");
+
+    // Verify the rhythm_need has a declined reason
+    const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.rhythmId, rhythmEntry.id));
+    expect(need!.declinedReason).toBe("They're at a conference today");
+  });
+});
+
+// ─── #465 F20: run success requires coverage ──────────────────────────
+
+describe("#465 F20: run with active rhythms but no steps or declines fails", () => {
+  it("a nightly run that designs nothing for active rhythms is marked failed", async () => {
+    await setupGoalStructure();
+    // Designer does nothing but write a brief — no steps for tomorrow, no declines
+    const model = new FakeClaudeModel().script(
+      { tools: [
+        { name: "write_brief", input: { brief: "Nothing to do.", refs: {} } },
+      ]},
+      "Done.",
+    );
+
+    const result = await runPlanningPass(makeDeps(model, "nightly"), tester, NOW);
+    // A nightly run that left active rhythms without a step or decline should fail
+    expect(result.outcome).toBe("failed");
+
+    // The planner_runs record should show 'failed'
+    const [run] = await db.select().from(plannerRuns).where(eq(plannerRuns.id, result.runId));
+    expect(run!.status).toBe("failed");
+  });
+
+  it("a review run without steps is still 'ran' (exempt)", async () => {
+    await setupGoalStructure();
+    const model = new FakeClaudeModel().script(
+      { tools: [
+        { name: "write_brief", input: { brief: "Quick update.", refs: {} } },
+      ]},
+      "Done.",
+    );
+
+    const result = await runPlanningPass(makeDeps(model, "review"), tester, NOW);
+    expect(result.outcome).toBe("ran");
   });
 });
