@@ -257,8 +257,8 @@ async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Dat
     deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry");
     outcome = "failed";
   }
-  if (outcome === "ran") {
-    // Success: clear the flag and retries.
+  if (outcome === "ran" || outcome === undefined) {
+    // Success (or void from callers that don't return an outcome): clear the flag and retries.
     await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null }).where(eq(testers.id, tester.id));
   } else if (outcome === "skipped_lock") {
     // Lock held: retry next tick (don't count as a failure).

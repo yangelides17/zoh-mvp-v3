@@ -471,9 +471,10 @@ describe("store hooks", () => {
     const [after1] = await db.select().from(testers).where(eq(testers.id, t.id));
     expect(after1!.reviewQueuedAt).not.toBeNull();
 
-    // Second tick: planner succeeds → flag cleared.
+    // #465 F9: second tick after backoff (5 min): planner succeeds → flag cleared.
+    const afterBackoff = new Date(baseNow.getTime() + 6 * 60_000);
     const freshTester = (await db.select().from(testers).where(eq(testers.id, t.id)))[0]!;
-    await d.tickTester(freshTester, baseNow);
+    await d.tickTester(freshTester, afterBackoff);
     expect(attempts).toBe(2);
     const [after2] = await db.select().from(testers).where(eq(testers.id, t.id));
     expect(after2!.reviewQueuedAt).toBeNull();
