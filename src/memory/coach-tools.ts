@@ -379,17 +379,26 @@ export async function runMemoryTool(
           forgottenMsgIds.push(...(await collectEntryMessageIds(db, entry.id)));
           directEntries.push({ id: entry.id, text: entry.text });
         }
-        // 1b. Collect from direct page refs
+        // 1b. Collect from direct page refs (and their children, #465 F29)
+        const { getChildren: getChildPages } = await import("./store.js");
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
-          forgottenPageIds.push(page.id);
-          const entries = await getEntries(db, page.id);
-          forgottenEntryIds.push(...entries.map((e) => e.id));
-          for (const e of entries) {
-            if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
+          // Collect the page and all descendant pages
+          const queue = [page];
+          while (queue.length > 0) {
+            const p = queue.pop()!;
+            if (forgottenPageIds.includes(p.id)) continue;
+            forgottenPageIds.push(p.id);
+            const entries = await getEntries(db, p.id);
+            forgottenEntryIds.push(...entries.map((e) => e.id));
+            for (const e of entries) {
+              if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
+            }
+            directPages.push({ page: p, entries });
+            const children = await getChildPages(db, p.id);
+            queue.push(...children);
           }
-          directPages.push({ page, entries });
         }
 
         // 2. Model-based identification (non-destructive: only identifies what to delete)

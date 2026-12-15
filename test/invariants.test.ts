@@ -250,6 +250,46 @@ describe("G9 · the store refuses accountability kinds from generic tools", () =
   });
 });
 
+// ── G2: F29 — forgetting an area collects child pages ─────────────────
+
+describe("G2 · forgetting an area cleans up child pages (F29)", () => {
+  it("forget an area page; nothing under it is searchable", async () => {
+    // Create an area page with a child goal page and entries
+    const { createPage } = await import("../src/memory/store.js");
+    const root = (await createPage(db, tester.id, { kind: "root", title: "Root" }, baseNow)).value!;
+    const area = (await createPage(db, tester.id, { kind: "area", title: "Life", parentId: root.id }, baseNow)).value!;
+    const goal = (await createPage(db, tester.id, { kind: "goal", title: "Exercise", parentId: area.id }, baseNow)).value!;
+
+    const [msg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "some text", createdAt: new Date("2026-11-30T20:00:00Z"),
+    }).returning();
+
+    // Add an entry on the child goal page
+    await addEntry(db, {
+      pageId: goal.id, testerId: tester.id, type: "fact",
+      text: "Runs every morning", sourceMessageId: msg!.id,
+    }, baseNow);
+
+    const areaRef = `p:${area.id.slice(0, 8)}`;
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+
+    await runMemoryTool(db, tester, "forget", { pages: [areaRef] }, {
+      at: baseNow, budget, sourceMessageId: msg!.id, checker,
+    });
+
+    // Both the area and goal pages should be gone
+    const { searchMemory } = await import("../src/memory/writer.js");
+    const hits = await searchMemory(db, tester, "runs morning", 10);
+    expect(hits.length).toBe(0);
+
+    // The entry should be gone too
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.testerId, tester.id));
+    expect(entries.some(e => e.text === "Runs every morning")).toBe(false);
+  });
+});
+
 // ── G2: F12 — forgetting a fact doesn't end a commitment ──────────────
 
 describe("G2 · forgetting a fact or log doesn't end a sharing commitment (F12)", () => {
