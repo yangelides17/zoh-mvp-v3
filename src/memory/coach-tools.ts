@@ -127,7 +127,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "forget",
     description:
-      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". When this would end a commitment or rhythm, the tool returns ok:false with what would end. Ask the person first, then call again with confirmed_with set to their confirming words. Confirm in one line and never bring it up again.",
+      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". When this would end a commitment or rhythm, the tool returns ok:false with what would end; ask the person first, because ending what they agreed to needs their word, then call again with confirmed_with set to their confirming words. Confirm in one line and never bring it up again.",
     input_schema: {
       type: "object",
       properties: {
@@ -135,7 +135,7 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
         pages: { type: "array", items: { type: "string" } },
         note: { type: "string" },
         everything: { type: "boolean" },
-        confirmed_with: { type: "string", description: "The person's words confirming the forget after ZOH asked about ending a commitment/rhythm. Only set after a previous forget call returned 'would end' and the person confirmed." },
+        confirmed_with: { type: "string", description: "The person's words confirming the forget, because code verifies they said it after ZOH asked about ending a commitment or rhythm." },
       },
     },
   },
@@ -160,16 +160,16 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
     description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment or rhythm that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'. For commitments and rhythms, quoted_words is required: quote the person's own words saying it's done or they want to stop, because ending what they agreed to needs their word.",
     input_schema: {
       type: "object",
-      properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] }, quoted_words: { type: "string", description: "The person's own words saying it's done or they want to stop. Required for commitments and rhythms." } },
+      properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] }, quoted_words: { type: "string", description: "The person's own words saying it's done or they want to stop, because code verifies the quote appears in a recent message from them." } },
       required: ["ref", "status"],
     },
   },
   {
     name: "close_goal",
-    description: "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Quote their words confirming it. The goal leaves the coach's daily view and gets a nightly closing review.",
+    description: "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop, because closing a goal they haven't confirmed loses their trust. Quote their words in quoted_words. The goal leaves the coach's daily view and gets a nightly closing review.",
     input_schema: {
       type: "object",
-      properties: { page: { type: "string", description: "p: ref of the goal page" }, status: { type: "string", enum: ["done", "dropped"] }, quoted_words: { type: "string", description: "The person's own words confirming the goal is done or they want to stop" } },
+      properties: { page: { type: "string", description: "p: ref of the goal page" }, status: { type: "string", enum: ["done", "dropped"] }, quoted_words: { type: "string", description: "The person's own words confirming the goal is done or they want to stop, because code verifies the quote appears in a recent message from them." } },
       required: ["page", "status", "quoted_words"],
     },
   },
