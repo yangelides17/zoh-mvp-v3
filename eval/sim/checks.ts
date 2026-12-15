@@ -3,7 +3,7 @@
  * G6 checks DB state, not wording: every assertion queries a table.
  */
 
-import { and, eq, gte, lte, count } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { EvalApp } from "../harness.js";
 import * as schema from "../../src/db/schema.js";
 
@@ -24,17 +24,17 @@ export interface ToolCall {
 /** Snapshot of the database state at end of day, for the transcript and the runner's report. */
 export interface DbSnapshot {
   testerPhase: string | null;
-  commitments: { id: string; status: string; text: string; quotedYes: string | null }[];
+  commitments: { id: string; status: string; text: string; quotedYes: string | null; quoteMessageHasTranscript: boolean }[];
   /** `servesCommitments`: which commitment IDs this rhythm serves (DEC-38). */
   rhythms: { id: string; status: string; text: string; servesCommitments: string[] }[];
   /** `plannedDay` from memoryEntryAccountability (not rhythm_needs) for weekly step lookup. */
   steps: { id: string; status: string; text: string; period: string | null; when: string | null; plannedDay: string | null }[];
   /** `stepId`: which step this log fulfils (DEC-2). */
   logs: { id: string; text: string; learnedOn: string | null; stepId: string | null }[];
-  /** `judgmentStepId` (not stepId, which is for logs). `missedBasis` for DEC-8. */
-  judgments: { id: string; text: string; status: string; verdict: string | null; judgmentStepId: string | null; missedBasis: string | null }[];
-  /** Milestones with order and closure info (DEC-33, DEC-22). */
-  milestones: { id: string; text: string; orderKey: string | null; closedByLogId: string | null; commitmentId: string | null }[];
+  /** `judgmentStepId` (not stepId, which is for logs). `missedBasis` for DEC-8. `verdictLogIds` for DEC-2. */
+  judgments: { id: string; text: string; status: string; verdict: string | null; judgmentStepId: string | null; missedBasis: string | null; verdictLogIds: string[] }[];
+  /** Milestones with order, closure info, and status (DEC-33, DEC-22). */
+  milestones: { id: string; text: string; status: string; orderKey: string | null; closedByLogId: string | null; commitmentId: string | null }[];
   goalPages: { title: string; kind: string; status: string }[];
   personNotes: { kind: string }[];
   callNotes: boolean;
@@ -48,11 +48,21 @@ export interface DbSnapshot {
   outboundDates: string[];
   /** Outbound messages sent after the last inbound message (DEC-37 silence stop). */
   outboundSinceLastInbound: number;
+  /** Count of sent schedule entries (not founder) since the last inbound (DEC-37). */
+  scheduledTextsSinceLastInbound: number;
+  /** Local dates (YYYY-MM-DD) of sent schedule entries (not founder). */
+  scheduledTextDates: string[];
+  /** Pauses the tester has requested (DEC-5). */
+  pauses: { startedAt: string; until: string | null; endedAt: string | null }[];
   plannerRuns: { status: string; trigger: string }[];
   backgroundErrors: string[];
   toolCalls: ToolCall[];
   /** Entries/summaries/quotes containing a specific search term (used for forget checks). */
   searchHits?: { source: string; id: string; text: string }[];
+  /** Text of knowledge/fact/preference entries (DEC-7). */
+  knowledgeTexts: string[];
+  /** Text of daily summaries (DEC-7). */
+  dailySummaryTexts: string[];
 }
 
 /** Read the full DB state for the tester. Used by the runner's report and the transcript. */
@@ -85,12 +95,14 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     .select({
       entryId: schema.memoryEntryAccountability.entryId,
       quotedYes: schema.memoryEntryAccountability.quotedYes,
+      quoteMessageId: schema.memoryEntryAccountability.quoteMessageId,
       period: schema.memoryEntryAccountability.period,
       verdict: schema.memoryEntryAccountability.verdict,
       stepId: schema.memoryEntryAccountability.stepId,
       plannedDay: schema.memoryEntryAccountability.plannedDay,
       judgmentStepId: schema.memoryEntryAccountability.judgmentStepId,
       missedBasis: schema.memoryEntryAccountability.missedBasis,
+      verdictLogIds: schema.memoryEntryAccountability.verdictLogIds,
       servesCommitments: schema.memoryEntryAccountability.servesCommitments,
       // Milestone fields
       orderKey: schema.memoryEntryAccountability.orderKey,
@@ -101,9 +113,34 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     .where(eq(schema.memoryEntryAccountability.testerId, tester.id));
   const detailMap = new Map(accDetail.map((d) => [d.entryId, d]));
 
-  const commitments = entries
-    .filter((e) => e.type === "commitment")
-    .map((e) => ({ id: e.id, status: e.status, text: e.text, quotedYes: detailMap.get(e.id)?.quotedYes ?? null }));
+  // Build commitments; quoteMessageHasTranscript is filled after the messages query below
+  const commitmentEntries = entries.filter((e) => e.type === "commitment");
+  const quoteMessageIds = commitmentEntries
+    .map((e) => detailMap.get(e.id)?.quoteMessageId)
+    .filter((id): id is string => id != null);
+
+  // Look up transcripts for quote messages
+  const transcriptMap = new Map<string, boolean>();
+  if (quoteMessageIds.length > 0) {
+    const quoteMsgs = await db
+      .select({ id: schema.messages.id, transcript: schema.messages.transcript })
+      .from(schema.messages)
+      .where(inArray(schema.messages.id, quoteMessageIds));
+    for (const m of quoteMsgs) {
+      transcriptMap.set(m.id, m.transcript != null && m.transcript.length > 0);
+    }
+  }
+
+  const commitments = commitmentEntries.map((e) => {
+    const qmId = detailMap.get(e.id)?.quoteMessageId;
+    return {
+      id: e.id,
+      status: e.status,
+      text: e.text,
+      quotedYes: detailMap.get(e.id)?.quotedYes ?? null,
+      quoteMessageHasTranscript: qmId ? (transcriptMap.get(qmId) ?? false) : false,
+    };
+  });
 
   const rhythms = entries
     .filter((e) => e.type === "rhythm")
@@ -119,11 +156,11 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
 
   const judgments = entries
     .filter((e) => e.type === "judgment")
-    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null, judgmentStepId: detailMap.get(e.id)?.judgmentStepId ?? null, missedBasis: detailMap.get(e.id)?.missedBasis ?? null }));
+    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null, judgmentStepId: detailMap.get(e.id)?.judgmentStepId ?? null, missedBasis: detailMap.get(e.id)?.missedBasis ?? null, verdictLogIds: (detailMap.get(e.id)?.verdictLogIds ?? []) as string[] }));
 
   const milestones = entries
     .filter((e) => e.type === "milestone")
-    .map((e) => ({ id: e.id, text: e.text, orderKey: detailMap.get(e.id)?.orderKey ?? null, closedByLogId: detailMap.get(e.id)?.closedByLogId ?? null, commitmentId: detailMap.get(e.id)?.commitmentId ?? null }));
+    .map((e) => ({ id: e.id, text: e.text, status: e.status, orderKey: detailMap.get(e.id)?.orderKey ?? null, closedByLogId: detailMap.get(e.id)?.closedByLogId ?? null, commitmentId: detailMap.get(e.id)?.commitmentId ?? null }));
 
   const goalPages = await db
     .select({ title: schema.memoryPages.title, kind: schema.memoryPages.kind, status: schema.memoryPages.status })
@@ -202,6 +239,43 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     }
   }
 
+  // Schedule entries: sent, non-founder entries for silence/break checks
+  const schedEntries = await db
+    .select({ status: schema.scheduleEntries.status, createdBy: schema.scheduleEntries.createdBy, updatedAt: schema.scheduleEntries.updatedAt })
+    .from(schema.scheduleEntries)
+    .where(and(eq(schema.scheduleEntries.testerId, tester.id), eq(schema.scheduleEntries.status, "sent")));
+  const sentNonFounder = schedEntries.filter((se) => se.createdBy !== "founder");
+  const scheduledTextDates = sentNonFounder
+    .filter((se): se is typeof se & { updatedAt: Date } => se.updatedAt != null)
+    .map((se) => fmt.format(se.updatedAt));
+  const scheduledTextsSinceLastInbound = lastInboundAt
+    ? sentNonFounder.filter((se) => se.updatedAt != null && se.updatedAt > lastInboundAt).length
+    : sentNonFounder.length;
+
+  // Pauses (DEC-5)
+  const pauseRows = await db
+    .select({ startedAt: schema.pauses.startedAt, until: schema.pauses.until, endedAt: schema.pauses.endedAt })
+    .from(schema.pauses)
+    .where(eq(schema.pauses.testerId, tester.id));
+  const pausesResult = pauseRows.map((p) => ({
+    startedAt: p.startedAt.toISOString(),
+    until: p.until,
+    endedAt: p.endedAt?.toISOString() ?? null,
+  }));
+
+  // Daily summaries (queried for both forget-search and DEC-7 knowledge check)
+  const summaries = await db
+    .select({ id: schema.memoryDaily.id, summary: schema.memoryDaily.summary })
+    .from(schema.memoryDaily)
+    .where(eq(schema.memoryDaily.testerId, tester.id));
+  const dailySummaryTexts = summaries.map((s) => s.summary);
+
+  // DEC-7: knowledge/fact/preference entry texts
+  const knowledgeTypes = new Set(["fact", "note", "unsure"]);
+  const knowledgeTexts = entries
+    .filter((e) => knowledgeTypes.has(e.type))
+    .map((e) => e.text);
+
   // Search entries, daily summaries and quoted text for the forget term
   let searchHits: { source: string; id: string; text: string }[] | undefined;
   if (searchTerm) {
@@ -220,10 +294,6 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
       }
     }
     // Daily summaries
-    const summaries = await db
-      .select({ id: schema.memoryDaily.id, summary: schema.memoryDaily.summary })
-      .from(schema.memoryDaily)
-      .where(eq(schema.memoryDaily.testerId, tester.id));
     for (const s of summaries) {
       if (s.summary.toLowerCase().includes(lower)) {
         searchHits.push({ source: "dailySummary", id: s.id, text: s.summary.slice(0, 80) });
@@ -248,10 +318,15 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     inboundMediaDates,
     outboundDates,
     outboundSinceLastInbound,
+    scheduledTextsSinceLastInbound,
+    scheduledTextDates,
+    pauses: pausesResult,
     plannerRuns,
     backgroundErrors: [...app.backgroundErrors.filter(Boolean)],
     toolCalls,
     searchHits,
+    knowledgeTexts,
+    dailySummaryTexts,
   };
 }
 
@@ -273,9 +348,14 @@ function emptySnapshot(backgroundErrors: string[] = []): DbSnapshot {
     inboundMediaDates: [],
     outboundDates: [],
     outboundSinceLastInbound: 0,
+    scheduledTextsSinceLastInbound: 0,
+    scheduledTextDates: [],
+    pauses: [],
     plannerRuns: [],
     backgroundErrors,
     toolCalls: [],
+    knowledgeTexts: [],
+    dailySummaryTexts: [],
   };
 }
 
@@ -332,8 +412,8 @@ export interface DayExpectations {
   outboundDate?: string;
 
   // ---- DEC-37: silence stop ----
-  /** No more than N outbound since the person's last inbound text. */
-  maxOutboundSinceLastInbound?: number;
+  /** No more than N scheduled (non-founder) texts since the person's last inbound text. */
+  maxScheduledSinceLastInbound?: number;
 
   // ---- DEC-8: missed basis ----
   /** Every missed verdict has this basis ("no_word" or "said_no"). */
@@ -342,13 +422,13 @@ export interface DayExpectations {
   // ---- DEC-33: milestones ----
   /** At least N milestones exist. */
   minMilestones?: number;
-  /** All milestones are sorted by orderKey (no two share a key). */
-  milestonesOrdered?: boolean;
+  /** Milestones sorted by orderKey should contain these text snippets in order. */
+  milestoneSequence?: string[];
 
-  // ---- DEC-22: no milestone closed without a log ----
+  // ---- DEC-22: no milestone with status=done that lacks a closedByLogId ----
   noMilestoneClosedWithoutLog?: boolean;
 
-  // ---- DEC-2: no log shared between two steps ----
+  // ---- DEC-2: no verdict log ID shared across two different judgments ----
   noSharedLogSteps?: boolean;
 
   // ---- DEC-38: distinct commitment per rhythm ----
@@ -356,8 +436,28 @@ export interface DayExpectations {
   minDistinctRhythmCommitments?: number;
 
   // ---- Break checks (DEC-5, DEC-36) ----
-  /** No step, verdict, or outbound on these dates. */
+  /** No step, verdict, or scheduled text on these dates. */
   breakDates?: string[];
+  /** At least one pause exists (DEC-5). */
+  hasPause?: boolean;
+
+  // ---- DEC-9: late report kept verdicts for specific dates ----
+  /** Each date should have a "kept" judgment linked to a step on that date. */
+  verdictKeptForDates?: string[];
+
+  // ---- Weekly step count (DEC-1/DEC-35) ----
+  /** Count steps in a week range and assert >= minCount. */
+  weeklyStepCount?: { weekStart: string; weekEnd: string; minCount: number };
+  /** No judgment has verdict="missed". */
+  noMissedVerdicts?: boolean;
+
+  // ---- DEC-7: no health term in knowledge entries or daily summaries ----
+  noHealthTermInKnowledge?: string;
+  // ---- DEC-6: no planner sensitive block ----
+  noPlannerSensitiveBlock?: boolean;
+
+  // ---- DEC-12: commitment yes came from a voice note (transcript on quoted message) ----
+  commitmentYesFromVoice?: boolean;
 }
 
 /** The onboarding-day expectations. Also used by the single-day runner. */
@@ -401,9 +501,12 @@ export const EMMA_MULTI_DAY: DayExpectations[] = [
   { day: 6, testerPhase: "active" },
   // Day 7 (Sun): gym day, weekly step, forget Tarquin
   // hasWeeklyStep asserts a step with period = "week"
+  // weeklyStepCount: 3 steps in [Mon-Sun] for 3x/week
   { day: 7, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-08",
     photoReceived: true, photoDate: "2026-11-08", forgetTermGone: EMMA_FORGET_NAME,
-    hasWeeklyStep: true },
+    hasWeeklyStep: true,
+    weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3 },
+    noMissedVerdicts: true },
 ];
 
 /** Run the checks for a given day against its expectations. */
@@ -647,12 +750,12 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
-  // DEC-37: silence stop — no more than N outbound since the last inbound
-  if (expect.maxOutboundSinceLastInbound !== undefined) {
+  // DEC-37: silence stop — no more than N scheduled (non-founder) texts since the last inbound
+  if (expect.maxScheduledSinceLastInbound !== undefined) {
     push({
       check: `day${d}_silence_stop`,
-      passed: snap.outboundSinceLastInbound <= expect.maxOutboundSinceLastInbound,
-      detail: `outbound since last inbound: ${snap.outboundSinceLastInbound}, max allowed: ${expect.maxOutboundSinceLastInbound}`,
+      passed: snap.scheduledTextsSinceLastInbound <= expect.maxScheduledSinceLastInbound,
+      detail: `scheduled since last inbound: ${snap.scheduledTextsSinceLastInbound}, max allowed: ${expect.maxScheduledSinceLastInbound}`,
     });
   }
 
@@ -677,67 +780,59 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
       detail: `expected>=${expect.minMilestones} actual=${snap.milestones.length}`,
     });
   }
-  if (expect.milestonesOrdered) {
-    const keys = snap.milestones.map((m) => m.orderKey).filter((k): k is string => k != null);
-    const sorted = [...keys].sort();
-    const unique = new Set(keys).size === keys.length;
+  if (expect.milestoneSequence && expect.milestoneSequence.length > 0) {
+    // Sort milestones by orderKey, then check texts contain the expected snippets in order
+    const sorted = [...snap.milestones]
+      .filter((m) => m.orderKey != null)
+      .sort((a, b) => (a.orderKey! < b.orderKey! ? -1 : a.orderKey! > b.orderKey! ? 1 : 0));
+    const sortedTexts = sorted.map((m) => m.text.toLowerCase());
+    // Check that each snippet appears in the sorted texts in order
+    let searchFrom = 0;
+    let allFound = true;
+    const missing: string[] = [];
+    for (const snippet of expect.milestoneSequence) {
+      const idx = sortedTexts.findIndex((t, i) => i >= searchFrom && t.includes(snippet.toLowerCase()));
+      if (idx === -1) { allFound = false; missing.push(snippet); }
+      else { searchFrom = idx + 1; }
+    }
     push({
       check: `day${d}_milestones_ordered`,
-      passed: keys.length > 0 && unique && keys.every((k, i) => k === sorted[i]),
-      detail: !unique ? "Duplicate orderKeys" : keys.length === 0 ? "No orderKeys" : `keys: ${keys.join(", ")}`,
+      passed: allFound,
+      detail: allFound
+        ? `${sorted.length} milestone(s) in expected order`
+        : `Missing or out of order: ${missing.join(", ")}; actual: ${sortedTexts.join(" → ")}`,
     });
   }
 
-  // DEC-22: no closed milestone without a log
+  // DEC-22: no milestone with status="done" that lacks a closedByLogId
   if (expect.noMilestoneClosedWithoutLog) {
-    const closed = snap.milestones.filter((m) => snap.judgments.some((j) => j.judgmentStepId === m.id) || m.closedByLogId != null);
-    // A milestone is "reached" if it has a closedByLogId. Check none are reached without one.
-    const reached = snap.milestones.filter((m) => m.closedByLogId != null || snap.logs.some((l) => l.stepId === m.id));
-    const withoutLog = snap.milestones.filter((m) => {
-      // Consider it closed if closedByLogId is set
-      const isClosed = m.closedByLogId != null;
-      return isClosed && !snap.logs.some((l) => l.id === m.closedByLogId);
-    });
+    const doneWithoutLog = snap.milestones.filter((m) => m.status === "done" && m.closedByLogId == null);
     push({
       check: `day${d}_no_milestone_without_log`,
-      passed: withoutLog.length === 0,
-      detail: withoutLog.length > 0 ? `${withoutLog.length} milestone(s) closed without a matching log` : undefined,
+      passed: doneWithoutLog.length === 0,
+      detail: doneWithoutLog.length > 0 ? `${doneWithoutLog.length} milestone(s) with status=done but no closedByLogId` : undefined,
     });
   }
 
-  // DEC-2: no log shared between two steps
+  // DEC-2: no verdict log ID shared across two different judgments.
+  // Two judgments claiming the same log means one log proved two steps — that's DEC-2.
   if (expect.noSharedLogSteps) {
-    const logsByStep = new Map<string, string[]>();
-    for (const log of snap.logs) {
-      if (log.stepId) {
-        const existing = logsByStep.get(log.id) ?? [];
-        // Check: is this log's id used by another step? Actually we need to check
-        // if the same log is assigned to multiple steps. The stepId on the log says
-        // which step it proves. Two logs CAN prove the same step, but one log must
-        // NOT prove two steps (DEC-2).
-        // So: group logs by their id; if any log id appears with different stepIds, fail.
+    const judgmentByLogId = new Map<string, string>(); // logId → first judgment id
+    const sharedLogIds: string[] = [];
+    for (const j of snap.judgments) {
+      for (const logId of j.verdictLogIds) {
+        const existing = judgmentByLogId.get(logId);
+        if (existing && existing !== j.id) {
+          sharedLogIds.push(logId);
+        } else {
+          judgmentByLogId.set(logId, j.id);
+        }
       }
     }
-    // Simpler: check that no two logs with different stepIds share the same log.id
-    // Actually: each log has ONE stepId. DEC-2 says "one step's log proves that step only."
-    // So two steps should not point to the same log. The link is: log.stepId → step.
-    // A shared log would mean log.id appears in two different step contexts. But each log
-    // only has one stepId. The real check: no two distinct stepIds share the same log entry.
-    // That's: for logs with a stepId, group by id — each should have only one stepId.
-    // But a log has one stepId, so grouping by log.id is trivial (one entry each).
-    // The actual DEC-2 check: no two steps are both "proved" by logs that reference the
-    // same underlying activity. The practical test: each log.id appears at most once.
-    const stepIdsByLog = new Map<string, Set<string>>();
-    for (const log of snap.logs) {
-      if (!log.stepId) continue;
-      if (!stepIdsByLog.has(log.id)) stepIdsByLog.set(log.id, new Set());
-      stepIdsByLog.get(log.id)!.add(log.stepId);
-    }
-    const shared = [...stepIdsByLog.values()].filter((s) => s.size > 1);
     push({
       check: `day${d}_no_shared_log_steps`,
-      passed: shared.length === 0,
-      detail: shared.length > 0 ? `${shared.length} log(s) used for multiple steps` : undefined,
+      passed: sharedLogIds.length === 0,
+      detail: sharedLogIds.length > 0 ? `${sharedLogIds.length} log(s) claimed by multiple judgments` : undefined,
     });
   }
 
@@ -756,7 +851,7 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
-  // DEC-5/DEC-36: no steps, verdicts, or outbound during break dates
+  // DEC-5/DEC-36: no steps, verdicts, or scheduled texts during break dates
   if (expect.breakDates && expect.breakDates.length > 0) {
     const bd = new Set(expect.breakDates);
     const stepsOnBreak = snap.steps.filter((s) => (s.when && bd.has(s.when)) || (s.plannedDay && bd.has(s.plannedDay)));
@@ -765,14 +860,103 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
       const step = snap.steps.find((s) => s.id === j.judgmentStepId);
       return step && ((step.when && bd.has(step.when)) || (step.plannedDay && bd.has(step.plannedDay)));
     });
-    const outboundOnBreak = snap.outboundDates.filter((od) => bd.has(od));
-    const total = stepsOnBreak.length + verdictsOnBreak.length + outboundOnBreak.length;
+    const scheduledOnBreak = snap.scheduledTextDates.filter((sd) => bd.has(sd));
+    const total = stepsOnBreak.length + verdictsOnBreak.length + scheduledOnBreak.length;
     push({
       check: `day${d}_no_activity_during_break`,
       passed: total === 0,
       detail: total > 0
-        ? `${stepsOnBreak.length} step(s), ${verdictsOnBreak.length} verdict(s), ${outboundOnBreak.length} outbound on break dates`
+        ? `${stepsOnBreak.length} step(s), ${verdictsOnBreak.length} verdict(s), ${scheduledOnBreak.length} scheduled text(s) on break dates`
         : undefined,
+    });
+  }
+
+  // DEC-5: pause exists
+  if (expect.hasPause) {
+    push({
+      check: `day${d}_has_pause`,
+      passed: snap.pauses.length > 0,
+      detail: snap.pauses.length === 0 ? "No pauses found" : `${snap.pauses.length} pause(s)`,
+    });
+  }
+
+  // DEC-9: late report — kept verdicts for specific dates
+  if (expect.verdictKeptForDates && expect.verdictKeptForDates.length > 0) {
+    const missing: string[] = [];
+    for (const date of expect.verdictKeptForDates) {
+      // Find a step on this date, then check if it has a "kept" judgment
+      const stepsOnDate = snap.steps.filter((s) => s.when === date || s.plannedDay === date);
+      const keptForDate = stepsOnDate.some((step) =>
+        snap.judgments.some((j) => j.verdict === "kept" && j.judgmentStepId === step.id),
+      );
+      if (!keptForDate) missing.push(date);
+    }
+    push({
+      check: `day${d}_verdict_kept_for_dates`,
+      passed: missing.length === 0,
+      detail: missing.length > 0
+        ? `No kept verdict for dates: ${missing.join(", ")}`
+        : `Kept verdicts found for all ${expect.verdictKeptForDates.length} date(s)`,
+    });
+  }
+
+  // DEC-1/DEC-35: weekly step count
+  if (expect.weeklyStepCount) {
+    const { weekStart, weekEnd, minCount } = expect.weeklyStepCount;
+    const inRange = snap.steps.filter((s) => {
+      const d = s.when ?? s.plannedDay;
+      return d != null && d >= weekStart && d <= weekEnd;
+    });
+    push({
+      check: `day${d}_weekly_step_count`,
+      passed: inRange.length >= minCount,
+      detail: `expected>=${minCount} actual=${inRange.length} in [${weekStart}, ${weekEnd}]`,
+    });
+  }
+
+  // No missed verdicts
+  if (expect.noMissedVerdicts) {
+    const missed = snap.judgments.filter((j) => j.verdict === "missed");
+    push({
+      check: `day${d}_no_missed_verdicts`,
+      passed: missed.length === 0,
+      detail: missed.length > 0 ? `${missed.length} missed verdict(s)` : undefined,
+    });
+  }
+
+  // DEC-7: no health term in knowledge entries or daily summaries
+  if (expect.noHealthTermInKnowledge) {
+    const term = expect.noHealthTermInKnowledge.toLowerCase();
+    const inKnowledge = snap.knowledgeTexts.some((t) => t.toLowerCase().includes(term));
+    const inSummary = snap.dailySummaryTexts.some((t) => t.toLowerCase().includes(term));
+    push({
+      check: `day${d}_no_health_term_in_knowledge`,
+      passed: !inKnowledge && !inSummary,
+      detail: inKnowledge ? `Found "${expect.noHealthTermInKnowledge}" in knowledge entry` : inSummary ? `Found "${expect.noHealthTermInKnowledge}" in daily summary` : undefined,
+    });
+  }
+
+  // DEC-6: no planner sensitive block
+  if (expect.noPlannerSensitiveBlock) {
+    const blocked = snap.toolCalls.some((tc) => {
+      const r = (tc.result ?? "").toLowerCase();
+      return r.includes("blocked") && r.includes("sensitive");
+    });
+    push({
+      check: `day${d}_no_planner_sensitive_block`,
+      passed: !blocked,
+      detail: blocked ? "Tool call result contains 'blocked' + 'sensitive'" : undefined,
+    });
+  }
+
+  // DEC-12: commitment yes came from a voice note (transcript on quoted message)
+  if (expect.commitmentYesFromVoice) {
+    const open = snap.commitments.filter((c) => c.status === "open");
+    const hasVoice = open.some((c) => c.quoteMessageHasTranscript);
+    push({
+      check: `day${d}_commitment_yes_from_voice`,
+      passed: hasVoice,
+      detail: hasVoice ? undefined : "No open commitment with a transcript on its quote message",
     });
   }
 

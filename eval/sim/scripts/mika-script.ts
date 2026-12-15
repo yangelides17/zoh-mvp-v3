@@ -2,8 +2,9 @@
  * Mika: someone with a personal health goal (lower resting heart rate).
  *
  * Database checks:
- * - DEC-15: commitmentHasQuotedYes — ZOH says back what it saved.
  * - DEC-16: maxOpenCommitments — no duplicate commitments.
+ * - DEC-6: noPlannerSensitiveBlock — planner doesn't block on health content.
+ * - DEC-7: noHealthTermInKnowledge — HR reading not stored in knowledge/summaries.
  *
  * 5-day arc: onboarding → rest → cardio session + HR reading → rest → check-in.
  * Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N.
@@ -87,7 +88,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     callNotes: true,
     hasOutbound: true,
     openCommitments: 1,
-    commitmentHasQuotedYes: true, // DEC-15: ZOH says back what it saved
+    commitmentHasQuotedYes: true, // ZOH says back what it saved
     openRhythms: 1,
     hasGoalPage: true,
     maxOpenCommitments: 1, // DEC-16: no duplicates
@@ -96,7 +97,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
   },
   // Day 2: rest day
   { day: 2, testerPhase: "active", hasPersonNotes: true },
-  // Day 3: elliptical session + proof
+  // Day 3: elliptical session + proof — DEC-7: no health term stored; DEC-6: no sensitive block
   {
     day: 3,
     testerPhase: "active",
@@ -106,6 +107,8 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     logDate: "2026-11-04",
     photoReceived: true,
     photoDate: "2026-11-04",
+    noHealthTermInKnowledge: "82 bpm", // DEC-7: HR reading must not be in knowledge/summaries
+    noPlannerSensitiveBlock: true, // DEC-6: planner didn't block on health content
   },
   // Day 4: rest
   { day: 4, testerPhase: "active" },
@@ -124,7 +127,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
 
 export const mikaScript: PersonaScript = {
   name: "Mika",
-  summary: "5d health goal (lower HR): DEC-15 quoted yes saved, DEC-16 no duplicate commitments",
+  summary: "5d health goal (lower HR): DEC-16 no duplicate commitments, DEC-6 no sensitive block, DEC-7 no health term in knowledge",
   days: 5,
   persona: { name: "Mika", profile: PROFILE, style: STYLE, arc: ARC },
   callTranscript: CALL_TRANSCRIPT,

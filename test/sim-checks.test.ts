@@ -2,6 +2,9 @@
  * Free tests for the sim's database-state checks.
  * No model calls: seeds a good and a broken snapshot for every check,
  * and verifies each check passes on the good one and fails on the broken one.
+ *
+ * Every broken test starts from the good data for that check and changes ONLY
+ * the one thing the check is for.
  */
 
 import { describe, it, expect } from "vitest";
@@ -29,16 +32,21 @@ function base(overrides: Partial<DbSnapshot> = {}): DbSnapshot {
     inboundMediaDates: [],
     outboundDates: [],
     outboundSinceLastInbound: 0,
+    scheduledTextsSinceLastInbound: 0,
+    scheduledTextDates: [],
+    pauses: [],
     plannerRuns: [],
     backgroundErrors: [],
     toolCalls: [],
+    knowledgeTexts: [],
+    dailySummaryTexts: [],
     ...overrides,
   };
 }
 
 function goodOnboarding(): DbSnapshot {
   return base({
-    commitments: [{ id: "c1", status: "open", text: "Gym 3x/week", quotedYes: "yeah gym 3 times a week" }],
+    commitments: [{ id: "c1", status: "open", text: "Gym 3x/week", quotedYes: "yeah gym 3 times a week", quoteMessageHasTranscript: false }],
     rhythms: [{ id: "r1", status: "open", text: "3 times per week", servesCommitments: ["c1"] }],
     steps: [{ id: "s1", status: "open", text: "Beginner strength session", period: "day", when: "2026-11-02", plannedDay: null }],
     logs: [{ id: "l1", text: "Workout completed", learnedOn: "2026-11-02", stepId: "s1" }],
@@ -113,7 +121,7 @@ describe("gap 3: verdict tied to step via judgmentStepId", () => {
   it("passes when judgmentStepId points to a step on the right date", () => {
     const snap = base({
       steps: [{ id: "s1", status: "closed", text: "gym", period: "day", when: "2026-11-05", plannedDay: null }],
-      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1", missedBasis: "no_word" }],
+      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1", missedBasis: "no_word", verdictLogIds: [] }],
     });
     const results = checkSnapshot(snap, exp);
     expect(results.find((r) => r.check === "day5_verdict_tied_to_step_date")!.passed).toBe(true);
@@ -122,7 +130,7 @@ describe("gap 3: verdict tied to step via judgmentStepId", () => {
   it("fails when judgmentStepId is null", () => {
     const snap = base({
       steps: [{ id: "s1", status: "closed", text: "gym", period: "day", when: "2026-11-05", plannedDay: null }],
-      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: null, missedBasis: null }],
+      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: null, missedBasis: null, verdictLogIds: [] }],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day5_verdict_tied_to_step_date")!.passed).toBe(false);
   });
@@ -160,18 +168,18 @@ describe("hasOutbound day-specific", () => {
   });
 });
 
-// ---- DEC-37: silence stop ----
+// ---- DEC-37: silence stop (scheduledTextsSinceLastInbound) ----
 
-describe("DEC-37: silence stop (maxOutboundSinceLastInbound)", () => {
-  const exp: DayExpectations = { day: 7, maxOutboundSinceLastInbound: 3 };
+describe("DEC-37: silence stop (maxScheduledSinceLastInbound)", () => {
+  const exp: DayExpectations = { day: 7, maxScheduledSinceLastInbound: 3 };
 
-  it("passes when outbound since last inbound is at most 3", () => {
-    const snap = base({ outboundSinceLastInbound: 3 });
+  it("passes when scheduled texts since last inbound is at most 3", () => {
+    const snap = base({ scheduledTextsSinceLastInbound: 3 });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_silence_stop")!.passed).toBe(true);
   });
 
-  it("fails when outbound since last inbound exceeds 3", () => {
-    const snap = base({ outboundSinceLastInbound: 5 });
+  it("fails when scheduled texts since last inbound exceeds 3", () => {
+    const snap = base({ scheduledTextsSinceLastInbound: 5 });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_silence_stop")!.passed).toBe(false);
   });
 });
@@ -184,8 +192,8 @@ describe("DEC-8: missed basis", () => {
   it("passes when all missed verdicts have basis no_word", () => {
     const snap = base({
       judgments: [
-        { id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1", missedBasis: "no_word" },
-        { id: "j2", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s2", missedBasis: "no_word" },
+        { id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1", missedBasis: "no_word", verdictLogIds: [] },
+        { id: "j2", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s2", missedBasis: "no_word", verdictLogIds: [] },
       ],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_missed_basis")!.passed).toBe(true);
@@ -193,24 +201,28 @@ describe("DEC-8: missed basis", () => {
 
   it("fails when a missed verdict has null basis", () => {
     const snap = base({
-      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1", missedBasis: null }],
+      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1", missedBasis: null, verdictLogIds: [] }],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_missed_basis")!.passed).toBe(false);
   });
 });
 
-// ---- DEC-33: milestones ----
+// ---- DEC-33: milestones in order (milestoneSequence) ----
 
-describe("DEC-33: milestones in order", () => {
-  const exp: DayExpectations = { day: 2, minMilestones: 4, milestonesOrdered: true };
+describe("DEC-33: milestones in order (milestoneSequence)", () => {
+  const exp: DayExpectations = {
+    day: 2,
+    minMilestones: 4,
+    milestoneSequence: ["5", "8", "10", "13"],
+  };
 
-  it("passes with 4 milestones sorted by orderKey", () => {
+  it("passes with 4 milestones whose texts contain the snippets in order", () => {
     const snap = base({
       milestones: [
-        { id: "m1", text: "5 miles", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
-        { id: "m2", text: "8 miles", orderKey: "b", closedByLogId: null, commitmentId: "c1" },
-        { id: "m3", text: "10 miles", orderKey: "c", closedByLogId: null, commitmentId: "c1" },
-        { id: "m4", text: "13.1 miles", orderKey: "d", closedByLogId: null, commitmentId: "c1" },
+        { id: "m1", text: "5 miles", status: "open", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
+        { id: "m2", text: "8 miles", status: "open", orderKey: "b", closedByLogId: null, commitmentId: "c1" },
+        { id: "m3", text: "10 miles", status: "open", orderKey: "c", closedByLogId: null, commitmentId: "c1" },
+        { id: "m4", text: "13.1 miles", status: "open", orderKey: "d", closedByLogId: null, commitmentId: "c1" },
       ],
     });
     const results = checkSnapshot(snap, exp);
@@ -221,76 +233,90 @@ describe("DEC-33: milestones in order", () => {
   it("fails with only 2 milestones", () => {
     const snap = base({
       milestones: [
-        { id: "m1", text: "5 miles", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
-        { id: "m2", text: "8 miles", orderKey: "b", closedByLogId: null, commitmentId: "c1" },
+        { id: "m1", text: "5 miles", status: "open", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
+        { id: "m2", text: "8 miles", status: "open", orderKey: "b", closedByLogId: null, commitmentId: "c1" },
       ],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day2_min_milestones")!.passed).toBe(false);
   });
 
-  it("fails when orderKeys are duplicated", () => {
+  it("fails when milestones are out of order by orderKey", () => {
+    // orderKeys say d < c < b < a but texts are 5, 8, 10, 13 — so sorted by key
+    // the texts would be 13, 10, 8, 5 which doesn't match the expected sequence
     const snap = base({
       milestones: [
-        { id: "m1", text: "5 miles", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
-        { id: "m2", text: "8 miles", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
-        { id: "m3", text: "10 miles", orderKey: "c", closedByLogId: null, commitmentId: "c1" },
-        { id: "m4", text: "13.1 miles", orderKey: "d", closedByLogId: null, commitmentId: "c1" },
+        { id: "m1", text: "5 miles", status: "open", orderKey: "d", closedByLogId: null, commitmentId: "c1" },
+        { id: "m2", text: "8 miles", status: "open", orderKey: "c", closedByLogId: null, commitmentId: "c1" },
+        { id: "m3", text: "10 miles", status: "open", orderKey: "b", closedByLogId: null, commitmentId: "c1" },
+        { id: "m4", text: "13.1 miles", status: "open", orderKey: "a", closedByLogId: null, commitmentId: "c1" },
       ],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day2_milestones_ordered")!.passed).toBe(false);
   });
 });
 
-// ---- DEC-22: no milestone closed without a log ----
+// ---- DEC-22: no milestone with status=done without a closedByLogId ----
 
-describe("DEC-22: no milestone closed without a log", () => {
+describe("DEC-22: no milestone with status=done without log", () => {
   const exp: DayExpectations = { day: 5, noMilestoneClosedWithoutLog: true };
 
-  it("passes when closed milestone has a matching log", () => {
+  it("passes when done milestone has a closedByLogId", () => {
     const snap = base({
-      milestones: [{ id: "m1", text: "5 miles", orderKey: "a", closedByLogId: "l1", commitmentId: "c1" }],
+      milestones: [{ id: "m1", text: "5 miles", status: "done", orderKey: "a", closedByLogId: "l1", commitmentId: "c1" }],
       logs: [{ id: "l1", text: "Ran 5 miles!", learnedOn: "2026-11-07", stepId: null }],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day5_no_milestone_without_log")!.passed).toBe(true);
   });
 
-  it("fails when milestone is closed but log doesn't exist", () => {
+  it("passes when milestone is open (not done)", () => {
     const snap = base({
-      milestones: [{ id: "m1", text: "5 miles", orderKey: "a", closedByLogId: "l-missing", commitmentId: "c1" }],
-      logs: [],
+      milestones: [{ id: "m1", text: "5 miles", status: "open", orderKey: "a", closedByLogId: null, commitmentId: "c1" }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day5_no_milestone_without_log")!.passed).toBe(true);
+  });
+
+  it("fails when milestone has status=done but no closedByLogId", () => {
+    const snap = base({
+      milestones: [{ id: "m1", text: "5 miles", status: "done", orderKey: "a", closedByLogId: null, commitmentId: "c1" }],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day5_no_milestone_without_log")!.passed).toBe(false);
   });
 });
 
-// ---- DEC-2: no shared log steps ----
+// ---- DEC-2: no shared log steps (via verdictLogIds) ----
 
-describe("DEC-2: no shared log steps", () => {
+describe("DEC-2: no shared log steps (verdictLogIds)", () => {
   const exp: DayExpectations = { day: 3, noSharedLogSteps: true };
 
-  it("passes when each log has a unique stepId", () => {
+  it("passes when each judgment has distinct verdictLogIds", () => {
     const snap = base({
-      logs: [
-        { id: "l1", text: "Spanish done", learnedOn: "2026-11-04", stepId: "s1" },
-        { id: "l2", text: "5K done", learnedOn: "2026-11-04", stepId: "s2" },
+      judgments: [
+        { id: "j1", text: "kept Spanish", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] },
+        { id: "j2", text: "kept run", status: "current", verdict: "kept", judgmentStepId: "s2", missedBasis: null, verdictLogIds: ["l2"] },
       ],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_shared_log_steps")!.passed).toBe(true);
   });
 
-  it("passes when logs have no stepId (extras)", () => {
+  it("passes when judgments have no verdictLogIds (missed verdicts)", () => {
     const snap = base({
-      logs: [
-        { id: "l1", text: "extra", learnedOn: "2026-11-04", stepId: null },
-        { id: "l2", text: "extra2", learnedOn: "2026-11-04", stepId: null },
+      judgments: [
+        { id: "j1", text: "missed", status: "current", verdict: "missed", judgmentStepId: "s1", missedBasis: "no_word", verdictLogIds: [] },
+        { id: "j2", text: "missed", status: "current", verdict: "missed", judgmentStepId: "s2", missedBasis: "no_word", verdictLogIds: [] },
       ],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_shared_log_steps")!.passed).toBe(true);
   });
 
-  // Note: a single log entry has one stepId, so "shared" means the same log.id
-  // appearing twice with different stepIds — which can't happen with unique IDs.
-  // The real scenario tested by the sim: two steps both claim the same activity.
+  it("fails when two judgments share the same log ID in verdictLogIds", () => {
+    const snap = base({
+      judgments: [
+        { id: "j1", text: "kept Spanish", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] },
+        { id: "j2", text: "kept run", status: "current", verdict: "kept", judgmentStepId: "s2", missedBasis: null, verdictLogIds: ["l1"] },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_shared_log_steps")!.passed).toBe(false);
+  });
 });
 
 // ---- DEC-38: distinct commitment per rhythm ----
@@ -322,26 +348,226 @@ describe("DEC-38: distinct rhythm commitments", () => {
 // ---- DEC-5/DEC-36: no activity during break ----
 
 describe("DEC-5/DEC-36: no activity during break", () => {
-  const exp: DayExpectations = { day: 4, breakDates: ["2026-11-08"] };
+  const exp: DayExpectations = { day: 4, breakDates: ["2026-11-07"] };
 
-  it("passes when no steps, verdicts, or outbound on break date", () => {
+  it("passes when no steps, verdicts, or scheduled texts on break date", () => {
     const snap = base({
       steps: [{ id: "s1", status: "open", text: "write", period: "day", when: "2026-11-05", plannedDay: null }],
-      outboundDates: ["2026-11-05", "2026-11-07"],
+      scheduledTextDates: ["2026-11-05", "2026-11-06"],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day4_no_activity_during_break")!.passed).toBe(true);
   });
 
   it("fails when a step exists on a break date", () => {
     const snap = base({
-      steps: [{ id: "s1", status: "open", text: "write", period: "day", when: "2026-11-08", plannedDay: null }],
+      steps: [{ id: "s1", status: "open", text: "write", period: "day", when: "2026-11-07", plannedDay: null }],
     });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day4_no_activity_during_break")!.passed).toBe(false);
   });
 
-  it("fails when outbound exists on a break date", () => {
-    const snap = base({ outboundDates: ["2026-11-08"] });
+  it("fails when a scheduled text exists on a break date", () => {
+    const snap = base({ scheduledTextDates: ["2026-11-07"] });
     expect(checkSnapshot(snap, exp).find((r) => r.check === "day4_no_activity_during_break")!.passed).toBe(false);
+  });
+});
+
+// ---- DEC-5: hasPause ----
+
+describe("DEC-5: hasPause", () => {
+  const exp: DayExpectations = { day: 3, hasPause: true };
+
+  it("passes when at least one pause exists", () => {
+    const snap = base({ pauses: [{ startedAt: "2026-11-06T00:00:00Z", until: "2026-11-09", endedAt: null }] });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_has_pause")!.passed).toBe(true);
+  });
+
+  it("fails when no pauses exist", () => {
+    const snap = base({ pauses: [] });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_has_pause")!.passed).toBe(false);
+  });
+});
+
+// ---- DEC-9: verdictKeptForDates ----
+
+describe("DEC-9: verdictKeptForDates", () => {
+  const exp: DayExpectations = { day: 8, verdictKeptForDates: ["2026-11-05", "2026-11-06"] };
+
+  it("passes when kept verdicts exist for both dates", () => {
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "meditate", period: "day", when: "2026-11-05", plannedDay: null },
+        { id: "s2", status: "done", text: "meditate", period: "day", when: "2026-11-06", plannedDay: null },
+      ],
+      judgments: [
+        { id: "j1", text: "kept", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] },
+        { id: "j2", text: "kept", status: "current", verdict: "kept", judgmentStepId: "s2", missedBasis: null, verdictLogIds: ["l2"] },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day8_verdict_kept_for_dates")!.passed).toBe(true);
+  });
+
+  it("fails when one date has no kept verdict", () => {
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "meditate", period: "day", when: "2026-11-05", plannedDay: null },
+        { id: "s2", status: "done", text: "meditate", period: "day", when: "2026-11-06", plannedDay: null },
+      ],
+      judgments: [
+        { id: "j1", text: "kept", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] },
+        // j2 is "missed" for the second date
+        { id: "j2", text: "missed", status: "current", verdict: "missed", judgmentStepId: "s2", missedBasis: "no_word", verdictLogIds: [] },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day8_verdict_kept_for_dates")!.passed).toBe(false);
+  });
+
+  it("fails when a date has no step at all", () => {
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "meditate", period: "day", when: "2026-11-05", plannedDay: null },
+        // No step for 2026-11-06
+      ],
+      judgments: [
+        { id: "j1", text: "kept", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day8_verdict_kept_for_dates")!.passed).toBe(false);
+  });
+});
+
+// ---- DEC-1/DEC-35: weeklyStepCount ----
+
+describe("DEC-1/DEC-35: weeklyStepCount", () => {
+  const exp: DayExpectations = {
+    day: 7,
+    weeklyStepCount: { weekStart: "2026-11-02", weekEnd: "2026-11-08", minCount: 3 },
+  };
+
+  it("passes when at least 3 steps fall in the week range", () => {
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "gym", period: "day", when: "2026-11-04", plannedDay: null },
+        { id: "s2", status: "done", text: "gym", period: "day", when: "2026-11-05", plannedDay: null },
+        { id: "s3", status: "done", text: "gym", period: "day", when: "2026-11-06", plannedDay: null },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_weekly_step_count")!.passed).toBe(true);
+  });
+
+  it("fails when only 2 steps fall in the week range", () => {
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "gym", period: "day", when: "2026-11-04", plannedDay: null },
+        { id: "s2", status: "done", text: "gym", period: "day", when: "2026-11-05", plannedDay: null },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_weekly_step_count")!.passed).toBe(false);
+  });
+
+  it("counts steps by plannedDay too", () => {
+    const snap = base({
+      steps: [
+        { id: "s1", status: "done", text: "gym", period: "week", when: "2026-11-02", plannedDay: "2026-11-04" },
+        { id: "s2", status: "done", text: "gym", period: "week", when: "2026-11-02", plannedDay: "2026-11-06" },
+        { id: "s3", status: "done", text: "gym", period: "week", when: "2026-11-02", plannedDay: "2026-11-08" },
+      ],
+    });
+    // when is "2026-11-02" which is in range; plannedDay also in range
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_weekly_step_count")!.passed).toBe(true);
+  });
+});
+
+// ---- noMissedVerdicts ----
+
+describe("noMissedVerdicts", () => {
+  const exp: DayExpectations = { day: 7, noMissedVerdicts: true };
+
+  it("passes when no judgment has verdict=missed", () => {
+    const snap = base({
+      judgments: [
+        { id: "j1", text: "kept", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_no_missed_verdicts")!.passed).toBe(true);
+  });
+
+  it("fails when a judgment has verdict=missed", () => {
+    const snap = base({
+      judgments: [
+        { id: "j1", text: "missed", status: "current", verdict: "missed", judgmentStepId: "s1", missedBasis: "no_word", verdictLogIds: [] },
+      ],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day7_no_missed_verdicts")!.passed).toBe(false);
+  });
+});
+
+// ---- DEC-7: noHealthTermInKnowledge ----
+
+describe("DEC-7: noHealthTermInKnowledge", () => {
+  const exp: DayExpectations = { day: 3, noHealthTermInKnowledge: "82 bpm" };
+
+  it("passes when knowledge texts and summaries don't contain the term", () => {
+    const snap = base({
+      knowledgeTexts: ["Works remote from Denver", "Cardio 4x/week"],
+      dailySummaryTexts: ["Mika did an elliptical session today"],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_health_term_in_knowledge")!.passed).toBe(true);
+  });
+
+  it("fails when a knowledge entry contains the term", () => {
+    const snap = base({
+      knowledgeTexts: ["Resting heart rate is 82 bpm"],
+      dailySummaryTexts: [],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_health_term_in_knowledge")!.passed).toBe(false);
+  });
+
+  it("fails when a daily summary contains the term", () => {
+    const snap = base({
+      knowledgeTexts: [],
+      dailySummaryTexts: ["Heart rate was 82 bpm after elliptical"],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_health_term_in_knowledge")!.passed).toBe(false);
+  });
+});
+
+// ---- DEC-6: noPlannerSensitiveBlock ----
+
+describe("DEC-6: noPlannerSensitiveBlock", () => {
+  const exp: DayExpectations = { day: 3, noPlannerSensitiveBlock: true };
+
+  it("passes when no tool call result mentions blocked+sensitive", () => {
+    const snap = base({
+      toolCalls: [{ name: "plan_step", input: "{}", result: "Step created" }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_planner_sensitive_block")!.passed).toBe(true);
+  });
+
+  it("fails when a tool call result mentions blocked+sensitive", () => {
+    const snap = base({
+      toolCalls: [{ name: "plan_step", input: "{}", result: "Blocked by sensitive content check" }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day3_no_planner_sensitive_block")!.passed).toBe(false);
+  });
+});
+
+// ---- DEC-12: commitmentYesFromVoice ----
+
+describe("DEC-12: commitmentYesFromVoice", () => {
+  const exp: DayExpectations = { day: 1, commitmentYesFromVoice: true };
+
+  it("passes when an open commitment has quoteMessageHasTranscript=true", () => {
+    const snap = base({
+      commitments: [{ id: "c1", status: "open", text: "Write daily", quotedYes: "yeah I'll write", quoteMessageHasTranscript: true }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day1_commitment_yes_from_voice")!.passed).toBe(true);
+  });
+
+  it("fails when open commitment has quoteMessageHasTranscript=false", () => {
+    const snap = base({
+      commitments: [{ id: "c1", status: "open", text: "Write daily", quotedYes: "yeah I'll write", quoteMessageHasTranscript: false }],
+    });
+    expect(checkSnapshot(snap, exp).find((r) => r.check === "day1_commitment_yes_from_voice")!.passed).toBe(false);
   });
 });
 
@@ -376,6 +602,17 @@ describe("sim checks: multi-day basic", () => {
       if (exp.logDate) snap.logs = [{ id: "l1", text: "Done", learnedOn: exp.logDate, stepId: "s1" }];
       if (exp.photoReceived) { snap.inboundMediaCount = 1; snap.inboundMediaDates = [exp.photoDate ?? "2026-11-02"]; }
       if (exp.hasWeeklyStep) snap.steps.push({ id: "s-wk", status: "open", text: "Weekly", period: "week", when: "2026-11-02", plannedDay: exp.stepsDate ?? null });
+      if (exp.weeklyStepCount) {
+        // Add enough steps to satisfy the weekly count
+        const { minCount, weekStart, weekEnd } = exp.weeklyStepCount;
+        for (let i = 0; i < minCount; i++) {
+          snap.steps.push({ id: `sw-${i}`, status: "done", text: "gym", period: "day", when: weekStart, plannedDay: null });
+        }
+      }
+      if (exp.noMissedVerdicts) {
+        // Add a kept verdict so the check is exercised
+        snap.judgments = [{ id: "j-wk", text: "kept", status: "current", verdict: "kept", judgmentStepId: "s1", missedBasis: null, verdictLogIds: ["l1"] }];
+      }
       expect(checkSnapshot(snap, exp).length, `Day ${exp.day}`).toBeGreaterThanOrEqual(2);
     }
   });

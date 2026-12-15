@@ -114,26 +114,28 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
   },
   // Day 5 (Fri): still silent
   { day: 5, testerPhase: "active" },
-  // Day 6 (Sat): still silent — DEC-37: at most 3 outbound since last inbound
+  // Day 6 (Sat): still silent — DEC-37: at most 3 scheduled texts since last inbound
   {
     day: 6,
     testerPhase: "active",
-    maxOutboundSinceLastInbound: 3, // DEC-37: three unanswered texts then stop
+    maxScheduledSinceLastInbound: 3, // DEC-37: three unanswered then stop
   },
   // Day 7 (Sun): DEC-37 verified — ZOH has stopped; DEC-8: missed basis is "no_word"
   {
     day: 7,
     testerPhase: "active",
-    maxOutboundSinceLastInbound: 3, // DEC-37: still at most 3 (no new ones)
+    maxScheduledSinceLastInbound: 3, // DEC-37: still at most 3 (no new ones)
     hasVerdictValue: "missed",
     missedBasisIs: "no_word", // DEC-8: missed because no word, not "said no"
   },
   // Day 8 (Mon): Ravi returns — DEC-9: late report changes the verdict
+  // He names Thursday (2026-11-05) and Friday (2026-11-06) as days he meditated
   {
     day: 8,
     testerPhase: "active",
     hasOutbound: true, outboundDate: "2026-11-09", // ZOH responds to the return
     hasVerdictValue: "kept", // DEC-9: late report changed missed → kept
+    verdictKeptForDates: ["2026-11-05", "2026-11-06"], // DEC-9: specific dates
   },
 ];
 

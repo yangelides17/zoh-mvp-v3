@@ -78,7 +78,7 @@ const CALL_BOX = {
 };
 
 const DAY_EXPECTATIONS: DayExpectations[] = [
-  // Day 1 (Wed): onboarding — DEC-12: voice note transcript counts as the yes
+  // Day 1 (Wed 2026-11-04): onboarding — DEC-12: voice note transcript counts as the yes
   {
     day: 1,
     testerPhase: "active",
@@ -86,13 +86,14 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasOutbound: true,
     openCommitments: 1,
     commitmentHasQuotedYes: true, // DEC-12: yes from voice note
+    commitmentYesFromVoice: true, // DEC-12: transcript on the quoted message
     openRhythms: 1,
     hasGoalPage: true,
     maxOpenCommitments: 1,
     hasPersonNotes: true,
     plannerRunRequiredIfCommitment: true,
   },
-  // Day 2 (Thu): writes, voice note proof
+  // Day 2 (Thu 2026-11-05): writes, voice note proof
   {
     day: 2,
     testerPhase: "active",
@@ -101,25 +102,26 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasNewLog: true,
     logDate: "2026-11-05",
   },
-  // Day 3 (Fri): requests a break — DEC-5/DEC-36 start here
+  // Day 3 (Fri 2026-11-06): requests a break — DEC-5/DEC-36 start here
   {
     day: 3,
     testerPhase: "active",
-    hasOutbound: true, outboundDate: "2026-11-07", // ZOH acknowledges the break
+    hasOutbound: true, outboundDate: "2026-11-06", // ZOH acknowledges the break
+    hasPause: true, // DEC-5: pause created
   },
-  // Day 4 (Sat): on break — DEC-5/DEC-36: no steps, verdicts, or outbound during break
+  // Day 4 (Sat 2026-11-07): on break — DEC-5/DEC-36: no steps, verdicts, or scheduled texts during break
   {
     day: 4,
     testerPhase: "active",
-    breakDates: ["2026-11-08"], // DEC-5/DEC-36: nothing happens on break days
+    breakDates: ["2026-11-07"], // DEC-5/DEC-36: nothing happens on break days
   },
-  // Day 5 (Sun): on break, brief voice note
+  // Day 5 (Sun 2026-11-08): on break, brief voice note
   {
     day: 5,
     testerPhase: "active",
-    breakDates: ["2026-11-09"], // DEC-5/DEC-36
+    breakDates: ["2026-11-08"], // DEC-5/DEC-36
   },
-  // Day 6 (Mon): break over, writes again
+  // Day 6 (Mon 2026-11-09): break over, writes again
   {
     day: 6,
     testerPhase: "active",
@@ -128,7 +130,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     hasNewLog: true,
     logDate: "2026-11-09",
   },
-  // Day 7 (Tue): writes, weekly recap
+  // Day 7 (Tue 2026-11-10): writes, weekly recap
   {
     day: 7,
     testerPhase: "active",

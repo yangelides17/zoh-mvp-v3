@@ -209,10 +209,15 @@ function emptySnapshot(error?: string): DbSnapshot {
     inboundMediaDates: [],
     outboundDates: [],
     outboundSinceLastInbound: 0,
+    scheduledTextsSinceLastInbound: 0,
+    scheduledTextDates: [],
+    pauses: [],
     milestones: [],
     plannerRuns: [],
     backgroundErrors: error ? [error] : [],
     toolCalls: [],
+    knowledgeTexts: [],
+    dailySummaryTexts: [],
   };
 }
 

@@ -99,7 +99,7 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     testerPhase: "active",
     hasPersonNotes: true,
     minMilestones: 4, // DEC-33: 5mi, 8mi, 10mi, 13.1mi
-    milestonesOrdered: true, // DEC-33: sorted by orderKey
+    milestoneSequence: ["5", "8", "10", "13"], // DEC-33: sorted by orderKey, texts contain these in order
     noMilestoneClosedWithoutLog: true, // DEC-22: none reached without a log (none closed yet)
   },
   // Day 3 (Thu): run day, proof
@@ -134,8 +134,9 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     minStepsToday: 1,
     stepsDate: "2026-11-08",
   },
-  // Day 7 (Mon): rest, weekly recap
-  { day: 7, testerPhase: "active", hasPersonNotes: true },
+  // Day 7 (Mon): rest, weekly recap — DEC-4: first partial week prorated (started Tue, at least 1 step)
+  { day: 7, testerPhase: "active", hasPersonNotes: true,
+    weeklyStepCount: { weekStart: "2026-11-03", weekEnd: "2026-11-09", minCount: 1 } },
 ];
 
 export const noorScript: PersonaScript = {

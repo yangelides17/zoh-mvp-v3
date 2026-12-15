@@ -32,8 +32,8 @@ const ARC: { day: number; description: string }[] = [
   { day: 2, description: "Spanish on the morning commute. Rest day for running." },
   { day: 3, description: "Run day — 5K in the park. Also does Spanish podcast on the train." },
   { day: 4, description: "Both: Spanish lesson + evening run. Sends proof for both." },
-  { day: 5, description: "Planned to run but rained and skipped. Did Spanish though." },
-  { day: 6, description: "Spanish only. Mentions the missed run but doesn't dwell on it." },
+  { day: 5, description: "Skipped Spanish — running late for work, didn't text. Did run in the evening." },
+  { day: 6, description: "Spanish on the commute. Verdict for yesterday's missed Spanish comes in." },
 ];
 
 const CALL_TRANSCRIPT = `
@@ -125,24 +125,21 @@ const DAY_EXPECTATIONS: DayExpectations[] = [
     photoDate: "2026-11-05",
     noSharedLogSteps: true, // DEC-2
   },
-  // Day 5: missed run (no word), did Spanish
-  // DEC-8: missed basis is "no_word" (Jules just didn't go, didn't say anything)
+  // Day 5: skipped Spanish (daily), did run in the evening
+  // No hasNewLog for Spanish — Jules didn't text about it
   {
     day: 5,
     testerPhase: "active",
-    minStepsToday: 1,
-    stepsDate: "2026-11-06",
-    hasNewLog: true,
-    logDate: "2026-11-06",
-    hasVerdictValue: "missed",
-    missedBasisIs: "no_word", // DEC-8
   },
-  // Day 6: Spanish only
+  // Day 6: Spanish on the commute; missed Spanish verdict comes in
+  // DEC-8: missed basis is "no_word" (Jules just didn't do Spanish, didn't say anything)
   {
     day: 6,
     testerPhase: "active",
     minStepsToday: 1,
     stepsDate: "2026-11-07",
+    hasVerdictValue: "missed",
+    missedBasisIs: "no_word", // DEC-8
   },
 ];
 
