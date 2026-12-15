@@ -305,14 +305,15 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   return { entry: entry!, warnings };
 }
 
-/** Change a pending entry. #465 N4: refuses anything not pending; a move gets the same time checks as a new text. */
+/** Change an entry. #465 N4: refuses anything that's already sent, cancelled, etc. Pending and claimed are OK. */
 export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok: true } | StoreError> {
   if (!input.reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
   }
-  // #465 N4: only pending entries can be changed
+  // #465 N4: only pending or claimed entries can be changed (claimed: the dispatcher moves an entry
+  // back to pending at its new time).
   const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId));
-  if (!current || current.status !== "pending") {
+  if (!current || (current.status !== "pending" && current.status !== "claimed")) {
     return { ok: false, error: `Only a pending entry can be changed (this one is ${current?.status ?? "not found"})` };
   }
   // #465 N4: a move gets the same time checks as a new text

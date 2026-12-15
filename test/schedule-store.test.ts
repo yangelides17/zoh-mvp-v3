@@ -455,7 +455,7 @@ describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => 
     now: baseNow,
   });
 
-  it.each(["sent", "claimed", "cancelled", "failed", "missed", "skipped"] as const)(
+  it.each(["sent", "cancelled", "failed", "missed", "skipped"] as const)(
     "changeEntry refuses a %s entry",
     async (status) => {
       const [entry] = await db.insert(scheduleEntries).values({
@@ -473,6 +473,22 @@ describe("#465 N4: changeEntry and cancelEntry refuse non-pending texts", () => 
       if (!result.ok) expect(result.error).toContain("pending");
     },
   );
+
+  it("changeEntry succeeds on a claimed entry (the dispatcher moves it)", async () => {
+    const [entry] = await db.insert(scheduleEntries).values({
+      testerId,
+      dueAt: new Date(baseNow.getTime() + 60_000),
+      tooLateAt: new Date(baseNow.getTime() + 3 * 60 * 60_000),
+      purpose: "Test", why: "test", createdBy: "planner",
+      status: "claimed",
+      createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    const result = await changeEntry(db, {
+      entryId: entry!.id, status: "pending", dueAt: new Date(baseNow.getTime() + 2 * 60 * 60_000),
+      reason: "move", by: "wakeup", now: baseNow,
+    });
+    expect(result).toEqual({ ok: true });
+  });
 
   it("changeEntry succeeds on a pending entry", async () => {
     const added = await addEntry(db, validInput());

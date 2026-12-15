@@ -92,7 +92,7 @@ export interface DispatcherDeps {
   /** The wake-up writes the text; undefined means the dispatcher only handles exact_text. */
   wakeUp?: WakeUpFn;
   /** Run the planner for a tester (on-demand, through the guard). Returns outcome if available. */
-  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "failed" | void>;
+  runPlanner?: (tester: Tester, now: Date, trigger?: import("../db/schema.js").PlannerTrigger) => Promise<"ran" | "skipped_lock" | "skipped_break" | "failed" | void>;
   /**
    * #312: whether a reply to this number is being written right now. A step design can take minutes, past the
    * reply-in-progress window, and a scheduled text mustn't land in the middle of it.
@@ -214,19 +214,49 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
 
 // ---- #334: review queue ----
 
-/** If review_queued_at is set and older than REVIEW_DELAY_MS, trigger a planner review and clear the flag only on success. */
+/** Max review retries before the flag is cleared and founders alerted. */
+export const MAX_REVIEW_RETRIES = 3;
+/** Minimum time between review retry attempts (5 minutes). */
+export const REVIEW_RETRY_BACKOFF_MS = 5 * 60_000;
+
+/**
+ * #334/#465 F9: If review_queued_at is set and older than REVIEW_DELAY_MS, trigger a planner
+ * review. Clear the flag only on success ("ran"). On failure, increment review_retries with
+ * backoff; after MAX_REVIEW_RETRIES, clear the flag and alert. A break waits.
+ */
 async function processReviewQueue(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
   if (!tester.reviewQueuedAt || !deps.runPlanner) return;
   if (now.getTime() - tester.reviewQueuedAt.getTime() < REVIEW_DELAY_MS) return;
   // #445: a review queued during a break waits for them to be back.
   if (await activePause(deps.db, tester.id)) return;
-  deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone) }, "review_queue");
+  // #465 F9: backoff — wait between retries.
+  const retries = tester.reviewRetries ?? 0;
+  if (retries > 0 && tester.reviewLastAttemptAt && now.getTime() - tester.reviewLastAttemptAt.getTime() < REVIEW_RETRY_BACKOFF_MS) return;
+  // #465 F9: cap retries.
+  if (retries >= MAX_REVIEW_RETRIES) {
+    deps.log.warn({ contact: maskNumber(tester.phone), retries }, "Review retries exhausted; clearing flag and alerting");
+    await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null }).where(eq(testers.id, tester.id));
+    await raiseAlert(deps.db, { testerId: tester.id, topic: "review_exhausted", key: `review_exhausted:${tester.id}:${serviceDate(now, tester)}`, body: `Review planner failed ${MAX_REVIEW_RETRIES} times; the queued review was dropped`, at: now });
+    return;
+  }
+  deps.log.info({ event: "review_queue", contact: maskNumber(tester.phone), attempt: retries + 1 }, "review_queue");
+  let outcome: "ran" | "skipped_lock" | "skipped_break" | "failed" | void;
   try {
-    await deps.runPlanner(tester, now, "review");
-    // Clear only after success — the planner guard's daily attempt limit prevents loops.
-    await deps.db.update(testers).set({ reviewQueuedAt: null }).where(eq(testers.id, tester.id));
+    outcome = await deps.runPlanner(tester, now, "review");
   } catch (err) {
-    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry next sweep");
+    deps.log.error({ tester: tester.id, err: safeError(err) }, "Review planner run failed; will retry");
+    outcome = "failed";
+  }
+  if (outcome === "ran") {
+    // Success: clear the flag and retries.
+    await deps.db.update(testers).set({ reviewQueuedAt: null, reviewRetries: null, reviewLastAttemptAt: null }).where(eq(testers.id, tester.id));
+  } else if (outcome === "skipped_lock") {
+    // Lock held: retry next tick (don't count as a failure).
+  } else if (outcome === "skipped_break") {
+    // On a break: wait for them to come back (don't count as a failure).
+  } else {
+    // Failed: increment retries.
+    await deps.db.update(testers).set({ reviewRetries: retries + 1, reviewLastAttemptAt: now }).where(eq(testers.id, tester.id));
   }
 }
 

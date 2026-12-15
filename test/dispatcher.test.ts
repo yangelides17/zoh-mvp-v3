@@ -891,4 +891,52 @@ describe("#305 leftovers", () => {
   });
 });
 
+// ---- #465 F9: review flag, retries, break outcome ----
+
+describe("#465 F9: review queue retries and break outcome", () => {
+  it("keeps the flag when the run fails and clears it on success", async () => {
+    const queuedAt = new Date(baseNow.getTime() - 5 * 60_000); // 5 min ago
+    await db.update(testers).set({ reviewQueuedAt: queuedAt, phase: "active" }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    let callCount = 0;
+    // First call fails, second succeeds.
+    const runPlanner = async () => { callCount++; return callCount === 1 ? "failed" as const : "ran" as const; };
+    const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
+
+    // First tick: planner fails → flag stays, retries incremented
+    await d.tick(baseNow);
+    let t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(t.reviewQueuedAt).toBeTruthy();
+    expect(t.reviewRetries).toBe(1);
+
+    // Second tick within backoff: skipped
+    const soon = new Date(baseNow.getTime() + 60_000);
+    await d.tick(soon);
+    expect(callCount).toBe(1); // not called again
+
+    // Third tick after backoff: succeeds → flag cleared
+    const afterBackoff = new Date(baseNow.getTime() + 6 * 60_000);
+    await d.tick(afterBackoff);
+    t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(t.reviewQueuedAt).toBeNull();
+    expect(t.reviewRetries).toBeNull();
+    expect(callCount).toBe(2);
+  });
+
+  it("caps retries and alerts", async () => {
+    const queuedAt = new Date(baseNow.getTime() - 5 * 60_000);
+    await db.update(testers).set({ reviewQueuedAt: queuedAt, reviewRetries: 3, phase: "active" }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    const runPlanner = async () => "failed" as const;
+    const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
+    await d.tick(baseNow);
+
+    const t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    // Flag cleared after exhausting retries
+    expect(t.reviewQueuedAt).toBeNull();
+  });
+});
+
 // G11 shared isolation tool (planner doesn't block dispatch) moves to round 2.

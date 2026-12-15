@@ -40,7 +40,7 @@ export async function nightlyGate(
   return true;
 }
 
-export type PlanningPassOutcome = "ran" | "skipped_lock" | "failed";
+export type PlanningPassOutcome = "ran" | "skipped_lock" | "skipped_break" | "failed";
 
 export interface PlanningPassResult {
   outcome: PlanningPassOutcome;
@@ -69,10 +69,10 @@ export async function runPlanningPass(
   const isReview = trigger === "review";
 
   // #445: a break they asked for freezes their plan: nothing is judged or designed until they're back
-  // (coming back queues a review run).
+  // (coming back queues a review run). #465 F9: returns its own outcome, not skipped_lock.
   if (await activePause(db, tester.id)) {
     log.info({ ...ctx, event: "planning.on_break", trigger }, "Planning pass skipped: they're on a break");
-    return { outcome: "skipped_lock", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
+    return { outcome: "skipped_break", judge: { stepsJudged: 0, rounds: 0, costUsd: 0 }, designer: { stepsDesigned: 0, wakeupsAdded: 0, briefWritten: false, rounds: 0, costUsd: 0 }, totalCostUsd: 0, runId: "" };
   }
 
   // Per-tester in-memory lock (same as the old planner guard)
