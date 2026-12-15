@@ -853,6 +853,32 @@ export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Log
   return true;
 }
 
+// ---- #465 N1: onboarding follow-up cap (DEC-30) ----
+
+/** Days after founder's confirm when the onboarding follow-up fires: 1, 2, 4. After that, stop and alert. */
+export const FOLLOWUP_DAYS = [1, 2, 4] as const;
+/** After this many days with no commitment, alert the founders and stop. */
+const FOLLOWUP_ALERT_DAY = FOLLOWUP_DAYS[FOLLOWUP_DAYS.length - 1]! + 1; // day 5
+
+/** Is the onboarding follow-up allowed today? Returns false (and alerts) when the cap is hit. */
+async function onboardingFollowupAllowed(db: Db, tester: Tester, now: Date, log: Logger): Promise<boolean> {
+  const { onboardingCalls } = await import("../db/schema.js");
+  const [call] = await db.select({ confirmedAt: onboardingCalls.confirmedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id)).limit(1);
+  if (!call?.confirmedAt) return true; // No confirm yet — the first run is always allowed.
+  const daysSinceConfirm = Math.floor((now.getTime() - call.confirmedAt.getTime()) / (24 * 60 * 60_000));
+  if (FOLLOWUP_DAYS.includes(daysSinceConfirm as 1 | 2 | 4)) return true;
+  if (daysSinceConfirm >= FOLLOWUP_ALERT_DAY) {
+    await raiseAlert(db, {
+      testerId: tester.id, topic: "onboarding_stall",
+      key: `onboarding_stall:${tester.id}`,
+      body: `${daysSinceConfirm} days since confirmation and no commitment yet. Follow-ups capped.`,
+      at: now,
+    });
+    log.warn({ contact: maskNumber(tester.phone), daysSinceConfirm }, "Onboarding follow-up capped");
+  }
+  return false;
+}
+
 // ---- Required needs check ----
 
 async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Date): Promise<void> {
@@ -919,7 +945,18 @@ async function checkRequiredNeeds(deps: DispatcherDeps, tester: Tester, now: Dat
   // has opened with no text planned from its rule: one review run for that rule that day, then an alert if it's
   // still unmet. The mark is a schedule_needs row (no entry, no decline), as for milestone rules below.
   const { ruleNeeds } = await import("../planning/rule-needs.js");
-  const unmetRule = (await ruleNeeds(deps.db, tester, [date], now)).find((n) => n.required && n.status === "open" && !n.windowEmpty && n.windowFrom <= now.getTime() && n.windowTo > now.getTime());
+  let unmetRule = (await ruleNeeds(deps.db, tester, [date], now)).find((n) => n.required && n.status === "open" && !n.windowEmpty && n.windowFrom <= now.getTime() && n.windowTo > now.getTime());
+  // #465 N1 (DEC-30): the onboarding follow-up fires on days 1, 2, 4 after confirm, then stops.
+  if (unmetRule && tester.phase === "onboarding") {
+    const { rulesWithKeys } = await import("./store.js");
+    const keyed = await rulesWithKeys(deps.db, tester.id);
+    const followupRule = keyed.find((r) => r.key === "onboarding_followup");
+    if (followupRule && unmetRule.ruleId === followupRule.id) {
+      if (!(await onboardingFollowupAllowed(deps.db, tester, now, deps.log))) {
+        unmetRule = undefined;
+      }
+    }
+  }
   if (unmetRule) {
     const [marked] = await deps.db.select({ id: scheduleNeeds.id }).from(scheduleNeeds).where(and(eq(scheduleNeeds.ruleId, unmetRule.ruleId), eq(scheduleNeeds.testerId, tester.id), eq(scheduleNeeds.date, date)));
     if (!marked) {
