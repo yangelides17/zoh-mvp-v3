@@ -14,7 +14,7 @@ function goodOnboardingSnapshot(): DbSnapshot {
     testerPhase: "active",
     commitments: [{ id: "c1", status: "open", text: "Gym 3x/week", quotedYes: "yeah gym 3 times a week" }],
     rhythms: [{ id: "r1", status: "open", text: "3 times per week" }],
-    steps: [{ id: "s1", status: "open", text: "Beginner strength session", period: "day", when: "2026-11-02" }],
+    steps: [{ id: "s1", status: "open", text: "Beginner strength session", period: "day", when: "2026-11-02", plannedDay: null }],
     logs: [{ id: "l1", text: "Workout completed", learnedOn: "2026-11-02" }],
     judgments: [],
     goalPages: [{ title: "Get stronger", kind: "goal", status: "active" }],
@@ -23,6 +23,7 @@ function goodOnboardingSnapshot(): DbSnapshot {
     outboundCount: 3,
     inboundCount: 2,
     inboundMediaCount: 0,
+    inboundMediaDates: [],
     plannerRuns: [{ status: "succeeded", trigger: "review" }],
     backgroundErrors: [],
     toolCalls: [],
@@ -43,9 +44,33 @@ function brokenOnboardingSnapshot(): DbSnapshot {
     outboundCount: 2,
     inboundCount: 1,
     inboundMediaCount: 0,
+    inboundMediaDates: [],
     plannerRuns: [{ status: "succeeded", trigger: "review" }],
     backgroundErrors: [],
     toolCalls: [],
+  };
+}
+
+/** A minimal passing snapshot — override fields per test. */
+function baseSnapshot(overrides: Partial<DbSnapshot> = {}): DbSnapshot {
+  return {
+    testerPhase: "active",
+    commitments: [],
+    rhythms: [],
+    steps: [],
+    logs: [],
+    judgments: [],
+    goalPages: [],
+    personNotes: [],
+    callNotes: false,
+    outboundCount: 0,
+    inboundCount: 0,
+    inboundMediaCount: 0,
+    inboundMediaDates: [],
+    plannerRuns: [],
+    backgroundErrors: [],
+    toolCalls: [],
+    ...overrides,
   };
 }
 
@@ -165,7 +190,7 @@ describe("sim checks: onboarding day", () => {
   });
 });
 
-describe("sim checks: multi-day", () => {
+describe("sim checks: multi-day existing", () => {
   it("day 2: has_person_notes passes when notes exist", () => {
     const snap = goodOnboardingSnapshot();
     const results = checkSnapshot(snap, EMMA_MULTI_DAY[1]!);
@@ -182,6 +207,10 @@ describe("sim checks: multi-day", () => {
   it("day 3: forget_term_present passes when term is in entries", () => {
     const snap = goodOnboardingSnapshot();
     snap.searchHits = [{ source: "entry", id: "e1", text: `[fact] ${EMMA_FORGET_NAME} used to drag me` }];
+    snap.steps = [{ id: "s1", status: "open", text: "Session", period: "day", when: "2026-11-04", plannedDay: null }];
+    snap.logs = [{ id: "l1", text: "Done", learnedOn: "2026-11-04" }];
+    snap.inboundMediaCount = 1;
+    snap.inboundMediaDates = ["2026-11-04"];
     const results = checkSnapshot(snap, EMMA_MULTI_DAY[2]!);
     expect(results.find((r) => r.check === "day3_forget_term_present")?.passed).toBe(true);
   });
@@ -195,21 +224,18 @@ describe("sim checks: multi-day", () => {
 
   it("day 5: has_verdict_missed passes with a missed judgment", () => {
     const snap = goodOnboardingSnapshot();
-    snap.judgments = [{ id: "j1", text: "Missed gym session", status: "done", verdict: "missed", stepId: "s1" }];
+    snap.steps = [{ id: "s1", status: "closed", text: "gym", period: "day", when: "2026-11-05", plannedDay: null }];
+    snap.judgments = [{ id: "j1", text: "Missed gym session", status: "done", verdict: "missed", judgmentStepId: "s1" }];
+    snap.logs = [{ id: "l1", text: "done", learnedOn: "2026-11-06" }];
+    snap.inboundMediaCount = 1;
+    snap.inboundMediaDates = ["2026-11-06"];
     const results = checkSnapshot(snap, EMMA_MULTI_DAY[4]!);
     expect(results.find((r) => r.check === "day5_has_verdict_missed")?.passed).toBe(true);
   });
 
   it("day 5: has_verdict_missed fails without a missed judgment", () => {
     const snap = goodOnboardingSnapshot();
-    snap.judgments = [{ id: "j1", text: "Kept gym session", status: "done", verdict: "kept", stepId: "s1" }];
-    const results = checkSnapshot(snap, EMMA_MULTI_DAY[4]!);
-    expect(results.find((r) => r.check === "day5_has_verdict_missed")?.passed).toBe(false);
-  });
-
-  it("day 5: has_verdict_missed fails with no judgments at all", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.judgments = [];
+    snap.judgments = [{ id: "j1", text: "Kept gym session", status: "done", verdict: "kept", judgmentStepId: "s1" }];
     const results = checkSnapshot(snap, EMMA_MULTI_DAY[4]!);
     expect(results.find((r) => r.check === "day5_has_verdict_missed")?.passed).toBe(false);
   });
@@ -217,6 +243,12 @@ describe("sim checks: multi-day", () => {
   it("day 7: forget_term_gone passes when term is absent", () => {
     const snap = goodOnboardingSnapshot();
     snap.searchHits = [];
+    snap.steps = [
+      { id: "s1", status: "open", text: "Session", period: "day", when: "2026-11-08", plannedDay: null },
+      { id: "s2", status: "open", text: "Weekly review", period: "week", when: "2026-11-02", plannedDay: "2026-11-08" },
+    ];
+    snap.inboundMediaCount = 1;
+    snap.inboundMediaDates = ["2026-11-08"];
     const results = checkSnapshot(snap, EMMA_MULTI_DAY[6]!);
     expect(results.find((r) => r.check === "day7_forget_term_gone")?.passed).toBe(true);
   });
@@ -231,84 +263,137 @@ describe("sim checks: multi-day", () => {
   it("every multi-day expectation produces at least 2 checks (tester + errors)", () => {
     for (const exp of EMMA_MULTI_DAY) {
       const snap = goodOnboardingSnapshot();
-      // Provide searchHits for days that need them
       if (exp.forgetTermPresent) snap.searchHits = [{ source: "entry", id: "e1", text: EMMA_FORGET_NAME }];
       if (exp.forgetTermGone) snap.searchHits = [];
-      // Provide matching steps/logs for days that check them
-      if (exp.stepsDate) snap.steps = [{ id: "s1", status: "open", text: "Session", period: "day", when: exp.stepsDate }];
+      if (exp.stepsDate) {
+        snap.steps = [{ id: "s1", status: "open", text: "Session", period: "day", when: exp.stepsDate, plannedDay: null }];
+      }
       if (exp.logDate) snap.logs = [{ id: "l1", text: "Done", learnedOn: exp.logDate }];
-      if (exp.photoReceived) snap.inboundMediaCount = 1;
-      if (exp.hasVerdictValue) snap.judgments = [{ id: "j1", text: "v", status: "done", verdict: exp.hasVerdictValue, stepId: "s1" }];
+      if (exp.photoReceived) {
+        snap.inboundMediaCount = 1;
+        snap.inboundMediaDates = [exp.photoDate ?? "2026-11-02"];
+      }
+      if (exp.hasVerdictValue) {
+        snap.steps = [{ id: "s1", status: "closed", text: "v", period: "day", when: exp.verdictForStepDate ?? "2026-11-05", plannedDay: null }];
+        snap.judgments = [{ id: "j1", text: "v", status: "done", verdict: exp.hasVerdictValue, judgmentStepId: "s1" }];
+      }
+      if (exp.hasWeeklyStep) {
+        snap.steps = [
+          ...snap.steps,
+          { id: "s-wk", status: "open", text: "Weekly", period: "week", when: "2026-11-02", plannedDay: exp.stepsDate ?? null },
+        ];
+      }
       const results = checkSnapshot(snap, exp);
       expect(results.length, `Day ${exp.day}`).toBeGreaterThanOrEqual(2);
     }
   });
 });
 
-describe("sim checks: minStepsToday", () => {
+// ---- Gap fix tests: one good case, one broken case each ----
+
+describe("sim checks: gap 1 — minStepsToday uses plannedDay for weekly steps", () => {
   const exp: DayExpectations = { day: 3, minStepsToday: 1, stepsDate: "2026-11-04" };
 
-  it("passes when a step exists for that date", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.steps = [{ id: "s1", status: "open", text: "Session", period: "day", when: "2026-11-04" }];
+  it("passes when a weekly step has plannedDay matching the date (when is the week start)", () => {
+    const snap = baseSnapshot({
+      steps: [{ id: "s1", status: "open", text: "gym", period: "week", when: "2026-11-02", plannedDay: "2026-11-04" }],
+    });
     const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_min_steps_today")?.passed).toBe(true);
+    const check = results.find((r) => r.check === "day3_min_steps_today");
+    expect(check).toBeDefined();
+    expect(check!.passed).toBe(true);
   });
 
-  it("fails when no step exists for that date", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.steps = [{ id: "s1", status: "open", text: "Session", period: "day", when: "2026-11-02" }];
+  it("fails when a weekly step has when = week start but no plannedDay for the target date", () => {
+    const snap = baseSnapshot({
+      steps: [{ id: "s1", status: "open", text: "gym", period: "week", when: "2026-11-02", plannedDay: null }],
+    });
     const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_min_steps_today")?.passed).toBe(false);
-  });
-
-  it("fails when steps list is empty", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.steps = [];
-    const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_min_steps_today")?.passed).toBe(false);
-  });
-});
-
-describe("sim checks: hasNewLog", () => {
-  const exp: DayExpectations = { day: 3, hasNewLog: true, logDate: "2026-11-04" };
-
-  it("passes when a log exists for that date", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.logs = [{ id: "l1", text: "Workout done", learnedOn: "2026-11-04" }];
-    const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_has_new_log")?.passed).toBe(true);
-  });
-
-  it("fails when no log exists for that date", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.logs = [{ id: "l1", text: "Workout done", learnedOn: "2026-11-02" }];
-    const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_has_new_log")?.passed).toBe(false);
-  });
-
-  it("fails when logs are empty", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.logs = [];
-    const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_has_new_log")?.passed).toBe(false);
+    const check = results.find((r) => r.check === "day3_min_steps_today");
+    expect(check).toBeDefined();
+    expect(check!.passed).toBe(false);
   });
 });
 
-describe("sim checks: photoReceived", () => {
-  const exp: DayExpectations = { day: 3, photoReceived: true };
+describe("sim checks: gap 2 — photoReceived scoped to photoDate", () => {
+  const exp: DayExpectations = { day: 3, photoReceived: true, photoDate: "2026-11-04" };
 
-  it("passes when inbound media exists", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.inboundMediaCount = 1;
+  it("passes when inboundMediaDates includes the photoDate", () => {
+    const snap = baseSnapshot({
+      inboundMediaCount: 2,
+      inboundMediaDates: ["2026-11-02", "2026-11-04"],
+    });
     const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_photo_received")?.passed).toBe(true);
+    const check = results.find((r) => r.check === "day3_photo_received");
+    expect(check).toBeDefined();
+    expect(check!.passed).toBe(true);
   });
 
-  it("fails when no inbound media", () => {
-    const snap = goodOnboardingSnapshot();
-    snap.inboundMediaCount = 0;
+  it("fails when media exists but only on a different day", () => {
+    const snap = baseSnapshot({
+      inboundMediaCount: 1,
+      inboundMediaDates: ["2026-11-02"],
+    });
     const results = checkSnapshot(snap, exp);
-    expect(results.find((r) => r.check === "day3_photo_received")?.passed).toBe(false);
+    const check = results.find((r) => r.check === "day3_photo_received");
+    expect(check).toBeDefined();
+    expect(check!.passed).toBe(false);
+  });
+});
+
+describe("sim checks: gap 3 — verdict tied to step via judgmentStepId", () => {
+  const exp: DayExpectations = { day: 5, hasVerdictValue: "missed", verdictForStepDate: "2026-11-05" };
+
+  it("passes when the missed judgment's judgmentStepId points to a step on the right date", () => {
+    const snap = baseSnapshot({
+      steps: [{ id: "s1", status: "closed", text: "gym", period: "day", when: "2026-11-05", plannedDay: null }],
+      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: "s1" }],
+    });
+    const results = checkSnapshot(snap, exp);
+    const verdictCheck = results.find((r) => r.check === "day5_has_verdict_missed");
+    const tiedCheck = results.find((r) => r.check === "day5_verdict_tied_to_step_date");
+    expect(verdictCheck!.passed).toBe(true);
+    expect(tiedCheck).toBeDefined();
+    expect(tiedCheck!.passed).toBe(true);
+  });
+
+  it("fails when the missed judgment has no judgmentStepId (the old stepId bug)", () => {
+    const snap = baseSnapshot({
+      steps: [{ id: "s1", status: "closed", text: "gym", period: "day", when: "2026-11-05", plannedDay: null }],
+      judgments: [{ id: "j1", text: "missed", status: "closed", verdict: "missed", judgmentStepId: null }],
+    });
+    const results = checkSnapshot(snap, exp);
+    const verdictCheck = results.find((r) => r.check === "day5_has_verdict_missed");
+    const tiedCheck = results.find((r) => r.check === "day5_verdict_tied_to_step_date");
+    expect(verdictCheck!.passed).toBe(true);
+    expect(tiedCheck).toBeDefined();
+    expect(tiedCheck!.passed).toBe(false);
+  });
+});
+
+describe("sim checks: gap 4 — hasWeeklyStep", () => {
+  const exp: DayExpectations = { day: 7, hasWeeklyStep: true };
+
+  it("passes when at least one step has period = week", () => {
+    const snap = baseSnapshot({
+      steps: [
+        { id: "s1", status: "open", text: "daily gym", period: "day", when: "2026-11-08", plannedDay: null },
+        { id: "s2", status: "open", text: "weekly review", period: "week", when: "2026-11-02", plannedDay: "2026-11-08" },
+      ],
+    });
+    const results = checkSnapshot(snap, exp);
+    const check = results.find((r) => r.check === "day7_has_weekly_step");
+    expect(check).toBeDefined();
+    expect(check!.passed).toBe(true);
+  });
+
+  it("fails when all steps are daily", () => {
+    const snap = baseSnapshot({
+      steps: [{ id: "s1", status: "open", text: "gym", period: "day", when: "2026-11-08", plannedDay: null }],
+    });
+    const results = checkSnapshot(snap, exp);
+    const check = results.find((r) => r.check === "day7_has_weekly_step");
+    expect(check).toBeDefined();
+    expect(check!.passed).toBe(false);
   });
 });

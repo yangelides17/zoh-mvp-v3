@@ -206,6 +206,7 @@ function emptySnapshot(error?: string): DbSnapshot {
     outboundCount: 0,
     inboundCount: 0,
     inboundMediaCount: 0,
+    inboundMediaDates: [],
     plannerRuns: [],
     backgroundErrors: error ? [error] : [],
     toolCalls: [],

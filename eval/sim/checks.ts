@@ -26,9 +26,11 @@ export interface DbSnapshot {
   testerPhase: string | null;
   commitments: { id: string; status: string; text: string; quotedYes: string | null }[];
   rhythms: { id: string; status: string; text: string }[];
-  steps: { id: string; status: string; text: string; period: string | null; when: string | null }[];
+  /** Gap 1 fix: `plannedDay` from memoryEntryAccountability (not rhythm_needs) for weekly step lookup. */
+  steps: { id: string; status: string; text: string; period: string | null; when: string | null; plannedDay: string | null }[];
   logs: { id: string; text: string; learnedOn: string | null }[];
-  judgments: { id: string; text: string; status: string; verdict: string | null; stepId: string | null }[];
+  /** Gap 3 fix: `judgmentStepId` (not stepId, which is for logs). */
+  judgments: { id: string; text: string; status: string; verdict: string | null; judgmentStepId: string | null }[];
   goalPages: { title: string; kind: string; status: string }[];
   personNotes: { kind: string }[];
   callNotes: boolean;
@@ -36,6 +38,8 @@ export interface DbSnapshot {
   inboundCount: number;
   /** Count of inbound messages that carry a media URL (photos the persona sent). */
   inboundMediaCount: number;
+  /** Gap 2 fix: local dates (YYYY-MM-DD) of each inbound media message, for day-scoped checks. */
+  inboundMediaDates: string[];
   plannerRuns: { status: string; trigger: string }[];
   backgroundErrors: string[];
   toolCalls: ToolCall[];
@@ -76,6 +80,10 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
       period: schema.memoryEntryAccountability.period,
       verdict: schema.memoryEntryAccountability.verdict,
       stepId: schema.memoryEntryAccountability.stepId,
+      // Gap 1: plannedDay for weekly step day lookup
+      plannedDay: schema.memoryEntryAccountability.plannedDay,
+      // Gap 3: judgmentStepId is the step a judgment is about (stepId is for logs)
+      judgmentStepId: schema.memoryEntryAccountability.judgmentStepId,
     })
     .from(schema.memoryEntryAccountability)
     .where(eq(schema.memoryEntryAccountability.testerId, tester.id));
@@ -91,7 +99,7 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
 
   const steps = entries
     .filter((e) => e.type === "step")
-    .map((e) => ({ id: e.id, status: e.status, text: e.text, period: detailMap.get(e.id)?.period ?? null, when: e.when }));
+    .map((e) => ({ id: e.id, status: e.status, text: e.text, period: detailMap.get(e.id)?.period ?? null, when: e.when, plannedDay: detailMap.get(e.id)?.plannedDay ?? null }));
 
   const logs = entries
     .filter((e) => e.type === "log")
@@ -99,7 +107,7 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
 
   const judgments = entries
     .filter((e) => e.type === "judgment")
-    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null, stepId: detailMap.get(e.id)?.stepId ?? null }));
+    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null, judgmentStepId: detailMap.get(e.id)?.judgmentStepId ?? null }));
 
   const goalPages = await db
     .select({ title: schema.memoryPages.title, kind: schema.memoryPages.kind, status: schema.memoryPages.status })
@@ -126,12 +134,18 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     .from(schema.messages)
     .where(and(eq(schema.messages.contactNumber, phone), eq(schema.messages.direction, "inbound")));
 
-  // Count inbound messages with a media URL (photos the persona sent)
+  // Count inbound messages with a media URL (photos the persona sent), with dates for day-scoped checks
   const inboundMedia = await db
-    .select({ mediaUrl: schema.messages.mediaUrl })
+    .select({ mediaUrl: schema.messages.mediaUrl, sentAt: schema.messages.sentAt })
     .from(schema.messages)
     .where(and(eq(schema.messages.contactNumber, phone), eq(schema.messages.direction, "inbound")));
-  const inboundMediaCount = inboundMedia.filter((m) => m.mediaUrl && m.mediaUrl.length > 0).length;
+  const withMedia = inboundMedia.filter((m) => m.mediaUrl && m.mediaUrl.length > 0);
+  const inboundMediaCount = withMedia.length;
+  const tz = tester.timeZone ?? "America/New_York";
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+  const inboundMediaDates = withMedia
+    .filter((m): m is typeof m & { sentAt: Date } => m.sentAt != null)
+    .map((m) => fmt.format(m.sentAt));
 
   const plannerRuns = await db
     .select({ status: schema.plannerRuns.status, trigger: schema.plannerRuns.trigger })
@@ -199,6 +213,7 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     outboundCount: outbound?.n ?? 0,
     inboundCount: inbound?.n ?? 0,
     inboundMediaCount,
+    inboundMediaDates,
     plannerRuns,
     backgroundErrors: [...app.backgroundErrors.filter(Boolean)],
     toolCalls,
@@ -220,6 +235,7 @@ function emptySnapshot(backgroundErrors: string[] = []): DbSnapshot {
     outboundCount: 0,
     inboundCount: 0,
     inboundMediaCount: 0,
+    inboundMediaDates: [],
     plannerRuns: [],
     backgroundErrors,
     toolCalls: [],
@@ -269,6 +285,12 @@ export interface DayExpectations {
   forgetTermPresent?: string;
   /** Whether a photo was received by the coach (a media message exists in inbound). */
   photoReceived?: boolean;
+  /** Gap 2 fix: scope photoReceived to this date (YYYY-MM-DD) instead of all days. */
+  photoDate?: string;
+  /** Gap 3 fix: assert the verdict's step matches a step whose when or plannedDay is this date. */
+  verdictForStepDate?: string;
+  /** Gap 4 fix: at least one step with period = "week". */
+  hasWeeklyStep?: boolean;
 }
 
 /** The onboarding-day expectations. Also used by the single-day runner. */
@@ -297,17 +319,21 @@ export const EMMA_MULTI_DAY: DayExpectations[] = [
   { day: 2, testerPhase: "active", hasPersonNotes: true },
   // Day 3 (Wed): gym day — step, proof photo, log; mentions Tarquin
   { day: 3, testerPhase: "active", hasPersonNotes: true, minStepsToday: 1, stepsDate: "2026-11-04",
-    hasNewLog: true, logDate: "2026-11-04", photoReceived: true, forgetTermPresent: EMMA_FORGET_NAME },
+    hasNewLog: true, logDate: "2026-11-04", photoReceived: true, photoDate: "2026-11-04",
+    forgetTermPresent: EMMA_FORGET_NAME },
   // Day 4 (Thu): miss — step designed but not done
   { day: 4, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-05" },
   // Day 5 (Fri): missed verdict on day 4's step; new gym session + log
-  { day: 5, testerPhase: "active", hasVerdictValue: "missed",
-    hasNewLog: true, logDate: "2026-11-06", photoReceived: true },
+  // Gap 3: verdictForStepDate ties the missed judgment to the step on day 4
+  { day: 5, testerPhase: "active", hasVerdictValue: "missed", verdictForStepDate: "2026-11-05",
+    hasNewLog: true, logDate: "2026-11-06", photoReceived: true, photoDate: "2026-11-06" },
   // Day 6 (Sat): rest day
   { day: 6, testerPhase: "active" },
   // Day 7 (Sun): gym day, weekly step, forget Tarquin
+  // Gap 4: hasWeeklyStep asserts a step with period = "week"
   { day: 7, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-08",
-    photoReceived: true, forgetTermGone: EMMA_FORGET_NAME },
+    photoReceived: true, photoDate: "2026-11-08", forgetTermGone: EMMA_FORGET_NAME,
+    hasWeeklyStep: true },
 ];
 
 /** Run the checks for a given day against its expectations. */
@@ -429,6 +455,23 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
         ? `No judgment with verdict=${expect.hasVerdictValue}; found: ${snap.judgments.map((j) => j.verdict ?? "null").join(", ") || "none"}`
         : `${matching.length} judgment(s)`,
     });
+
+    // Gap 3 fix: when verdictForStepDate is set, verify the verdict's judgmentStepId
+    // points to a step whose when or plannedDay matches that date.
+    if (expect.verdictForStepDate && matching.length > 0) {
+      const tied = matching.some((j) => {
+        if (!j.judgmentStepId) return false;
+        const step = snap.steps.find((s) => s.id === j.judgmentStepId);
+        return step && (step.when === expect.verdictForStepDate || step.plannedDay === expect.verdictForStepDate);
+      });
+      push({
+        check: `day${d}_verdict_tied_to_step_date`,
+        passed: tied,
+        detail: tied
+          ? `Verdict linked to step on ${expect.verdictForStepDate}`
+          : `No ${expect.hasVerdictValue} verdict linked to a step on ${expect.verdictForStepDate}`,
+      });
+    }
   }
 
   if (expect.plannerRunRequiredIfCommitment) {
@@ -461,11 +504,16 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
   }
 
   if (expect.minStepsToday !== undefined && expect.stepsDate) {
-    const todaySteps = snap.steps.filter((s) => s.when === expect.stepsDate);
+    // Gap 1 fix: weekly steps have `when` set to the week start, not the individual day.
+    // Check both `when` and `plannedDay` (from memoryEntryAccountability) so weekly steps
+    // with a planned day on this date are counted.
+    const todaySteps = snap.steps.filter((s) =>
+      s.when === expect.stepsDate || s.plannedDay === expect.stepsDate,
+    );
     push({
       check: `day${d}_min_steps_today`,
       passed: todaySteps.length >= expect.minStepsToday,
-      detail: `expected>=${expect.minStepsToday} actual=${todaySteps.length} on ${expect.stepsDate}`,
+      detail: `expected>=${expect.minStepsToday} actual=${todaySteps.length} on ${expect.stepsDate} (by when or plannedDay)`,
     });
   }
 
@@ -479,10 +527,15 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
   }
 
   if (expect.photoReceived) {
+    // Gap 2 fix: when photoDate is set, only count media from that day, not every day.
+    const mediaCount = expect.photoDate
+      ? snap.inboundMediaDates.filter((d) => d === expect.photoDate).length
+      : snap.inboundMediaCount;
+    const scope = expect.photoDate ? ` on ${expect.photoDate}` : "";
     push({
       check: `day${d}_photo_received`,
-      passed: snap.inboundMediaCount > 0,
-      detail: snap.inboundMediaCount === 0 ? "No inbound media messages" : `${snap.inboundMediaCount} media message(s)`,
+      passed: mediaCount > 0,
+      detail: mediaCount === 0 ? `No inbound media messages${scope}` : `${mediaCount} media message(s)${scope}`,
     });
   }
 
@@ -505,6 +558,18 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
       detail: found.length === 0
         ? `"${expect.forgetTermPresent}" not found in entries, summaries or quotes`
         : `Found in ${found.length} place(s)`,
+    });
+  }
+
+  // Gap 4 fix: assert at least one step with period = "week".
+  if (expect.hasWeeklyStep) {
+    const weekly = snap.steps.filter((s) => s.period === "week");
+    push({
+      check: `day${d}_has_weekly_step`,
+      passed: weekly.length > 0,
+      detail: weekly.length === 0
+        ? `No step with period=week; found periods: ${[...new Set(snap.steps.map((s) => s.period ?? "null"))].join(", ") || "none"}`
+        : `${weekly.length} weekly step(s)`,
     });
   }
 
