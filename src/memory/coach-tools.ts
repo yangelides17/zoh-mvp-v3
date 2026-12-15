@@ -436,7 +436,9 @@ ${memTree}`;
             if (response.stopReason === "max_tokens") {
               if (attempt === 1) {
                 console.error("Forget identification cut off after retry", { testerId: tester.id, topic: topicText });
-                return { ok: false, error: "Could not identify what to forget — please try again." };
+                if (!directEntries.length && !directPages.length) {
+                  return { ok: false, error: "Could not identify what to forget — please try again." };
+                }
               }
               continue;
             }
@@ -448,7 +450,10 @@ ${memTree}`;
             } catch {
               if (attempt === 1) {
                 console.error("Forget identification failed after retry", { testerId: tester.id, topic: topicText });
-                return { ok: false, error: "Could not identify what to forget — please try again." };
+                // #465 F3: if there are direct refs, proceed with those; only fail if note-only
+                if (!directEntries.length && !directPages.length) {
+                  return { ok: false, error: "Could not identify what to forget — please try again." };
+                }
               }
             }
           }
