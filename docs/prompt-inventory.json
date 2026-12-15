@@ -6260,12 +6260,12 @@
    "reason": "they can start right away"
   },
   {
-   "text": "The founder just confirmed the onboarding call. You have the call notes (goal, what they said, rhythm, first milestone). Text a short, warm summary: what their goal is, what they agreed to do (in their words from the call), how often and when, and the first milestone if one was discussed. Then ask for their yes: \"Does that sound right?\" or similar. Nothing else — no steps, no plan, no scheduling. The commitment and rhythm are created from their reply, so this text is what they're saying yes to. When they reply: a clear yes in their own words is saved with make_commitment (goal_title and goal_area for their goal, the commitment as they agreed it on the call) and make_rhythm for when and how often; a correction changes the summary and you ask again, because the yes has to be to what's actually saved.",
+   "text": "The founder confirmed the onboarding call. Text a short, warm summary of their goal, what they agreed to do (in their words), how often and when, and the first milestone if discussed. Take timing from what was agreed (the \"when\" and \"how often\" in the notes), not from side remarks about motivation, because side context is why something might work, not what was agreed. Ask once: \"Does that sound right?\", because one round lets them correct before it's saved. If they correct something, fix it and ask once more. When they confirm — explicitly or by stating what they'll do (\"gym 3x a week\") — call make_commitment with the goal and their words, and make_rhythm, because their own words are what gets saved. Two rounds is the limit, because a third ask feels like the coach isn't listening.",
    "file": "docs/coach-voice.md",
    "where": "After the call (rules: afterCall)",
    "kind": "rule",
    "change": "new",
-   "reason": "because the yes has to be to what's actually saved"
+   "reason": "because their own words are what gets saved"
   },
   {
    "text": "They haven't had their onboarding call yet. Their goal and first step get built on that call, with a person who has heard them out, so until then you're a friendly front desk, not a coach: coaching now would start the conversation the call is for.",

@@ -264,7 +264,8 @@ describe("confirming the first step", () => {
     const me = await tester();
     // #445: they stay in onboarding until their yes by text (make_commitment) moves them to active.
     expect(me).toMatchObject({ phase: "onboarding", goalSlug: "fun_skill" });
-    expect(await call()).toMatchObject({ confirmedBy: "Yanni", planLockedAt: null });
+    // #445: planLockedAt is set at confirm so the hold lifts and the dispatcher can fire follow-ups.
+    expect(await call()).toMatchObject({ confirmedBy: "Yanni", planLockedAt: expect.any(Date) });
     expect(await t.db.select().from(plans).where(eq(plans.testerId, me.id))).toEqual([]);
     expect(await t.db.select().from(stepDays).where(eq(stepDays.testerId, me.id))).toEqual([]);
     expect(await t.db.select().from(testerGoals).where(eq(testerGoals.testerId, me.id))).toEqual([]);
@@ -284,8 +285,8 @@ describe("during the call, before the plan is locked", () => {
     coachModel.script("Glad that's right!");
     await text("yeah that's what we said");
     const system = coachModel.requests.at(-1)!.system.map((b) => b.text).join("\n");
-    expect(system).toContain("The founder just confirmed the onboarding call.");
-    expect(system).toContain("a clear yes in their own words is saved with make_commitment");
+    expect(system).toContain("The founder confirmed the onboarding call.");
+    expect(system).toContain("call make_commitment with the goal and their words");
     expect(system).not.toContain('ONBOARDING (phase "onboarding")');
     expect(coachModel.stateOf()).toContain("Goal picked on their call:");
     expect(coachModel.requests.at(-1)!.tools.map((x) => x.name)).toEqual(expect.arrayContaining(["make_commitment", "make_rhythm"]));
@@ -307,7 +308,7 @@ describe("during the call, before the plan is locked", () => {
       now = zonedTime(date, hhmm, TZ);
       await scheduler.tick();
     }
-    // No texts sent: the hold blocks all entries.
+    // No texts sent: no planner has run to create entries, and the tester is in onboarding phase.
     expect(sent().length).toBe(before);
     expect((await tester()).autoTextsPausedAt).toBeNull();
   });
@@ -342,19 +343,22 @@ describe("locking the plan by text (#283)", () => {
     return runTool(t.db, s.state, "make_commitment", { goal_page_id: s.goal, text: "Practice the cube 10 minutes a day", quoted_yes: quoted, source_message: s.message }, now);
   };
 
-  it("their clear yes makes the commitment, lifts the hold, and ZOH's own texts can go again", async () => {
+  it("their clear yes makes the commitment, moves them to active, and ZOH's own texts can go", async () => {
     // Their texts are stored at the real time, and a yes has to be recent.
     now = new Date();
     await confirmed();
-    // Not their words: no commitment, and the hold stays.
+    // #445: the hold lifts at confirm, so planLockedAt is already set and the call hold is off.
+    expect((await call())!.planLockedAt).toEqual(expect.any(Date));
+    const { callHold } = await import("../src/onboarding/call.js");
+    expect(await callHold(t.db, (await tester()).id)).toBe(false);
+
+    // Not their words: no commitment, still in onboarding.
     const notIt = await commit("ok", "I'm in");
     expect(notIt.ok).toBe(false);
-    expect((await call())!.planLockedAt).toBeNull();
-    expect((await sendChecks(t.db, await tester(), now))).toMatchObject({ blocked: true, reason: "onboarding call under way" });
+    expect((await tester()).phase).toBe("onboarding");
 
     const made = await commit("I'm in!", "I'm in");
     expect(made.ok ? "" : made.error).toBe("");
-    expect((await call())!.planLockedAt).toEqual(now);
     expect((await tester()).phase).toBe("active");
     // The hold is off: the call's rules are no longer loaded, and a text ZOH starts isn't held for the call.
     expect((await loadCoachState(t.db, await tester(), { now, isFirstText: false })).onboardingCall).toBeUndefined();
@@ -362,17 +366,17 @@ describe("locking the plan by text (#283)", () => {
     expect(await sendChecks(t.db, await tester(), now)).not.toMatchObject({ reason: "onboarding call under way" });
   });
 
-  it("#300: a founder's lock never stands in for their yes: it lifts a hold only once they've committed by text", async () => {
+  it("#300: a founder's lock is unnecessary after confirm: the hold lifts at confirm (#445)", async () => {
     now = new Date();
     await text("hi");
     // Not before the first step is confirmed.
     expect((await form("lock", {})).statusCode).toBe(409);
     await confirmed();
+    // #445: planLockedAt is set at confirm, so a founder lock attempt says "already locked".
     const refused = await form("lock", {});
     expect(refused.statusCode).toBe(409);
-    expect(refused.body).toContain("They haven&#39;t agreed to anything by text yet");
-    expect((await call())!.planLockedAt).toBeNull();
-    // Their yes lifts it; after that there's nothing left for a founder to lock.
+    expect((await call())!.planLockedAt).toEqual(expect.any(Date));
+    // Their yes moves them to active; after that there's nothing left for a founder to lock.
     expect((await commit("I'm in!", "I'm in")).ok).toBe(true);
     expect((await form("lock", {})).statusCode).toBe(409);
     expect(await page()).toContain("After the call");
@@ -392,22 +396,24 @@ describe("locking the plan by text (#283)", () => {
     const tools = String(mine!.timings.tools);
     expect(tools).toMatch(/^save_name \(/);
     expect(tools).toContain("\nrefused make_commitment:");
-    expect((await call())!.planLockedAt).toBeNull();
+    // #445: planLockedAt is set at confirm, not by commitment. A refused commitment doesn't change it.
+    expect((await call())!.planLockedAt).toEqual(expect.any(Date));
   });
 
-  it("the panel shows the box while they're being onboarded, and after their yes (#284) moves on to after the call", async () => {
+  it("the panel shows the box while they're being onboarded, and after confirm (#445) moves to after the call", async () => {
     now = new Date();
     await text("hi");
     await upload();
     expect(await page()).toContain("Confirm and text the first step");
     await form("box", { confirm: "1", ...BOX });
-    expect(await page()).toContain("ZOH texted the first step");
+    // #445: planLockedAt is set at confirm, so the page jumps straight to "After the call".
+    const afterConfirm = await page();
+    expect(afterConfirm).not.toContain("Confirm and text the first step");
+    expect(afterConfirm).toContain("After the call");
+    expect(afterConfirm).toContain("I get stuck after the white cross");
     const made = await commit("I'm in", "I'm in");
     expect(made.ok ? "" : made.error).toBe("");
     const html = await page();
-    expect(html).not.toContain("Confirm and text the first step");
-    expect(html).not.toContain("ZOH texted the first step");
     expect(html).toContain("After the call");
-    expect(html).toContain("I get stuck after the white cross");
   });
 });
