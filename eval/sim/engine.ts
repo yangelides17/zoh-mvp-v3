@@ -411,9 +411,9 @@ async function executeAction(
 
     case "send_photo": {
       const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
-      // Register in the sim media store so the pipeline can fetch it
-      const mediaUrl = `https://eval.media/photo/sim-${Date.now()}.jpg`;
-      registerSimMedia(mediaUrl, imgBuf, "image/jpeg");
+      // Register in the sim media store so the pipeline can fetch it (images are PNG from sharp)
+      const mediaUrl = `https://eval.media/photo/sim-${Date.now()}.png`;
+      registerSimMedia(mediaUrl, imgBuf, "image/png");
 
       const caption = action.text ?? "";
       entries.push({

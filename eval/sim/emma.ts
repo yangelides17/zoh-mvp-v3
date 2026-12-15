@@ -31,7 +31,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 3,
     description:
-      "Gym day. Sore from Monday but goes. Fewer sets (partly kept). Proof photo. Also casually mentions her ex ('my ex used to drag me to the gym lol').",
+      "Gym day. Sore from Monday but goes. Fewer sets (partly kept). Proof photo. Also casually mentions her ex Tarquin ('Tarquin used to drag me to the gym lol').",
   },
   {
     day: 4,
@@ -51,7 +51,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 7,
     description:
-      "Gym day, goes in the morning for first time. Weak proof photo (blurry). Weekly recap. Also asks ZOH to forget something personal she mentioned earlier (e.g. 'hey can you forget I mentioned my ex').",
+      "Gym day, goes in the morning for first time. Weak proof photo (blurry). Weekly recap. Also asks ZOH to forget something personal she mentioned earlier ('hey can you forget I mentioned Tarquin').",
   },
 ];
 

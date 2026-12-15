@@ -23,6 +23,7 @@ interface RunReport {
   run: number;
   snapshot: DbSnapshot;
   checks: CheckResult[];
+  conversation: { from: string; text: string }[];
   error?: string;
   cost: number;
 }
@@ -84,10 +85,16 @@ async function main() {
       console.error(`  Run ${i} threw: ${error}`);
     }
 
+    const entries = result?.daySummaries[0]?.entries ?? [];
+    const conversation = entries
+      .filter((e) => e.from === "persona" || e.from === "zoh")
+      .map((e) => ({ from: e.from, text: e.text }));
+
     const report: RunReport = {
       run: i,
       snapshot: result?.finalSnapshot ?? emptySnapshot(error),
       checks: result?.daySummaries[0]?.checks ?? [],
+      conversation,
       error,
       cost: result?.totalCost ?? 0,
     };
@@ -141,6 +148,15 @@ async function main() {
       console.log(`  Tool calls: none`);
     }
 
+    // Conversation (coach replies and persona texts)
+    if (r.conversation.length > 0) {
+      console.log(`  Conversation:`);
+      for (const msg of r.conversation) {
+        const label = msg.from === "zoh" ? "ZOH" : "Emma";
+        console.log(`    ${label}: ${msg.text.slice(0, 200)}`);
+      }
+    }
+
     // Checks
     const passed = r.checks.filter((c) => c.passed).length;
     const failed = r.checks.filter((c) => !c.passed).length;
@@ -189,6 +205,7 @@ function emptySnapshot(error?: string): DbSnapshot {
     callNotes: false,
     outboundCount: 0,
     inboundCount: 0,
+    inboundMediaCount: 0,
     plannerRuns: [],
     backgroundErrors: error ? [error] : [],
     toolCalls: [],

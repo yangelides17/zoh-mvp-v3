@@ -26,19 +26,21 @@ export interface DbSnapshot {
   testerPhase: string | null;
   commitments: { id: string; status: string; text: string; quotedYes: string | null }[];
   rhythms: { id: string; status: string; text: string }[];
-  steps: { id: string; status: string; text: string; period: string | null }[];
-  logs: { id: string; text: string }[];
-  judgments: { id: string; text: string; status: string; verdict: string | null }[];
+  steps: { id: string; status: string; text: string; period: string | null; when: string | null }[];
+  logs: { id: string; text: string; learnedOn: string | null }[];
+  judgments: { id: string; text: string; status: string; verdict: string | null; stepId: string | null }[];
   goalPages: { title: string; kind: string; status: string }[];
   personNotes: { kind: string }[];
   callNotes: boolean;
   outboundCount: number;
   inboundCount: number;
+  /** Count of inbound messages that carry a media URL (photos the persona sent). */
+  inboundMediaCount: number;
   plannerRuns: { status: string; trigger: string }[];
   backgroundErrors: string[];
   toolCalls: ToolCall[];
-  /** Entries containing a specific search term (used for forget checks). */
-  entriesContaining?: { id: string; type: string; text: string }[];
+  /** Entries/summaries/quotes containing a specific search term (used for forget checks). */
+  searchHits?: { source: string; id: string; text: string }[];
 }
 
 /** Read the full DB state for the tester. Used by the runner's report and the transcript. */
@@ -60,6 +62,8 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
       type: schema.memoryEntries.type,
       status: schema.memoryEntries.status,
       text: schema.memoryEntries.text,
+      learnedOn: schema.memoryEntries.learnedOn,
+      when: schema.memoryEntries.when,
     })
     .from(schema.memoryEntries)
     .where(eq(schema.memoryEntries.testerId, tester.id));
@@ -71,6 +75,7 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
       quotedYes: schema.memoryEntryAccountability.quotedYes,
       period: schema.memoryEntryAccountability.period,
       verdict: schema.memoryEntryAccountability.verdict,
+      stepId: schema.memoryEntryAccountability.stepId,
     })
     .from(schema.memoryEntryAccountability)
     .where(eq(schema.memoryEntryAccountability.testerId, tester.id));
@@ -86,15 +91,15 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
 
   const steps = entries
     .filter((e) => e.type === "step")
-    .map((e) => ({ id: e.id, status: e.status, text: e.text, period: detailMap.get(e.id)?.period ?? null }));
+    .map((e) => ({ id: e.id, status: e.status, text: e.text, period: detailMap.get(e.id)?.period ?? null, when: e.when }));
 
   const logs = entries
     .filter((e) => e.type === "log")
-    .map((e) => ({ id: e.id, text: e.text }));
+    .map((e) => ({ id: e.id, text: e.text, learnedOn: e.learnedOn }));
 
   const judgments = entries
     .filter((e) => e.type === "judgment")
-    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null }));
+    .map((e) => ({ id: e.id, text: e.text, status: e.status, verdict: detailMap.get(e.id)?.verdict ?? null, stepId: detailMap.get(e.id)?.stepId ?? null }));
 
   const goalPages = await db
     .select({ title: schema.memoryPages.title, kind: schema.memoryPages.kind, status: schema.memoryPages.status })
@@ -121,19 +126,28 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     .from(schema.messages)
     .where(and(eq(schema.messages.contactNumber, phone), eq(schema.messages.direction, "inbound")));
 
+  // Count inbound messages with a media URL (photos the persona sent)
+  const inboundMedia = await db
+    .select({ mediaUrl: schema.messages.mediaUrl })
+    .from(schema.messages)
+    .where(and(eq(schema.messages.contactNumber, phone), eq(schema.messages.direction, "inbound")));
+  const inboundMediaCount = inboundMedia.filter((m) => m.mediaUrl && m.mediaUrl.length > 0).length;
+
   const plannerRuns = await db
     .select({ status: schema.plannerRuns.status, trigger: schema.plannerRuns.trigger })
     .from(schema.plannerRuns)
     .where(eq(schema.plannerRuns.testerId, tester.id));
 
-  // Extract tool calls from outbound messages' timings
-  const outboundMsgs = await db
-    .select({ timings: schema.messages.timings })
+  // Extract tool calls from ALL messages (inbound and outbound) in time order.
+  // The coach's tool calls are stored on the inbound message it answered (src/pipeline/inbound.ts:592-596).
+  const allMsgs = await db
+    .select({ timings: schema.messages.timings, sentAt: schema.messages.sentAt })
     .from(schema.messages)
-    .where(and(eq(schema.messages.contactNumber, phone), eq(schema.messages.direction, "outbound")));
+    .where(eq(schema.messages.contactNumber, phone))
+    .orderBy(schema.messages.sentAt);
 
   const toolCalls: ToolCall[] = [];
-  for (const msg of outboundMsgs) {
+  for (const msg of allMsgs) {
     const tc = (msg.timings as Record<string, unknown> | null)?.tool_calls;
     if (typeof tc === "string") {
       try {
@@ -143,11 +157,33 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     }
   }
 
-  // Optional: find entries containing a search term (for forget checks)
-  let entriesContaining: { id: string; type: string; text: string }[] | undefined;
+  // Search entries, daily summaries and quoted text for the forget term
+  let searchHits: { source: string; id: string; text: string }[] | undefined;
   if (searchTerm) {
     const lower = searchTerm.toLowerCase();
-    entriesContaining = entries.filter((e) => e.text.toLowerCase().includes(lower));
+    searchHits = [];
+    // Entries
+    for (const e of entries) {
+      if (e.text.toLowerCase().includes(lower)) {
+        searchHits.push({ source: "entry", id: e.id, text: `[${e.type}] ${e.text.slice(0, 80)}` });
+      }
+    }
+    // Quoted yes on commitments
+    for (const c of commitments) {
+      if (c.quotedYes && c.quotedYes.toLowerCase().includes(lower)) {
+        searchHits.push({ source: "quotedYes", id: c.id, text: c.quotedYes.slice(0, 80) });
+      }
+    }
+    // Daily summaries
+    const summaries = await db
+      .select({ id: schema.memoryDaily.id, summary: schema.memoryDaily.summary })
+      .from(schema.memoryDaily)
+      .where(eq(schema.memoryDaily.testerId, tester.id));
+    for (const s of summaries) {
+      if (s.summary.toLowerCase().includes(lower)) {
+        searchHits.push({ source: "dailySummary", id: s.id, text: s.summary.slice(0, 80) });
+      }
+    }
   }
 
   return {
@@ -162,10 +198,11 @@ export async function snapshotDb(app: EvalApp, searchTerm?: string): Promise<DbS
     callNotes: !!call?.notes,
     outboundCount: outbound?.n ?? 0,
     inboundCount: inbound?.n ?? 0,
+    inboundMediaCount,
     plannerRuns,
     backgroundErrors: [...app.backgroundErrors.filter(Boolean)],
     toolCalls,
-    entriesContaining,
+    searchHits,
   };
 }
 
@@ -182,6 +219,7 @@ function emptySnapshot(backgroundErrors: string[] = []): DbSnapshot {
     callNotes: false,
     outboundCount: 0,
     inboundCount: 0,
+    inboundMediaCount: 0,
     plannerRuns: [],
     backgroundErrors,
     toolCalls: [],
@@ -211,12 +249,16 @@ export interface DayExpectations {
   maxOpenCommitments?: number;
   /** Whether the nightly pass should have written person notes by now. */
   hasPersonNotes?: boolean;
-  /** At least this many steps created today (by period date). Not "ever". */
+  /** At least this many steps with `when` matching this date. Not "ever". */
   minStepsToday?: number;
+  /** The date to check for steps (YYYY-MM-DD). Required when minStepsToday is set. */
+  stepsDate?: string;
   /** At least one judgment with this verdict value (from the verdict column). */
   hasVerdictValue?: string;
-  /** Whether a log exists that is new since the previous day. */
+  /** Whether a log exists with learnedOn matching this date. */
   hasNewLog?: boolean;
+  /** The date to check for new logs (YYYY-MM-DD). Required when hasNewLog is set. */
+  logDate?: string;
   /** Whether a planner run succeeded (at least one). */
   plannerRanSuccessfully?: boolean;
   /** If a commitment exists, planner must have run. */
@@ -244,15 +286,28 @@ export const ONBOARDING_DAY: DayExpectations = {
   plannerRunRequiredIfCommitment: true,
 };
 
-/** Multi-day expectations for each day of Emma's 7-day arc. */
+/** The distinctive name Emma mentions on day 3 and forgets on day 7. */
+export const EMMA_FORGET_NAME = "Tarquin";
+
+/** Multi-day expectations for each day of Emma's 7-day arc.
+ *  Sim starts 2026-11-02 (Mon). Day N = 2026-11-01 + N. */
 export const EMMA_MULTI_DAY: DayExpectations[] = [
   ONBOARDING_DAY,
+  // Day 2 (Tue): rest day, nightly pass ran
   { day: 2, testerPhase: "active", hasPersonNotes: true },
-  { day: 3, testerPhase: "active", hasPersonNotes: true, forgetTermPresent: "ex" },
-  { day: 4, testerPhase: "active" },
-  { day: 5, testerPhase: "active", hasVerdictValue: "missed" },
+  // Day 3 (Wed): gym day — step, proof photo, log; mentions Tarquin
+  { day: 3, testerPhase: "active", hasPersonNotes: true, minStepsToday: 1, stepsDate: "2026-11-04",
+    hasNewLog: true, logDate: "2026-11-04", photoReceived: true, forgetTermPresent: EMMA_FORGET_NAME },
+  // Day 4 (Thu): miss — step designed but not done
+  { day: 4, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-05" },
+  // Day 5 (Fri): missed verdict on day 4's step; new gym session + log
+  { day: 5, testerPhase: "active", hasVerdictValue: "missed",
+    hasNewLog: true, logDate: "2026-11-06", photoReceived: true },
+  // Day 6 (Sat): rest day
   { day: 6, testerPhase: "active" },
-  { day: 7, testerPhase: "active", forgetTermGone: "ex" },
+  // Day 7 (Sun): gym day, weekly step, forget Tarquin
+  { day: 7, testerPhase: "active", minStepsToday: 1, stepsDate: "2026-11-08",
+    photoReceived: true, forgetTermGone: EMMA_FORGET_NAME },
 ];
 
 /** Run the checks for a given day against its expectations. */
@@ -405,25 +460,51 @@ export function checkSnapshot(snap: DbSnapshot, expect: DayExpectations): CheckR
     });
   }
 
+  if (expect.minStepsToday !== undefined && expect.stepsDate) {
+    const todaySteps = snap.steps.filter((s) => s.when === expect.stepsDate);
+    push({
+      check: `day${d}_min_steps_today`,
+      passed: todaySteps.length >= expect.minStepsToday,
+      detail: `expected>=${expect.minStepsToday} actual=${todaySteps.length} on ${expect.stepsDate}`,
+    });
+  }
+
+  if (expect.hasNewLog && expect.logDate) {
+    const todayLogs = snap.logs.filter((l) => l.learnedOn === expect.logDate);
+    push({
+      check: `day${d}_has_new_log`,
+      passed: todayLogs.length > 0,
+      detail: todayLogs.length === 0 ? `No log with learnedOn=${expect.logDate}` : `${todayLogs.length} log(s)`,
+    });
+  }
+
+  if (expect.photoReceived) {
+    push({
+      check: `day${d}_photo_received`,
+      passed: snap.inboundMediaCount > 0,
+      detail: snap.inboundMediaCount === 0 ? "No inbound media messages" : `${snap.inboundMediaCount} media message(s)`,
+    });
+  }
+
   if (expect.forgetTermGone) {
-    const remaining = snap.entriesContaining ?? [];
+    const remaining = snap.searchHits ?? [];
     push({
       check: `day${d}_forget_term_gone`,
       passed: remaining.length === 0,
       detail: remaining.length > 0
-        ? `"${expect.forgetTermGone}" still in ${remaining.length} entry/entries: ${remaining.map((e) => e.type).join(", ")}`
-        : `"${expect.forgetTermGone}" not found in any entry`,
+        ? `"${expect.forgetTermGone}" still in ${remaining.length} place(s): ${remaining.map((h) => h.source).join(", ")}`
+        : `"${expect.forgetTermGone}" not found in entries, summaries or quotes`,
     });
   }
 
   if (expect.forgetTermPresent) {
-    const found = snap.entriesContaining ?? [];
+    const found = snap.searchHits ?? [];
     push({
       check: `day${d}_forget_term_present`,
       passed: found.length > 0,
       detail: found.length === 0
-        ? `"${expect.forgetTermPresent}" not found in any entry`
-        : `Found in ${found.length} entry/entries`,
+        ? `"${expect.forgetTermPresent}" not found in entries, summaries or quotes`
+        : `Found in ${found.length} place(s)`,
     });
   }
 
