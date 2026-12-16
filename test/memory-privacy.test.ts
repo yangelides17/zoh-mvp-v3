@@ -9,6 +9,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
+import type { ToolCallRecord } from "../src/claude/replier.js";
 import {
   memoryEntries,
   memoryEntryAccountability,
@@ -114,22 +115,22 @@ describe("item 1: forget confirmed_with", () => {
     );
 
     const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
+    // Capture tool calls via onToolCall, as the pipeline does
+    const capturedCalls: ToolCallRecord[] = [];
     const reply1 = await coach.reply({
       tester, now: new Date(NOW.getTime() + 60_000), messageId: forgetMsg.id,
       turns: [{ role: "user", text: "forget about the reading thing" }],
+      onToolCall: (tc) => capturedCalls.push(tc),
     });
     expect(reply1).toContain("would end");
 
-    // Store the outbound message with tool_calls in timings (as the pipeline would)
-    const toolCalls = model.requests[0] ? [{
-      name: "forget",
-      input: JSON.stringify({ note: "the reading thing", facts: [eref(commitment.id)] }),
-      error: `This would end a commitment or rhythm: commitment: "Read 30 pages every day". Confirm with them before proceeding.`,
-    }] : [];
+    // Store tool_calls on the inbound message's timings (as the pipeline does in inbound.ts)
+    await db.update(messages).set({ timings: { tool_calls: JSON.stringify(capturedCalls) } }).where(eq(messages.id, forgetMsg.id));
+    // Store the outbound with inReplyTo pointing to the inbound (as the pipeline does)
     const [outMsg] = await db.insert(messages).values({
       direction: "outbound", contactNumber: tester.phone,
       content: reply1,
-      timings: { tool_calls: JSON.stringify(toolCalls) },
+      inReplyTo: forgetMsg.id,
       createdAt: new Date(NOW.getTime() + 90_000),
     }).returning() as [Message];
 
@@ -180,16 +181,18 @@ describe("item 1: forget confirmed_with", () => {
       content: "forget about the reading thing", createdAt: new Date(NOW.getTime() + 60_000),
     }).returning() as [Message];
 
-    // ZOH asked first (outbound with tool_calls showing a previous forget that got "would end")
-    const toolCalls = [{
+    // ZOH asked first: tool_calls stored on the inbound's timings (as the pipeline does),
+    // outbound with inReplyTo pointing to that inbound.
+    const toolCalls: ToolCallRecord[] = [{
       name: "forget",
       input: JSON.stringify({ note: "the reading thing", facts: [eref(commitment.id)] }),
-      error: `This would end a commitment or rhythm: commitment: "Read 30 pages every day". Confirm with them before proceeding.`,
+      error: `[${eref(commitment.id)}] This would end a commitment or rhythm: commitment: "Read 30 pages every day". Confirm with them before proceeding.`,
     }];
+    await db.update(messages).set({ timings: { tool_calls: JSON.stringify(toolCalls) } }).where(eq(messages.id, forgetMsg.id));
     await db.insert(messages).values({
       direction: "outbound", contactNumber: tester.phone,
       content: "That would end your reading commitment. Go ahead?",
-      timings: { tool_calls: JSON.stringify(toolCalls) },
+      inReplyTo: forgetMsg.id,
       createdAt: new Date(NOW.getTime() + 90_000),
     });
 
@@ -527,20 +530,20 @@ describe("item 6: a 'no' changes nothing", () => {
     );
 
     const coach1 = createCoach({ db, model: model1, checker: new FakeClaudeModel("SAFE") });
+    // Capture tool calls via onToolCall, as the pipeline does
+    const capturedCalls1: ToolCallRecord[] = [];
     const reply1 = await coach1.reply({
       tester, now: new Date(NOW.getTime() + 60_000), messageId: forgetMsg.id,
       turns: [{ role: "user", text: "forget about the reading thing" }],
+      onToolCall: (tc) => capturedCalls1.push(tc),
     });
 
-    // ZOH's outbound stored with tool_calls
+    // Store tool_calls on the inbound's timings (as the pipeline does), outbound with inReplyTo
+    await db.update(messages).set({ timings: { tool_calls: JSON.stringify(capturedCalls1) } }).where(eq(messages.id, forgetMsg.id));
     await db.insert(messages).values({
       direction: "outbound", contactNumber: tester.phone,
       content: reply1,
-      timings: { tool_calls: JSON.stringify([{
-        name: "forget",
-        input: JSON.stringify({ note: "the reading thing", facts: [eref(commitment.id)] }),
-        error: `This would end a commitment: commitment: "Read 30 pages every day". Confirm with them before proceeding.`,
-      }]) },
+      inReplyTo: forgetMsg.id,
       createdAt: new Date(NOW.getTime() + 90_000),
     });
 

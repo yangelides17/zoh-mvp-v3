@@ -441,14 +441,22 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
 
   it("a second forget with the person's confirmation ends the commitment", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
+    const commitRef = `e:${committed.commitment.id.slice(0, 8)}`;
 
-    // ZOH's outbound message with tool_calls showing a previous forget that got "would end"
+    // The inbound that triggered round 1, with tool_calls recorded on it (as the pipeline does).
+    const [triggerMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "forget the gym commitment",
+      timings: { tool_calls: JSON.stringify([{
+        name: "forget", input: "{}", error: `[${commitRef}] This would end a commitment. Confirm with them before proceeding.`,
+      }]) },
+      createdAt: new Date("2026-12-01T14:03:00Z"),
+    }).returning();
+    // ZOH's outbound with inReplyTo pointing to the inbound (no tool_calls on it)
     await db.insert(messages).values({
       direction: "outbound", contactNumber: "+19085550100",
       content: "That would end your gym commitment. Go ahead?",
-      timings: { tool_calls: JSON.stringify([{
-        name: "forget", input: "{}", error: 'This would end a commitment: commitment: "Go to the gym". Confirm with them before proceeding.',
-      }]) },
+      inReplyTo: triggerMsg!.id,
       createdAt: new Date("2026-12-01T14:04:00Z"),
     });
 
@@ -491,14 +499,22 @@ describe("G2 · forget asks before ending a commitment (F12, DEC-18)", () => {
 
   it("a 'no' changes nothing: the commitment stays open", async () => {
     const committed = await seedCommitment(db, tester, baseNow);
+    const commitRef = `e:${committed.commitment.id.slice(0, 8)}`;
 
-    // ZOH asked first
+    // The inbound that triggered round 1, with tool_calls on it
+    const [triggerMsg] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "forget the gym commitment",
+      timings: { tool_calls: JSON.stringify([{
+        name: "forget", input: "{}", error: `[${commitRef}] This would end a commitment. Confirm with them before proceeding.`,
+      }]) },
+      createdAt: new Date("2026-12-01T13:58:00Z"),
+    }).returning();
+    // ZOH's outbound with inReplyTo
     await db.insert(messages).values({
       direction: "outbound", contactNumber: "+19085550100",
       content: "That would end your gym commitment. Go ahead?",
-      timings: { tool_calls: JSON.stringify([{
-        name: "forget", input: "{}", error: 'This would end a commitment: commitment: "Go to the gym". Confirm with them before proceeding.',
-      }]) },
+      inReplyTo: triggerMsg!.id,
       createdAt: new Date("2026-12-01T13:59:00Z"),
     });
 

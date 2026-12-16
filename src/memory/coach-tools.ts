@@ -39,6 +39,33 @@ import {
 // sensitiveCheck imported lazily to avoid circular imports through keeper.ts → coach.ts
 const loadSensitiveCheck = () => import("./writer.js").then((m) => m.sensitiveCheck);
 
+/** Check whether a message's timings contain a forget tool call whose error/result mentions "would end". */
+function checkForgetToolCalls(timings: Record<string, unknown> | null): boolean {
+  return extractForgetRefusal(timings) !== null;
+}
+
+/**
+ * Extract e: refs from a forget tool call's "would end" refusal stored in a message's timings.
+ * Returns the array of e: refs if found, or null if no matching refusal exists.
+ * The refusal format puts [e:abcd1234] tags first so they survive the 500-char truncation.
+ */
+function extractForgetRefusal(timings: Record<string, unknown> | null): string[] | null {
+  const raw = timings?.tool_calls;
+  if (!raw) return null;
+  try {
+    const calls = JSON.parse(String(raw)) as { name: string; error?: string; result?: string }[];
+    for (const c of calls) {
+      if (c.name !== "forget") continue;
+      const text = c.error ?? c.result ?? "";
+      if (!text.includes("would end")) continue;
+      // Extract [e:xxxxxxxx] refs from the refusal text
+      const refs = [...text.matchAll(/\[e:([a-f0-9]{8})\]/g)].map(m => `e:${m[1]}`);
+      return refs;
+    }
+    return null;
+  } catch { return null; }
+}
+
 /**
  * The coach's memory tools (spec: GitHub issue "Coach memory"): saving a stated preference the
  * moment it's said, forgetting, and looking things up. Lookups are capped per reply in code.
@@ -494,7 +521,9 @@ ${memTree}`;
         {
           const { getAccountabilityDetail } = await import("./store.js");
           const wouldEnd: { entryId: string; text: string; type: string }[] = [];
-          for (const eid of forgottenEntryIds) {
+          // Deduplicate: facts and identifier may both find the same entry
+          const uniqueEntryIds = [...new Set(forgottenEntryIds)];
+          for (const eid of uniqueEntryIds) {
             const detail = await getAccountabilityDetail(db, eid);
             if (!detail?.quoteMessageId) continue;
             // This entry is a commitment or rhythm with a quoted yes — forgetting it would end it
@@ -504,27 +533,49 @@ ${memTree}`;
             }
           }
           if (wouldEnd.length > 0) {
+            // #465 item 2: include e: refs FIRST in the refusal text so they survive the 500-char
+            // truncation of tool_calls. On the second call, we extract these refs from the previous
+            // refusal and compare them to verify "the yes was about the same thing".
+            const refTags = wouldEnd.map(w => `[${entryRef(w.entryId)}]`).join(" ");
             const list = wouldEnd.map(w => `${w.type}: "${w.text}"`).join("; ");
+            const refusalMsg = (n: number) => `${refTags} This would end ${n === 1 ? "a" : n} commitment${n > 1 ? "s" : ""} or rhythm${n > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.`;
             // #465 F12: if the coach provides confirmed_with (the person's words), verify and proceed
             if (confirmed_with) {
               // "ZOH asked first" check: the most recent outbound message must have a forget
               // tool call whose result mentions "would end", proving ZOH asked before confirming.
+              // Tool calls are stored on the INBOUND message that triggered the reply (via onToolCall
+              // in inbound.ts), not on the outbound. The outbound's inReplyTo points to that inbound.
+              // For texts ZOH starts (wakeup.ts), tool_calls are on the outbound itself.
               const { desc: descOp } = await import("drizzle-orm");
               const [lastOut] = await db.select().from(messages)
                 .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "outbound")))
                 .orderBy(descOp(messages.createdAt)).limit(1);
               let zohAsked = false;
+              let previousRefusalRefs: string[] = [];
               if (lastOut) {
-                const raw = (lastOut.timings as Record<string, unknown>)?.tool_calls;
-                if (raw) {
-                  try {
-                    const calls = JSON.parse(String(raw)) as { name: string; error?: string; result?: string }[];
-                    zohAsked = calls.some(c => c.name === "forget" && ((c.error && c.error.includes("would end")) || (c.result && c.result.includes("would end"))));
-                  } catch { /* malformed JSON: treat as not asked */ }
+                // Check the outbound's own timings (for texts ZOH starts, where wakeup.ts saves them on the outbound)
+                const outCheck = extractForgetRefusal(lastOut.timings);
+                if (outCheck) { zohAsked = true; previousRefusalRefs = outCheck; }
+                // Also check the inbound it replied to (normal replies save tool_calls there)
+                if (!zohAsked && lastOut.inReplyTo) {
+                  const [inboundMsg] = await db.select().from(messages).where(eq(messages.id, lastOut.inReplyTo)).limit(1);
+                  if (inboundMsg) {
+                    const inCheck = extractForgetRefusal(inboundMsg.timings);
+                    if (inCheck) { zohAsked = true; previousRefusalRefs = inCheck; }
+                  }
                 }
               }
               if (!zohAsked) {
                 return { ok: false, error: "ZOH must ask about ending a commitment before you can confirm." };
+              }
+              // #465 item 2: the yes must be for the same thing. Compare the e: refs from the
+              // previous refusal against the e: refs of what THIS call would end.
+              const currentRefs = wouldEnd.map(w => entryRef(w.entryId)).sort();
+              const prevSorted = previousRefusalRefs.sort();
+              const sameRefs = currentRefs.length === prevSorted.length && currentRefs.every((r, i) => r === prevSorted[i]);
+              if (!sameRefs) {
+                // The confirmation was about different commitments; return a fresh refusal
+                return { ok: false, error: refusalMsg(wouldEnd.length) };
               }
               const { findQuotedYes } = await import("../planning/verify.js");
               const confirmCheck = await findQuotedYes(db, tester, confirmed_with, at);
@@ -541,11 +592,11 @@ ${memTree}`;
                 // Continue with the rest of the forget flow (don't return)
               } else {
                 // Confirmation words not found in recent messages
-                return { ok: false, error: `This would end ${wouldEnd.length === 1 ? "a" : wouldEnd.length} commitment${wouldEnd.length > 1 ? "s" : ""} or rhythm${wouldEnd.length > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.` };
+                return { ok: false, error: refusalMsg(wouldEnd.length) };
               }
             } else {
               // No confirmation: return what would end, so the coach can ask the person
-              return { ok: false, error: `This would end ${wouldEnd.length === 1 ? "a" : wouldEnd.length} commitment${wouldEnd.length > 1 ? "s" : ""} or rhythm${wouldEnd.length > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.` };
+              return { ok: false, error: refusalMsg(wouldEnd.length) };
             }
           }
         }
@@ -750,6 +801,14 @@ ${memTree}`;
       const quoteCheck = await findQuotedYes(db, tester, quoted_words, at);
       if (!quoteCheck.ok) return { ok: false, error: quoteCheck.error };
       await updatePage(db, goalPage, { status }, at);
+      // #465 item 3: close_goal cascades to its open commitments, each of which cascades to its dependents
+      const goalEntries = await getEntries(db, goalPage.id);
+      for (const e of goalEntries) {
+        if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
+          await closeEntry(db, e, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook, { allowAccountability: true });
+          await dropCommitmentDependents(db, e.id, at);
+        }
+      }
       return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 
