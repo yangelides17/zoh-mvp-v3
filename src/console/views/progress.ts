@@ -30,7 +30,7 @@ function pauseText(p: Pause, timeZone: string): string {
     `Paused ${shortDay(localDate(p.startedAt, timeZone))}`,
     p.until && `said back ${shortDay(p.until)}`,
     p.endedAt ? `ended ${dayAndTime(p.endedAt, timeZone)}${p.endedBy ? ` (${PAUSE_ENDS[p.endedBy]})` : ""}` : "ongoing",
-    p.reason && `"${p.reason}"`,
+    p.reason && `\u201c${p.reason}\u201d`,
   ]
     .filter(Boolean)
     .join(" · ");
