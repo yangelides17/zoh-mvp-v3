@@ -39,7 +39,7 @@ import { installShiftedDate, SimClock, currentWeekMonday, RealDate } from "./shi
 import { createLeakChecker, type LeakHit } from "./leak-check.js";
 import * as schema from "../../src/db/schema.js";
 import { guessTimeZone } from "../../src/testers/area-codes.js";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 // ---- Constants ----
 
@@ -154,8 +154,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
   // Cost tracking with full logging and leak checking
   const meter = createMeter();
-  const restoreFetch = guardFetchWithLogger(meter, simLogger, clock.now.bind(clock), leakChecker);
   const allLeakHits: LeakHit[] = [];
+  const restoreFetch = guardFetchWithLogger(meter, simLogger, clock.now.bind(clock), leakChecker, allLeakHits);
 
   // Print model and effort at start
   const coachModel = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
@@ -347,17 +347,25 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
         // Ask the persona and execute their actions
         const result = await askAndAct(personaModel, persona, app, entries, timeZone, day, todayStr, dayHistories, journalEntries, callNotes, unreadTexts, simLogger, leakChecker, allLeakHits, opts);
+        exchangeCount++;
 
         if (result.silent) {
           if (result.silentUntil) {
-            silentUntil = zonedDate(dayDate, result.silentUntil, timeZone);
-            if (silentUntil <= clock.now()) {
-              // Invalid time — wait until next check-in window
+            // "until 07:30" said at 22:00 means TOMORROW morning, not today.
+            let target = zonedDate(dayDate, result.silentUntil, timeZone);
+            if (target <= clock.now()) {
+              target = zonedDate(nextDayDate, result.silentUntil, timeZone);
+            }
+            if (target <= clock.now()) {
+              // Still invalid — wait until the next check-in window.
               silentUntil = undefined;
-              lastCheckInWindow = "none"; // reset so next window triggers
+              lastCheckInWindow = "none";
+            } else {
+              silentUntil = target;
             }
           } else {
-            // No valid time — wait until next check-in window
+            // No time given — wait until the next check-in window, not end of day.
+            silentUntil = undefined;
             lastCheckInWindow = "none";
           }
         }
@@ -368,6 +376,9 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         } else {
           replyDelayUntil = undefined;
         }
+
+        // Log state changes after persona interaction (captures message inserts, tool results).
+        await logDbState(app, simLogger, clock, "inbound_text", "After persona action");
 
         // After persona action, tick dispatcher once more for immediate reactions
         setPurpose("scheduled_text");
@@ -418,20 +429,6 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
     await app.close();
 
-    // Generate full-log reports
-    try {
-      simLogger.writeFile("cost.md", generateCostReport(simLogger.outputDir));
-      const mismatch = verifyCostTotals(simLogger.outputDir);
-      if (mismatch) log(opts, `  WARNING: ${mismatch}`);
-      simLogger.writeFile("index.html", generateIndexHtml(simLogger.outputDir, persona.name));
-      const zipPath = simLogger.zip();
-      log(opts, `Log directory: ${simLogger.outputDir}`);
-      log(opts, `Log zip: ${zipPath}`);
-    } catch (err) {
-      log(opts, `  WARNING: Failed to generate log reports: ${err instanceof Error ? err.message : err}`);
-    }
-
-    // Report leak hits
     if (allLeakHits.length > 0) {
       log(opts, `\n  LEAK HITS: ${allLeakHits.length} found`);
       for (const hit of allLeakHits.slice(0, 10)) log(opts, `    ${hit.kind}: ${hit.detail}`);
@@ -454,9 +451,16 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       leakHits: allLeakHits,
     };
   } finally {
+    // Reports in the finally block so a crash or budget stop still produces them.
+    try {
+      simLogger.writeFile("cost.md", generateCostReport(simLogger.outputDir));
+      simLogger.writeFile("index.html", generateIndexHtml(simLogger.outputDir, persona.name));
+      simLogger.zip();
+    } catch { /* best-effort */ }
     restoreFetch();
     shiftHandle.restore();
     clearSimMedia();
+    _prevSnapshot = new Map();
   }
 }
 
@@ -573,30 +577,32 @@ async function executeBurst(
   _leakChecker: ReturnType<typeof createLeakChecker>,
   _leakHits: LeakHit[],
 ): Promise<void> {
+  // Pre-generate photo URLs once so the same URL is used for registration and sending.
+  const photoUrls = new Map<number, string>();
+  for (const [i, action] of actions.entries()) {
+    if (action.kind === "send_photo") {
+      const url = `https://eval.media/photo/sim-${Date.now()}-${i}.png`;
+      photoUrls.set(i, url);
+      const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
+      registerSimMedia(url, imgBuf, "image/png");
+    }
+  }
+
   for (const action of actions) {
     const text = action.kind === "send_text" ? (action.text ?? "")
       : action.kind === "send_voice_note" ? `[voice note: ${action.transcript ?? ""}]`
       : `[photo: ${action.description ?? ""}] ${action.text ?? ""}`.trim();
-
     entries.push({ time: formatLocalTime(app.clock.now(), timeZone), from: "persona", text });
-
-    // For photos, generate and register the image
-    if (action.kind === "send_photo") {
-      const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
-      const mediaUrl = `https://eval.media/photo/sim-${Date.now()}.png`;
-      registerSimMedia(mediaUrl, imgBuf, "image/png");
-    }
   }
 
   // Post all texts through the pipeline, seconds apart.
-  const texts = actions.map((a) => {
+  const texts = actions.map((a, i) => {
     if (a.kind === "send_text") return { text: a.text ?? "" };
     if (a.kind === "send_voice_note") {
       const transcript = a.transcript ?? "";
       return { text: "", mediaUrl: `https://eval.media/voice/${Buffer.from(transcript).toString("base64url")}.caf` };
     }
-    // Photo
-    return { text: a.text ?? "", mediaUrl: `https://eval.media/photo/sim-${Date.now()}.png` };
+    return { text: a.text ?? "", mediaUrl: photoUrls.get(i)! };
   });
 
   const handle = `sim-d${day}-${Date.now()}`;
@@ -657,15 +663,52 @@ async function executeSingle(
 
 // ---- State and schedule logging helpers ----
 
+/** Previous snapshot for before/after diffing. */
+let _prevSnapshot: Map<string, Map<string, string>> = new Map();
+
+/** Full DB state including messages and schedule_events, with before/after diffing. */
 async function logDbState(app: EvalApp, logger: SimLogger, clock: SimClock, event: StateRecord["event"], detail: string): Promise<void> {
   try {
-    const state = await readSavedState(app.client, app.phone);
+    // Query ALL tables including messages (readSavedState excludes them).
+    const tables = await app.client.query<{ table_name: string }>(
+      "select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name",
+    );
+    const current = new Map<string, Map<string, string>>();
     const changes: TableChange[] = [];
-    for (const [table, rows] of Object.entries(state)) {
-      for (const row of rows as Record<string, unknown>[]) {
-        changes.push({ table, action: "insert", rowId: row.id ? String(row.id).slice(0, 36) : undefined, after: row });
+
+    for (const { table_name } of tables.rows) {
+      const rows = await app.client.query<Record<string, unknown>>(`select * from "${table_name.replace(/"/g, '""')}"`);
+      const rowMap = new Map<string, string>();
+      for (const row of rows.rows) {
+        const id = String(row.id ?? JSON.stringify(row).slice(0, 40));
+        const serialized = JSON.stringify(row);
+        rowMap.set(id, serialized);
+
+        const prevTable = _prevSnapshot.get(table_name);
+        const prevRow = prevTable?.get(id);
+        if (!prevRow) {
+          changes.push({ table: table_name, action: "insert", rowId: id.slice(0, 36), after: row });
+        } else if (prevRow !== serialized) {
+          let before: Record<string, unknown> | undefined;
+          try { before = JSON.parse(prevRow); } catch { /* skip */ }
+          changes.push({ table: table_name, action: "update", rowId: id.slice(0, 36), before, after: row });
+        }
       }
+      // Deleted rows
+      const prevTable = _prevSnapshot.get(table_name);
+      if (prevTable) {
+        for (const [id, prevSerialized] of prevTable) {
+          if (!rowMap.has(id)) {
+            let before: Record<string, unknown> | undefined;
+            try { before = JSON.parse(prevSerialized); } catch { /* skip */ }
+            changes.push({ table: table_name, action: "delete", rowId: id.slice(0, 36), before });
+          }
+        }
+      }
+      current.set(table_name, rowMap);
     }
+    _prevSnapshot = current;
+
     logger.logState({ simTime: clock.now().toISOString(), realTime: new RealDate().toISOString(), event, eventDetail: detail, changes });
   } catch { /* non-fatal */ }
 }
@@ -683,6 +726,21 @@ async function logScheduleEntries(app: EvalApp, logger: SimLogger, clock: SimClo
         outcome: entry.status as "sent" | "blocked" | "moved" | "cancelled" | "missed" | "pending",
         outcomeReason: entry.outcome ?? undefined,
       });
+    }
+    // Also log schedule_events (the history of what happened to each entry).
+    const entryIds = sEntries.map((e) => e.id);
+    if (entryIds.length > 0) {
+      const events = await app.db.select().from(schema.scheduleEvents).where(inArray(schema.scheduleEvents.entryId, entryIds));
+      for (const ev of events) {
+        logger.logSchedule({
+          simTime: clock.now().toISOString(), realTime: new RealDate().toISOString(),
+          entryId: ev.entryId ?? ev.ruleId ?? ev.id,
+          purpose: `event:${ev.kind}`, why: ev.note ?? "", createdBy: ev.by,
+          dueAt: ev.at.toISOString(),
+          outcome: ev.kind as "sent" | "blocked" | "moved" | "cancelled" | "missed" | "pending",
+          outcomeReason: ev.note ?? undefined,
+        });
+      }
     }
   } catch { /* non-fatal */ }
 }

@@ -59,6 +59,8 @@ export interface ShiftedDateHandle {
 export function installShiftedDate(initialOffsetMs: number): ShiftedDateHandle {
   _offset = initialOffsetMs;
   globalThis.Date = ShiftedDate as DateConstructor;
+  // Expose realNow for the logger (created before the handle is available).
+  (globalThis as { _realDateNow?: () => number })._realDateNow = () => RealDate.now();
 
   return {
     restore() {

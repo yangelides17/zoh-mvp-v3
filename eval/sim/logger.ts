@@ -130,8 +130,11 @@ export class SimLogger {
   private _callCounter = 0;
 
   constructor(persona: string) {
-    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    this.outputDir = join(__dirname, "output", `${persona}-${ts}`);
+    // Use a unique ID so two runs never share a folder, even if started in the same second.
+    const realNow = (globalThis as { _realDateNow?: () => number })._realDateNow?.() ?? Date.now();
+    const ts = new Date(realNow).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const uid = Math.random().toString(36).slice(2, 8);
+    this.outputDir = join(__dirname, "output", `${persona}-${ts}-${uid}`);
     mkdirSync(this.outputDir, { recursive: true });
   }
 

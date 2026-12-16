@@ -185,7 +185,11 @@ export function guardFetchWithLogger(
   meter: Meter,
   logger: SimLogger,
   simClock: () => Date,
-  leakChecker?: { check(callId: string, purpose: string, reqBody: unknown): import("./sim/leak-check.js").LeakHit[] },
+  leakChecker?: {
+    check(callId: string, purpose: string, reqBody: unknown): import("./sim/leak-check.js").LeakHit[];
+  },
+  /** Collected leak hits — caller passes an array and we push into it. */
+  leakHits?: import("./sim/leak-check.js").LeakHit[],
 ): () => void {
   const real = globalThis.fetch;
 
@@ -205,7 +209,7 @@ export function guardFetchWithLogger(
 
     const callId = logger.nextCallId();
     const { purpose, round } = currentPurpose();
-    const realStart = Date.now();
+    const realStart = (await import("./sim/shifted-date.js")).RealDate.now();
     const simTime = simClock().toISOString();
 
     // Leak check: scan non-persona requests for content the coach shouldn't see.
@@ -213,51 +217,55 @@ export function guardFetchWithLogger(
       const hits = leakChecker.check(callId, purpose, reqBody);
       for (const hit of hits) {
         logger.logApp("error", simTime, `LEAK: ${hit.kind} in ${hit.purpose} call ${hit.callId}: ${hit.detail}`);
+        leakHits?.push(hit);
       }
     }
+
+    // Extract tool results from the PREVIOUS turn's messages (the follow-up request).
+    extractToolResults(callId, reqBody, logger);
+
+    // Build complete settings including effort and thinking.
+    const settings: CallRecord["settings"] = {
+      maxTokens: reqBody.max_tokens as number | undefined,
+      temperature: reqBody.temperature as number | undefined,
+      topP: reqBody.top_p as number | undefined,
+      topK: reqBody.top_k as number | undefined,
+      stream: reqBody.stream as boolean | undefined,
+    };
+    // Effort (Anthropic "thinking" beta).
+    if (reqBody.thinking) settings.thinking = reqBody.thinking;
+    // Anthropic betas header.
+    const betasHeader = init?.headers && typeof init.headers === "object" && !Array.isArray(init.headers)
+      ? (init.headers as Record<string, string>)["anthropic-beta"] : undefined;
+    if (betasHeader) settings.betas = betasHeader;
 
     let res: Response;
     let failed = false;
     let error: string | undefined;
     try {
       res = await real(input, init);
-      if (!res.ok) {
-        failed = true;
-        error = `HTTP ${res.status}`;
-      }
+      if (!res.ok) { failed = true; error = `HTTP ${res.status}`; }
     } catch (err) {
       failed = true;
       error = err instanceof Error ? err.message : String(err);
-      // Log the failed call
-      const record: CallRecord = {
-        id: callId,
-        simTime,
-        realTime: new Date(realStart).toISOString(),
-        durationMs: Date.now() - realStart,
-        purpose,
-        round,
-        model: String(reqBody.model ?? "unknown"),
-        settings: { maxTokens: reqBody.max_tokens as number | undefined, temperature: reqBody.temperature as number | undefined, stream: reqBody.stream as boolean | undefined },
+      logger.logCall({
+        id: callId, simTime, realTime: new Date(realStart).toISOString(),
+        durationMs: (await import("./sim/shifted-date.js")).RealDate.now() - realStart,
+        purpose, round, model: String(reqBody.model ?? "unknown"), settings,
         request: { system: reqBody.system, tools: reqBody.tools, messages: reqBody.messages },
-        response: null,
-        stopReason: null,
+        response: null, stopReason: null,
         tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-        webSearches: 0,
-        cost: 0,
-        error,
-        failed: true,
-      };
-      logger.logCall(record);
+        webSearches: 0, cost: 0, error, failed: true,
+      });
       throw err;
     }
 
-    const durationMs = Date.now() - realStart;
+    const { RealDate: RD } = await import("./sim/shifted-date.js");
+    const durationMs = RD.now() - realStart;
     const isStream = (res.headers.get("content-type") ?? "").includes("event-stream");
-
-    // Clone the response so we can read the body without consuming the original
     const clonedRes = res.clone();
 
-    // Process the response asynchronously (don't block the return)
+    // Process the response — AWAIT it so logs are written before the next call.
     const processResponse = async () => {
       let responseBody: unknown;
       let usage: MessageUsage | undefined;
@@ -265,7 +273,6 @@ export function guardFetchWithLogger(
       if (isStream) {
         const text = await clonedRes.text().catch(() => "");
         usage = usageFromStream(text);
-        // Parse all SSE events for the full response
         const events: unknown[] = [];
         for (const line of text.split("\n")) {
           if (!line.startsWith("data: ")) continue;
@@ -286,7 +293,6 @@ export function guardFetchWithLogger(
       const webSearches = usage?.usage?.server_tool_use?.web_search_requests ?? 0;
       const model = usage?.model ?? String(reqBody.model ?? "unknown");
 
-      // Bill the meter
       if (res.ok && usage?.model && usage.usage) {
         const u: BilledUsage = { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, output: tokens.output };
         const m = (meter.byModel[model] ??= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
@@ -298,53 +304,58 @@ export function guardFetchWithLogger(
         ? billedDollars({ input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, output: tokens.output }, model) + webSearches * SEARCH_DOLLARS
         : 0;
 
-      // Extract stop_reason
       let stopReason: string | null = null;
       if (isStream) {
-        const events = responseBody as { type?: string; delta?: { stop_reason?: string } }[];
-        const delta = events?.find((e) => e.type === "message_delta");
-        stopReason = delta?.delta?.stop_reason ?? null;
+        const evts = responseBody as { type?: string; delta?: { stop_reason?: string } }[];
+        stopReason = evts?.find((e) => e.type === "message_delta")?.delta?.stop_reason ?? null;
       } else {
         stopReason = (responseBody as { stop_reason?: string } | null)?.stop_reason ?? null;
       }
 
-      const record: CallRecord = {
-        id: callId,
-        simTime,
-        realTime: new Date(realStart).toISOString(),
-        durationMs,
-        purpose,
-        round,
-        model,
-        settings: {
-          maxTokens: reqBody.max_tokens as number | undefined,
-          temperature: reqBody.temperature as number | undefined,
-          stream: reqBody.stream as boolean | undefined,
-        },
+      logger.logCall({
+        id: callId, simTime, realTime: new Date(realStart).toISOString(), durationMs,
+        purpose, round, model, settings,
         request: { system: reqBody.system, tools: reqBody.tools, messages: reqBody.messages },
-        response: responseBody,
-        stopReason,
-        tokens,
-        webSearches,
-        cost,
-        error,
-        failed,
-      };
-      logger.logCall(record);
+        response: responseBody, stopReason, tokens, webSearches, cost, error, failed,
+      });
 
-      // Extract and log tool calls from the response
       extractToolCalls(callId, responseBody, isStream, logger);
     };
 
-    // Fire-and-forget: don't block the response
-    processResponse().catch(() => undefined);
+    // Await so logs are ordered (the pipeline is sequential anyway).
+    await processResponse().catch(() => undefined);
 
     return res;
   }) as typeof fetch;
 
-  return () => {
-    globalThis.fetch = real;
-  };
+  return () => { globalThis.fetch = real; };
+}
+
+/**
+ * Extract tool_result blocks from the follow-up request's messages — these are the
+ * results of tool calls from the PREVIOUS response. Each tool_result carries the
+ * tool_use_id, the content (the result), and optionally is_error (refused).
+ */
+function extractToolResults(callId: string, reqBody: Record<string, unknown>, logger: SimLogger): void {
+  const messages = reqBody.messages as { role?: string; content?: unknown }[] | undefined;
+  if (!messages) return;
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    const content = msg.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content as { type?: string; tool_use_id?: string; content?: unknown; is_error?: boolean }[]) {
+      if (block.type !== "tool_result") continue;
+      logger.logToolCall({
+        callId,
+        toolName: "(result)",
+        toolId: block.tool_use_id ?? "",
+        input: null,
+        result: block.content,
+        refused: !!block.is_error,
+        refusalReason: block.is_error ? String(block.content ?? "").slice(0, 200) : undefined,
+      });
+    }
+  }
 }
 
 /** Extract tool use blocks from a Claude response and log each one. */
@@ -352,51 +363,27 @@ function extractToolCalls(callId: string, responseBody: unknown, isStream: boole
   if (!responseBody) return;
 
   if (isStream) {
-    // SSE events: tool_use blocks appear in content_block_start events
-    const events = responseBody as { type?: string; content_block?: { type?: string; name?: string; id?: string; input?: unknown } }[];
-    // Track tool inputs built across content_block_delta events
+    const events = responseBody as { type?: string; index?: number; content_block?: { type?: string; name?: string; id?: string }; delta?: { type?: string; partial_json?: string } }[];
     const toolInputs = new Map<number, { name: string; id: string; jsonBuf: string }>();
     for (const event of events ?? []) {
       if (event.type === "content_block_start" && event.content_block?.type === "tool_use") {
-        const idx = (event as { index?: number }).index ?? toolInputs.size;
-        toolInputs.set(idx, { name: event.content_block.name ?? "", id: event.content_block.id ?? "", jsonBuf: "" });
+        toolInputs.set(event.index ?? toolInputs.size, { name: event.content_block.name ?? "", id: event.content_block.id ?? "", jsonBuf: "" });
       }
-      if (event.type === "content_block_delta") {
-        const idx = (event as { index?: number }).index;
-        const delta = (event as { delta?: { type?: string; partial_json?: string } }).delta;
-        if (idx !== undefined && delta?.type === "input_json_delta" && delta.partial_json) {
-          const tool = toolInputs.get(idx);
-          if (tool) tool.jsonBuf += delta.partial_json;
-        }
+      if (event.type === "content_block_delta" && event.delta?.type === "input_json_delta" && event.delta.partial_json) {
+        const tool = toolInputs.get(event.index ?? -1);
+        if (tool) tool.jsonBuf += event.delta.partial_json;
       }
     }
     for (const tool of toolInputs.values()) {
       let input: unknown;
       try { input = JSON.parse(tool.jsonBuf); } catch { input = tool.jsonBuf; }
-      const record: ToolCallRecord = {
-        callId,
-        toolName: tool.name,
-        toolId: tool.id,
-        input,
-        result: null, // Tool results come in the next request's messages
-        refused: false,
-      };
-      logger.logToolCall(record);
+      logger.logToolCall({ callId, toolName: tool.name, toolId: tool.id, input, result: null, refused: false });
     }
   } else {
-    // Non-streaming: content blocks in the response body
     const body = responseBody as { content?: { type: string; name?: string; id?: string; input?: unknown }[] };
     for (const block of body?.content ?? []) {
       if (block.type === "tool_use") {
-        const record: ToolCallRecord = {
-          callId,
-          toolName: block.name ?? "",
-          toolId: block.id ?? "",
-          input: block.input,
-          result: null,
-          refused: false,
-        };
-        logger.logToolCall(record);
+        logger.logToolCall({ callId, toolName: block.name ?? "", toolId: block.id ?? "", input: block.input, result: null, refused: false });
       }
     }
   }

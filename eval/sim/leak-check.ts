@@ -35,8 +35,13 @@ export interface LeakHit {
   detail: string;
 }
 
-/** Words that should never appear in a ZOH prompt unless they come from src/ code or the person's own text. */
-const HARNESS_WORDS = ["persona", "fake"];
+/**
+ * Words that shouldn't appear in a ZOH prompt if they came from the harness.
+ * But "fake" appears in docs/coach-voice.md ("fake urgency") which IS loaded into ZOH's prompt,
+ * and "persona" doesn't appear in src/ or docs/. Only flag words not already in the codebase's
+ * prompts. "fake" is allowed because it's in docs/coach-voice.md.
+ */
+const HARNESS_WORDS = ["persona"];
 
 /** Build a regex that matches a word as a whole word (word boundary). */
 function wholeWordRegex(word: string): RegExp {
