@@ -34,7 +34,6 @@ import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
 import { activeRules, pendingEntries } from "./store.js";
-import { missesInARow } from "../memory/views.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UNANSWERED } from "./moments.js";
@@ -51,8 +50,6 @@ export const STALE_CLAIM_MS = 10 * 60_000;
 export const WAKE_TOGETHER_MS = 30 * 60_000;
 /** Max wake-up attempts before marking an entry failed. */
 export const MAX_WAKEUP_ATTEMPTS = 3;
-/** After 2+ steps missed in a row, at most 1 planned entry per local day. */
-export const SLIP_LADDER_MISSES = 2;
 /** #334: how long after review_queued_at the dispatcher waits before running the planner. */
 export const REVIEW_DELAY_MS = 2 * 60_000;
 
@@ -245,18 +242,13 @@ async function dispatchTester(deps: DispatcherDeps, stored: Tester, now: Date): 
   const due = await dueEntries(db, stored.id, now);
   if (due.length === 0) return;
 
-  // 4. Slip-ladder check: after 2+ consecutive misses, at most 1 planned entry per local day.
+  // 4. Load quiet-hours data for the tester.
   const tester = await withDaySteps(db, stored, now);
-  const date = serviceDate(now, tester);
-  const slipCapped = await isSlipCapped(db, tester, date, now);
 
   // 5. Group entries within 30 minutes: each group wakes once and sends at most one text.
   // Per-entry send checks run inside dispatchGroup, so tester_asked can skip the unanswered cap.
   for (const group of groupEntries(due)) {
-    const toSend = slipCapped
-      ? group.filter((e) => e.createdBy === "founder" || e.testerAsked)
-      : group;
-    await dispatchGroup(deps, tester, toSend, now);
+    await dispatchGroup(deps, tester, group, now);
   }
 
   // #465 F14: planner work (checkRequiredNeeds, processReviewQueue) moved to the second pass
@@ -844,28 +836,6 @@ function groupEntries(entries: ScheduleEntry[]): ScheduleEntry[][] {
   return groups;
 }
 
-// ---- Slip-ladder guardrail ----
-
-async function isSlipCapped(db: Db, tester: Tester, date: string, now: Date): Promise<boolean> {
-  if (tester.phase !== "active") return false;
-  // #445: misses are the planning pass's verdicts on their steps, counted back from the newest.
-  if ((await missesInARow(db, tester.id, date)) < SLIP_LADDER_MISSES) return false;
-
-  // Already sent a planned entry today?
-  const [sentToday] = await db
-    .select({ n: count() })
-    .from(scheduleEntries)
-    .where(
-      and(
-        eq(scheduleEntries.testerId, tester.id),
-        eq(scheduleEntries.status, "sent"),
-        ne(scheduleEntries.createdBy, "founder"),
-        eq(scheduleEntries.testerAsked, false),
-        gte(scheduleEntries.updatedAt, new Date(now.getTime() - 24 * 60 * 60_000)),
-      ),
-    );
-  return (sentToday?.n ?? 0) >= 1;
-}
 
 // ---- #465 N1: onboarding follow-up cap (DEC-30) ----
 

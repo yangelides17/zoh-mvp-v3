@@ -1130,3 +1130,116 @@ describe("#465 F15: voice note with transcript reaches the judge", () => {
     expect(userText).toContain("finished studying chapter one");
   });
 });
+
+// ── Fix 3: drop_step tool and rhythm version replaced marker ──
+
+describe("drop_step tool", () => {
+  it("drops an open step with no log/verdict and cancels its pending texts", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const { scheduleEntries: se } = await import("../src/db/schema.js");
+    const ctx = testCtx();
+
+    // Design a step
+    const stepResult = await executeDesignerTool(ctx, "design_step", {
+      commitment_id: eref(commitmentEntry.id),
+      goal_page_id: pref(goalPage.id),
+      text: "Study chapter 3",
+      period: "day",
+      period_date: "2026-12-15",
+      rhythm_version_id: eref(rhythmEntry.id),
+    });
+    expect(stepResult).toContain("Step designed:");
+    const stepRef = stepResult.match(/Step designed: (e:[0-9a-f]+)/)?.[1];
+
+    // Add a wakeup linked to the step
+    const wakeResult = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-15T14:00", purpose: "Check in", why: "test", reason: "step",
+      step_id: stepRef,
+    });
+    expect(wakeResult).toContain("Wake-up added:");
+
+    // Drop the step
+    const dropResult = await executeDesignerTool(ctx, "drop_step", {
+      step_id: stepRef, reason: "rhythm changed",
+    });
+    expect(dropResult).toContain("Step dropped:");
+    expect(dropResult).toContain("1 pending text(s) cancelled");
+
+    // The step should be "dropped"
+    const [step] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), eq(memoryEntries.status, "dropped")));
+    expect(step).toBeTruthy();
+  });
+
+  it("refuses to drop a step with a log", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    const ctx = testCtx();
+
+    // Design a step
+    const stepResult = await executeDesignerTool(ctx, "design_step", {
+      commitment_id: eref(commitmentEntry.id),
+      goal_page_id: pref(goalPage.id),
+      text: "Study chapter 3",
+      period: "day",
+      period_date: "2026-12-15",
+      rhythm_version_id: eref(rhythmEntry.id),
+    });
+    const stepRef = stepResult.match(/Step designed: (e:[0-9a-f]+)/)?.[1];
+
+    // Resolve the step's full UUID so we can link a log to it
+    const [realStep] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), eq(memoryEntries.status, "open")));
+
+    // Add a log linked to the step
+    const logEntry = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "log",
+      text: "1 chapter", when: "2026-12-15",
+    }, NOW);
+    await addAccountabilityDetail(db, logEntry.id, tester.id, {
+      stepId: realStep!.id,
+    });
+
+    const dropResult = await executeDesignerTool(ctx, "drop_step", {
+      step_id: stepRef, reason: "rhythm changed",
+    });
+    expect(dropResult).toContain("has a log");
+  });
+});
+
+// ── Fix 5: add_wakeup loads fresh withDaySteps so a 06:30 step adjusts quiet hours ──
+
+describe("add_wakeup checks quiet hours with fresh withDaySteps", () => {
+  it("a 06:30 step designed in the same run allows texts at 06:20 and 07:30", async () => {
+    await setupGoalStructure();
+    const { executeDesignerTool } = await import("../src/planning/tools.js");
+    // Quiet hours 22:00–09:00. A 06:30 step is inside quiet hours, so withDaySteps
+    // should pull the end earlier (to allow a check-in before the step).
+    // Design a step with expected_work_times of 06:30 on 2026-12-16.
+    const ctx = testCtx();
+    const stepResult = await executeDesignerTool(ctx, "design_step", {
+      commitment_id: eref(commitmentEntry.id),
+      goal_page_id: pref(goalPage.id),
+      text: "Early morning run",
+      period: "day",
+      period_date: "2026-12-16",
+      rhythm_version_id: eref(rhythmEntry.id),
+      expected_work_times: ["06:30"],
+    });
+    expect(stepResult).toContain("Step designed:");
+
+    // Now add_wakeup at 06:20 on the same day — should succeed because withDaySteps
+    // adjusts quiet hours for the morning step.
+    const r1 = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-16T06:20", purpose: "Morning heads-up", why: "test", reason: "step at 06:30",
+    });
+    expect(r1).toContain("Wake-up added:");
+
+    // And 07:30 should also succeed (after the step, well within waking hours).
+    const r2 = await executeDesignerTool(ctx, "add_wakeup", {
+      due_at: "2026-12-16T07:30", purpose: "Follow-up", why: "test", reason: "after step",
+    });
+    expect(r2).toContain("Wake-up added:");
+  });
+});

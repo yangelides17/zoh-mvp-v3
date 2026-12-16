@@ -74,7 +74,7 @@ export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Pr
     for (let i = 0; i < views.length; i++) {
       const { gv } = views[i]!;
       if (i < MAX_FULL_GOALS) {
-        sections.push(await formatGoalFull(db, gv, date, tz));
+        sections.push(await formatGoalFull(db, gv, date, tz, tester.id));
       } else {
         const latest = views[i]!.priority.latestActivity;
         sections.push(`${gv.page.title} [${pageRef(gv.page.id)}] — ${gv.page.status} (last activity: ${localDate(latest, tz)})`);
@@ -145,7 +145,7 @@ export async function accountabilityBlock(db: Db, tester: Tester, now: Date): Pr
 /** Still theirs to keep: a version that was replaced or ended needs no fresh yes. */
 const live = (e: { status: string }) => e.status === "open" || e.status === "paused";
 
-async function formatGoalFull(db: Db, gv: GoalPageView, date: string, timeZone: string): Promise<string> {
+async function formatGoalFull(db: Db, gv: GoalPageView, date: string, timeZone: string, testerId: string): Promise<string> {
   const lines: string[] = [];
   const p = gv.page;
   lines.push(`### ${p.title} [${pageRef(p.id)}] — ${p.status}`);
@@ -203,7 +203,42 @@ async function formatGoalFull(db: Db, gv: GoalPageView, date: string, timeZone: 
   if (dueSteps.length > 0) {
     lines.push("\nSteps (today/overdue):");
     for (const s of dueSteps) {
-      lines.push(`  [${entryRef(s.entry.id)}] ${s.entry.text} — ${s.detail.period ?? "day"} ${s.entry.when ?? ""}`);
+      const pd = s.detail.period === "week" && s.detail.plannedDay ? ` planned_day: ${s.detail.plannedDay}` : "";
+      lines.push(`  [${entryRef(s.entry.id)}] ${s.entry.text} — ${s.detail.period ?? "day"} ${s.entry.when ?? ""}${pd}`);
+    }
+  }
+
+  // Tomorrow's open steps (not in gv.steps which only has today/overdue for the coach reader)
+  const tomorrow = addDays(date, 1);
+  const tomorrowRows = await db
+    .select({ entry: memoryEntries, detail: memoryEntryAccountability })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.pageId, gv.page.id),
+      eq(memoryEntries.type, "step"),
+      eq(memoryEntries.status, "open"),
+      eq(memoryEntries.when, tomorrow),
+    ));
+  const tomorrowSteps = tomorrowRows;
+  if (tomorrowSteps.length > 0) {
+    lines.push("\nSteps (tomorrow):");
+    for (const s of tomorrowSteps) {
+      const pd = s.detail.period === "week" && s.detail.plannedDay ? ` planned_day: ${s.detail.plannedDay}` : "";
+      lines.push(`  [${entryRef(s.entry.id)}] ${s.entry.text} — ${s.detail.period ?? "day"} ${s.entry.when ?? ""}${pd}`);
+    }
+  }
+
+  // Steps judged in the last 2 days
+  const { judgedSteps } = await import("../memory/views.js");
+  const cutoff = addDays(date, -2);
+  const recent = await judgedSteps(db, testerId, cutoff, date);
+  // Only show those belonging to this goal
+  const goalJudged = recent.filter((j) => j.goalPageId === gv.page.id);
+  if (goalJudged.length > 0) {
+    lines.push("\nRecent verdicts (last 2 days):");
+    for (const j of goalJudged) {
+      lines.push(`  [${entryRef(j.stepId)}] ${j.text} ${j.date} — ${j.verdict}`);
     }
   }
 

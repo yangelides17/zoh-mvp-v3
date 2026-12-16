@@ -198,7 +198,13 @@ export async function buildPlanningPortrait(
     for (const s of openSteps) {
       const period = s.detail.period ?? "day";
       const when = s.entry.when ?? "no date";
-      sections.push(`[${entryRef(s.entry.id)}] ${s.entry.text} — ${period} ${when}`);
+      // Mark steps whose rhythm version has been replaced (expired/dropped).
+      let replaced = "";
+      if (s.detail.rhythmVersionId) {
+        const [rv] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, s.detail.rhythmVersionId)).limit(1);
+        if (rv && rv.status !== "open" && rv.status !== "paused") replaced = " ⚠ rhythm version replaced";
+      }
+      sections.push(`[${entryRef(s.entry.id)}] ${s.entry.text} — ${period} ${when}${replaced}`);
     }
   }
 
