@@ -1024,7 +1024,7 @@ describe("nightly writer tools", () => {
     const model = new FakeClaudeModel(JSON.stringify([
       { disposition: "skipped", text: "not noteworthy", source: "m:abc12345", note: "just a greeting" },
     ]));
-    const atoms = await runCompareStep(model, "m:abc1 Tester: hi", [], undefined, "");
+    const atoms = await runCompareStep(model, "m:abc1 Tester: hi", undefined, "");
     expect(atoms[0]!.disposition).toBe("new"); // coerced from skipped
   });
 
@@ -1990,7 +1990,7 @@ describe("fix tests", () => {
   it("compare step throws on unparseable response (not silent [])", async () => {
     const { runCompareStep } = await import("../src/memory/writer.js");
     const badModel = new FakeClaudeModel("This is not JSON at all");
-    await expect(runCompareStep(badModel, "Hey coach", [], undefined, "")).rejects.toThrow();
+    await expect(runCompareStep(badModel, "Hey coach", undefined, "")).rejects.toThrow();
   });
 
   it("forgotten photo removes its file and chunks, entries filed from it, no orphaned sources", async () => {
@@ -2568,7 +2568,7 @@ describe("#421 compare step", () => {
       { disposition: "partial", text: "Doing modules 3 and 4", source: "m:xyz12345", existingRef: "e:jkl12345", citedText: "Working through modules", note: "new detail: modules 3 and 4; add" },
     ]);
     const model = new FakeClaudeModel(cannedResponse);
-    const atoms = await runCompareStep(model, "some transcript", [], undefined, "some entries");
+    const atoms = await runCompareStep(model, "some transcript", undefined, "some entries");
     expect(atoms).toHaveLength(4);
     expect(atoms[0]!.disposition).toBe("new");
     expect(atoms[0]!.text).toBe("Anna's getting married in June");
@@ -2795,7 +2795,7 @@ describe("#421 compare step", () => {
   it("compare step returns empty array for empty transcript", async () => {
     const { runCompareStep } = await import("../src/memory/writer.js");
     const model = new FakeClaudeModel("[]");
-    const atoms = await runCompareStep(model, "", [], undefined, "");
+    const atoms = await runCompareStep(model, "", undefined, "");
     expect(atoms).toHaveLength(0);
   });
 

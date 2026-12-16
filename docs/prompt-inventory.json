@@ -3579,6 +3579,13 @@
       "change": "new"
     },
     {
+      "text": "Milestones can only be closed with close_milestone (which requires a log as proof).",
+      "file": "src/memory/coach-tools.ts",
+      "where": "runMemoryTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
       "text": "Closing a ${entry.type} requires quoted_words: the person's own words saying it's done or they want to stop.",
       "file": "src/memory/coach-tools.ts",
       "where": "runMemoryTool > error",
@@ -3619,6 +3626,20 @@
       "where": "runMemoryTool > error",
       "kind": "tool error",
       "change": "new"
+    },
+    {
+      "text": "goal closed",
+      "file": "src/memory/coach-tools.ts",
+      "where": "runMemoryTool",
+      "kind": "tool result",
+      "change": "moved from src/memory/coach-tools.ts (runMemoryTool > outcome)"
+    },
+    {
+      "text": "goal closed",
+      "file": "src/memory/coach-tools.ts",
+      "where": "runMemoryTool",
+      "kind": "tool result",
+      "change": "moved from src/memory/coach-tools.ts (runMemoryTool > outcome)"
     },
     {
       "text": "Goal \"${goalPage.title}\" is now ${status}. The nightly pass will review it once.",
@@ -3757,6 +3778,13 @@
       "text": "${row.kind} \"${row.name ?? row.summary ?? \"file\"}\":",
       "file": "src/memory/coach-tools.ts",
       "where": "runMemoryTool > message",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "rhythm dropped",
+      "file": "src/memory/coach-tools.ts",
+      "where": "dropCommitmentDependents",
       "kind": "tool result",
       "change": "new"
     },
