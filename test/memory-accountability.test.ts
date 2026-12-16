@@ -59,6 +59,8 @@ async function addStepWithVerdictGlobal(
     ...(logIds.length ? { verdictLogIds: logIds } : {}),
     // excused needs either rhythm_quote or source message
     ...(verdict === "excused" ? { sourceMessageId: inboundMsg.id } : {}),
+    // #465 N25: missed requires a basis
+    ...(verdict === "missed" ? { missedBasis: "no_word" as const } : {}),
   }, now);
   return step;
 }
@@ -241,15 +243,17 @@ describe("milestone tools", () => {
 
   it("closes a milestone by citing a log", async () => {
     await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "Section 1", seenVersion: 0 });
+    const ms = await getMilestonesForCommitment(db, commitmentEntry.id);
 
-    // Create a log entry
+    // Create a log entry linked to this milestone
     const log = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "log",
       text: "Finished section 1", when: "2026-12-10", sourceMessageId: inboundMsg.id,
     }, NOW);
+    await addAccountabilityDetail(db, log.id, tester.id, { logMilestoneId: ms[0]!.entry.id, commitmentId: commitmentEntry.id });
 
     const result = await closeMilestone(db, {
-      commitmentId: commitmentEntry.id, milestoneLabel: "M1", logEntryId: log.id, seenVersion: 1,
+      commitmentId: commitmentEntry.id, milestoneLabel: "M1", logEntryId: log.id, seenVersion: 1, now: NOW, timeZone: TZ,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -287,7 +291,7 @@ describe("milestone tools", () => {
 
     // Close "M2" with the stale version → refused (M2 is now Section 1.5, not Section 2)
     const result = await closeMilestone(db, {
-      commitmentId: commitmentEntry.id, milestoneLabel: "M2", logEntryId: log.id, seenVersion: 2,
+      commitmentId: commitmentEntry.id, milestoneLabel: "M2", logEntryId: log.id, seenVersion: 2, now: NOW, timeZone: TZ,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -376,13 +380,13 @@ describe("replace chain", () => {
     const v2 = await replaceEntry(db, v1, {
       pageId: goalPage.id, testerId: tester.id, type: "commitment",
       text: "V2", sourceMessageId: inboundMsg.id,
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
 
     // V3 replaces V2
     const v3 = await replaceEntry(db, v2, {
       pageId: goalPage.id, testerId: tester.id, type: "commitment",
       text: "V3", sourceMessageId: inboundMsg.id,
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
 
     // Resolve from V1 → should get V3
     const resolved = await resolveToCurrentVersion(db, v1.id);
@@ -404,7 +408,7 @@ describe("views and summaries", () => {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
     }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id });
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id, commitmentId: commitmentEntry.id });
     // #444: kept/partly_kept require a log — create one
     const logIds: string[] = [];
     if (verdict === "kept" || verdict === "partly_kept") {
@@ -433,7 +437,8 @@ describe("views and summaries", () => {
     await addStepWithVerdict("2026-12-04", "excused");
     await addStepWithVerdict("2026-12-05", "kept");
 
-    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York");
+    // #465 N24: pass commitmentId to include the streak in adherence.
+    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York", commitmentEntry.id);
     expect(adherence).not.toBeNull();
     expect(adherence).toMatch(/3 of 5 kept/);
     expect(adherence).toMatch(/1 excused/);
@@ -699,7 +704,7 @@ describe("replace chain on milestones", () => {
     const v2 = await replaceEntry(db, v1Entry[0]!, {
       pageId: goalPage.id, testerId: tester.id, type: "milestone",
       text: "V2", sourceMessageId: inboundMsg.id,
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
 
     // Resolve from V1 → should get V2
     const resolved = await resolveToCurrentVersion(db, v1Id);
@@ -870,7 +875,7 @@ describe("step status derived from judgment", () => {
     // Write a "missed" judgment — step should still become done (it has a judgment)
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "missed", verdictReason: "No reply",
+      verdict: "missed", verdictReason: "No reply", missedBasis: "no_word",
     }, NOW);
 
     const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
@@ -887,7 +892,7 @@ describe("step status derived from judgment", () => {
     // First judgment: missed
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "missed", verdictReason: "No reply",
+      verdict: "missed", verdictReason: "No reply", missedBasis: "no_word",
     }, NOW);
 
     // #444: add a log (new evidence) for the re-judgment to kept

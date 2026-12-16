@@ -109,6 +109,7 @@ async function main() {
       startDate,
       throughDay,
       keeperModel: { create: async () => { throw new Error("dry run"); }, check: async () => {} },
+      checkerModel: { create: async () => { throw new Error("dry run"); }, check: async () => {} },
       graderModel: { create: async () => { throw new Error("dry run"); }, check: async () => {} },
       keeperModelName,
       graderModelName,

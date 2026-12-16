@@ -54,7 +54,7 @@ const toolNames = (model: FakeClaudeModel) => model.requests[0]!.tools.map((t) =
 describe("G1 · active reply contract", () => {
   it("the active-reply prompt includes tools and the state block", async () => {
     const model = new FakeClaudeModel();
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: baseNow });
     expect(sys(model)).toContain("STATE");
     expect(model.requests[0]!.tools.length).toBeGreaterThan(0);
@@ -90,7 +90,7 @@ describe("G1 · after-call text includes call notes (F2, PR2)", () => {
 
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "send_this_text", input: { text: "Welcome, Kira!" } }] });
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.startText!({
       tester: t!, turns: [], now: baseNow, moment: "after_call",
       goal: "First text after the onboarding call",
@@ -173,7 +173,7 @@ describe("G1 · after-call text is limited to START_TEXT_TOOLS (PR2)", () => {
 
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "send_this_text", input: { text: "Let's go!" } }] });
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.startText!({
       tester: t!, turns: [], now: baseNow, moment: "after_call",
       goal: "First text after the onboarding call",
@@ -217,7 +217,7 @@ describe("G1 · onboarding reply includes notes and commitment tools (PR2)", () 
     });
 
     const model = new FakeClaudeModel();
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({
       tester: t!,
       turns: [
@@ -237,7 +237,7 @@ describe("G1 · onboarding reply includes notes and commitment tools (PR2)", () 
 describe("G1 · the unified yes rule appears in every coaching prompt (C1, PR2)", () => {
   it("the accountability instructions include the unified yes rule", async () => {
     const model = new FakeClaudeModel();
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: baseNow });
     expect(sys(model)).toContain("A specific statement is a yes");
     expect(sys(model)).toContain("easy undo");

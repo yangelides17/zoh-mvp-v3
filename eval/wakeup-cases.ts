@@ -158,9 +158,11 @@ async function main() {
 
   const model = createClaudeModel({ apiKey: apiKey!, model: COACH_MODEL, maxTokens: COACH_MAX_TOKENS, effort: "medium", timeoutMs: 60_000 });
 
+  const checker = createClaudeModel({ apiKey: apiKey!, model: "claude-haiku-4-5-20251001", maxTokens: 256, timeoutMs: 15_000 });
   const replier = createCoach({
     db,
     model,
+    checker,
     appNotes: true,
   });
 

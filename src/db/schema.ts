@@ -1094,7 +1094,7 @@ export const memoryEntryAccountability = pgTable(
     index("mea_step_idx").on(t.stepId),
     index("mea_log_milestone_idx").on(t.logMilestoneId),
     index("mea_rhythm_version_idx").on(t.rhythmVersionId),
-    index("mea_order_key_idx").on(t.commitmentId, t.orderKey),
+    uniqueIndex("mea_order_key_idx").on(t.commitmentId, t.orderKey),
     index("mea_judgment_step_idx").on(t.judgmentStepId),
   ],
 );

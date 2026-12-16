@@ -150,7 +150,7 @@ describe("G3: prompt rules", () => {
         "cache_control", "tool_use", "tool_result", "tool_removal", "tool_reference",
         "pause_turn", "web_search", "web_fetch", "input_schema",
         "quiet_hours", "step_days", "rest_days", "every_day",
-        "goal_title", "goal_area", "quoted_yes", "source_message",
+        "goal_title", "goal_area", "quoted_yes", "source_message", "quoted_words", "confirmed_with",
         "rule_id", "need_date", "step_id", "todo_id",
         "wrong_if", "as_of",
         "fun_skill", "area_code", "time_zone",

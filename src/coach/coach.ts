@@ -202,8 +202,8 @@ export interface CoachOptions {
   replan?: (tester: Tester, now: Date) => void;
   /** #334: hooks called when memory changes affect the schedule (replace, close). */
   scheduleHook?: import("../memory/store.js").ScheduleHook;
-  /** #443: Haiku model for the tier 2 accountability sensitive check on judge_step and design_step. */
-  checker?: ClaudeModel;
+  /** #465 G8: Haiku model for sensitive checks (privacy, forget identification, summary rewrites). Required. */
+  checker: ClaudeModel;
 }
 
 /**
@@ -502,7 +502,7 @@ export function createCoach(opts: CoachOptions): Replier {
           const isMem = isMemoryTool(call.name);
           const run = () =>
             isMem
-              ? runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, replan: opts.replan, scheduleHook: opts.scheduleHook })
+              ? runMemoryTool(db, tester, call.name, call.input, { at: now, budget, sourceMessageId: messageId, media: opts.media, watcher: opts.watcher, checker: opts.checker, replan: opts.replan, scheduleHook: opts.scheduleHook })
               : runTool(db, state, call.name, call.input, now, { onPlanChange: opts.scheduleHook?.onPlanChange, replan: opts.replan, scheduleHook: opts.scheduleHook, checker: opts.checker });
           let result: Awaited<ReturnType<typeof run>>;
           try {
@@ -679,7 +679,7 @@ export function createCoach(opts: CoachOptions): Replier {
               continue;
             }
             if (lookups.includes(call.name as MemoryToolName)) {
-              const found = await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, media: opts.media });
+              const found = await runMemoryTool(db, tester, call.name, call.input, { at: now, budget, media: opts.media, checker: opts.checker });
               // #163: open_file hands back the file itself (a photo, a PDF) after its words.
               const files = found.ok ? (found.blocks ?? []) : [];
               // #301: record the lookup line and tool call for tracing.

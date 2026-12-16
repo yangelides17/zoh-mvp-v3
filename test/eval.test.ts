@@ -317,7 +317,7 @@ describe("eval: seeds for the team, a pause and a lighter plan (#196)", () => {
       index: 9,
       env: {},
       replier,
-      onApp: (app) => (coach = createCoach({ db: app.db, model })),
+      onApp: (app) => (coach = createCoach({ db: app.db, model, checker: new FakeClaudeModel("SAFE") })),
     });
     expect(result.appErrors).toEqual([]);
     const state = model.stateOf();

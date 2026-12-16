@@ -35,7 +35,7 @@ describe("plain text through the coach", () => {
   beforeEach(async () => {
     const { db } = await makeDb();
     model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
     await onTextOnboarding(db, ME);
   });
   afterEach(async () => {

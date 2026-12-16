@@ -25,7 +25,7 @@ let model: FakeClaudeModel;
 beforeEach(async () => {
   const { db } = await makeDb();
   model = new FakeClaudeModel();
-  t = await makeApp({ replier: createCoach({ db, model }) });
+  t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
 });
 afterEach(async () => {
   await t.close();
@@ -58,7 +58,7 @@ async function active(): Promise<Tester> {
   return tester!;
 }
 
-const coach = (o: { appNotes?: boolean } = {}) => createCoach({ db: t.db, model, ...o });
+const coach = (o: { appNotes?: boolean } = {}) => createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), ...o });
 const reply = (tester: Tester, text: string, extra: object = {}, c = coach()) =>
   c.reply({ tester, turns: [{ role: "user", text }], now: at("10:00"), ...extra });
 
@@ -271,7 +271,7 @@ describe("the binding report", () => {
     const reporting = new Reporting();
     const { db } = await makeDb();
     await t.close();
-    t = await makeApp({ replier: createCoach({ db, model: reporting }) });
+    t = await makeApp({ replier: createCoach({ db, model: reporting, checker: new FakeClaudeModel("SAFE") }) });
     reporting.script("Hey! I'm ZOH.");
     await text(ME, "hi");
     const [inbound] = await t.db.select().from(messageRows).where(eq(messageRows.direction, "inbound"));
@@ -320,7 +320,7 @@ describe("a refused app note is logged (#309)", () => {
     });
     const { db } = await makeDb();
     await t.close();
-    t = await makeApp({ replier: createCoach({ db, model }), logger: { level: "info", stream } });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }), logger: { level: "info", stream } });
     model.script(Object.assign(new Error("messages.1: role 'system' is not supported on this model"), { status: 400 }), "Hey! I'm ZOH.");
     await text(ME, "hi");
     expect(lines.find((l) => l.msg === "Coach call: app note refused; redone the old way")).toMatchObject({ notesRefused: expect.stringContaining("not supported") });

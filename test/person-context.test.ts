@@ -144,7 +144,7 @@ describe("planned texts on the sheet (#311)", () => {
       { tools: [{ name: "manage_schedule", input: { action: "create_reminder", due_at: `${THU}T15:00`, purpose: "Stretch before the run", why: "they asked", reason: "they asked" } }] },
       "Done, I'll text you at 3!",
     );
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "remind me at 3 to stretch" }], now: NOW });
+    await createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }).reply({ tester, turns: [{ role: "user", text: "remind me at 3 to stretch" }], now: NOW });
     const after = JSON.stringify(model.requests.at(-1)!.messages);
     expect(after).toContain(`${PLANNED_HEADER}:\\n- Thu 3:00 PM: Stretch before the run`);
     // #366: where a change goes is said once, with their repeating texts.
@@ -220,7 +220,7 @@ describe("the person context (#311)", () => {
     const block = await memoryBlock(db, tester, NOW);
     expect(block).toContain(`FILES THEY SENT (newest first; open_file with the m: ref to see one again)\n- ${messageRef(monday!.id)} Mon ${MON} photo: treadmill photo`);
     for (const hidden of ["FORGOTTEN", "DELETED", "BEFORE RESET"]) expect(block).not.toContain(hidden);
-    const opened = await runMemoryTool(db, tester, "open_file", { ref: messageRef(monday!.id) }, { at: NOW, budget: { lookups: 0, searches: 0 } });
+    const opened = await runMemoryTool(db, tester, "open_file", { ref: messageRef(monday!.id) }, { at: NOW, budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
     expect(opened.ok).toBe(true);
   });
 
@@ -235,7 +235,7 @@ describe("the person context (#311)", () => {
   it("a reply and a text ZOH starts at the same moment read the same person context; the started text's goal has no brief", async () => {
     await writeBrief(db, { testerId: tester.id, brief: "Train reading is working.", refs: {}, runId: "r", at: at(THU, "03:00") });
     const model = new FakeClaudeModel("Hey Sam!");
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
     await coach.startText!({ tester, turns: [], now: NOW, moment: "checkin", goal: "Purpose: Check-in", wakeUp: true });
     expect(model.memoryOf(0)).toContain("Train reading is working.");
@@ -246,7 +246,7 @@ describe("the person context (#311)", () => {
   it("every reply's core has the one precedence line, newest texts first; a request uses at most 5 cache breakpoints", async () => {
     expect(instructionsFor([]).core).toContain("Newer and more direct wins: their newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account");
     const model = new FakeClaudeModel("Hey!");
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
+    await createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
     const req = model.requests[0]!;
     const marked = req.system.filter((b) => "cache_control" in b && b.cache_control).length + (req.cacheLast ? 1 : 0);
     expect(marked).toBeLessThanOrEqual(5); // #443: +1 for the accountability block
@@ -256,7 +256,7 @@ describe("the person context (#311)", () => {
 describe("memory lookups (#311)", () => {
   it(`${MAX_SEARCHES} searches a reply, then refused; ${MAX_LOOKUPS} lookups in all`, async () => {
     const budget = { lookups: 0, searches: 0 };
-    const run = (name: string, input: object) => runMemoryTool(db, tester, name, input, { at: NOW, budget });
+    const run = (name: string, input: object) => runMemoryTool(db, tester, name, input, { at: NOW, budget, checker: new FakeClaudeModel("SAFE") });
     for (let i = 0; i < 4; i++) expect((await run("search_memory", { query: `dune ${i}` })).ok).toBe(true);
     expect(await run("search_memory", { query: "dune 5" })).toMatchObject({ ok: false });
     const { root } = await ensureRequiredPages(db, tester, NOW);
@@ -280,7 +280,7 @@ describe("the person context's size is kept with the reply (#311)", () => {
       startText: (r) => coach!.startText!(r),
     };
     t = await makeApp({ replier });
-    coach = createCoach({ db: t.db, model: new FakeClaudeModel("Nice!") });
+    coach = createCoach({ db: t.db, model: new FakeClaudeModel("Nice!"), checker: new FakeClaudeModel("SAFE") });
     await activeTester(t.db, { consentAt: new Date(Date.now() - 86_400_000), contextStartedAt: new Date(Date.now() - 86_400_000) });
     await postWebhook(t, inboundEvent({ content: "hey" }));
     await t.queue.idle();

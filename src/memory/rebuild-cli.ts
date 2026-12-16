@@ -31,7 +31,8 @@ import { daysDue, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
 import { renderMemory, writeDay } from "./writer.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
-import { deleteMemoryKeepForget } from "./store.js";
+import { deleteMemoryKeepAccountability } from "./store.js";
+import { rebuildDelete } from "./rebuild-delete.js";
 import { lockTester } from "./tester-lock.js";
 import { postRebuildCleanup } from "./rebuild-cleanup.js";
 
@@ -186,9 +187,9 @@ try {
   console.log("Press Ctrl+C to cancel, or wait 5 seconds...");
   await new Promise((r) => setTimeout(r, 5000));
 
-  // Delete memory rows (keeping forget topics and memory_forgotten)
-  await deleteMemoryKeepForget(db, tester.id);
-  console.log("Memory deleted (forget topics kept).");
+  // Delete memory rows (keeping forget topics, memory_forgotten and accountability)
+  await rebuildDelete(db, tester.id);
+  console.log("Memory deleted (forget topics and accountability kept).");
 
   // Set up models
   const client = new Anthropic({ apiKey });

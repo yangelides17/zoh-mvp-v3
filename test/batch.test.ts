@@ -152,7 +152,7 @@ describe("what a dropped draft did is kept and handed on (real coach)", () => {
   it("its finished action stays saved, the redraft is told it and its unsent words, and takes its own action", async () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
     await onTextOnboarding(db, ME);
     model.script(
       // Draft 1: saves the name, writes a line, then its next call is cut off by the second text.
@@ -410,7 +410,7 @@ describe("a short grace before a ready reply goes out (#132)", () => {
   it("a finished draft dropped during the grace hands on what it did, and the redraft doesn't redo it (real coach)", async () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
     await onTextOnboarding(db, ME);
     model.script(
       // Draft 1 finishes: saves the name and writes its reply, then waits out the grace.

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { makeDb } from "./helpers.js";
+import { FakeClaudeModel, makeDb } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryForgotten, memoryPages, memoryEntries, messages, plans, rules,
@@ -257,7 +257,7 @@ describe("forget tool → schedule entry cancelled (integration)", () => {
     const result = await runMemoryTool(db, tester, "forget", {
       pages: [pageRef(page!.id)],
       note: "my dog",
-    }, { at: baseNow, budget });
+    }, { at: baseNow, budget, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
 
     // 4. The schedule entry is cancelled with "source forgotten".
@@ -276,7 +276,7 @@ describe("forget rebuilds the plan and stops rules from their texts (review of #
     }).returning();
     const replans: string[] = [];
     const result = await runMemoryTool(db, tester, "forget", { pages: [pageRef(page!.id)], note: "my dog" },
-      { at: baseNow, budget: { lookups: 0, searches: 0 }, replan: (t) => replans.push(t.id) });
+      { at: baseNow, budget: { lookups: 0, searches: 0 }, replan: (t) => replans.push(t.id), checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect(replans).toEqual([tester.id]);
   });
@@ -294,7 +294,7 @@ describe("forget rebuilds the plan and stops rules from their texts (review of #
 
     const replans: string[] = [];
     const result = await runMemoryTool(db, tester, "forget", { everything: true },
-      { at: baseNow, budget: { lookups: 0, searches: 0 }, replan: (t) => replans.push(t.id) });
+      { at: baseNow, budget: { lookups: 0, searches: 0 }, replan: (t) => replans.push(t.id), checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
 
     const active = await db.select().from(rules).where(and(eq(rules.testerId, tester.id), eq(rules.active, true)));

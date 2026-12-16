@@ -626,7 +626,7 @@ describe("#445: the Progress tab shows what they've agreed to", () => {
     const c = await seedCommitment(t.db, s.tester, at("2026-11-01", "12:00"), { goal: "Read more", commitment: "Read 10 pages a day", rhythm: "Every night at 7; a photo as proof" });
     const kept = await seedStep(t.db, s.tester, c, "2026-11-02", ["19:00"], "Read the first chapter");
     await seedStep(t.db, s.tester, c, "2026-11-03", ["19:00"], "Read the second chapter");
-    await writeJudgment(t.db, { stepEntryId: kept.id, goalPageId: c.goal.id, testerId: s.tester.id, verdict: "missed", verdictReason: "No reply that day", judgedBy: "planning_pass" }, at("2026-11-03", "03:10"));
+    await writeJudgment(t.db, { stepEntryId: kept.id, goalPageId: c.goal.id, testerId: s.tester.id, verdict: "missed", verdictReason: "No reply that day", missedBasis: "no_word", judgedBy: "planning_pass" }, at("2026-11-03", "03:10"));
     const page = await progressOf(s.tester.id);
     const shown = page.slice(page.indexOf('id="accountability"'), page.indexOf('id="goals"'));
     for (const text of ["Read more", "Read 10 pages a day", "Every night at 7; a photo as proof", "Read the first chapter", "Read the second chapter", "missed"]) expect(shown).toContain(text);

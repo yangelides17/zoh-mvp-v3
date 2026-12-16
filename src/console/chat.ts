@@ -97,6 +97,8 @@ export interface CapabilityContext {
   /** Requests still pending, for cancel. */
   open: ConsoleMessage[];
   budget: LookupBudget;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: import("../claude/replier.js").ClaudeModel;
   /** #168: where a founder's file is kept, and Sendblue, which hosts it for the text (#407: as the text goes out). */
   files?: { media?: MediaStore; sendblue?: SendblueClient };
   /** #168: links the console coach opened (a page) or watched (a video) while drafting: a card in its words may carry only these. */
@@ -771,7 +773,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       // The coach's own schedule tool, with the founder as who's acting: every check it makes for a tester's ask
       // (quiet hours, the two-week limit, the one text that stays around the step) is made here too.
       const run = async (db: Db) =>
-        runTool(db, await loadCoachState(db, ctx.tester, { now: ctx.now, isFirstText: false }), "manage_schedule", toolInput, ctx.now, { founder: ctx.founder });
+        runTool(db, await loadCoachState(db, ctx.tester, { now: ctx.now, isFirstText: false }), "manage_schedule", toolInput, ctx.now, { founder: ctx.founder, checker: ctx.checker });
       // Tried and undone first, so a change that would be refused never becomes a card.
       const tried = await undone(ctx.db, run);
       if (!tried.ok) throw new CapabilityError(tried.error);
@@ -992,7 +994,7 @@ async function prepareDraft(ctx: CapabilityContext, capability: Capability, inpu
  */
 export async function confirmDraft(
   db: Db,
-  opts: { testerId: string; draftId: string; founder: string; now: Date; files?: CapabilityContext["files"] },
+  opts: { testerId: string; draftId: string; founder: string; now: Date; checker: ClaudeModel; files?: CapabilityContext["files"] },
 ): Promise<{ ok: true; result: string } | { ok: false; error: string }> {
   try {
     return await confirmInTransaction(db, opts);
@@ -1007,7 +1009,7 @@ export async function confirmDraft(
 
 async function confirmInTransaction(
   db: Db,
-  opts: { testerId: string; draftId: string; founder: string; now: Date; files?: CapabilityContext["files"] },
+  opts: { testerId: string; draftId: string; founder: string; now: Date; files?: CapabilityContext["files"]; checker: ClaudeModel },
 ): Promise<{ ok: true; result: string } | { ok: false; error: string }> {
   return db.transaction(async (tx) => {
     const [draft] = await tx
@@ -1035,6 +1037,7 @@ async function confirmInTransaction(
       now: opts.now,
       open: await openRequests(txDb, tester.id),
       budget: { lookups: 0, searches: 0 },
+      checker: opts.checker,
       ...(opts.files ? { files: opts.files } : {}),
     };
     try {
@@ -1105,7 +1108,7 @@ export function cardChange(form: { text?: string; why?: string; exactly?: boolea
 
 export async function editDraft(
   db: Db,
-  opts: { testerId: string; draftId: string; founder: string; now: Date; change: (input: Record<string, unknown>, action: string | null) => Record<string, unknown> },
+  opts: { testerId: string; draftId: string; founder: string; now: Date; checker: ClaudeModel; change: (input: Record<string, unknown>, action: string | null) => Record<string, unknown> },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const [draft] = await db
     .select()
@@ -1115,7 +1118,7 @@ export async function editDraft(
   const [tester] = await db.select().from(testers).where(eq(testers.id, opts.testerId));
   if (!draft || !capability || !tester) return { ok: false, error: "not a draft any more" };
   const input = opts.change({ ...((draft.draftInput ?? {}) as Record<string, unknown>) }, draft.draftAction);
-  const ctx: CapabilityContext = { db, tester, founder: opts.founder, now: opts.now, open: await openRequests(db, tester.id), budget: { lookups: 0, searches: 0 } };
+  const ctx: CapabilityContext = { db, tester, founder: opts.founder, now: opts.now, open: await openRequests(db, tester.id), budget: { lookups: 0, searches: 0 }, checker: opts.checker };
   try {
     const prepared = await prepareDraft(ctx, capability, input);
     const [row] = await db
@@ -1146,6 +1149,8 @@ export interface ConsoleCoach {
 export interface ConsoleCoachOptions {
   db: Db;
   model: ClaudeModel;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: ClaudeModel;
   voice?: string;
   /** #168: the founders' files (stored, read before answering), and YouTube links it watches. */
   media?: MediaStore;
@@ -1228,7 +1233,7 @@ export function createConsoleCoach(opts: ConsoleCoachOptions): ConsoleCoach {
         return addThreadLine(db, { testerId, kind: "coach", author: COACH_AUTHOR, body, at: new Date(Math.max(now.getTime() + 1, lastFounder.createdAt.getTime() + 1)) });
       }
       if (reply) fallback = reply;
-      const ctx: CapabilityContext = { db, tester, founder: lastFounder.author ?? "Founder", now, open: await openRequests(db, testerId), budget, files, opened };
+      const ctx: CapabilityContext = { db, tester, founder: lastFounder.author ?? "Founder", now, open: await openRequests(db, testerId), budget, checker: opts.checker, files, opened };
       const results: Anthropic.ToolResultBlockParam[] = [];
       for (const call of calls) {
         if (call.name === WATCH_VIDEO_TOOL.name && opts.watcher) {
@@ -1312,7 +1317,7 @@ const CONFIRM_TOOL: Anthropic.Tool = {
 async function runCapability(ctx: CapabilityContext, name: string, input: unknown, askedAt: Date): Promise<{ content: string; is_error?: boolean }> {
   try {
     if (LOOKUPS.includes(name)) {
-      const result = await runMemoryTool(ctx.db, ctx.tester, name, input, { at: ctx.now, budget: ctx.budget });
+      const result = await runMemoryTool(ctx.db, ctx.tester, name, input, { at: ctx.now, budget: ctx.budget, checker: ctx.checker });
       return result.ok ? { content: result.message } : { content: result.error, is_error: true };
     }
     if (name === CONFIRM_TOOL.name) return { content: await confirmTyped(ctx, input, askedAt) };
@@ -1360,7 +1365,7 @@ async function confirmTyped(ctx: CapabilityContext, input: unknown, askedAt: Dat
   if (!draft) throw new CapabilityError("No open draft to do.");
   if (draft.draftStatus !== "draft") throw new CapabilityError(`That draft was already ${draft.draftStatus}${draft.draftResult ? ` (${draft.draftResult})` : ""}.`);
   if (draft.createdAt >= askedAt) throw new CapabilityError("Not yet: a draft is done only once they say so, after seeing it. Tell them what it'll do and wait for their yes.");
-  const done = await confirmDraft(ctx.db, { testerId: ctx.tester.id, draftId: draft.id, founder: ctx.founder, now: ctx.now, ...(ctx.files ? { files: ctx.files } : {}) });
+  const done = await confirmDraft(ctx.db, { testerId: ctx.tester.id, draftId: draft.id, founder: ctx.founder, now: ctx.now, checker: ctx.checker, ...(ctx.files ? { files: ctx.files } : {}) });
   if (!done.ok) throw new CapabilityError(`Couldn't do it: ${done.error}. Tell the founders.`);
   return `Done: ${done.result} Tell them in a line.`;
 }

@@ -12,7 +12,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { startPause } from "../src/testers/pauses.js";
 import { getTester, updateTester } from "../src/testers/testers.js";
-import { LINE, ME, makeApp, echoWakeUp, entryMoment, type TestApp, seedCommitment, seedStep, type Committed } from "./helpers.js";
+import { FakeClaudeModel, LINE, ME, makeApp, echoWakeUp, entryMoment, type TestApp, seedCommitment, seedStep, type Committed } from "./helpers.js";
 import { addAccountabilityDetail, addEntry as addMemoryEntry, writeJudgment } from "../src/memory/store.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 
@@ -193,7 +193,7 @@ async function day(date: string, from: string, to: string): Promise<string[]> {
 const me = async () => (await getTester(t.db, (await t.db.select().from(testers))[0]!.id))!;
 const state = async (now: Date, nudgeMoment?: "lookback") => loadCoachState(t.db, await me(), { now, isFirstText: false, ...(nudgeMoment ? { nudgeMoment } : {}) });
 const block = async (now: Date, nudgeMoment?: "lookback") => buildStateBlock(await state(now, nudgeMoment));
-const tool = async (name: string, input: unknown, now: Date) => runTool(t.db, await state(now), name, input, now);
+const tool = async (name: string, input: unknown, now: Date) => runTool(t.db, await state(now), name, input, now, { checker: new FakeClaudeModel("SAFE") });
 
 describe("the 6 pm Sunday recap", () => {
   it("goes at 6 pm on Sunday, once a week, and is recorded as the week's lookback", async () => {
@@ -226,8 +226,8 @@ describe("the 6 pm Sunday recap", () => {
     expect(await tool("record_week_recap", { summary: "A full week of reading" }, at(SAT, "16:00"))).toMatchObject({ ok: false, error: "The week's recap is on Sundays." });
     // Inside a text ZOH starts, only the recap's own text may call it (a no-op there: its slot is the record).
     const kickoff = await loadCoachState(t.db, await me(), { now: at(SUN2, "09:00"), isFirstText: false, nudgeMoment: "rest_day" });
-    expect(await runTool(t.db, kickoff, "record_week_recap", { summary: "A full week of reading" }, at(SUN2, "09:00"))).toMatchObject({ ok: false });
-    expect(await runTool(t.db, await state(at(SUN2, "18:00"), "lookback"), "record_week_recap", { summary: "A full week of reading" }, at(SUN2, "18:00"))).toMatchObject({ ok: true });
+    expect(await runTool(t.db, kickoff, "record_week_recap", { summary: "A full week of reading" }, at(SUN2, "09:00"), { checker: new FakeClaudeModel("SAFE") })).toMatchObject({ ok: false });
+    expect(await runTool(t.db, await state(at(SUN2, "18:00"), "lookback"), "record_week_recap", { summary: "A full week of reading" }, at(SUN2, "18:00"), { checker: new FakeClaudeModel("SAFE") })).toMatchObject({ ok: true });
   });
 
   it("not when paused, on a break or stopped; owed to Monday at the unanswered cap (#110)", async () => {

@@ -433,7 +433,7 @@ for (let i = 0; i < 3; i++) await d20.tick(); await d20.waitForPlanner();
     expect(calls).toBe(1);
 
     const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
-    await closeEntry(db, ce!, "done", new Date());
+    await closeEntry(db, ce!, "done", new Date(), undefined, undefined, { allowAccountability: true });
     expect((await db.select().from(rules).where(and(eq(rules.scope, commitmentEntry.id), eq(rules.active, true)))).length).toBe(0);
   });
 });

@@ -49,7 +49,7 @@ async function replies() {
 describe("a team request carried in a reply (#169 part 0)", () => {
   it("closes once the reply is sent, linked to that reply, with a Done line", async () => {
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model }) });
+    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }) });
     const r = await request();
     model.script({ tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }] }, "Quick one: what's made mornings hardest this week?");
     await post("morning!");
@@ -64,7 +64,7 @@ describe("a team request carried in a reply (#169 part 0)", () => {
 
   it("a draft that claimed it is dropped (they texted again): the redraft still carries it, and it closes with the sent reply", async () => {
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
+    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
     const r = await request();
     model.script(
       { tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }] },
@@ -89,7 +89,7 @@ describe("a team request carried in a reply (#169 part 0)", () => {
 
   it('"stop" before the reply goes out hands it back: never marked done', async () => {
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
+    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
     const r = await request();
     model.script({ tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }] }, "Quick one: what's made mornings hardest?");
     await post("morning!");
@@ -106,7 +106,7 @@ describe("a team request carried in a reply (#169 part 0)", () => {
 
   it("a reply that fails to send hands it back to pending", async () => {
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model }) });
+    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }) });
     const r = await request();
     t.sendblue.failSend = true;
     model.script({ tools: [{ name: "mark_request_done", input: { request: requestRef(r.id) } }] }, "Quick one: what's made mornings hardest?");
@@ -118,7 +118,7 @@ describe("a team request carried in a reply (#169 part 0)", () => {
 
   it("a reply Sendblue accepted but that couldn't be stored still counts as sent: carried once, no 'didn't send' alert", async () => {
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model }) });
+    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }) });
     const r = await request();
     // Storing any outbound text fails (a database blip right after Sendblue took it).
     await t.db.execute(

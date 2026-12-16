@@ -41,7 +41,7 @@ beforeEach(async () => {
   recorder = new FakeRecordingTranscriber();
   const { makeDb } = await import("./helpers.js");
   const { db } = await makeDb();
-  const replier = createCoach({ db, model: coachModel });
+  const replier = createCoach({ db, model: coachModel, checker: new FakeClaudeModel("SAFE") });
   t = await makeApp({
     replier,
     now: () => now,

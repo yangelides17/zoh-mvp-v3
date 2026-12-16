@@ -53,7 +53,7 @@ describe("F2 · after-call text includes call notes", () => {
 
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "send_this_text", input: { text: "Welcome, Kira!" } }] });
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.startText!({
       tester, turns: [], now: baseNow, moment: "after_call",
       goal: "First text after the onboarding call",
@@ -78,7 +78,7 @@ describe("S2 · the notes carry the agreed timing", () => {
 
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "send_this_text", input: { text: "Welcome!" } }] });
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.startText!({
       tester, turns: [], now: baseNow, moment: "after_call",
       goal: "First text after the onboarding call",

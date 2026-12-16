@@ -153,7 +153,7 @@ const reloadPage = async (p: MemoryPage) => (await db.select().from(memoryPages)
 
 const forget = (refs: string[]) => {
   const budget: LookupBudget = { lookups: 0, searches: 0 };
-  return runMemoryTool(db, tester, "forget", { facts: refs }, { at: NOW, budget, sourceMessageId: yesMsg.id });
+  return runMemoryTool(db, tester, "forget", { facts: refs }, { at: NOW, budget, sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
 };
 
 /** A nightly planning pass whose judge makes these calls (each argument is one round); the designer just writes a brief. */
@@ -252,7 +252,7 @@ describe("case 1: route and rhythm", () => {
     const c = await commit();
     const s = await step(YESTERDAY, c, { rhythm: await rhythm(c) });
 
-    const night = await planningPass({ step_id: entryRef(s.id), verdict: "missed", reason: "No reply and no log by the end of the day" });
+    const night = await planningPass({ step_id: entryRef(s.id), verdict: "missed", reason: "No reply and no log by the end of the day", missed_basis: "no_word" });
     expect(night.judge.stepsJudged).toBe(1);
     expect((await currentJudgment(s))!.verdict).toBe("missed");
 
@@ -292,8 +292,8 @@ describe("case 1: route and rhythm", () => {
     const monday = await step(YESTERDAY, c, { rhythm: r, milestoneId: section2 });
     const today = await step(TODAY, c, { rhythm: r, milestoneId: section2 });
     await planningPass([
-      { step_id: entryRef(sunday.id), verdict: "missed", reason: "No log" },
-      { step_id: entryRef(monday.id), verdict: "missed", reason: "No log" },
+      { step_id: entryRef(sunday.id), verdict: "missed", reason: "No log", missed_basis: "no_word" },
+      { step_id: entryRef(monday.id), verdict: "missed", reason: "No log", missed_basis: "no_word" },
     ]);
 
     const planned = await log("Module 4 done", { step: today, amount: ["1", "modules"] });
@@ -436,7 +436,7 @@ describe("case 10: forgetting", () => {
     const c = await commit();
     await insertMilestone(db, { commitmentId: c.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "Section 2", seenVersion: 0 });
     const reached = await log("Finished module 9, that's section 2", { milestoneId: (await getMilestonesForCommitment(db, c.id))[0]!.entry.id });
-    const closed = await closeMilestone(db, { commitmentId: c.id, milestoneLabel: "M1", logEntryId: reached.id, seenVersion: 1 });
+    const closed = await closeMilestone(db, { commitmentId: c.id, milestoneLabel: "M1", logEntryId: reached.id, seenVersion: 1, now: new Date("2026-12-15T15:00:00Z"), timeZone: "America/New_York" });
     expect(closed.ok).toBe(true);
     expect((await getMilestonesForCommitment(db, c.id))[0]!.entry.status).toBe("done");
 
@@ -467,15 +467,19 @@ describe("case 10: forgetting", () => {
     expect((await detailOf(s.id)).milestoneId).toBeNull();
   });
 
-  it("forgetting the commitment they said yes to ends it, drops its open steps, but the goal stays active until the person confirms", async () => {
+  it("forgetting the commitment they said yes to returns a confirmation warning and keeps it open (#465 F12)", async () => {
     const c = await commit();
     const s = await step(TODAY, c, { rhythm: await rhythm(c) });
 
-    expect((await forget([entryRef(c.id)])).ok).toBe(true);
+    // #465 F12: the first forget returns ok:false with a warning asking for confirmation
+    const result = await forget([entryRef(c.id)]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("would end");
 
-    expect(await reload(c)).toBeUndefined();
-    expect((await reload(s))!.status).toBe("dropped");
-    // The goal page stays active — code doesn't decide that a goal is done.
+    // The commitment is still there — nothing was deleted yet
+    expect(await reload(c)).toBeDefined();
+    expect((await reload(c))!.status).toBe("open");
+    // The goal page stays active.
     expect((await reloadPage(goalPage)).status).toBe("active");
   });
 });
@@ -492,12 +496,12 @@ describe("case 11: three days of silence", () => {
       [
         { step_id: entryRef(days[0]!.id), verdict: "excused", reason: "They were probably busy" },
         { step_id: entryRef(days[1]!.id), verdict: "kept", reason: "Assume they did it" },
-        { step_id: entryRef(days[2]!.id), verdict: "missed", reason: "No reply within the period" },
+        { step_id: entryRef(days[2]!.id), verdict: "missed", reason: "No reply within the period", missed_basis: "no_word" },
       ],
       // The two refusals come back to the judge, which judges them again.
       [
-        { step_id: entryRef(days[0]!.id), verdict: "missed", reason: "No reply within the period" },
-        { step_id: entryRef(days[1]!.id), verdict: "missed", reason: "No reply within the period" },
+        { step_id: entryRef(days[0]!.id), verdict: "missed", reason: "No reply within the period", missed_basis: "no_word" },
+        { step_id: entryRef(days[1]!.id), verdict: "missed", reason: "No reply within the period", missed_basis: "no_word" },
       ],
     );
 
@@ -538,7 +542,7 @@ describe("waiting on someone", () => {
     const budget: LookupBudget = { lookups: 0, searches: 0 };
     const added = await runMemoryTool(db, tester, "add_item", {
       type: "followup", text: "Ask whether the advisor has replied", date: addDays(created, 25), commitment: entryRef(c.id),
-    }, { at: NOW, budget, sourceMessageId: yesMsg.id });
+    }, { at: NOW, budget, sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(added.ok).toBe(true);
 
     expect(await stalled(day20)).toBe(0);
@@ -555,8 +559,11 @@ describe("waiting on someone", () => {
 
 describe("case 5: a goal ends", () => {
   const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
-  const close = (c: MemoryEntry, status: "done" | "dropped") =>
-    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+  // #465 G9: close_item refuses accountability kinds; use closeEntry with allowAccountability directly
+  const close = async (c: MemoryEntry, status: "done" | "dropped") => {
+    const { closeEntry } = await import("../src/memory/store.js");
+    return closeEntry(db, c, status, NOW, undefined, undefined, { allowAccountability: true });
+  };
   /** The night after: 3:05 am on the 17th, with the 16th (no texts) the only day to file. */
   const night = (model: FakeClaudeModel, date = "2026-12-17") =>
     createMemoryKeeper({ db, log: noopLog, model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"] })
@@ -573,14 +580,13 @@ describe("case 5: a goal ends", () => {
     // The goal stays active — the coach must ask the person and use close_goal.
     expect((await reloadPage(goalPage)).status).toBe("active");
 
-    // close_goal needs an inbound message from the person
-    const zoh = await say("Goal done?", NOW, "outbound");
-    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(zoh.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    // close_goal needs quoted_words matching a recent inbound message
+    const outboundResult = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", quoted_words: "words they never said" }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(outboundResult.ok).toBe(false);
     expect((await reloadPage(goalPage)).status).toBe("active");
 
-    const theirs = await say("Yes, I passed — the goal is done!");
-    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(theirs.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+    await say("Yes, I passed — the goal is done!");
+    const result = await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", quoted_words: "I passed" }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect((await reloadPage(goalPage)).status).toBe("done");
   });
@@ -593,8 +599,8 @@ describe("case 5: a goal ends", () => {
     const passing = await addEntry(db, { pageId: goalPage.id, testerId: tester.id, type: "note", text: "Section 3's practice set is the hardest", sourceMessageId: yesMsg.id }, NOW);
     expect((await close(c, "done")).ok).toBe(true);
     // The person confirms the goal is done.
-    const done = await say("That's it, I passed the exam!");
-    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", source_message: messageRef(done.id) }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id })).ok).toBe(true);
+    await say("That's it, I passed the exam!");
+    expect((await runMemoryTool(db, tester, "close_goal", { page: pageRef(goalPage.id), status: "done", quoted_words: "I passed the exam" }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id, checker: new FakeClaudeModel("SAFE") })).ok).toBe(true);
     await db.update(memoryPages).set({ placementCheckedAt: NOW }).where(eq(memoryPages.id, goalPage.id));
 
     const model = new FakeClaudeModel("Nothing else to move.").script(
@@ -654,9 +660,11 @@ describe("case 5: a goal ends", () => {
 // ─── noLiveCommitment timing ─────────────────────────────────────────────
 
 describe("noLiveCommitment timing", () => {
-  const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
-  const close = (c: MemoryEntry, status: "done" | "dropped") =>
-    runMemoryTool(db, tester, "close_item", { ref: entryRef(c.id), status }, { at: NOW, budget: budget(), sourceMessageId: yesMsg.id });
+  // #465 G9: close_item refuses accountability kinds; use closeEntry with allowAccountability directly
+  const close = async (c: MemoryEntry, status: "done" | "dropped") => {
+    const { closeEntry } = await import("../src/memory/store.js");
+    return closeEntry(db, c, status, NOW, undefined, undefined, { allowAccountability: true });
+  };
 
   it("the coach view shows noLiveCommitment immediately; the planning brief waits 3+ days", async () => {
     const c = await commit();
