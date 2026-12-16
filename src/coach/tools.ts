@@ -783,7 +783,7 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           if (cEntry.status !== "open") { result = { ok: false, error: `That commitment is ${cEntry.status}, not open.` }; break; }
           // Validate dates and measures before passing to setRoute
           const dateRe = /^\d{4}-\d{2}-\d{2}$/;
-          const realDate = (s: string) => { const d = new Date(`${s}T12:00:00Z`); return d.toISOString().slice(0, 10) === s; };
+          const realDate = (s: string) => { const d = new Date(`${s}T12:00:00Z`); return d.toISOString().slice(0, 10) === s; }; // utc-ok: date validation round-trip, not a person's local date
           let validationErr: string | null = null;
           for (const m of inp.milestones) {
             for (const [field, val] of [["by", m.by], ["from", m.from], ["to", m.to]] as const) {
