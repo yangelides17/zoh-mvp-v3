@@ -12,6 +12,8 @@ import {
   textZoh,
   createMeter,
   guardFetch,
+  guardFetchWithLogger,
+  readSavedState,
   type EvalApp,
 } from "../harness.js";
 import { evalMediaFetcher } from "../media.js";
@@ -22,8 +24,12 @@ import { createPersona, type Persona, type PersonaAction, type PersonaProfile, t
 import { simulateCall } from "./call.js";
 import { runDayChecks, snapshotDb, type DbSnapshot, type DayExpectations, type ToolCall, ONBOARDING_DAY } from "./checks.js";
 import { writeTranscript, type DaySummary, type TranscriptEntry } from "./transcript.js";
+import { SimLogger, setPurpose, clearPurpose, type StateRecord, type TableChange } from "./logger.js";
+import { generateCostReport, verifyCostTotals } from "./cost-report.js";
+import { generateIndexHtml } from "./index-page.js";
 import * as schema from "../../src/db/schema.js";
 import { guessTimeZone } from "../../src/testers/area-codes.js";
+import { eq } from "drizzle-orm";
 
 // ---- Constants ----
 
@@ -66,6 +72,10 @@ export interface SimResult {
   daySummaries: DaySummary[];
   /** Final DB snapshot taken before the app closes — the full picture for the report. */
   finalSnapshot: DbSnapshot;
+  /** Path to the full log directory (eval/sim/output/<persona>-<timestamp>/). */
+  logDir?: string;
+  /** Path to the zip of the log directory. */
+  logZip?: string;
 }
 
 // ---- Sim media store: serves generated images by URL ----
@@ -104,16 +114,17 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const apiKey = evalApiKey(process.env);
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is needed for the sim");
 
-  // Cost tracking
+  // Full-run logger: each run gets its own timestamped folder
+  const simLogger = new SimLogger(persona.name.toLowerCase());
+
+  // Cost tracking with full logging
   const meter = createMeter();
-  const restoreFetch = guardFetch(meter);
+  const clock = new EvalClock(zonedDate(simStartDate, "09:00", timeZone));
+  const restoreFetch = guardFetchWithLogger(meter, simLogger, clock.now.bind(clock));
 
   try {
     resetWatermark();
     clearSimMedia();
-
-    // Start at 9am on day 1
-    const clock = new EvalClock(zonedDate(simStartDate, "09:00", timeZone));
     const config = evalConfig(process.env, phone);
     const app = await startEvalApp({
       config,
@@ -122,6 +133,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       memory: true,
       realWakeUp: true,
       fetchMedia: simMediaFetcher,
+      simLogger,
     });
 
     // Seed rule defaults
@@ -177,7 +189,9 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
           text: "Onboarding call begins",
         });
 
+        setPurpose("call_notes");
         const { notes, textsAfter } = await simulateCall(app, opts.callTranscript, opts.callBox as Parameters<typeof simulateCall>[2]);
+        clearPurpose();
 
         entries.push({
           time: formatLocalTime(clock.now(), timeZone),
@@ -239,12 +253,18 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
             from: "system",
             text: "Nightly memory + planning pass",
           });
+          setPurpose("memory_writer");
           await app.keeper.tick(clock.now());
+          clearPurpose();
+          // Log nightly state
+          await logDbState(app, simLogger, clock, "nightly_run", `Day ${day} nightly pass`);
         }
 
         // Tick dispatcher + wait for any planner work it enqueued
+        setPurpose("scheduled_text");
         await app.dispatcher.tick(clock.now());
         await app.dispatcher.waitForPlanner();
+        clearPurpose();
 
         // Check for new ZOH texts
         const newTexts = getNewTexts(app, entries);
@@ -298,8 +318,10 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         }
 
         // After persona action, tick dispatcher once more for immediate reactions
+        setPurpose("scheduled_text");
         await app.dispatcher.tick(clock.now());
         await app.dispatcher.waitForPlanner();
+        clearPurpose();
         const moreTexts = getNewTexts(app, entries);
         for (const text of moreTexts) {
           entries.push({
@@ -319,6 +341,12 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       if (finalHour < NIGHTLY_HOUR && totalCost < budget) {
         throw new Error(`Day ${day} ended at ${formatLocalTime(clock.now(), timeZone)} without reaching ${NIGHTLY_HOUR}:00. The event loop broke early.`);
       }
+
+      // End-of-day database snapshot
+      await logDbState(app, simLogger, clock, "day_snapshot", `Day ${day} end-of-day snapshot`);
+
+      // Log schedule entries for this day
+      await logScheduleEntries(app, simLogger, clock);
 
       // End of day checks with the right expectations for this day
       const expect = opts.dayExpectations?.find((e) => e.day === day) ?? (day === 1 ? ONBOARDING_DAY : { day });
@@ -356,6 +384,28 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
     await app.close();
 
+    // ---- Generate full-log reports ----
+    try {
+      // cost.md
+      const costReport = generateCostReport(simLogger.outputDir);
+      simLogger.writeFile("cost.md", costReport);
+
+      // Verify totals
+      const mismatch = verifyCostTotals(simLogger.outputDir);
+      if (mismatch) log(opts, `  WARNING: ${mismatch}`);
+
+      // index.html
+      const indexHtml = generateIndexHtml(simLogger.outputDir, persona.name);
+      simLogger.writeFile("index.html", indexHtml);
+
+      // Zip
+      const zipPath = simLogger.zip();
+      log(opts, `Log directory: ${simLogger.outputDir}`);
+      log(opts, `Log zip: ${zipPath}`);
+    } catch (err) {
+      log(opts, `  WARNING: Failed to generate log reports: ${err instanceof Error ? err.message : err}`);
+    }
+
     // Fail if stopped early or hit budget
     if (stoppedEarly) {
       throw new Error(`Simulation stopped early: budget reached after ${daysCompleted} of ${endDay} days ($${totalCost.toFixed(2)} >= $${budget})`);
@@ -376,6 +426,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       daysCompleted,
       daySummaries,
       finalSnapshot,
+      logDir: simLogger.outputDir,
+      logZip: `${simLogger.outputDir}.zip`,
     };
   } finally {
     restoreFetch();
@@ -390,7 +442,12 @@ async function askPersona(
   profile: PersonaProfile,
   turn: PersonaTurn,
 ): Promise<PersonaAction[]> {
-  return model.decide(turn);
+  setPurpose("simulated_person");
+  try {
+    return await model.decide(turn);
+  } finally {
+    clearPurpose();
+  }
 }
 
 /** Execute a persona action through the real pipeline. Returns "silent" if stay_silent. */
@@ -410,8 +467,10 @@ async function executeAction(
         text,
       });
       const handle = `sim-d${day}-${Date.now()}`;
+      setPurpose("reply");
       await textZoh(app, text, handle);
       await app.built.queue.idle();
+      clearPurpose();
       app.clock.advance(2_000);
       // Collect any immediate replies
       const newTexts = getNewTexts(app, entries);
@@ -440,8 +499,10 @@ async function executeAction(
       });
 
       const handle = `sim-photo-d${day}-${Date.now()}`;
+      setPurpose("reply");
       await textZoh(app, caption, handle, mediaUrl);
       await app.built.queue.idle();
+      clearPurpose();
       app.clock.advance(2_000);
 
       const newTexts = getNewTexts(app, entries);
@@ -465,8 +526,10 @@ async function executeAction(
       // The eval transcriber reads the audio bytes as the transcript (the URL encodes the transcript as base64url)
       const mediaUrl = `https://eval.media/voice/${Buffer.from(transcript).toString("base64url")}.caf`;
       const handle = `sim-voice-d${day}-${Date.now()}`;
+      setPurpose("reply");
       await textZoh(app, "", handle, mediaUrl);
       await app.built.queue.idle();
+      clearPurpose();
       app.clock.advance(2_000);
 
       const newTexts = getNewTexts(app, entries);
@@ -502,6 +565,68 @@ async function executeAction(
       return "logged";
   }
 }
+
+// ---- State and schedule logging helpers ----
+
+/** Snapshot the full database state and log all rows as a state record. */
+async function logDbState(
+  app: EvalApp,
+  logger: SimLogger,
+  clock: EvalClock,
+  event: StateRecord["event"],
+  detail: string,
+): Promise<void> {
+  try {
+    const state = await readSavedState(app.client, app.phone);
+    const changes: TableChange[] = [];
+    for (const [table, rows] of Object.entries(state)) {
+      for (const row of rows as Record<string, unknown>[]) {
+        changes.push({
+          table,
+          action: "insert", // snapshot: all rows present
+          rowId: row.id ? String(row.id).slice(0, 36) : undefined,
+          after: row,
+        });
+      }
+    }
+    logger.logState({
+      simTime: clock.now().toISOString(),
+      realTime: new Date().toISOString(),
+      event,
+      eventDetail: detail,
+      changes,
+    });
+  } catch {
+    // Non-fatal: don't let logging break the sim
+  }
+}
+
+/** Log all schedule entries for the current tester. */
+async function logScheduleEntries(app: EvalApp, logger: SimLogger, clock: EvalClock): Promise<void> {
+  try {
+    const tester = await app.db.select().from(schema.testers).where(eq(schema.testers.phone, app.phone));
+    if (!tester[0]) return;
+    const entries = await app.db.select().from(schema.scheduleEntries).where(eq(schema.scheduleEntries.testerId, tester[0].id));
+    for (const entry of entries) {
+      logger.logSchedule({
+        simTime: clock.now().toISOString(),
+        realTime: new Date().toISOString(),
+        entryId: entry.id,
+        purpose: entry.purpose,
+        why: entry.why ?? "",
+        createdBy: entry.createdBy,
+        dueAt: entry.dueAt.toISOString(),
+        tooLateAt: entry.tooLateAt?.toISOString(),
+        outcome: entry.status as "sent" | "blocked" | "moved" | "cancelled" | "missed" | "pending",
+        outcomeReason: entry.outcome ?? undefined,
+      });
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+// ---- Text tracking ----
 
 /**
  * Get new ZOH texts since the last check. Uses a watermark (index into sendblue.sent)

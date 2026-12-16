@@ -33,6 +33,7 @@ import { startPause } from "../src/testers/pauses.js";
 import { evalApiKey } from "./cli.js";
 import { EvalClock, evalDay, zonedDate } from "./clock.js";
 import { billedDollars, type BilledUsage } from "./cost.js";
+import { currentPurpose, type SimLogger, type CallRecord, type ToolCallRecord } from "./sim/logger.js";
 import type { MediaFetcher } from "../src/media/storage.js";
 import { evalMediaFetcher, evalTranscriber, evalWatcher, parseMediaLine } from "./media.js";
 import { localDate } from "../src/coach/state.js";
@@ -174,6 +175,220 @@ export function guardFetch(meter?: Meter): () => void {
   };
 }
 
+/**
+ * Like guardFetch, but also records every Claude API call in full detail to the SimLogger.
+ * Captures: sim time, real time, duration, purpose, model, settings, complete request (system,
+ * tools, messages), complete response (including thinking), stop reason, all token counts,
+ * tool calls, failed calls and retries. Never logs API keys or auth headers.
+ */
+export function guardFetchWithLogger(meter: Meter, logger: SimLogger, simClock: () => Date): () => void {
+  const real = globalThis.fetch;
+
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (/sendblue/i.test(url.hostname)) throw new Error("The eval must never call Sendblue");
+
+    const isClaude = url.hostname === "api.anthropic.com" && url.pathname === "/v1/messages";
+    if (!isClaude) return real(input, init);
+
+    // Parse the request body
+    let reqBody: Record<string, unknown> = {};
+    if (init?.body) {
+      try { reqBody = JSON.parse(typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body as ArrayBuffer)); }
+      catch { /* non-JSON body */ }
+    }
+
+    const callId = logger.nextCallId();
+    const { purpose, round } = currentPurpose();
+    const realStart = Date.now();
+    const simTime = simClock().toISOString();
+
+    let res: Response;
+    let failed = false;
+    let error: string | undefined;
+    try {
+      res = await real(input, init);
+      if (!res.ok) {
+        failed = true;
+        error = `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      failed = true;
+      error = err instanceof Error ? err.message : String(err);
+      // Log the failed call
+      const record: CallRecord = {
+        id: callId,
+        simTime,
+        realTime: new Date(realStart).toISOString(),
+        durationMs: Date.now() - realStart,
+        purpose,
+        round,
+        model: String(reqBody.model ?? "unknown"),
+        settings: { maxTokens: reqBody.max_tokens as number | undefined, temperature: reqBody.temperature as number | undefined, stream: reqBody.stream as boolean | undefined },
+        request: { system: reqBody.system, tools: reqBody.tools, messages: reqBody.messages },
+        response: null,
+        stopReason: null,
+        tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+        webSearches: 0,
+        cost: 0,
+        error,
+        failed: true,
+      };
+      logger.logCall(record);
+      throw err;
+    }
+
+    const durationMs = Date.now() - realStart;
+    const isStream = (res.headers.get("content-type") ?? "").includes("event-stream");
+
+    // Clone the response so we can read the body without consuming the original
+    const clonedRes = res.clone();
+
+    // Process the response asynchronously (don't block the return)
+    const processResponse = async () => {
+      let responseBody: unknown;
+      let usage: MessageUsage | undefined;
+
+      if (isStream) {
+        const text = await clonedRes.text().catch(() => "");
+        usage = usageFromStream(text);
+        // Parse all SSE events for the full response
+        const events: unknown[] = [];
+        for (const line of text.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          try { events.push(JSON.parse(line.slice(6))); } catch { /* skip */ }
+        }
+        responseBody = events;
+      } else {
+        responseBody = await clonedRes.json().catch(() => null);
+        usage = responseBody as MessageUsage | undefined;
+      }
+
+      const tokens = {
+        input: usage?.usage?.input_tokens ?? 0,
+        cacheRead: usage?.usage?.cache_read_input_tokens ?? 0,
+        cacheWrite: usage?.usage?.cache_creation_input_tokens ?? 0,
+        output: usage?.usage?.output_tokens ?? 0,
+      };
+      const webSearches = usage?.usage?.server_tool_use?.web_search_requests ?? 0;
+      const model = usage?.model ?? String(reqBody.model ?? "unknown");
+
+      // Bill the meter
+      if (res.ok && usage?.model && usage.usage) {
+        const u: BilledUsage = { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, output: tokens.output };
+        const m = (meter.byModel[model] ??= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+        for (const k of ["input", "cacheRead", "cacheWrite", "output"] as const) m[k] += u[k];
+        meter.dollars += billedDollars(u, model) + webSearches * SEARCH_DOLLARS;
+      }
+
+      const cost = res.ok
+        ? billedDollars({ input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, output: tokens.output }, model) + webSearches * SEARCH_DOLLARS
+        : 0;
+
+      // Extract stop_reason
+      let stopReason: string | null = null;
+      if (isStream) {
+        const events = responseBody as { type?: string; delta?: { stop_reason?: string } }[];
+        const delta = events?.find((e) => e.type === "message_delta");
+        stopReason = delta?.delta?.stop_reason ?? null;
+      } else {
+        stopReason = (responseBody as { stop_reason?: string } | null)?.stop_reason ?? null;
+      }
+
+      const record: CallRecord = {
+        id: callId,
+        simTime,
+        realTime: new Date(realStart).toISOString(),
+        durationMs,
+        purpose,
+        round,
+        model,
+        settings: {
+          maxTokens: reqBody.max_tokens as number | undefined,
+          temperature: reqBody.temperature as number | undefined,
+          stream: reqBody.stream as boolean | undefined,
+        },
+        request: { system: reqBody.system, tools: reqBody.tools, messages: reqBody.messages },
+        response: responseBody,
+        stopReason,
+        tokens,
+        webSearches,
+        cost,
+        error,
+        failed,
+      };
+      logger.logCall(record);
+
+      // Extract and log tool calls from the response
+      extractToolCalls(callId, responseBody, isStream, logger);
+    };
+
+    // Fire-and-forget: don't block the response
+    processResponse().catch(() => undefined);
+
+    return res;
+  }) as typeof fetch;
+
+  return () => {
+    globalThis.fetch = real;
+  };
+}
+
+/** Extract tool use blocks from a Claude response and log each one. */
+function extractToolCalls(callId: string, responseBody: unknown, isStream: boolean, logger: SimLogger): void {
+  if (!responseBody) return;
+
+  if (isStream) {
+    // SSE events: tool_use blocks appear in content_block_start events
+    const events = responseBody as { type?: string; content_block?: { type?: string; name?: string; id?: string; input?: unknown } }[];
+    // Track tool inputs built across content_block_delta events
+    const toolInputs = new Map<number, { name: string; id: string; jsonBuf: string }>();
+    for (const event of events ?? []) {
+      if (event.type === "content_block_start" && event.content_block?.type === "tool_use") {
+        const idx = (event as { index?: number }).index ?? toolInputs.size;
+        toolInputs.set(idx, { name: event.content_block.name ?? "", id: event.content_block.id ?? "", jsonBuf: "" });
+      }
+      if (event.type === "content_block_delta") {
+        const idx = (event as { index?: number }).index;
+        const delta = (event as { delta?: { type?: string; partial_json?: string } }).delta;
+        if (idx !== undefined && delta?.type === "input_json_delta" && delta.partial_json) {
+          const tool = toolInputs.get(idx);
+          if (tool) tool.jsonBuf += delta.partial_json;
+        }
+      }
+    }
+    for (const tool of toolInputs.values()) {
+      let input: unknown;
+      try { input = JSON.parse(tool.jsonBuf); } catch { input = tool.jsonBuf; }
+      const record: ToolCallRecord = {
+        callId,
+        toolName: tool.name,
+        toolId: tool.id,
+        input,
+        result: null, // Tool results come in the next request's messages
+        refused: false,
+      };
+      logger.logToolCall(record);
+    }
+  } else {
+    // Non-streaming: content blocks in the response body
+    const body = responseBody as { content?: { type: string; name?: string; id?: string; input?: unknown }[] };
+    for (const block of body?.content ?? []) {
+      if (block.type === "tool_use") {
+        const record: ToolCallRecord = {
+          callId,
+          toolName: block.name ?? "",
+          toolId: block.id ?? "",
+          input: block.input,
+          result: null,
+          refused: false,
+        };
+        logger.logToolCall(record);
+      }
+    }
+  }
+}
+
 export interface EvalApp {
   built: BuiltApp;
   db: Db;
@@ -191,6 +406,21 @@ export interface EvalApp {
 }
 
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
+
+/** Full-logging variant: writes every level to the SimLogger's app.log and keeps errors. */
+function fullLog(errors: string[], sl: SimLogger, clock: EvalClock): Logger {
+  const write = (level: string, obj: unknown, msg?: string) => {
+    const text = [msg, (obj as { err?: { message?: string } } | undefined)?.err?.message].filter(Boolean).join(": ");
+    sl.logApp(level, clock.now().toISOString(), text || JSON.stringify(obj));
+    if (level === "error") errors.push(text);
+  };
+  return {
+    info: (obj: unknown, msg?: string) => write("info", obj, msg),
+    warn: (obj: unknown, msg?: string) => write("warn", obj, msg),
+    error: (obj: unknown, msg?: string) => write("error", obj, msg),
+    debug: (obj: unknown, msg?: string) => write("debug", obj, msg),
+  } as unknown as Logger;
+}
 
 /** Quiet, except errors are kept: a nudge that keeps failing to be written would otherwise vanish. */
 function errorKeepingLog(errors: string[]): Logger {
@@ -216,6 +446,8 @@ export async function startEvalApp(opts: {
   realWakeUp?: boolean;
   /** Override the media fetcher (the sim serves generated images; existing tests use fixtures). */
   fetchMedia?: MediaFetcher;
+  /** When set, all log levels are written to the SimLogger's app.log. */
+  simLogger?: SimLogger;
 }): Promise<EvalApp> {
   const client = new PGlite();
   const db = drizzle({ client, schema });
@@ -260,8 +492,10 @@ export async function startEvalApp(opts: {
           async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
         return evalWakeUp;
       })();
-  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: wakeUpOverride });
-  const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
+  // When a simLogger is present, capture all log levels to app.log alongside errors.
+  const bgLog = opts.simLogger ? fullLog(backgroundErrors, opts.simLogger, opts.clock) : errorKeepingLog(backgroundErrors);
+  const dispatcher = dispatcherFor(deps, bgLog, { lineNumber: LINE, wakeUp: wakeUpOverride });
+  const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, bgLog) : undefined;
   return {
     built,
     db: db as unknown as Db,

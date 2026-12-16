@@ -4,18 +4,22 @@ import type { ConversationPlan } from "./types.js";
 /** #230: a case with lines that wait for their moment, played by the case tester (a simulator call per such line). */
 const waits = (p: ConversationPlan) => p.regression?.testerLines.some((l) => typeof l !== "string") ?? false;
 
-/** $ per million tokens (input, output). Checked Oct 2026; unknown models fall back to Sonnet's. */
-const PRICES: Record<string, { input: number; output: number }> = {
-  "claude-opus-5-5": { input: 4, output: 20 },
-  "claude-opus-5": { input: 5, output: 25 },
-  "claude-sonnet-5-5": { input: 2, output: 10 },
-  "claude-sonnet-5": { input: 2, output: 10 },
-  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
-  "claude-fable-5-1": { input: 10, output: 50 },
+/**
+ * $ per million tokens (input, cacheRead, output). Checked Dec 2026; unknown models fall back to Sonnet's.
+ * Cache writes are 1.25x the input price for all models.
+ */
+const PRICES: Record<string, { input: number; cacheRead: number; output: number }> = {
+  "claude-opus-5-5": { input: 4, cacheRead: 0.40, output: 20 },
+  "claude-opus-5": { input: 5, cacheRead: 0.50, output: 25 },
+  "claude-sonnet-5-5": { input: 2, cacheRead: 0.10, output: 10 },
+  "claude-sonnet-5": { input: 2, cacheRead: 0.10, output: 10 },
+  "claude-haiku-5-5": { input: 0.1, cacheRead: 0.01, output: 0.5 },
+  "claude-haiku-4-5-20251001": { input: 1, cacheRead: 0.10, output: 5 },
+  "claude-fable-5-1": { input: 10, cacheRead: 1.00, output: 50 },
 };
 const FALLBACK = PRICES["claude-sonnet-5-5"]!;
 
-export function priceOf(model: string): { input: number; output: number; known: boolean } {
+export function priceOf(model: string): { input: number; cacheRead: number; output: number; known: boolean } {
   const p = PRICES[model];
   return p ? { ...p, known: true } : { ...FALLBACK, known: false };
 }
@@ -125,7 +129,7 @@ export interface BilledUsage {
 
 export function billedDollars(usage: BilledUsage, model: string): number {
   const p = priceOf(model);
-  return ((usage.input + 0.1 * usage.cacheRead + 1.25 * usage.cacheWrite) * p.input + usage.output * p.output) / 1_000_000;
+  return (usage.input * p.input + usage.cacheRead * p.cacheRead + usage.cacheWrite * 1.25 * p.input + usage.output * p.output) / 1_000_000;
 }
 
 export function dollarsFor(usage: { input: number; output: number }, model: string): number {
