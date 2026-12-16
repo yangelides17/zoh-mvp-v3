@@ -176,6 +176,14 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       reason: str("Why the step is being replaced"),
     }, ["old_step_id", "text", "reason"]),
   },
+  {
+    name: "drop_step",
+    description: "Drop an open step that is no longer needed. The step must be open with no log, no verdict, and its period must not have ended. Reason is required. Also cancels the planner's pending texts for that step.",
+    input_schema: obj({
+      step_id: str("The step entry ref (e:xxxxxxxx)"),
+      reason: str("Why this step is being dropped"),
+    }, ["step_id", "reason"]),
+  },
   // Discovery tools (read-only)
   {
     name: "open_pages",
@@ -434,7 +442,9 @@ export async function executeDesignerTool(
           if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
         }
       }
-      // #465 F31: pass the quiet-hours clock so the store rejects texts in quiet hours.
+      // Load fresh quiet-hours clock so a step designed in this same run adjusts quiet hours.
+      const { withDaySteps } = await import("../tracker/quiet.js");
+      const freshClock = await withDaySteps(db, tester, now);
       const result = await addScheduleEntry(db, {
         testerId: tester.id,
         dueAt,
@@ -446,7 +456,7 @@ export async function executeDesignerTool(
         ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : milestoneRuleId ? { ruleId: milestoneRuleId, needDate: input.need_date } : {}),
         reason: input.reason,
         timeZone: tester.timeZone,
-        quietClock: ctx.quietClock,
+        quietClock: freshClock,
         now,
       });
       if ("ok" in result && !result.ok) return `Failed: ${(result as StoreError).error}`;
@@ -582,8 +592,10 @@ export async function executeDesignerTool(
     case "move_wakeup": {
       if (!input.entry_id || !/^[0-9a-f-]{36}$/i.test(input.entry_id)) return `Invalid entry ID: ${input.entry_id ?? "(missing)"}`;
       const newDue = parseLocalDateTime(input.new_due_at, tester.timeZone);
-      // #465: refuse quiet hours for moves
-      if (ctx.quietClock && quietNow(newDue, ctx.quietClock)) {
+      // Load fresh quiet-hours clock so a step designed in this same run adjusts quiet hours.
+      const { withDaySteps: wds } = await import("../tracker/quiet.js");
+      const moveClock = await wds(db, tester, now);
+      if (quietNow(newDue, moveClock)) {
         return `Failed: ${input.new_due_at} is in quiet hours`;
       }
       const { scheduleEntries: se } = await import("../db/schema.js");
@@ -678,6 +690,47 @@ export async function executeDesignerTool(
         return e;
       });
       return `Step replaced: ${entryRef(oldStepId)} → ${entryRef(newStep.id)} "${input.text}"`;
+    }
+
+    case "drop_step": {
+      const stepId = await resolveEntryRef(db, tester.id, input.step_id);
+      if (!stepId) return `Step not found: ${input.step_id}`;
+      const [step] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, stepId)).limit(1);
+      if (!step || step.type !== "step") return `Not a step: ${input.step_id}`;
+      if (step.status !== "open") return `Step is not open (${step.status}): can't drop`;
+      if (!input.reason) return `Reason is required to drop a step`;
+      // No verdict
+      const [judgment] = await db.select({ id: memoryEntries.id })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "judgment"), eq(memoryEntryAccountability.judgmentStepId, stepId)))
+        .limit(1);
+      if (judgment) return `Step already has a verdict: can't drop`;
+      // No log
+      const logs = await db.select({ id: memoryEntries.id }).from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(eq(memoryEntries.type, "log"), eq(memoryEntryAccountability.stepId, stepId)))
+        .limit(1);
+      if (logs.length > 0) return `Step has a log: can't drop`;
+      // Period not over
+      const [detail] = await db.select().from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, stepId)).limit(1);
+      const today = localDate(now, tester.timeZone);
+      const { addDays: ad } = await import("../time.js");
+      const periodEnd = detail?.period === "week" && step.when ? ad(step.when, 6) : step.when;
+      if (periodEnd && periodEnd < today) return `Step's period has ended (${periodEnd} < ${today}): can't drop`;
+      // Drop the step
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, stepId));
+      // Cancel the planner's pending texts for this step
+      const { schedulePointers: spTable, scheduleEntries: se } = await import("../db/schema.js");
+      const { cancelEntry } = await import("../schedule/store.js");
+      const prefix = stepId.slice(0, 8);
+      const linked = await db.select({ id: se.id }).from(se)
+        .innerJoin(spTable, eq(se.id, spTable.entryId))
+        .where(and(eq(se.testerId, tester.id), eq(se.status, "pending"), eq(se.createdBy, "planner"), eq(spTable.kind, "memory_entry"), eq(spTable.ref, prefix)));
+      for (const e of linked) {
+        await cancelEntry(db, e.id, `step dropped: ${input.reason}`, "planner", now);
+      }
+      return `Step dropped: ${entryRef(stepId)} — ${input.reason}. ${linked.length} pending text(s) cancelled.`;
     }
 
     // Discovery tools

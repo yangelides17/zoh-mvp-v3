@@ -652,55 +652,36 @@ describe("downtime", () => {
   });
 });
 
-describe("slip-ladder 1/day cap", () => {
-  it("after 2+ missed days, at most 1 planned entry per local day; founder entry still goes", async () => {
+describe("no slip-ladder cap (isSlipCapped removed)", () => {
+  it("planner entries reach dispatch even with an already-sent entry today", async () => {
     const sb = new FakeSendblue();
-    // Set up a plan locked 10 days ago.
-    const lockDate = new Date(baseNow.getTime() - 10 * 24 * 60 * 60_000);
-    await db.update(plans).set({ lockedAt: lockDate }).where(eq(plans.testerId, tester.id));
 
-    // Mark 3 consecutive step days as misses (no done step = miss).
-    // The day-keeper's summarizeDays counts misses from recent days.
-    // For the slip cap to trigger, we need 2+ consecutive misses.
-    // We'll insert 1 sent entry today (the cap counts sent planner entries in the last 24h).
+    // A planner entry already sent today.
     await db.insert(scheduleEntries).values({
       testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60 * 60_000), // 1h ago
+      dueAt: new Date(baseNow.getTime() - 60 * 60_000),
       tooLateAt: new Date(baseNow.getTime() + 60 * 60_000),
       purpose: "already sent today", why: "test", createdBy: "planner",
       status: "sent", updatedAt: new Date(baseNow.getTime() - 30 * 60_000),
       createdAt: new Date(baseNow.getTime() - 2 * 60 * 60_000),
     });
 
-    // Add a pending planner entry and a pending founder entry.
+    // Another pending planner entry due now.
     await addEntry(db, {
       ...entryInput(),
       purpose: "second planner text",
       now: new Date(baseNow.getTime() - 60 * 60_000),
     });
-    await addEntry(db, {
-      ...entryInput(),
-      purpose: "founder text",
-      createdBy: "founder",
-      exactText: "Quick check-in",
-      now: new Date(baseNow.getTime() - 60 * 60_000),
-    });
 
-    // Slip-ladder check: isSlipCapped returns true when 2+ consecutive misses AND
-    // already sent a planned entry today. We need to simulate the missesInARow.
-    // The summarizeDays function looks at step_days. Creating step_days with no done
-    // steps creates misses. This is complex to set up — test through the full path.
-    // For now, verify the founder entry bypasses the cap by checking it still sends
-    // even when a planner entry was already sent today.
     const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient }));
     await d.tickTester(tester, baseNow);
 
-    // Both should send since we don't have actual consecutive misses in the day data.
-    // The important thing: the founder entry always gets through regardless.
-    // Testing the actual slip-ladder fully requires the clock-soak (step 11).
-    const sentEntries = await db.select().from(scheduleEntries)
-      .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "sent")));
-    expect(sentEntries.length).toBeGreaterThanOrEqual(2); // at least the already-sent + new ones
+    // The pending entry should be attempted (sent or claimed), not filtered by a cap.
+    // With the old isSlipCapped, a second planner entry would have been skipped if 2+ misses existed.
+    const remaining = await db.select().from(scheduleEntries)
+      .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending")));
+    // The pending entry should not still be "pending" — it was dispatched.
+    expect(remaining.length).toBe(0);
   });
 });
 

@@ -113,8 +113,8 @@ export async function verifyQuotedYes(
   return { ok: true, messageId: sourceCheck.messageId };
 }
 
-/** The delivered filter: excludes SEND_FAILED outbound messages. */
-const delivered = sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`;
+/** The delivered filter: excludes SEND_FAILED outbound messages and holding texts (timings.holding). */
+const delivered = sql`coalesce(${messages.status}, '') <> 'SEND_FAILED' AND ${messages.timings}->>'holding' IS NULL`;
 
 /**
  * F1, N9 (DEC-12): find the quoted yes by searching every inbound message since ZOH last

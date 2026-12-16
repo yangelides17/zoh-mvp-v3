@@ -334,6 +334,35 @@ describe("case 1: logs and judgments", () => {
     expect(r2.ok).toBe(false);
     if (!r2.ok) expect(r2.error).toContain("Duplicate");
   });
+
+  it("non-numeric amount_value like '26:10' keeps the words in the log text, stores null in detail", async () => {
+    const step = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Run for 30 minutes", when: "2026-12-15",
+    }, NOW);
+    await addAccountabilityDetail(db, step.id, tester.id, {
+      commitmentId: (await db.select().from(memoryEntries)
+        .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step")))).length > 0
+        ? undefined : undefined,
+      period: "day",
+    });
+
+    const logResult = await addLog(db, tester, {
+      source_message: mref(yesMsg.id), step: eref(step.id),
+      amount_value: "26:10", amount_label: "minutes",
+    }, NOW);
+    expect(logResult.ok).toBe(true);
+
+    // The log text keeps "26:10 minutes"
+    const [log] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "log")));
+    expect(log!.text).toBe("26:10 minutes");
+
+    // The detail stores null for amountValue (not a number)
+    const [detail] = await db.select().from(memoryEntryAccountability)
+      .where(eq(memoryEntryAccountability.entryId, log!.id));
+    expect(detail!.amountValue).toBeNull();
+  });
 });
 
 // ─── Case 10: closing a commitment cancels its wake-ups ─────────────
@@ -1030,5 +1059,79 @@ describe("case 10: forget commitment source (integration)", () => {
 
     // No commitment was ended (v1 was already expired, v2 has a different quote)
     expect(ended).toHaveLength(0);
+  });
+});
+
+// ─── accountability-context enhancements ──────────────────────────────
+
+describe("accountability-context shows tomorrow's steps, planned_day, and recent verdicts", () => {
+  it("tomorrow's open steps, weekly planned_day, and recently judged steps appear", async () => {
+    const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
+    const c = await makeCommitment(db, tester, {
+      goal_page_id: pref(goalPage.id), text: "Study",
+      quoted_yes: "I commit to studying 2 hours a day", source_message: mref(yesMsg.id),
+    }, NOW);
+    const [cEntry] = await db.select().from(memoryEntries)
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
+    // Today's step (2026-12-15, a Monday)
+    const todayStep = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 3", when: "2026-12-15",
+    }, NOW);
+    await addAccountabilityDetail(db, todayStep.id, tester.id, {
+      commitmentId: cEntry!.id, period: "day",
+    });
+
+    // Tomorrow's step (2026-12-16)
+    const tomorrowStep = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 4", when: "2026-12-16",
+    }, NOW);
+    await addAccountabilityDetail(db, tomorrowStep.id, tester.id, {
+      commitmentId: cEntry!.id, period: "day",
+    });
+
+    // Weekly step with planned_day
+    const weeklyStep = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Review notes", when: "2026-12-15",
+    }, NOW);
+    await addAccountabilityDetail(db, weeklyStep.id, tester.id, {
+      commitmentId: cEntry!.id, period: "week", plannedDay: "2026-12-17",
+    });
+
+    // A step judged yesterday (2026-12-14)
+    const judgedStep = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Study chapter 2", when: "2026-12-14",
+    }, new Date("2026-12-14T10:00:00Z"));
+    await addAccountabilityDetail(db, judgedStep.id, tester.id, {
+      commitmentId: cEntry!.id, period: "day",
+    });
+    // Add a log so writeJudgment accepts the "kept" verdict
+    const logEntry = await addEntry(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "log",
+      text: "1 chapter", when: "2026-12-14", sourceMessageId: yesMsg.id,
+    }, new Date("2026-12-14T14:00:00Z"));
+    await addAccountabilityDetail(db, logEntry.id, tester.id, { stepId: judgedStep.id });
+    // Write a judgment for it
+    const { writeJudgment } = await import("../src/memory/store.js");
+    await writeJudgment(db, {
+      stepEntryId: judgedStep.id, goalPageId: goalPage.id, testerId: tester.id,
+      verdict: "kept", verdictReason: "Done", judgedBy: "planning_pass",
+      verdictLogIds: [logEntry.id],
+    }, new Date("2026-12-15T03:00:00Z"));
+
+    const block = await accountabilityBlock(db, tester, NOW);
+
+    // Tomorrow's step should appear
+    expect(block).toContain("Study chapter 4");
+    expect(block).toContain("2026-12-16");
+    // Weekly step's planned_day should appear
+    expect(block).toContain("planned_day: 2026-12-17");
+    // Recently judged step should appear with verdict
+    expect(block).toContain("Study chapter 2");
+    expect(block).toContain("kept");
   });
 });
