@@ -179,11 +179,14 @@ export async function unmetRhythmNeeds(
   ));
 
   // Build a per-rhythm+date exhaustion/cooldown map so a new step doesn't get fresh attempts.
-  const rhythmDayKey = (rhythmId: string, periodDate: string) => `${rhythmId}:${periodDate}`;
+  // #465 N20: for weekly steps with plannedDay, key by the planned day so each step in the week
+  // gets its own attempts/cooldown instead of sharing the Monday.
+  const rhythmDayKey = (rhythmId: string, periodDate: string, plannedDay: string | null) =>
+    `${rhythmId}:${plannedDay ?? periodDate}`;
   const maxAttempts = new Map<string, number>();
   const latestRanAt = new Map<string, Date | null>();
   for (const r of rows) {
-    const k = rhythmDayKey(r.rhythmId, r.periodDate);
+    const k = rhythmDayKey(r.rhythmId, r.periodDate, r.plannedDay);
     maxAttempts.set(k, Math.max(maxAttempts.get(k) ?? 0, r.reviewAttempts ?? 0));
     const prev = latestRanAt.get(k);
     if (!prev || (r.reviewRanAt && r.reviewRanAt > prev)) latestRanAt.set(k, r.reviewRanAt);
@@ -191,10 +194,10 @@ export async function unmetRhythmNeeds(
 
   const nowMs = now.getTime();
   const result: { id: string; rhythmId: string; periodDate: string; stepId: string }[] = [];
-  const seen = new Set<string>(); // one result per rhythm+day
+  const seen = new Set<string>(); // one result per rhythm+planned day
   for (const r of rows) {
     if (!r.stepId) continue;
-    const k = rhythmDayKey(r.rhythmId, r.periodDate);
+    const k = rhythmDayKey(r.rhythmId, r.periodDate, r.plannedDay);
     if (seen.has(k)) continue;
     // Exhausted for this rhythm+day?
     if ((maxAttempts.get(k) ?? 0) >= MAX_REVIEW_ATTEMPTS) continue;
@@ -278,32 +281,30 @@ export async function unmetSilenceNeeds(
 }
 
 /**
- * Mark a rhythm need as successfully reviewed (planner "ran"). Burns the attempt for ALL rows
- * with the same rhythm+periodDate, so a new step for the same rhythm+day doesn't get fresh attempts.
+ * Mark a rhythm need as successfully reviewed (planner "ran").
+ * #465 N20: marks only THIS need row, not all rows sharing the Monday, so each weekly
+ * step's planned day has its own review lifecycle.
  */
 export async function markRhythmNeedReviewed(db: Db, needId: string, now: Date): Promise<void> {
-  // Find the rhythm+periodDate for this need, then mark all rows for that combination
-  const [need] = await db.select({ rhythmId: rhythmNeeds.rhythmId, periodDate: rhythmNeeds.periodDate })
-    .from(rhythmNeeds).where(eq(rhythmNeeds.id, needId)).limit(1);
-  if (!need) return;
   await db.update(rhythmNeeds)
     .set({ reviewRanAt: now, reviewAttempts: MAX_REVIEW_ATTEMPTS })
-    .where(and(eq(rhythmNeeds.rhythmId, need.rhythmId), eq(rhythmNeeds.periodDate, need.periodDate)));
+    .where(eq(rhythmNeeds.id, needId));
 }
 
 /**
- * Record a failed planner attempt on a rhythm need. Marks ALL rows for the same rhythm+periodDate.
- * Returns true when exhausted (>= MAX_REVIEW_ATTEMPTS).
+ * Record a failed planner attempt on a rhythm need. Returns true when exhausted.
+ * #465 N20: scoped to this row only.
  */
 export async function markRhythmNeedFailed(db: Db, needId: string, now: Date): Promise<boolean> {
   const [need] = await db.select({ rhythmId: rhythmNeeds.rhythmId, periodDate: rhythmNeeds.periodDate })
     .from(rhythmNeeds).where(eq(rhythmNeeds.id, needId)).limit(1);
   if (!need) return false;
-  const rows = await db.update(rhythmNeeds)
+  // #465 N20: scope to this row only, not all rows sharing the Monday.
+  const [row] = await db.update(rhythmNeeds)
     .set({ reviewRanAt: now, reviewAttempts: sql`${rhythmNeeds.reviewAttempts} + 1` })
-    .where(and(eq(rhythmNeeds.rhythmId, need.rhythmId), eq(rhythmNeeds.periodDate, need.periodDate)))
+    .where(eq(rhythmNeeds.id, needId))
     .returning({ reviewAttempts: rhythmNeeds.reviewAttempts });
-  return rows.some((r) => (r.reviewAttempts ?? 0) >= MAX_REVIEW_ATTEMPTS);
+  return (row?.reviewAttempts ?? 0) >= MAX_REVIEW_ATTEMPTS;
 }
 
 /** Mark a silence need as successfully reviewed for the current milestone key. */

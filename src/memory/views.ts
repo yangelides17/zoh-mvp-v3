@@ -163,14 +163,17 @@ export async function computeAdherence(
   if (excused > 0) parts.push(`${excused} excused`);
   if (missed > 0) parts.push(`${missed} missed`);
 
-  // #465 N24 (DEC-38): streak is per commitment, not per goal.
-  const streak = await computeStreak(db, goalPageId, asOfDate, timeZone, commitmentId);
-  if (streak) {
-    const streakParts: string[] = [];
-    if (streak.partlyKept > 0) streakParts.push(`${streak.partlyKept} partly`);
-    if (streak.excused > 0) streakParts.push(`${streak.excused} excused`);
-    const streakSuffix = streakParts.length > 0 ? ` (${streakParts.join(", ")})` : "";
-    parts.push(`streak ${streak.length}${streakSuffix}`);
+  // #465 N24 (DEC-38): streak is per commitment, shown on the commitment line, not the goal-wide adherence.
+  // Only include in adherence when a specific commitmentId is given (callers that need it).
+  if (commitmentId) {
+    const streak = await computeStreak(db, goalPageId, asOfDate, timeZone, commitmentId);
+    if (streak) {
+      const streakParts: string[] = [];
+      if (streak.partlyKept > 0) streakParts.push(`${streak.partlyKept} partly`);
+      if (streak.excused > 0) streakParts.push(`${streak.excused} excused`);
+      const streakSuffix = streakParts.length > 0 ? ` (${streakParts.join(", ")})` : "";
+      parts.push(`streak ${streak.length}${streakSuffix}`);
+    }
   }
 
   return parts.join(" · ");

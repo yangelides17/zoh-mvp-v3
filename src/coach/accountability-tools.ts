@@ -366,50 +366,58 @@ export async function pauseEntry(
   if (!["commitment", "rhythm"].includes(entry.type)) return { ok: false, error: "Only commitments and rhythms can be paused" };
   if (entry.status !== "open") return { ok: false, error: `Entry is ${entry.status}, not open` };
 
-  // #465 F11: pausing stops steps, texts, needs, rules, and judging for this commitment/rhythm.
-  // For a rhythm, pause the commitments it serves too.
-  const commitmentIds: string[] = [];
-  if (entry.type === "commitment") {
-    commitmentIds.push(targetId);
-  } else {
-    // Rhythm: find commitments it serves
-    const [detail] = await db.select({ serves: memoryEntryAccountability.servesCommitments })
-      .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, targetId)).limit(1);
-    if (detail?.serves) commitmentIds.push(...detail.serves);
-  }
-
+  // #465 F11: pausing stops steps, texts, needs, and judging.
+  // Commitment: drop all its open steps and cancel all its pending texts.
+  // Rhythm: only drop steps whose rhythm_version_id is this rhythm (not another rhythm's steps
+  // on the same commitment), and only cancel texts linked to those steps.
   await db.update(memoryEntries).set({ status: "paused", updatedAt: now }).where(eq(memoryEntries.id, targetId));
 
-  // Close open steps with no verdict (they were paused, not missed)
-  for (const cId of commitmentIds) {
-    await db.update(memoryEntries)
-      .set({ status: "dropped", updatedAt: now })
+  const { scheduleEntries: se, schedulePointers: sp } = await import("../db/schema.js");
+  const { cancelEntry } = await import("../schedule/store.js");
+
+  if (entry.type === "commitment") {
+    // Drop all open steps for this commitment
+    const stepsToClose = await db.select({ id: memoryEntries.id })
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
       .where(and(
         eq(memoryEntries.testerId, tester.id),
         eq(memoryEntries.type, "step"),
         eq(memoryEntries.status, "open"),
-        sql`${memoryEntries.id} IN (
-          SELECT entry_id FROM memory_entry_accountability WHERE commitment_id = ${cId}
-        )`,
+        eq(memoryEntryAccountability.commitmentId, targetId),
       ));
-  }
-
-  // Cancel pending schedule entries linked to this commitment
-  const { scheduleEntries: se, schedulePointers: sp } = await import("../db/schema.js");
-  for (const cId of commitmentIds) {
-    const prefix = cId.slice(0, 8);
-    const linked = await db.select({ id: se.id })
-      .from(se)
+    for (const s of stepsToClose) {
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, s.id));
+    }
+    // Cancel pending texts linked to this commitment
+    const prefix = targetId.slice(0, 8);
+    const linked = await db.select({ id: se.id }).from(se)
       .innerJoin(sp, eq(se.id, sp.entryId))
-      .where(and(
-        eq(se.testerId, tester.id),
-        eq(se.status, "pending"),
-        eq(sp.kind, "memory_entry"),
-        eq(sp.ref, prefix),
-      ));
+      .where(and(eq(se.testerId, tester.id), eq(se.status, "pending"), eq(sp.kind, "memory_entry"), eq(sp.ref, prefix)));
     for (const e of linked) {
-      const { cancelEntry } = await import("../schedule/store.js");
       await cancelEntry(db, e.id, `paused: ${input.reason ?? "commitment paused"}`, "system", now);
+    }
+  } else {
+    // Rhythm: only drop steps whose rhythm_version_id is this rhythm
+    const stepsToClose = await db.select({ id: memoryEntries.id })
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(and(
+        eq(memoryEntries.testerId, tester.id),
+        eq(memoryEntries.type, "step"),
+        eq(memoryEntries.status, "open"),
+        eq(memoryEntryAccountability.rhythmVersionId, targetId),
+      ));
+    for (const s of stepsToClose) {
+      // Cancel pending texts linked to this step
+      const stepPrefix = s.id.slice(0, 8);
+      const stepLinked = await db.select({ id: se.id }).from(se)
+        .innerJoin(sp, eq(se.id, sp.entryId))
+        .where(and(eq(se.testerId, tester.id), eq(se.status, "pending"), eq(sp.kind, "memory_entry"), eq(sp.ref, stepPrefix)));
+      for (const e of stepLinked) {
+        await cancelEntry(db, e.id, `paused: ${input.reason ?? "rhythm paused"}`, "system", now);
+      }
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, s.id));
     }
   }
 

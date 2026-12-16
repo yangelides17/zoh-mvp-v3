@@ -319,6 +319,11 @@ export async function executeDesignerTool(
       const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
       if (!goalPageId) return `Goal page not found: ${input.goal_page_id}`;
       const rhythmVersionId = await resolveEntryRef(db, tester.id, input.rhythm_version_id);
+      // #465 F11: also refuse steps for paused rhythms.
+      if (rhythmVersionId) {
+        const [rStatus] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, rhythmVersionId)).limit(1);
+        if (rStatus?.status === "paused") return `Rhythm is paused: ${input.rhythm_version_id}`;
+      }
       const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
       const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
 
@@ -611,6 +616,14 @@ export async function executeDesignerTool(
         const forgetTopics = await getForgetTopics(db, tester.id);
         const rejection = await accountabilitySensitiveCheck(ctx.checker, input.text, forgetTopics);
         if (rejection) return `Blocked by accountability check: ${rejection}`;
+      }
+      // #465 N20: validate planned_day within the week if provided on a weekly step.
+      if (input.planned_day && detail.period === "week" && oldStep.when) {
+        const { addDays: ad2 } = await import("../time.js");
+        const sunday = ad2(oldStep.when, 6);
+        if (input.planned_day < oldStep.when || input.planned_day > sunday) {
+          return `Failed: planned_day ${input.planned_day} is outside the week ${oldStep.when} to ${sunday}.`;
+        }
       }
       // All checks passed — do everything in one transaction.
       const { schedulePointers: spTable, scheduleEntries: se } = await import("../db/schema.js");

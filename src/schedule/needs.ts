@@ -79,6 +79,7 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
 
   const schedule: StepSchedule = {};
   const weeklyPeriodDates = new Set<string>();
+  const dailyStepDates = new Set<string>();
   const dateSet = new Set(dates);
 
   for (const row of rows) {
@@ -110,6 +111,7 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
       }
     } else {
       // A day step with no expected time still makes its day a step day.
+      dailyStepDates.add(row.periodDate);
       const existing = schedule[row.periodDate] ?? [];
       for (const t of times) {
         if (!existing.some((e) => e.time === t)) existing.push({ time: t, minutes: 60 });
@@ -117,8 +119,9 @@ export async function loadStepSchedule(db: Db, testerId: string, dates: string[]
       schedule[row.periodDate] = existing;
     }
   }
-  // Store weeklyPeriodDates on the schedule object for callers that need it (needsForDays).
-  (schedule as StepSchedule & { _weeklyPeriodDates?: Set<string> })._weeklyPeriodDates = weeklyPeriodDates;
+  // Store period metadata on the schedule object for callers that need it (needsForDays).
+  (schedule as StepSchedule & { _weeklyPeriodDates?: Set<string>; _dailyStepDates?: Set<string> })._weeklyPeriodDates = weeklyPeriodDates;
+  (schedule as StepSchedule & { _dailyStepDates?: Set<string> })._dailyStepDates = dailyStepDates;
   return schedule;
 }
 
@@ -170,8 +173,11 @@ export function needsForDays(
   dates: string[],
 ): Need[] {
   const out: Need[] = [];
-  // #465 F16 (DEC-35): days inside a weekly period get no rest-day text and no required kickoff.
+  // #465 F16 (DEC-35): days inside a weekly period get no rest-day text and no required kickoff,
+  // BUT only when the day has no daily step. A day with a daily step keeps normal rules.
   const weeklyPeriod = (steps as StepSchedule & { _weeklyPeriodDates?: Set<string> })._weeklyPeriodDates ?? new Set<string>();
+  const dailyDates = (steps as StepSchedule & { _dailyStepDates?: Set<string> })._dailyStepDates ?? new Set<string>();
+  const weeklyOnly = (d: string) => weeklyPeriod.has(d) && !dailyDates.has(d);
   for (const rule of rules) {
     if (!rule.active) continue;
     if (rule.phase === "onboarding" && tester.phase !== "onboarding") continue;
@@ -180,7 +186,7 @@ export function needsForDays(
       // #465 F16 (DEC-35): inside a weekly period, suppress rest-day texts entirely,
       // and make the kickoff optional. A day inside the period but without a step is not
       // a rest day — it's a between-step day that gets no special text.
-      if (weeklyPeriod.has(date)) {
+      if (weeklyOnly(date)) {
         const isRestRule = (rule.daySemantics === "rhythm_doesnt") ||
           (rule.daySemantics == null && rule.days === "rest_days");
         if (isRestRule) continue; // no rest-day text inside a weekly period

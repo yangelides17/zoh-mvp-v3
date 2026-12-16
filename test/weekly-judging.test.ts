@@ -850,4 +850,38 @@ describe("F11: pausing a commitment freezes its steps, judging, and streak", () 
     expect(ended.some((e) => e.detail.commitmentId === c2.commitment.id)).toBe(true);
     expect(ended.some((e) => e.detail.commitmentId === committed.commitment.id)).toBe(false);
   });
+
+  it("pausing a rhythm only drops that rhythm's steps, not another rhythm's", async () => {
+    // Two rhythms on one commitment
+    const { addEntry: ae, addAccountabilityDetail: aad } = await import("../src/memory/store.js");
+    const r2 = await ae(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "rhythm",
+      text: "Write 500 words daily", sourceMessageId: committed.yes.id,
+    }, NOW_MONDAY);
+    await aad(db, r2.id, tester.id, { servesCommitments: [committed.commitment.id] });
+
+    // Steps: one per rhythm
+    const stepR1 = await seedStep(db, tester, committed, "2026-12-10", [], "Read pages");
+    const stepR2 = await ae(db, {
+      pageId: goalPage.id, testerId: tester.id, type: "step",
+      text: "Write 500 words", when: "2026-12-10",
+    }, NOW_MONDAY);
+    await aad(db, stepR2.id, tester.id, {
+      commitmentId: committed.commitment.id, period: "day", rhythmVersionId: r2.id,
+    });
+
+    // Pause rhythm 1 via pauseEntry
+    const { pauseEntry } = await import("../src/coach/accountability-tools.js");
+    const [msg] = await db.insert(messages).values({
+      contactNumber: tester.phone, direction: "inbound",
+      content: "Pause reading", createdAt: NOW_MONDAY, sentAt: NOW_MONDAY,
+    }).returning();
+    await pauseEntry(db, tester, { target: entryRef(committed.rhythm.id), source_message: `m:${msg!.id.slice(0, 8)}`, reason: "need a break from reading" }, NOW_MONDAY);
+
+    // R1's step should be dropped, R2's step should still be open
+    const [r1Status] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, stepR1.id));
+    const [r2Status] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, stepR2.id));
+    expect(r1Status!.status).toBe("dropped");
+    expect(r2Status!.status).toBe("open");
+  });
 });
