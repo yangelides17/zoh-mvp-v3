@@ -40,7 +40,7 @@ export async function newSincePlanned(db: Db, tester: Pick<Tester, "timeZone">, 
  */
 export async function buildStepNeighbourhood(
   db: Db,
-  tester: Pick<Tester, "id" | "timeZone">,
+  tester: Pick<Tester, "id" | "timeZone" | "phone" | "contextStartedAt">,
   entry: ScheduleEntry,
 ): Promise<string | null> {
   // Find step pointer on this entry
@@ -131,12 +131,12 @@ export async function buildStepNeighbourhood(
   // Targeted search on step text (up to 5 results)
   try {
     const { searchMemory } = await import("../memory/writer.js");
-    const results = await searchMemory(db, { id: tester.id } as Tester, stepRow.entry.text, 5);
+    const results = await searchMemory(db, tester as Tester, stepRow.entry.text, 5);
     if (results.length > 0) {
       lines.push(`Related: ${results.map((r) => `${r.text.slice(0, 80)}`).join("; ")}`);
     }
-  } catch {
-    // Non-fatal: search not available
+  } catch (err) {
+    console.error("buildStepNeighbourhood: Related search failed", { testerId: tester.id, error: err instanceof Error ? err.message : String(err) });
   }
 
   return lines.join("\n");

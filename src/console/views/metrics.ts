@@ -19,8 +19,7 @@ function metricsRow(m: TesterMetrics): string {
   const e = m.engagement;
   const p = m.progression;
   const steps = [
-    p.harder && `harder step ×${p.harder.count}, first ${date(p.harder.first)}`,
-    p.deepened && `deepened ${day(p.deepened, t.timeZone)}`, p.upgraded && `upgraded ${day(p.upgraded, t.timeZone)}`, p.addedGoal && `added a goal ${day(p.addedGoal, t.timeZone)}`,
+    p.addedGoal && `added a goal ${day(p.addedGoal, t.timeZone)}`,
   ].filter(Boolean);
   const reflections = m.reflections.overall ? `${share(m.reflections.thisWeek)} · ${share(m.reflections.overall)} (${m.reflections.overall.with} / ${m.reflections.overall.of})` : DASH;
   const hit = m.hitRate?.closed ? `${m.hitRate.done} / ${m.hitRate.closed} (${pct(m.hitRate.done / m.hitRate.closed)})` : DASH;
@@ -33,7 +32,7 @@ function metricsRow(m: TesterMetrics): string {
     e ? `${e.activeDays} / ${e.ofDays}` : DASH,
     e?.activeDays ? one(e.touchPoints / e.activeDays) : DASH,
     e?.activeDays ? one(e.messages / e.activeDays) : DASH,
-    m.focusTitle ? `${m.streak?.length ?? 0}` : DASH,
+    m.focusTitle ? `${m.bestStreak}` : DASH,
     hit,
     m.verified ? `${m.verified.thisWeek} · ${one(m.verified.perWeek)}` : DASH,
     m.understood ? `${m.understood.thisWeek} · ${m.understood.total}` : DASH,
@@ -89,6 +88,6 @@ export function metricsView(data: { rows: TesterMetrics[]; rollup: Rollup }, nam
   const table = data.rows.length
     ? `<div style="overflow-x:auto"><table style="min-width:1300px"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${data.rows.map(metricsRow).join("")}</tbody></table></div>`
     : "";
-  const notes = `<p class="muted">Days are each tester's local days. A run ends after 3 days without a text from them; paused days are left out of runs and active days. A touch point is a text 30+ minutes after their last one. Verified steps have clear or plausible proof. Understood learnings are lessons they applied in a step or recalled later (only explaining one doesn't count). Reflection rate is done days where they said how it went (how it felt, how hard, effort, room for more, what to change; a lesson alone doesn't count) out of done days, counted from ${esc(u.reflectionsSince ?? "when it shipped")}; earlier days aren't recomputed. Learnings keep their own count. Progressed counts harder steps they did (each day's step is tagged first, same, easier or harder than the one before; days from before the tags aren't counted), a deepen or upgrade, or a goal added on top. Streak and hit rate are the focus goal's, as on the tester page.${includeTest ? "" : " Test accounts are left out."}</p>`;
+  const notes = `<p class="muted">Days are each tester's local days. A run ends after 3 days without a text from them; paused days are left out of runs and active days. A touch point is a text 30+ minutes after their last one. Verified steps are kept or partly kept with a proof file on the log. Understood learnings are lessons they applied. Reflection rate is kept or partly kept steps that have a reflection note. Progressed counts adding a goal on top of the first. Streak and hit rate are the focus goal's, as on the tester page.${includeTest ? "" : " Test accounts are left out."}</p>`;
   return layout("Metrics", `<div class="row" style="justify-content:space-between"><h1>Metrics</h1>${toggle}</div>${totals}${table}${notes}`, { name });
 }

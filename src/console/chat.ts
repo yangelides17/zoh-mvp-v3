@@ -1,6 +1,6 @@
 import type { AppEnv } from "../testers/env.js";
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { settled, toClaudeMessages, type ClaudeModel, type Turn } from "../claude/replier.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
@@ -13,9 +13,9 @@ import { addGuidance } from "../coaching/coaching.js";
 import { GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "../coaching/guidance.js";
 import {
   consoleMessages,
+  memoryEntryAccountability,
   MIN_DAYS_PER_WEEK,
   PLAN_ADJUST,
-  plans,
   PROOF_METHODS,
   SUGGESTION_KINDS,
   testers,
@@ -521,10 +521,11 @@ export const CAPABILITIES: Record<string, Capability> = {
     tool: {
       name: "propose_plan_change",
       description:
-        'Draft a change to the tester\'s plan for ZOH to ask them about: only what changes. time: their local 24-hour "HH:MM". days: step days (mon..sun). proof: photo, screenshot, voice, document or video (proof_note: which one). minutes: how long. why: the founders\' reason, if given. Nothing changes until the tester says yes; they can tweak it. A different step (more, harder, another activity): suggest_next_step.' + PROPOSAL_WHEN_DOC,
+        'Draft a change to the tester\'s plan for ZOH to ask them about: only what changes. commitment: the e: ref of the commitment to change (required when they have more than one). time: their local 24-hour "HH:MM". days: step days (mon..sun). proof: photo, screenshot, voice, document or video (proof_note: which one). minutes: how long. why: the founders\' reason, if given. Nothing changes until the tester says yes; they can tweak it. A different step (more, harder, another activity): suggest_next_step.' + PROPOSAL_WHEN_DOC,
       input_schema: {
         type: "object",
         properties: {
+          commitment: { type: "string", description: "The e: ref of the commitment to change (required when they have more than one open commitment)" },
           time: { type: "string" },
           place: { type: "string" },
           days: { type: "array", items: { type: "string", enum: [...WEEKDAYS] } },
@@ -542,6 +543,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       const p = parse(
         z
           .object({
+            commitment: text(20).optional(),
             time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'use 24-hour "HH:MM"').optional(),
             place: text(120).optional(),
             days: z.array(z.enum(WEEKDAYS)).min(MIN_DAYS_PER_WEEK, `at least ${MIN_DAYS_PER_WEEK} days`).optional(),
@@ -558,13 +560,36 @@ export const CAPABILITIES: Record<string, Capability> = {
       );
       const t = ctx.tester;
       stopped(t, "a plan change can't reach them");
-      const [plan] = await ctx.db
-        .select()
-        .from(plans)
-        .where(and(eq(plans.testerId, t.id), eq(plans.goalSlug, t.goalSlug ?? ""), eq(plans.status, "locked")))
-        .orderBy(desc(plans.version))
+      // #465 N14: require an open commitment instead of a locked plan.
+      const openCommitments = await ctx.db
+        .select({ id: memoryEntries.id, text: memoryEntries.text })
+        .from(memoryEntries)
+        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+      if (t.phase !== "active" || !openCommitments.length) throw new CapabilityError("They have no open commitment: there's nothing to change. Tell the founders.");
+      let commitment: { id: string; text: string };
+      if (openCommitments.length === 1 && !p.commitment) {
+        commitment = openCommitments[0]!;
+      } else if (openCommitments.length === 1 && p.commitment) {
+        // Validate the ref even with one commitment.
+        const prefix = p.commitment.replace(/^e:/, "");
+        if (!openCommitments[0]!.id.startsWith(prefix)) throw new CapabilityError(`No open commitment matches "${p.commitment}". The only one is e:${openCommitments[0]!.id.slice(0, 8)} "${openCommitments[0]!.text}".`);
+        commitment = openCommitments[0]!;
+      } else if (p.commitment) {
+        // Resolve the e: ref to a commitment id.
+        const prefix = p.commitment.replace(/^e:/, "");
+        const match = openCommitments.find((c) => c.id.startsWith(prefix));
+        if (!match) throw new CapabilityError(`No open commitment matches "${p.commitment}". Choices: ${openCommitments.map((c) => `e:${c.id.slice(0, 8)} "${c.text}"`).join(", ")}.`);
+        commitment = match;
+      } else {
+        throw new CapabilityError(`They have ${openCommitments.length} open commitments. Use the commitment input to name which one: ${openCommitments.map((c) => `e:${c.id.slice(0, 8)} "${c.text}"`).join(", ")}.`);
+      }
+      // Show the current rhythm as "now". Rhythms have status "open" and link through servesCommitments.
+      const [rhythm] = await ctx.db
+        .select({ text: memoryEntries.text })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
+        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "open"), sql`${commitment.id} = ANY(${memoryEntryAccountability.servesCommitments})`))
         .limit(1);
-      if (t.phase !== "active" || !plan) throw new CapabilityError("They have no locked plan yet: there's nothing to change. Tell the founders.");
       const changes: PlanChanges = {
         ...(p.time !== undefined ? { stepTime: p.time } : {}),
         ...(p.place !== undefined ? { place: p.place } : {}),
@@ -573,20 +598,25 @@ export const CAPABILITIES: Record<string, Capability> = {
         ...(p.proof_note !== undefined ? { proofNote: p.proof_note } : {}),
         ...(p.minutes !== undefined ? { minutes: p.minutes } : {}),
       };
-      const keys = (Object.keys(changes) as (keyof PlanChanges)[]).filter((k) => JSON.stringify(changes[k]) !== JSON.stringify(plan[k]));
-      if (!keys.length) throw new CapabilityError("That's their plan already: nothing would change.");
-      const proposal = describeChanges(changes);
-      await notAlreadyWaiting(ctx, { goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, planChanges: changes });
-      const now = describeChanges(Object.fromEntries(keys.map((k) => [k, plan[k]])) as PlanChanges);
+      if (!Object.keys(changes).length) throw new CapabilityError("No changes specified.");
+      const rawProposal = describeChanges(changes);
+      // When >1 commitment, include which one so ZOH knows what it's about.
+      const multi = openCommitments.length > 1;
+      const proposal = multi ? `${rawProposal} (on "${commitment.text}")` : rawProposal;
+      const goalSlug = t.goalSlug ?? "";
+      // The duplicate check includes the proposal text, which carries the commitment when multi.
+      await notAlreadyWaiting(ctx, { goalSlug, kind: PLAN_ADJUST, proposal, planChanges: changes });
+      const now = rhythm ? rhythm.text : commitment.text;
       const words = approvedWords(p);
       const { delivery, how, timed } = await proposalTiming(ctx, p.when, p.at, !!words);
       needsWhy(words, p.why);
+      const commitmentLabel = multi ? ` on "${commitment.text}"` : "";
       return {
         summary: words
-          ? `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
-          : `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
+          ? `Propose to ${nameOf(t)}${commitmentLabel}: ${rawProposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
+          : `Propose to ${nameOf(t)}${commitmentLabel}: ${rawProposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
-          const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug: plan.goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
+          const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
           // #434: only its own text is a scheduled text (see suggest_next_step).
           if (delivery === "own_text") {
             queued(await ownText(ctx, { suggestionId: s.id, purpose: `Plan change: ${proposal.slice(0, 100)}`, why: `${ctx.founder}: plan change`, words, adjustable: !p.exactly, background: background(`Plan change: ${proposal}`, p.why), timed }));

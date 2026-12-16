@@ -141,6 +141,10 @@ export async function resetTester(db: Db, tester: Tester, at: Date): Promise<Tes
   await db.delete(stepDesigns).where(eq(stepDesigns.testerId, tester.id));
   // #282: back to waiting for a call, so the onboarding call can be rehearsed from the start.
   await db.delete(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+  // #465 X11: delete all memory (pages, entries, daily summaries, links) so a re-migration starts clean.
+  // Lazy import to avoid circular dependency (store.ts → coach-tools → tools → testers).
+  const { deleteMemory } = await import("../memory/store.js");
+  await deleteMemory(db, tester.id);
   // #320: cancel all pending schedule entries.
   const pending = await db
     .update(scheduleEntries)

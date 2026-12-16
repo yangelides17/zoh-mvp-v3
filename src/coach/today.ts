@@ -7,7 +7,7 @@
 import { and, asc, desc, eq, inArray, like } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../db/client.js";
-import { memoryEntries, memoryEntryAccountability, type MemoryEntry, type Verdict } from "../db/schema.js";
+import { memoryEntries, memoryEntryAccountability, memoryEntrySources, type MemoryEntry, type Verdict } from "../db/schema.js";
 
 const entryRef = (id: string) => `e:${id.slice(0, 8)}`;
 
@@ -56,6 +56,12 @@ export async function loadDaySteps(db: Db, testerId: string, date: string, weekS
     .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
     .where(and(eq(memoryEntries.type, "log"), inArray(memoryEntryAccountability.stepId, ids)))
     .orderBy(asc(memoryEntries.createdAt));
+  // #465 F32: proof files are saved to memory_entry_sources (kind "file"), not to the detail's proofFileId column.
+  const logIds = logs.map((l) => l.entry.id);
+  const fileSources = logIds.length
+    ? await db.select().from(memoryEntrySources).where(and(inArray(memoryEntrySources.entryId, logIds), eq(memoryEntrySources.kind, "file")))
+    : [];
+  const fileByLog = new Map(fileSources.map((f) => [f.entryId, f.refId]));
   return steps.map(({ entry, detail }) => {
     const judged = judgments.find((j) => j.stepId === entry.id);
     return {
@@ -68,12 +74,15 @@ export async function loadDaySteps(db: Db, testerId: string, date: string, weekS
       ...(judged?.verdict ? { verdict: judged.verdict as Verdict, judgedAt: judged.at } : {}),
       logs: logs
         .filter((l) => l.detail.stepId === entry.id)
-        .map((l) => ({
-          ref: entryRef(l.entry.id),
-          text: l.entry.text,
-          ...(l.detail.amountLabel ? { amount: [l.detail.amountValue, l.detail.amountLabel].filter(Boolean).join(" ") } : {}),
-          ...(l.detail.proofFileId ? { proofFile: `f:${l.detail.proofFileId.slice(0, 8)}` } : {}),
-        })),
+        .map((l) => {
+          const proofFileId = fileByLog.get(l.entry.id) ?? l.detail.proofFileId;
+          return {
+            ref: entryRef(l.entry.id),
+            text: l.entry.text,
+            ...(l.detail.amountLabel ? { amount: [l.detail.amountValue, l.detail.amountLabel].filter(Boolean).join(" ") } : {}),
+            ...(proofFileId ? { proofFile: `f:${proofFileId.slice(0, 8)}` } : {}),
+          };
+        }),
     };
   });
 }

@@ -192,7 +192,10 @@ export async function identicalOpen(
   return open.find((s) => {
     const d = decided(s);
     if (s.goalSlug !== next.goalSlug || d.kind !== next.kind) return false;
-    return next.kind === PLAN_ADJUST ? changes(s.planChanges) === changes(next.planChanges) : same(d.proposal, next.proposal) && (s.newGoalSlug ?? "") === (next.newGoalSlug ?? "");
+    // #465: for plan adjustments, compare both the structured changes and the proposal text
+    // (which now includes the commitment when there are several, so the same time change
+    // on a second commitment is not refused as a duplicate).
+    return next.kind === PLAN_ADJUST ? changes(s.planChanges) === changes(next.planChanges) && same(d.proposal, next.proposal) : same(d.proposal, next.proposal) && (s.newGoalSlug ?? "") === (next.newGoalSlug ?? "");
   });
 }
 

@@ -1,23 +1,20 @@
-import { describeDays } from "../../coach/state.js";
 import { localDate } from "../../coach/state.js";
-import type { Goal, Pause, PauseEndReason, Plan, StepDay } from "../../db/schema.js";
-import { evidenceText, type Learning } from "../../coach/week.js";
-import type { GoalView, ProgressTab, StepDayView } from "../data.js";
-import { dayAndTime, esc, hitRatePct, hitRateText, proofHtml, streakText, suggestionCard, when } from "./shared.js";
+import type { Goal, Pause, PauseEndReason } from "../../db/schema.js";
+import type { GoalView, LessonView, ProgressStepView, ProgressTab } from "../data.js";
+import { dayAndTime, esc, hitRatePct, hitRateText, proofHtml, suggestionCard, when } from "./shared.js";
 
 /**
- * The Progress tab (#63): each goal with big numbers, the step log as a strip of day dots that jump
- * to the day's detail, plan versions and past next steps.
+ * #465 N14: the Progress tab rewritten for the new accountability tables.
+ * Goals, commitments, rhythms, steps with their verdicts, logs and proof.
  */
 
-/** Dots shown in the strip: the most recent step days. */
+/** Dots shown in the strip: the most recent steps. */
 export const DOTS_SHOWN = 28;
 
-const STATUS_LABELS: Record<string, string> = { done: "done", done_reduced: "done (smaller)", missed: "missed", open: "open" };
-/** A letter on each dot, so it reads without the color. */
-const STATUS_MARKS: Record<string, string> = { done: "✓", done_reduced: "½", missed: "✕", open: "·" };
+const VERDICT_LABELS: Record<string, string> = { kept: "kept", partly_kept: "partly kept", missed: "missed", excused: "excused" };
+const VERDICT_MARKS: Record<string, string> = { kept: "✓", partly_kept: "½", missed: "✕", excused: "·" };
+const VERDICT_DOTS: Record<string, string> = { kept: "done", partly_kept: "done_reduced", missed: "missed", excused: "done" };
 
-const status = (day: StepDay) => day.status ?? "open";
 const dayAnchor = (date: string) => `day-${date}`;
 
 function shortDay(date: string): string {
@@ -28,47 +25,31 @@ function shortDay(date: string): string {
 const PAUSE_ENDS: Record<PauseEndReason, string> = { tester: "they came back", end_date: "their return date", stop: "stopped", reset: "reset", restart: "restarted" };
 const pauseAnchor = (p: Pause) => `pause-${p.id}`;
 
-/** "Paused Wed, Oct 28 · said back Sun, Nov 1 · ended Sun, Nov 1, 9:00 AM (their return date) · “family trip”", in their zone. */
 function pauseText(p: Pause, timeZone: string): string {
   return [
     `Paused ${shortDay(localDate(p.startedAt, timeZone))}`,
     p.until && `said back ${shortDay(p.until)}`,
     p.endedAt ? `ended ${dayAndTime(p.endedAt, timeZone)}${p.endedBy ? ` (${PAUSE_ENDS[p.endedBy]})` : ""}` : "ongoing",
-    p.reason && `“${p.reason}”`,
+    p.reason && `\u201c${p.reason}\u201d`,
   ]
     .filter(Boolean)
     .join(" · ");
 }
 
 function goalCard(v: GoalView): string {
-  const g = v.goal;
-  const settings = `nudges ${g.nudges ? "on" : "off"}, proof ${g.proof ? "on" : "off"}`;
-  const best = Math.max(v.current?.length ?? 0, ...v.past.map((r) => r.length));
-  const past = v.past.length
-    ? `<details><summary class="muted">Past streaks (${v.past.length})</summary><div class="muted">${v.past.map((r) => `${r.length} (${r.from} to ${r.to}${r.endedBy ? `, ended by ${r.endedBy}` : ""})`).map(esc).join("; ")}</div></details>`
-    : "";
-  return `<div class="card"><div class="row"><h3 style="margin:0">${esc(v.focus)}</h3><span class="chip">${esc(g.role)}</span><span class="muted">since ${esc(when(g.roleSince))}</span></div>
-<div class="muted">Category: ${esc(v.category)}</div>
-<div class="big-goal"><div class="stat"><b>🔥 ${v.current?.length ?? 0}</b><span>current streak</span></div><div class="stat"><b>${best}</b><span>best</span></div><div class="stat"><b>${esc(hitRatePct(v))}</b><span>hit rate${v.hitRate.closed ? ` (${v.hitRate.done}/${v.hitRate.closed})` : ""}</span></div></div>
-<div class="muted">Streak ${esc(streakText(v.current))} · hit rate ${esc(hitRateText(v))}</div>${past}<div class="muted">${esc(settings)}</div></div>`;
+  const streakLines = v.commitmentStreaks.map((cs) => {
+    const s = cs.streak;
+    const parts = s ? [`streak ${s.length}`, ...(s.partlyKept ? [`${s.partlyKept} partly`] : []), ...(s.excused ? [`${s.excused} excused`] : [])] : ["streak 0"];
+    return `<div class="muted">${esc(cs.commitmentText)}: ${parts.map(esc).join(", ")}</div>`;
+  }).join("");
+  return `<div class="card"><div class="row"><h3 style="margin:0">${esc(v.focus)}</h3><span class="chip">${esc(v.goal.role)}</span></div>
+<div class="big-goal"><div class="stat"><b>🔥 ${v.bestStreak}</b><span>streak</span></div><div class="stat"><b>${esc(hitRatePct(v))}</b><span>hit rate${v.hitRate.closed ? ` (${v.hitRate.done}/${v.hitRate.closed})` : ""}</span></div></div>
+${streakLines}<div class="muted">hit rate ${esc(hitRateText(v))}</div></div>`;
 }
 
-function planCard(p: Plan, titles: Map<string, Goal>): string {
-  const review = p.needsReview ? `<span class="chip warn">needs review</span>` : p.status === "locked" ? `<span class="chip">reviewed</span>` : "";
-  const label = p.status === "draft" ? "Draft" : `v${p.version}`;
-  return `<div class="card"><div class="row"><strong>${esc(label)}</strong><span class="chip">${esc(titles.get(p.goalSlug)?.title ?? p.goalSlug)}</span>${p.changeKind ? `<span class="chip">${esc(p.changeKind)}</span>` : ""}${review}<span class="muted">${esc(when(p.lockedAt ?? p.createdAt))}</span></div>
-${p.destination ? `<div>Destination: ${esc(p.destination)}</div>` : ""}<div>${esc(p.step)}${p.place ? ` · ${esc(p.place)}` : ""} · ${esc(p.stepTime)}, ${esc(describeDays(p.days))}${p.minutes ? ` · ${p.minutes} min` : ""}</div>
-<div class="muted">Proof: ${esc(p.proof)}${p.proofNote ? ` (${esc(p.proofNote)})` : ""}${p.setupStep ? ` · setup: ${esc(p.setupStep)}` : ""}${p.startDate ? ` · from ${esc(p.startDate)}` : ""}${p.endsOn ? ` · lighter, through ${esc(p.endsOn)}` : ""}</div>
-<div class="muted">Why: ${esc(p.reason)}${p.commitment ? ` · They said: "${esc(p.commitment)}"` : ""}</div></div>`;
-}
-
-/**
- * Oldest to newest, left to right; each dot jumps to its day below. A pause (#107) is a ⏸ marker after
- * the days up to its start, not a dot of its own: the strip still counts step days only.
- */
-function dotStrip(days: StepDayView[], tab: ProgressTab): string {
-  const shown = days.slice(0, DOTS_SHOWN).reverse();
-  const oldest = shown[0]?.day.date ?? "";
+function dotStrip(steps: ProgressStepView[], tab: ProgressTab): string {
+  const shown = steps.slice(0, DOTS_SHOWN).reverse();
+  const oldest = shown[0]?.date ?? "";
   const startOf = (p: Pause) => localDate(p.startedAt, tab.timeZone);
   const waiting = tab.pauses.filter((p) => !p.endedAt || localDate(p.endedAt, tab.timeZone) >= oldest);
   const marker = (p: Pause) => {
@@ -77,65 +58,42 @@ function dotStrip(days: StepDayView[], tab: ProgressTab): string {
   };
   const before = (date?: string) => waiting.splice(0, waiting.filter((p) => date === undefined || startOf(p) < date).length).map(marker).join("");
   const dots = shown
-    .map(({ day, proofs }) => {
-      const s = status(day);
-      const proof = proofs.length > 0 || Boolean(day.proofVerdict);
-      const label = `${shortDay(day.date)}: ${STATUS_LABELS[s] ?? s}${proof ? ", with proof" : ""}`;
-      return `${before(day.date)}<a class="dot ${esc(s)}${proof ? " proof" : ""}" href="#${dayAnchor(day.date)}" title="${esc(label)}" aria-label="${esc(label)}">${STATUS_MARKS[s] ?? "·"}</a>`;
+    .map((s) => {
+      const v = s.verdict ?? "open";
+      const dotClass = VERDICT_DOTS[v] ?? "";
+      const proof = s.proofs.length > 0 || s.logs.some((l) => l.proofFile);
+      const label = `${shortDay(s.date)}: ${VERDICT_LABELS[v] ?? v}${proof ? ", with proof" : ""}`;
+      return `${before(s.date)}<a class="dot ${esc(dotClass)}${proof ? " proof" : ""}" href="#${dayAnchor(s.date)}" title="${esc(label)}" aria-label="${esc(label)}">${VERDICT_MARKS[v] ?? "·"}</a>`;
     })
     .join("") + before();
-  const legend = `<div class="legend"><span><span class="dot done"></span>done</span><span><span class="dot done_reduced"></span>smaller</span><span><span class="dot missed"></span>missed</span><span><span class="dot"></span>open</span><span><span class="dot done proof"></span>with proof</span>${tab.pauses.length ? `<span><span class="dot pause"></span>paused</span>` : ""}</div>`;
-  return `<div class="card"><div class="row spread"><strong>Last ${shown.length} step day${shown.length === 1 ? "" : "s"}</strong><span class="muted">tap a day for detail</span></div><div class="dots">${dots}</div>${legend}</div>`;
+  const legend = `<div class="legend"><span><span class="dot done"></span>kept</span><span><span class="dot done_reduced"></span>partly</span><span><span class="dot missed"></span>missed</span><span><span class="dot"></span>open</span><span><span class="dot done proof"></span>with proof</span>${tab.pauses.length ? `<span><span class="dot pause"></span>paused</span>` : ""}</div>`;
+  return `<div class="card"><div class="row spread"><strong>Last ${shown.length} step${shown.length === 1 ? "" : "s"}</strong><span class="muted">tap a day for detail</span></div><div class="dots">${dots}</div>${legend}</div>`;
 }
 
-/** Lessons (#78): understood (applied) with how they showed it, then the ones only explained so far. */
-function learningsHtml(tab: ProgressTab): string {
-  const { understood, explained } = tab.learnings;
-  if (!understood.length && !explained.length) return `<p class="empty">No lessons yet.</p>`;
-  const item = (l: Learning) => `<div class="card">${esc(l.text)}<div class="muted">${esc(evidenceText(l))}</div></div>`;
-  return `<h3>Understood (applied)</h3>${understood.map(item).join("") || `<p class="empty">None yet.</p>`}
-<h3>Explained only, starting to click</h3>${explained.map(item).join("") || `<p class="empty">None.</p>`}`;
+function lessonsHtml(lessons: LessonView[]): string {
+  if (!lessons.length) return `<p class="empty">No lessons yet.</p>`;
+  const applied = lessons.filter((l) => l.evidence === "applied");
+  const explained = lessons.filter((l) => l.evidence !== "applied");
+  const item = (l: LessonView) => `<div class="card">${esc(l.text)}<div class="muted">${esc(l.evidence)} · ${esc(l.day)}</div></div>`;
+  return `<h3>Understood (applied)</h3>${applied.map(item).join("") || `<p class="empty">None yet.</p>`}
+<h3>Explained only</h3>${explained.map(item).join("") || `<p class="empty">None.</p>`}`;
 }
 
-/** The next later day in the log with a step: what ZOH proposed after this one (#93). */
-function nextDayAfter(days: StepDayView[], date: string): StepDay | undefined {
-  return days
-    .map((v) => v.day)
-    .filter((d) => d.date > date && d.step)
-    .sort((a, b) => a.date.localeCompare(b.date))[0];
-}
-
-/**
- * #93: the day's reflection in small labeled sections, below the proof. Days from before it was
- * recorded (how-it-went empty) say "not recorded", never a guess; recorded days with nothing say "None".
- */
-export function stepLogSections(view: StepDayView, days: StepDayView[], testerId: string): string {
-  const { day } = view;
-  const empty = day.howItWentSaid === null ? "not recorded" : "None";
-  const none = `<span class="muted">${empty}</span>`;
-  const chat = `<a href="/console/testers/${esc(testerId)}?tab=texts&amp;day=${esc(day.date)}">see in chat</a>`;
-  const line = (label: string, body: string) => `<div><span class="muted">${label}:</span> ${body}</div>`;
-  const s = status(day);
-  const offDay = s === "missed" || s === "done_reduced" || day.stepKind === "easier";
-  const next = nextDayAfter(days, day.date);
-  const nextHtml = next
-    ? `${esc(next.step!)}${next.nextReason ? ` <span class="muted">· ${esc(next.nextReason)}</span>` : ""} <span class="chip">${next.agreedAt ? "agreed" : "proposed"}</span>`
-    : none;
-  return `<div class="day-log">${[
-    line("Reflection", day.reflection ? `${esc(day.reflection)} · ${chat}` : none),
-    line("Learned", view.learned?.length ? `${view.learned.map(esc).join("; ")} · ${chat}` : none),
-    // #157: shown only when said, so older days and quiet reflections don't fill up with "None".
-    day.wentWell ? line("What went well", esc(day.wentWell)) : "",
-    offDay ? line("What got in the way", day.inTheWay ? esc(day.inTheWay) : none) : "",
-    day.differently ? line("Would do differently", esc(day.differently)) : "",
-    // #160: what the step shows they can now do, and gaps to work on later, when saved.
-    day.canDo ? line("Can now do", esc(day.canDo)) : "",
-    day.gaps ? line("Gaps", esc(day.gaps)) : "",
-    line("ZOH's take", day.coachTake ? esc(day.coachTake) : none),
-    // #211: when ZOH moved on to the next step, and why: what it understood, or their words wanting to wrap up.
-    day.landedReason ? line("Moved on", `${esc(day.landedReason)} <span class="chip">${day.landedBy === "exit" ? "they wrapped up" : "understood"}</span>`) : "",
-    line("Next step", nextHtml),
-  ].join("")}</div>`;
+function stepCard(s: ProgressStepView, testerId: string): string {
+  const v = s.verdict ?? "open";
+  const dotClass = VERDICT_DOTS[v] ?? "";
+  const mark = VERDICT_MARKS[v] ?? "·";
+  const logsHtml = s.logs.length
+    ? `<div class="muted">Logs: ${s.logs.map((l) => `${esc(l.text)}${l.proofFile ? ` <span class="chip">proof</span>` : ""}`).join("; ")}</div>`
+    : "";
+  const proofsHtml = s.proofs.length ? `<div class="row" style="margin-top:6px">${s.proofs.map(proofHtml).join("")}</div>` : "";
+  const reflectionHtml = s.reflection ? `<div><span class="muted">Reflection:</span> ${esc(s.reflection)}</div>` : "";
+  const learnedHtml = s.learned?.length ? `<div><span class="muted">Learned:</span> ${s.learned.map(esc).join("; ")}</div>` : "";
+  const chat = `<a href="/console/testers/${esc(testerId)}?tab=texts&amp;day=${esc(s.date)}">see in chat</a>`;
+  return `<div class="card day-row" id="${dayAnchor(s.date)}"><div class="row"><span class="dot ${esc(dotClass)}" aria-hidden="true">${mark}</span><strong>${esc(shortDay(s.date))}</strong><span class="muted">${esc(s.date)} · ${esc(VERDICT_LABELS[v] ?? v)}</span></div>
+<div class="day-step">Step: ${esc(s.text)}</div>
+${s.verdictReason ? `<div class="muted">${esc(s.verdictReason)}</div>` : ""}${logsHtml}${proofsHtml}${reflectionHtml}${learnedHtml}
+<div class="muted">${chat}</div></div>`;
 }
 
 export function progressTabHtml(goals: GoalView[], tab: ProgressTab, testerId: string, titles: Map<string, Goal>): string {
@@ -143,18 +101,9 @@ export function progressTabHtml(goals: GoalView[], tab: ProgressTab, testerId: s
   const switches = tab.switches.length
     ? `<h3>Goal switches</h3>${tab.switches.map((s) => `<div class="card">${esc(s.pair)} <span class="muted">${esc(when(s.at))}</span><div>${esc(s.reason)}</div></div>`).join("")}`
     : "";
-  const dayCards = tab.stepDays.map((view) => {
-      const { day, proofs } = view;
-      const s = status(day);
-      // The day's own step (#76): length and proof only when they differ from the plan's.
-      const extras = [day.stepMinutes != null && `${day.stepMinutes} min`, day.stepProof && `proof: ${day.stepProof}`].filter(Boolean).join(" · ");
-      const step = day.step ? `<div class="day-step">Step: ${esc(day.step)}${extras ? ` <span class="muted">· ${esc(extras)}</span>` : ""}</div>` : "";
-      const verdict = day.proofVerdict ? `<div class="muted">proof ${esc(day.proofVerdict)}${day.proofSeen ? `: ${esc(day.proofSeen)}` : ""}</div>` : "";
-      const html = `<div class="card day-row" id="${dayAnchor(day.date)}"><div class="row"><span class="dot ${esc(s)}" aria-hidden="true">${STATUS_MARKS[s] ?? "·"}</span><strong>${esc(shortDay(day.date))}</strong><span class="muted">${esc(day.date)} · ${esc(STATUS_LABELS[s] ?? s)} · kind: ${esc(day.stepKind ?? "–")}</span></div>
-${step}${day.note ? `<div>${esc(day.note)}</div>` : ""}${verdict}${proofs.length ? `<div class="row" style="margin-top:6px">${proofs.map(proofHtml).join("")}</div>` : ""}${stepLogSections(view, tab.stepDays, testerId)}</div>`;
-    return { date: day.date, rank: 0, html };
-  });
-  // #107: each pause between the days around it, newest first; on a day that also has a step day, above it.
+  const dayCards = tab.steps.map((s) => ({
+    date: s.date, rank: 0, html: stepCard(s, testerId),
+  }));
   const pauseCards = tab.pauses.map((p) => ({
     date: localDate(p.startedAt, tab.timeZone),
     rank: 1,
@@ -166,8 +115,7 @@ ${step}${day.note ? `<div>${esc(day.note)}</div>` : ""}${verdict}${proofs.length
     .join("");
   const decided = tab.suggestions.filter((s) => s.decision !== "waiting");
   return `<h2 id="goals">Goals</h2>${goalsHtml}${switches}
-<h2 id="learnings">Learnings</h2>${learningsHtml(tab)}
-<h2 id="steps">Step log</h2>${tab.stepDays.length ? `${dotStrip(tab.stepDays, tab)}<details><summary class="muted">Every day (${tab.stepDays.length})</summary>${dayRows}</details>` : `<p class="empty">No step days yet.</p>`}
-<h2 id="plans">Plan versions</h2>${tab.plans.map((p) => planCard(p, titles)).join("") || `<p class="empty">No plan yet.</p>`}
+<h2 id="learnings">Learnings</h2>${lessonsHtml(tab.lessons)}
+<h2 id="steps">Step log</h2>${tab.steps.length ? `${dotStrip(tab.steps, tab)}<details><summary class="muted">Every step (${tab.steps.length})</summary>${dayRows}</details>` : `<p class="empty">No steps yet.</p>`}
 <h2 id="suggestions">Past next steps</h2>${decided.map((s) => suggestionCard(s, testerId, titles)).join("") || `<p class="empty">None decided yet.</p>`}`;
 }
