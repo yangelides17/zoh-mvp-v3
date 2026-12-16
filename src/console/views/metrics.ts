@@ -32,7 +32,7 @@ function metricsRow(m: TesterMetrics): string {
     e ? `${e.activeDays} / ${e.ofDays}` : DASH,
     e?.activeDays ? one(e.touchPoints / e.activeDays) : DASH,
     e?.activeDays ? one(e.messages / e.activeDays) : DASH,
-    m.focusTitle ? `${m.streak?.length ?? 0}` : DASH,
+    m.focusTitle ? `${m.bestStreak}` : DASH,
     hit,
     m.verified ? `${m.verified.thisWeek} · ${one(m.verified.perWeek)}` : DASH,
     m.understood ? `${m.understood.thisWeek} · ${m.understood.total}` : DASH,

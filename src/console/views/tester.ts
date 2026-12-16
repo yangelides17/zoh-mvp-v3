@@ -54,7 +54,7 @@ function headerHtml(h: TesterHeader): string {
     clockLabel,
   ].filter(Boolean);
   const stats = focus
-    ? `<span class="minis"><span class="mini"><b>🔥 ${focus.current?.length ?? 0}</b> streak</span><span class="mini"><b>${esc(hitRatePct(focus))}</b> hit rate${focus.hitRate.closed ? ` (${focus.hitRate.done}/${focus.hitRate.closed})` : ""}</span></span>`
+    ? `<span class="minis"><span class="mini"><b>🔥 ${focus.bestStreak}</b> streak</span><span class="mini"><b>${esc(hitRatePct(focus))}</b> hit rate${focus.hitRate.closed ? ` (${focus.hitRate.done}/${focus.hitRate.closed})` : ""}</span></span>`
     : "";
   const more = [
     focus ? goalLine(focus, "Focus") : `<div class="muted">No focus goal yet</div>`,

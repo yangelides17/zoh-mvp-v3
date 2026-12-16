@@ -1,9 +1,6 @@
 /**
- * #465 N14: a tester's goals read from the new accountability tables (memoryPages, memoryEntries,
- * memoryEntryAccountability) instead of the old plan tables (plans, stepDays, testerGoals).
- *
- * The focus goal is the first active goal page. Streaks use computeStreak from views.ts
- * (the same one ZOH uses), so the founders and ZOH see the same number.
+ * #465 N14: a tester's goals read from the new accountability tables.
+ * Streaks are per commitment via computeStreak from views.ts (DEC-38).
  */
 
 import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
@@ -14,15 +11,22 @@ import {
   memoryPages,
   type MemoryPage,
 } from "../db/schema.js";
-import type { HitRate, StreakRun } from "../tracker/streak.js";
-import { computeStreak } from "../memory/views.js";
+import type { HitRate } from "../tracker/streak.js";
+import { computeStreak, type StreakResult } from "../memory/views.js";
+
+/** One commitment's streak, as computed by computeStreak (the same one ZOH sees). */
+export interface CommitmentStreak {
+  commitmentId: string;
+  commitmentText: string;
+  streak: StreakResult | null;
+}
 
 export interface GoalMetrics {
   goalPageId: string;
-  /** The current streak from computeStreak (the same one ZOH sees). */
-  current?: StreakRun;
-  /** Earlier streaks, oldest first (not yet available from computeStreak; always empty). */
-  past: StreakRun[];
+  /** Per-commitment streaks. Where only one number fits, use the highest. */
+  commitmentStreaks: CommitmentStreak[];
+  /** The highest current streak across all commitments (for the home list, header, metrics). */
+  bestStreak: number;
   hitRate: HitRate;
 }
 
@@ -36,23 +40,28 @@ export async function loadGoalPages(db: Db, testerId: string): Promise<MemoryPag
 }
 
 /**
- * A goal page's streak and hit rate.
- * Streak: delegates to computeStreak from views.ts so the console and ZOH agree.
- * Hit rate: kept+partly_kept+excused / total judged, from all judgments on the page.
+ * A goal page's per-commitment streaks and hit rate.
+ * Streak: per open commitment via computeStreak (DEC-38).
+ * Hit rate: kept+partly_kept+excused / total judged.
  */
 export async function goalMetrics(db: Db, goalPageId: string, through: string, timeZone: string): Promise<GoalMetrics> {
-  // Streak: use the same function ZOH uses.
-  const streak = await computeStreak(db, goalPageId, through, timeZone);
-  const current: StreakRun | undefined = streak
-    ? { length: streak.length, from: "", to: through }
-    : undefined;
+  // Find open commitments on this goal page.
+  const commitments = await db
+    .select({ id: memoryEntries.id, text: memoryEntries.text })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.pageId, goalPageId), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+
+  const commitmentStreaks: CommitmentStreak[] = [];
+  for (const c of commitments) {
+    const streak = await computeStreak(db, goalPageId, through, timeZone, c.id);
+    commitmentStreaks.push({ commitmentId: c.id, commitmentText: c.text, streak });
+  }
+
+  const bestStreak = Math.max(0, ...commitmentStreaks.map((cs) => cs.streak?.length ?? 0));
 
   // Hit rate from all current judgments on this goal page.
   const judgments = await db
-    .select({
-      verdict: memoryEntryAccountability.verdict,
-      stepWhen: sql<string | null>`(select "when" from memory_entries s where s.id = ${memoryEntryAccountability.judgmentStepId})`,
-    })
+    .select({ verdict: memoryEntryAccountability.verdict })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(
@@ -68,8 +77,8 @@ export async function goalMetrics(db: Db, goalPageId: string, through: string, t
 
   return {
     goalPageId,
-    current,
-    past: [],
+    commitmentStreaks,
+    bestStreak,
     hitRate: { done, closed: judgments.length },
   };
 }

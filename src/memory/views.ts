@@ -375,7 +375,7 @@ export async function checkStallSignal(
 
 // ─── Streak computation ─────────────────────────────────────────────────
 
-interface StreakResult {
+export interface StreakResult {
   length: number;
   partlyKept: number;
   excused: number;

@@ -338,7 +338,7 @@ describe("tester list and page", () => {
     expect(progress).toContain(">✓</a>");
     // Oldest first, left to right.
     expect(progress.indexOf('href="#day-2026-10-21"')).toBeLessThan(progress.indexOf(`href="#day-${MON}"`));
-    expect(progress).toContain("<b>🔥 2</b><span>current streak</span>");
+    expect(progress).toContain("<b>🔥 2</b><span>streak</span>");
   });
 
   it("#78: learnings: understood (applied) and explained, from lesson notes", async () => {

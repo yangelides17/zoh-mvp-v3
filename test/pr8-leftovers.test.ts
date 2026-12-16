@@ -297,4 +297,35 @@ describe("N14: the console pages render from new accountability data", () => {
     expect(progress.body).toContain("No lessons yet.");
     expect(progress.body).toContain("No steps yet.");
   });
+
+  it("the streak on the page equals what ZOH sees, for a person with two commitments", async () => {
+    const tester = await seedTester("+19085550405", "TwoCommit");
+    // First commitment: 4-day streak (kept, kept, kept, kept).
+    const c1 = await seedCommitment(t.db, tester, now, { commitment: "Study 2 hours", rhythm: "Every evening" });
+    for (const d of ["2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01"]) {
+      await seedJudgedStep(t.db, tester, c1, d, "kept", { text: `Study (${d})` });
+    }
+    // Second commitment on the same goal: 1 missed, so streak = 0.
+    const { addEntry: addE, addAccountabilityDetail: addAD } = await import("../src/memory/store.js");
+    const [msg2] = await t.db.insert(msgsTable).values({ direction: "inbound", contactNumber: tester.phone, content: "yes to flashcards", createdAt: now }).returning();
+    const c2Entry = await addE(t.db, { pageId: c1.goal.id, testerId: tester.id, type: "commitment", text: "Flashcards daily", sourceMessageId: msg2!.id }, now);
+    await addAD(t.db, c2Entry.id, tester.id, { quotedYes: "yes", quoteMessageId: msg2!.id, routeVersion: 0 });
+    const c2Rhythm = await addE(t.db, { pageId: c1.goal.id, testerId: tester.id, type: "rhythm", text: "30 flashcards each morning", sourceMessageId: msg2!.id }, now);
+    await addAD(t.db, c2Rhythm.id, tester.id, { servesCommitments: [c2Entry.id] });
+    // One missed step on the flashcards commitment.
+    const { seedMissedStep } = await import("./helpers.js");
+    const missedStep = await seedStep(t.db, tester, { ...c1, commitment: c2Entry, rhythm: c2Rhythm }, "2026-12-01");
+    const { writeJudgment } = await import("../src/memory/store.js");
+    await writeJudgment(t.db, { stepEntryId: missedStep.id, goalPageId: c1.goal.id, testerId: tester.id, verdict: "missed", verdictReason: "No reply", missedBasis: "no_word", judgedBy: "planning_pass" }, now);
+
+    // The page should show the highest streak (4, from c1), not 0 (from c2).
+    const res = await get(`/console/testers/${tester.id}?tab=progress`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain("🔥 4");
+
+    // ZOH's accountability block should also show streak 4 for the first commitment.
+    const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
+    const block = await accountabilityBlock(t.db, tester, now);
+    expect(block).toContain("streak 4");
+  });
 });

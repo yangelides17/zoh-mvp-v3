@@ -20,7 +20,7 @@ import {
 } from "../db/schema.js";
 import { messageTime } from "../memory/helpers.js";
 import { addDays, daysBetween, weekdayOf } from "../time.js";
-import type { HitRate, StreakRun } from "../tracker/streak.js";
+import type { HitRate } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
 import { pausedOn } from "../testers/pauses.js";
 import { goalViews } from "./data.js";
@@ -129,7 +129,8 @@ export interface TesterMetrics {
   retention?: Retention;
   engagement?: Engagement;
   focusTitle?: string;
-  streak?: StreakRun;
+  /** The highest streak across all commitments on the focus goal. */
+  bestStreak: number;
   hitRate?: HitRate;
   /** #465 N14: verified steps — judged kept or partly_kept whose cited logs have a proof file. */
   verified?: { thisWeek: number; total: number; perWeek: number };
@@ -190,7 +191,7 @@ export async function testerMetrics(db: Db, tester: Tester, now: Date): Promise<
   const out: TesterMetrics = {
     tester,
     focusTitle: focus?.category,
-    streak: focus?.current,
+    bestStreak: focus?.bestStreak ?? 0,
     hitRate: focus?.hitRate,
     reflections: {},
     progression: await progression(db, tester.id),
@@ -351,7 +352,7 @@ export function rollup(rows: TesterMetrics[]): Rollup {
     reflectionRate: average(rows.flatMap((r) => (r.reflections.overall ? [r.reflections.overall.with / r.reflections.overall.of] : []))),
     reflectionsSince: rows.flatMap((r) => (r.reflectionsSince ? [r.reflectionsSince] : [])).sort()[0],
     hitRate: average(rows.flatMap((r) => (r.hitRate?.closed ? [r.hitRate.done / r.hitRate.closed] : []))),
-    streak: average(rows.flatMap((r) => (r.focusTitle ? [r.streak?.length ?? 0] : []))),
+    streak: average(rows.flatMap((r) => (r.focusTitle ? [r.bestStreak] : []))),
     progressed: rows.filter((r) => r.progression.addedGoal).length,
     backOff: rows.reduce((n, r) => n + r.backOff.pauses + r.backOff.flags, 0),
     stops: rows.reduce((n, r) => n + r.stops, 0),

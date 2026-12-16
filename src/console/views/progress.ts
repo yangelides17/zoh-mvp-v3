@@ -1,7 +1,7 @@
 import { localDate } from "../../coach/state.js";
 import type { Goal, Pause, PauseEndReason } from "../../db/schema.js";
 import type { GoalView, LessonView, ProgressStepView, ProgressTab } from "../data.js";
-import { dayAndTime, esc, hitRatePct, hitRateText, proofHtml, streakText, suggestionCard, when } from "./shared.js";
+import { dayAndTime, esc, hitRatePct, hitRateText, proofHtml, suggestionCard, when } from "./shared.js";
 
 /**
  * #465 N14: the Progress tab rewritten for the new accountability tables.
@@ -37,13 +37,14 @@ function pauseText(p: Pause, timeZone: string): string {
 }
 
 function goalCard(v: GoalView): string {
-  const best = Math.max(v.current?.length ?? 0, ...v.past.map((r) => r.length));
-  const past = v.past.length
-    ? `<details><summary class="muted">Past streaks (${v.past.length})</summary><div class="muted">${v.past.map((r) => `${r.length} (${r.from} to ${r.to}${r.endedBy ? `, ended by ${r.endedBy}` : ""})`).map(esc).join("; ")}</div></details>`
-    : "";
+  const streakLines = v.commitmentStreaks.map((cs) => {
+    const s = cs.streak;
+    const parts = s ? [`streak ${s.length}`, ...(s.partlyKept ? [`${s.partlyKept} partly`] : []), ...(s.excused ? [`${s.excused} excused`] : [])] : ["streak 0"];
+    return `<div class="muted">${esc(cs.commitmentText)}: ${parts.map(esc).join(", ")}</div>`;
+  }).join("");
   return `<div class="card"><div class="row"><h3 style="margin:0">${esc(v.focus)}</h3><span class="chip">${esc(v.goal.role)}</span></div>
-<div class="big-goal"><div class="stat"><b>🔥 ${v.current?.length ?? 0}</b><span>current streak</span></div><div class="stat"><b>${best}</b><span>best</span></div><div class="stat"><b>${esc(hitRatePct(v))}</b><span>hit rate${v.hitRate.closed ? ` (${v.hitRate.done}/${v.hitRate.closed})` : ""}</span></div></div>
-<div class="muted">Streak ${esc(streakText(v.current))} · hit rate ${esc(hitRateText(v))}</div>${past}</div>`;
+<div class="big-goal"><div class="stat"><b>🔥 ${v.bestStreak}</b><span>streak</span></div><div class="stat"><b>${esc(hitRatePct(v))}</b><span>hit rate${v.hitRate.closed ? ` (${v.hitRate.done}/${v.hitRate.closed})` : ""}</span></div></div>
+${streakLines}<div class="muted">hit rate ${esc(hitRateText(v))}</div></div>`;
 }
 
 function dotStrip(steps: ProgressStepView[], tab: ProgressTab): string {

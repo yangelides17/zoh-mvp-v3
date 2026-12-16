@@ -24,7 +24,7 @@ import {
 import { messageTime, switchReasons } from "../memory/helpers.js";
 import { goalPageView, type GoalPageView } from "../memory/views.js";
 import { getCall, onboardingOpen } from "../onboarding/call.js";
-import type { HitRate, StreakRun } from "../tracker/streak.js";
+import type { HitRate } from "../tracker/streak.js";
 import { testerNow } from "../testers/clock.js";
 import { stillOpen } from "../coach/next-steps.js";
 import { goalMetrics, loadGoalPages } from "../testers/goals.js";
@@ -42,8 +42,10 @@ export interface GoalView {
   focus: string;
   /** The goal page's title (same as focus in the new system). */
   category: string;
-  current?: StreakRun;
-  past: StreakRun[];
+  /** Per-commitment streaks (DEC-38). */
+  commitmentStreaks: import("../testers/goals.js").CommitmentStreak[];
+  /** The highest streak across all commitments (for the home list, header, metrics). */
+  bestStreak: number;
   hitRate: HitRate;
 }
 
@@ -74,7 +76,7 @@ export async function goalViews(db: Db, tester: Tester, now: Date): Promise<Goal
     const role: GoalView["goal"]["role"] = isActive && !focusAssigned ? "focus" : isActive ? "active" : "dropped";
     if (isActive && !focusAssigned) focusAssigned = true;
     const m = await goalMetrics(db, page.id, today, tester.timeZone);
-    views.push({ goal: { id: page.id, role }, focus: page.title, category: page.title, current: m.current, past: m.past, hitRate: m.hitRate });
+    views.push({ goal: { id: page.id, role }, focus: page.title, category: page.title, commitmentStreaks: m.commitmentStreaks, bestStreak: m.bestStreak, hitRate: m.hitRate });
   }
   return views;
 }

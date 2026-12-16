@@ -521,10 +521,11 @@ export const CAPABILITIES: Record<string, Capability> = {
     tool: {
       name: "propose_plan_change",
       description:
-        'Draft a change to the tester\'s plan for ZOH to ask them about: only what changes. time: their local 24-hour "HH:MM". days: step days (mon..sun). proof: photo, screenshot, voice, document or video (proof_note: which one). minutes: how long. why: the founders\' reason, if given. Nothing changes until the tester says yes; they can tweak it. A different step (more, harder, another activity): suggest_next_step.' + PROPOSAL_WHEN_DOC,
+        'Draft a change to the tester\'s plan for ZOH to ask them about: only what changes. commitment: the e: ref of the commitment to change (required when they have more than one). time: their local 24-hour "HH:MM". days: step days (mon..sun). proof: photo, screenshot, voice, document or video (proof_note: which one). minutes: how long. why: the founders\' reason, if given. Nothing changes until the tester says yes; they can tweak it. A different step (more, harder, another activity): suggest_next_step.' + PROPOSAL_WHEN_DOC,
       input_schema: {
         type: "object",
         properties: {
+          commitment: { type: "string", description: "The e: ref of the commitment to change (required when they have more than one open commitment)" },
           time: { type: "string" },
           place: { type: "string" },
           days: { type: "array", items: { type: "string", enum: [...WEEKDAYS] } },
@@ -542,6 +543,7 @@ export const CAPABILITIES: Record<string, Capability> = {
       const p = parse(
         z
           .object({
+            commitment: text(20).optional(),
             time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'use 24-hour "HH:MM"').optional(),
             place: text(120).optional(),
             days: z.array(z.enum(WEEKDAYS)).min(MIN_DAYS_PER_WEEK, `at least ${MIN_DAYS_PER_WEEK} days`).optional(),
@@ -564,8 +566,18 @@ export const CAPABILITIES: Record<string, Capability> = {
         .from(memoryEntries)
         .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
       if (t.phase !== "active" || !openCommitments.length) throw new CapabilityError("They have no open commitment: there's nothing to change. Tell the founders.");
-      if (openCommitments.length > 1) throw new CapabilityError(`They have ${openCommitments.length} open commitments: ${openCommitments.map((c) => `"${c.text}"`).join(", ")}. Name the one you want to change.`);
-      const commitment = openCommitments[0]!;
+      let commitment: { id: string; text: string };
+      if (openCommitments.length === 1) {
+        commitment = openCommitments[0]!;
+      } else if (p.commitment) {
+        // Resolve the e: ref to a commitment id.
+        const prefix = p.commitment.replace(/^e:/, "");
+        const match = openCommitments.find((c) => c.id.startsWith(prefix));
+        if (!match) throw new CapabilityError(`No open commitment matches "${p.commitment}". Choices: ${openCommitments.map((c) => `e:${c.id.slice(0, 8)} "${c.text}"`).join(", ")}.`);
+        commitment = match;
+      } else {
+        throw new CapabilityError(`They have ${openCommitments.length} open commitments. Use the commitment input to name which one: ${openCommitments.map((c) => `e:${c.id.slice(0, 8)} "${c.text}"`).join(", ")}.`);
+      }
       // Show the current rhythm as "now". Rhythms have status "open" and link through servesCommitments.
       const [rhythm] = await ctx.db
         .select({ text: memoryEntries.text })
@@ -589,10 +601,11 @@ export const CAPABILITIES: Record<string, Capability> = {
       const words = approvedWords(p);
       const { delivery, how, timed } = await proposalTiming(ctx, p.when, p.at, !!words);
       needsWhy(words, p.why);
+      const commitmentLabel = openCommitments.length > 1 ? ` on "${commitment.text}"` : "";
       return {
         summary: words
-          ? `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
-          : `Propose to ${nameOf(t)}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
+          ? `Propose to ${nameOf(t)}${commitmentLabel}: ${proposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
+          : `Propose to ${nameOf(t)}${commitmentLabel}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
           // #434: only its own text is a scheduled text (see suggest_next_step).

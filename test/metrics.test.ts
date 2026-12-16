@@ -184,7 +184,7 @@ describe("Metrics page", () => {
     const focus = page!.goals.find((g) => g.goal.role === "focus");
     expect(focus).toBeDefined();
     expect(m.hitRate).toEqual(focus!.hitRate);
-    expect(m.streak).toEqual(focus!.current);
+    expect(m.bestStreak).toBe(focus!.bestStreak);
   });
 
 
