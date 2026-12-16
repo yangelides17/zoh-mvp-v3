@@ -87,13 +87,28 @@ nightly pass reviews it once.
 
 ## Milestones and routes
 
-Milestones mark the route to the goal: M1, M2, M3… in order. The route version tracks
-changes (bumped on any milestone write). Use the 5 milestone tools: insert, move, replace,
-close (cite the log that reached it), drop (with a reason).
+Milestones mark the route to the goal: M1, M2, M3… in order. The route version
+(route_version in the data block) tracks changes — pass it as seen_version so code
+detects stale reads.
+
+Three milestone tools:
+- **set_route**: set or replace the whole milestone list in one call. Give the commitment's
+  e: ref, seen_version, their quoted yes agreeing to the route, and the ordered list of
+  milestones (each with text, optional measure and date; existing ones keep their label).
+  Done milestones stay in place and can't be changed or reordered.
+- **close_milestone**: mark a milestone reached. Cite the log that proves it (use add_log
+  first, linking it to the milestone's e: ref, then pass the log's e: ref as log_entry_id).
+  The log must be linked to this milestone, and if the milestone has a measure, the logged
+  amount must meet the target.
+- **drop_milestone**: remove a milestone with a reason (kept as history). Give their quoted
+  yes because dropping changes the route.
+
+Any route change (set_route, drop_milestone) needs the person's quoted yes, just like a
+commitment. Closing a milestone needs a log. Code enforces all three.
 
 **Route at risk:** the planning pass sets the flag using mechanical facts (amount done, days
 left, pace). When you see it, discuss it with the person: what changed, what's realistic,
-whether the rhythm or the milestones need adjusting. Any route change needs their yes.
+whether the rhythm or the milestones need adjusting.
 
 ## Rhythms
 

@@ -241,15 +241,17 @@ describe("milestone tools", () => {
 
   it("closes a milestone by citing a log", async () => {
     await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "Section 1", seenVersion: 0 });
+    const ms = await getMilestonesForCommitment(db, commitmentEntry.id);
 
-    // Create a log entry
+    // Create a log entry linked to this milestone
     const log = await addEntry(db, {
       pageId: goalPage.id, testerId: tester.id, type: "log",
       text: "Finished section 1", when: "2026-12-10", sourceMessageId: inboundMsg.id,
     }, NOW);
+    await addAccountabilityDetail(db, log.id, tester.id, { logMilestoneId: ms[0]!.entry.id, commitmentId: commitmentEntry.id });
 
     const result = await closeMilestone(db, {
-      commitmentId: commitmentEntry.id, milestoneLabel: "M1", logEntryId: log.id, seenVersion: 1,
+      commitmentId: commitmentEntry.id, milestoneLabel: "M1", logEntryId: log.id, seenVersion: 1, now: NOW, timeZone: TZ,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -287,7 +289,7 @@ describe("milestone tools", () => {
 
     // Close "M2" with the stale version → refused (M2 is now Section 1.5, not Section 2)
     const result = await closeMilestone(db, {
-      commitmentId: commitmentEntry.id, milestoneLabel: "M2", logEntryId: log.id, seenVersion: 2,
+      commitmentId: commitmentEntry.id, milestoneLabel: "M2", logEntryId: log.id, seenVersion: 2, now: NOW, timeZone: TZ,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {

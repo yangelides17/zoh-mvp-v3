@@ -380,12 +380,31 @@ export async function executeDesignerTool(
       // #445: a text planned from one of their rules carries the rule, so it's written for that moment and goes off
       // with the rule; the store refuses one for a rule they turned off, or outside the rule's window that day.
       let ruleNeed: RuleNeed | undefined;
+      let milestoneRuleId: string | undefined;
       if (input.rule_id) {
         if (!input.need_date) return "Failed: rule_id needs need_date (the day this text is for).";
         const needs = (await ruleNeeds(db, tester, [input.need_date], now)).filter((n) => n.ruleId === input.rule_id || n.ruleTitle === input.rule_id);
-        if (needs.length === 0) return `Failed: their rules call for no "${input.rule_id}" text on ${input.need_date} (the portrait lists what they call for).`;
-        ruleNeed = needs.find((n) => !n.windowEmpty && dueAt.getTime() >= n.windowFrom && dueAt.getTime() <= n.windowTo);
-        if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
+        if (needs.length === 0) {
+          // F22: check if it's a milestone rule that fires today
+          const { milestoneRuleFiresOn } = await import("./rules.js");
+          const { activeRules } = await import("../schedule/store.js");
+          const allRules = await activeRules(db, tester.id);
+          const msRule = allRules.find((r) => r.id === input.rule_id && (r as { windowType?: string }).windowType === "relative_milestone");
+          if (msRule) {
+            const scope = (msRule as { scope?: string }).scope;
+            const offset = (msRule as { offsetDays?: number }).offsetDays;
+            if (scope && offset != null && await milestoneRuleFiresOn(db, scope, offset, input.need_date)) {
+              milestoneRuleId = msRule.id;
+            } else {
+              return `Failed: milestone rule "${msRule.title}" doesn't fire on ${input.need_date}.`;
+            }
+          } else {
+            return `Failed: their rules call for no "${input.rule_id}" text on ${input.need_date} (the portrait lists what they call for).`;
+          }
+        } else {
+          ruleNeed = needs.find((n) => !n.windowEmpty && dueAt.getTime() >= n.windowFrom && dueAt.getTime() <= n.windowTo);
+          if (!ruleNeed) return `Failed: ${input.due_at} is outside that rule's time on ${input.need_date}: ${needs.map((n) => ruleNeedLine(n, tester.timeZone)).join(" ")}`;
+        }
       }
       // #465 F31: pass the quiet-hours clock so the store rejects texts in quiet hours.
       const result = await addScheduleEntry(db, {
@@ -396,7 +415,7 @@ export async function executeDesignerTool(
         why: input.why,
         wrongIf: input.wrong_if,
         createdBy: "planner",
-        ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : {}),
+        ...(ruleNeed ? { ruleId: ruleNeed.ruleId, needDate: ruleNeed.date } : milestoneRuleId ? { ruleId: milestoneRuleId, needDate: input.need_date } : {}),
         reason: input.reason,
         timeZone: tester.timeZone,
         quietClock: ctx.quietClock,

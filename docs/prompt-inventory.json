@@ -1831,6 +1831,126 @@
       "rule": false
     },
     {
+      "text": "Set the entire milestone route for a commitment in one call. Each milestone is new (no label) or existing (label like M1). Existing milestones not in the list are dropped. Needs a quoted yes for any change — code verifies it appears in a recent message.",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "e: ref",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "moved from src/coach/tools.ts (TOOL_DEFINITIONS > change_commitment > description)",
+      "rule": false
+    },
+    {
+      "text": "Their exact words agreeing to the route change",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "m: ref — optional, code finds it",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "The route_version shown in the data block",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "The full route in order",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "M1, M2… to keep an existing milestone",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > set_route > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "Mark a milestone as reached by citing the log that proves it. The log must already exist (use add_log first).",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > close_milestone > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "e: ref",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > close_milestone > description",
+      "kind": "tool description",
+      "change": "moved from src/coach/tools.ts (TOOL_DEFINITIONS > change_commitment > description)",
+      "rule": false
+    },
+    {
+      "text": "M1, M2…",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > close_milestone > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "e: ref of the log",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > close_milestone > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "Drop a milestone with a reason (kept as history). Needs their quoted yes because dropping changes the route.",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > drop_milestone > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "e: ref",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > drop_milestone > description",
+      "kind": "tool description",
+      "change": "moved from src/coach/tools.ts (TOOL_DEFINITIONS > change_commitment > description)",
+      "rule": false
+    },
+    {
+      "text": "Their exact words agreeing to drop it",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > drop_milestone > description",
+      "kind": "tool description",
+      "change": "new",
+      "rule": false
+    },
+    {
+      "text": "m: ref — optional",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > drop_milestone > description",
+      "kind": "tool description",
+      "change": "moved from src/coach/tools.ts (TOOL_DEFINITIONS > change_commitment > description)",
+      "rule": false
+    },
+    {
       "text": "Unknown tool \"${name}\"",
       "file": "src/coach/tools.ts",
       "where": "runTool > error",
@@ -2464,6 +2584,97 @@
       "text": "Planner will reshape the schedule in the background. Reason: ${reason}",
       "file": "src/coach/tools.ts",
       "where": "runTool",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "Commitment not found: ${inp.commitment_id}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "Commitment entry not found",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "That entry is a ${cEntry.type}, not a commitment.",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "That commitment is ${cEntry.status}, not open.",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "\"${val}\" is not a real date. Use YYYY-MM-DD.",
+      "file": "src/coach/tools.ts",
+      "where": "runTool",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "Milestone \"${m.text}\" has a measure_type but no measure_label or measure_amount.",
+      "file": "src/coach/tools.ts",
+      "where": "runTool",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "Route set: ${sr.milestones.length} milestones (route_version: ${sr.newVersion}). ${sr.milestones.map((m) => `${m.label}: ${m.entry.text}`).join(\"; \")}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > message",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "${m.label}: ${m.entry.text}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > message",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "Commitment not found: ${inp.commitment_id}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "Log not found: ${inp.log_entry_id}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "Milestone ${inp.milestone_label} reached. (route_version: ${cm.newVersion})",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > message",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "Commitment not found: ${inp.commitment_id}",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "Milestone ${inp.milestone_label} dropped: ${inp.reason} (route_version: ${dm.newVersion})",
+      "file": "src/coach/tools.ts",
+      "where": "runTool > message",
       "kind": "tool result",
       "change": "new"
     },
