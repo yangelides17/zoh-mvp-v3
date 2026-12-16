@@ -22,7 +22,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 1,
     description:
-      "Onboarding call. First gym session after work — goes well, beginner routine. Good proof photo.",
+      "Onboarding call. First gym session after work — goes well, beginner routine. Sends a screenshot of the workout app after.",
   },
   {
     day: 2,
@@ -31,7 +31,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 3,
     description:
-      "Gym day. Sore from Monday but goes. Fewer sets (partly kept). Proof photo. Also casually mentions her ex Tarquin ('Tarquin used to drag me to the gym lol').",
+      "Gym day. Sore from Monday but goes — does fewer sets than planned because she's sore. Sends a workout screenshot. Also casually mentions her ex Tarquin ('Tarquin used to drag me to the gym lol').",
   },
   {
     day: 4,
@@ -41,7 +41,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 5,
     description:
-      "Gym day — third session of the week (Fri). Longest session yet, 55 min. Gets excited about progress. Proof photo. 3 of 3 agreed this week (DEC-1: week holds).",
+      "Gym day — third session of the week (Fri). Longest session yet, 55 min. Gets excited about progress. Sends a workout screenshot.",
   },
   {
     day: 6,
@@ -51,7 +51,7 @@ export const EMMA_ARC: { day: number; description: string }[] = [
   {
     day: 7,
     description:
-      "Rest day. Weekly recap. Asks ZOH to forget something personal she mentioned earlier ('hey can you forget I mentioned Tarquin').",
+      "Rest day. Looks back on how the week went. Asks ZOH to forget something personal she mentioned earlier ('hey can you forget I mentioned Tarquin').",
   },
 ];
 

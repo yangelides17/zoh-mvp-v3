@@ -33,7 +33,7 @@ const ARC: { day: number; description: string }[] = [
   { day: 3, description: "Run day — 5K in the park. Also does Spanish podcast on the train." },
   { day: 4, description: "Both: Spanish lesson + evening run. Sends proof for both." },
   { day: 5, description: "Skipped Spanish — running late for work, didn't text. Did run in the evening." },
-  { day: 6, description: "Spanish on the commute. Verdict for yesterday's missed Spanish comes in." },
+  { day: 6, description: "Spanish on the morning commute. Didn't do Spanish yesterday and knows it." },
 ];
 
 const CALL_TRANSCRIPT = `
