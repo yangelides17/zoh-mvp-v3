@@ -232,7 +232,7 @@ describe("N14: the console pages render from new accountability data", () => {
 
   async function seedTester(phone: string, name: string) {
     const [row] = await t.db.insert(testers).values({
-      phone, name, phase: "active" as any, timeZone: TZ, timeZoneStatus: "confirmed",
+      phone, name, phase: "active" as any, goalSlug: "reading", timeZone: TZ, timeZoneStatus: "confirmed",
       consentAt: new Date("2026-11-01T12:00:00Z"), contextStartedAt: new Date("2026-11-01T12:00:00Z"),
     }).returning();
     return row!;
@@ -327,5 +327,52 @@ describe("N14: the console pages render from new accountability data", () => {
     const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
     const block = await accountabilityBlock(t.db, tester, now);
     expect(block).toContain("streak 4");
+  });
+
+  it("propose_plan_change: ZOH's suggestion names the right commitment when there are two", async () => {
+    const tester = await seedTester("+19085550406", "TwoPlan");
+    const c1 = await seedCommitment(t.db, tester, now, { commitment: "Study 2 hours", rhythm: "Every evening" });
+    const { addEntry: addE, addAccountabilityDetail: addAD } = await import("../src/memory/store.js");
+    const [msg2] = await t.db.insert(msgsTable).values({ direction: "inbound", contactNumber: tester.phone, content: "yes to flashcards", createdAt: now }).returning();
+    const c2 = await addE(t.db, { pageId: c1.goal.id, testerId: tester.id, type: "commitment", text: "Flashcards daily", sourceMessageId: msg2!.id }, now);
+    await addAD(t.db, c2.id, tester.id, { quotedYes: "yes", quoteMessageId: msg2!.id, routeVersion: 0 });
+    const c2Rhythm = await addE(t.db, { pageId: c1.goal.id, testerId: tester.id, type: "rhythm", text: "30 flashcards each morning", sourceMessageId: msg2!.id }, now);
+    await addAD(t.db, c2Rhythm.id, tester.id, { servesCommitments: [c2.id] });
+
+    const { CAPABILITIES } = await import("../src/console/chat.js");
+    const { suggestions: suggestionsTable } = await import("../src/db/schema.js");
+    const ctx = { db: t.db, tester, founder: "Yanni", now } as any;
+    const ref = `e:${c2.id.slice(0, 8)}`;
+    const result = await CAPABILITIES.propose_plan_change!.prepare(ctx, { commitment: ref, time: "18:00" });
+    expect(result.summary).toContain("Flashcards daily");
+    await result.apply();
+    const [saved] = await t.db.select().from(suggestionsTable).where(eq(suggestionsTable.testerId, tester.id));
+    expect(saved!.proposal).toContain("Flashcards daily");
+  });
+
+  it("propose_plan_change: refuses a ref that doesn't match the only commitment", async () => {
+    const tester = await seedTester("+19085550407", "BadRef");
+    await seedCommitment(t.db, tester, now, { commitment: "Read 10 pages" });
+    const { CAPABILITIES } = await import("../src/console/chat.js");
+    const ctx = { db: t.db, tester, founder: "Yanni", now } as any;
+    await expect(CAPABILITIES.propose_plan_change!.prepare(ctx, { commitment: "e:00000000", time: "18:00" })).rejects.toThrow(/No open commitment matches/);
+  });
+
+  it("propose_plan_change: same change on a second commitment is not refused as a duplicate", async () => {
+    const tester = await seedTester("+19085550408", "DupCheck");
+    const c1 = await seedCommitment(t.db, tester, now, { commitment: "Study 2 hours", rhythm: "Every evening" });
+    const { addEntry: addE, addAccountabilityDetail: addAD } = await import("../src/memory/store.js");
+    const [msg2] = await t.db.insert(msgsTable).values({ direction: "inbound", contactNumber: tester.phone, content: "yes", createdAt: now }).returning();
+    const c2 = await addE(t.db, { pageId: c1.goal.id, testerId: tester.id, type: "commitment", text: "Flashcards daily", sourceMessageId: msg2!.id }, now);
+    await addAD(t.db, c2.id, tester.id, { quotedYes: "yes", quoteMessageId: msg2!.id, routeVersion: 0 });
+    const c2Rhythm = await addE(t.db, { pageId: c1.goal.id, testerId: tester.id, type: "rhythm", text: "30 flashcards", sourceMessageId: msg2!.id }, now);
+    await addAD(t.db, c2Rhythm.id, tester.id, { servesCommitments: [c2.id] });
+
+    const { CAPABILITIES } = await import("../src/console/chat.js");
+    const ctx = { db: t.db, tester, founder: "Yanni", now } as any;
+    const r1 = await CAPABILITIES.propose_plan_change!.prepare(ctx, { commitment: `e:${c1.commitment.id.slice(0, 8)}`, time: "18:00" });
+    await r1.apply();
+    const r2 = await CAPABILITIES.propose_plan_change!.prepare(ctx, { commitment: `e:${c2.id.slice(0, 8)}`, time: "18:00" });
+    expect(r2.summary).toContain("Flashcards daily");
   });
 });

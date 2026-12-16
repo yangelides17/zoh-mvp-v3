@@ -567,7 +567,12 @@ export const CAPABILITIES: Record<string, Capability> = {
         .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
       if (t.phase !== "active" || !openCommitments.length) throw new CapabilityError("They have no open commitment: there's nothing to change. Tell the founders.");
       let commitment: { id: string; text: string };
-      if (openCommitments.length === 1) {
+      if (openCommitments.length === 1 && !p.commitment) {
+        commitment = openCommitments[0]!;
+      } else if (openCommitments.length === 1 && p.commitment) {
+        // Validate the ref even with one commitment.
+        const prefix = p.commitment.replace(/^e:/, "");
+        if (!openCommitments[0]!.id.startsWith(prefix)) throw new CapabilityError(`No open commitment matches "${p.commitment}". The only one is e:${openCommitments[0]!.id.slice(0, 8)} "${openCommitments[0]!.text}".`);
         commitment = openCommitments[0]!;
       } else if (p.commitment) {
         // Resolve the e: ref to a commitment id.
@@ -594,18 +599,22 @@ export const CAPABILITIES: Record<string, Capability> = {
         ...(p.minutes !== undefined ? { minutes: p.minutes } : {}),
       };
       if (!Object.keys(changes).length) throw new CapabilityError("No changes specified.");
-      const proposal = describeChanges(changes);
+      const rawProposal = describeChanges(changes);
+      // When >1 commitment, include which one so ZOH knows what it's about.
+      const multi = openCommitments.length > 1;
+      const proposal = multi ? `${rawProposal} (on "${commitment.text}")` : rawProposal;
       const goalSlug = t.goalSlug ?? "";
+      // The duplicate check includes the proposal text, which carries the commitment when multi.
       await notAlreadyWaiting(ctx, { goalSlug, kind: PLAN_ADJUST, proposal, planChanges: changes });
       const now = rhythm ? rhythm.text : commitment.text;
       const words = approvedWords(p);
       const { delivery, how, timed } = await proposalTiming(ctx, p.when, p.at, !!words);
       needsWhy(words, p.why);
-      const commitmentLabel = openCommitments.length > 1 ? ` on "${commitment.text}"` : "";
+      const commitmentLabel = multi ? ` on "${commitment.text}"` : "";
       return {
         summary: words
-          ? `Propose to ${nameOf(t)}${commitmentLabel}: ${proposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
-          : `Propose to ${nameOf(t)}${commitmentLabel}: ${proposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
+          ? `Propose to ${nameOf(t)}${commitmentLabel}: ${rawProposal} (now: ${now}). It's asked with these approved words, ${how}${p.exactly ? ", locked" : ""}: "${words}" Nothing changes until they say yes, and they can tweak it.`
+          : `Propose to ${nameOf(t)}${commitmentLabel}: ${rawProposal} (now: ${now}). ZOH asks them first, ${how}; nothing changes until they say yes, and they can tweak it.`,
         apply: async () => {
           const s = await addFounderSuggestion(ctx.db, { testerId: t.id, goalSlug, kind: PLAN_ADJUST, proposal, reasoning: p.why, planChanges: changes, delivery, by: ctx.founder, at: ctx.now });
           // #434: only its own text is a scheduled text (see suggest_next_step).
