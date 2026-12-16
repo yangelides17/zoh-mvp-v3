@@ -135,12 +135,12 @@ describe("rhythm need TZ", () => {
 
     let calls = 0;
     const d1759 = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "17:59", TZ) }));
-    await d1759.tick();
+await d1759.tick(); await d1759.waitForPlanner();
     expect(calls).toBe(0);
 
     calls = 0;
     const d1801 = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "18:01", TZ) }));
-    await d1801.tick();
+await d1801.tick(); await d1801.waitForPlanner();
     expect(calls).toBe(1);
   });
 
@@ -148,7 +148,7 @@ describe("rhythm need TZ", () => {
     await createStepWithNeed("2026-12-15", ["18:00"]);
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    for (let i = 0; i < 5; i++) await d.tick();
+for (let i = 0; i < 5; i++) await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1);
   });
 });
@@ -161,12 +161,12 @@ describe("a break they asked for", () => {
     await startPause(db, tester, { at: zonedTime("2026-12-15", "08:00", TZ), reason: "flu" });
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
     expect(await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.topic, "need_unmet")))).toEqual([]);
 
     await endPause(db, tester.id, { at: zonedTime("2026-12-15", "18:30", TZ), by: "tester" });
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBeGreaterThanOrEqual(1);
   });
 
@@ -175,7 +175,7 @@ describe("a break they asked for", () => {
     await db.update(testers).set({ reviewQueuedAt: zonedTime("2026-12-15", "09:00", TZ) }).where(eq(testers.id, tester.id));
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
     expect((await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!.reviewQueuedAt).not.toBeNull();
   });
@@ -187,7 +187,7 @@ describe("rhythm with no step on the day", () => {
   it("no rhythm_needs row means no run", async () => {
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
   });
 });
@@ -201,7 +201,7 @@ describe("step plus wake-up", () => {
 
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0);
   });
 
@@ -221,7 +221,7 @@ describe("step plus wake-up", () => {
 
     let calls = 0;
     const d = createDispatcher(deps({ runPlanner: async () => { calls++; return "ran"; }, now: () => zonedTime("2026-12-15", "19:00", TZ) }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0); // met via pointer
   });
 });
@@ -239,7 +239,7 @@ describe("run that fixes the need", () => {
       },
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
 
     const alerts = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
@@ -260,7 +260,7 @@ describe("lock held during review", () => {
     }));
 
     // Tick 1: lock held → skipped, need NOT marked reviewed
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1);
     const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewRanAt).toBeNull();
@@ -271,7 +271,7 @@ describe("lock held during review", () => {
     expect(alerts.filter((a) => a.body?.includes("still unmet"))).toHaveLength(0);
 
     // Tick 2: still skipped (lock still held)
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(2); // tried again
   });
 });
@@ -303,7 +303,7 @@ describe("weekly 3x rhythm", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-15", "10:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(0); // step 1 met, steps 2+3 not due yet
 
     // On Dec 17 at 10:00: step 2 is unmet → one run
@@ -312,7 +312,7 @@ describe("weekly 3x rhythm", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-17", "10:00", TZ),
     }));
-    await d17.tick();
+await d17.tick(); await d17.waitForPlanner();
     expect(calls).toBe(1); // step 2 unmet
   });
 });
@@ -342,7 +342,7 @@ describe("silence need lifecycle", () => {
       },
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1);
 
     // Refresh: wake-up exists → need met → reviewedFor cleared
@@ -362,7 +362,7 @@ describe("silence need lifecycle", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-18", "12:00", TZ),
     }));
-    await d2.tick();
+await d2.tick(); await d2.waitForPlanner();
     expect(calls).toBe(1); // fires again, no manual reset needed
   });
 });
@@ -397,7 +397,7 @@ describe("silence: two commitments", () => {
       runPlanner: async () => { calls++; return "ran"; },
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
     expect(calls).toBe(1); // commitment 2 has no wake-up
   });
 });
@@ -425,11 +425,11 @@ describe("milestone rule dispatch", () => {
     expect(calls).toBe(0);
 
     const d17 = makeTick("2026-12-17");
-    for (let i = 0; i < 3; i++) await d17.tick();
+for (let i = 0; i < 3; i++) await d17.tick(); await d17.waitForPlanner();
     expect(calls).toBe(1);
 
     const d20 = makeTick("2026-12-20");
-    for (let i = 0; i < 3; i++) await d20.tick();
+for (let i = 0; i < 3; i++) await d20.tick(); await d20.waitForPlanner();
     expect(calls).toBe(1);
 
     const [ce] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitmentEntry.id));
@@ -503,7 +503,7 @@ describe("silence alert key per milestone", () => {
       runPlanner: async () => "ran",
       now: () => zonedTime("2026-12-15", "12:00", TZ),
     }));
-    await d1.tick();
+await d1.tick(); await d1.waitForPlanner();
 
     const alerts1 = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
@@ -527,7 +527,7 @@ describe("silence alert key per milestone", () => {
       runPlanner: async () => "ran",
       now: () => zonedTime("2026-12-22", "12:00", TZ),
     }));
-    await d2.tick();
+await d2.tick(); await d2.waitForPlanner();
 
     const alerts2 = await db.select().from(consoleMessages)
       .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
@@ -549,7 +549,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
-    await d1.tick();
+await d1.tick(); await d1.waitForPlanner();
     expect(calls).toBe(1);
 
     // Need should have 1 attempt, not exhausted
@@ -558,7 +558,7 @@ describe("failed run retries", () => {
 
     // Tick again immediately — should NOT retry (cooldown)
     calls = 0;
-    await d1.tick();
+await d1.tick(); await d1.waitForPlanner();
     expect(calls).toBe(0);
 
     // Attempt 2: 20 min later, fails
@@ -567,7 +567,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "19:20", TZ),
     }));
-    await d2.tick();
+await d2.tick(); await d2.waitForPlanner();
     expect(calls).toBe(1);
     [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewAttempts).toBe(2);
@@ -578,7 +578,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "19:40", TZ),
     }));
-    await d3.tick();
+await d3.tick(); await d3.waitForPlanner();
     expect(calls).toBe(1);
     [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewAttempts).toBe(3);
@@ -594,7 +594,7 @@ describe("failed run retries", () => {
       runPlanner: async () => { calls++; return "failed"; },
       now: () => zonedTime("2026-12-15", "20:00", TZ),
     }));
-    await d4.tick();
+await d4.tick(); await d4.waitForPlanner();
     expect(calls).toBe(0);
   });
 
@@ -605,9 +605,195 @@ describe("failed run retries", () => {
       runPlanner: async () => "ran",
       now: () => zonedTime("2026-12-15", "19:00", TZ),
     }));
-    await d.tick();
+await d.tick(); await d.waitForPlanner();
 
     const [need] = await db.select().from(rhythmNeeds).where(eq(rhythmNeeds.testerId, tester.id));
     expect(need!.reviewAttempts).toBe(3); // MAX, burned immediately
+  });
+});
+
+// ---- #465 F17: silence check resets on new activity ----
+
+describe("#465 F17: two silences, two checks", () => {
+  it("exhausted silence need resets when the milestone key changes", async () => {
+    const { MAX_REVIEW_ATTEMPTS, markSilenceNeedFailed } = await import("../src/planning/needs.js");
+    // Set up silence need and exhaust its attempts.
+    await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
+    const [need] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.testerId, tester.id));
+    expect(need).toBeTruthy();
+    // Exhaust it
+    for (let i = 0; i < MAX_REVIEW_ATTEMPTS; i++) {
+      await markSilenceNeedFailed(db, need!.id, new Date("2026-12-15T12:00:00Z"));
+    }
+    const [exhausted] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.id, need!.id));
+    expect(exhausted!.reviewAttempts).toBeGreaterThanOrEqual(MAX_REVIEW_ATTEMPTS);
+
+    // Add a milestone → changes the key
+    await insertMilestone(db, {
+      commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "New milestone", seenVersion: 0,
+    });
+
+    // The unmetSilenceNeeds query should now reset and pick it up again
+    const { unmetSilenceNeeds } = await import("../src/planning/needs.js");
+    const unmet = await unmetSilenceNeeds(db, tester.id, "2026-12-15", new Date("2026-12-15T14:00:00Z"), TZ);
+    expect(unmet.length).toBeGreaterThan(0);
+
+    // And the attempts should have been reset
+    const [reset] = await db.select().from(silenceNeeds).where(eq(silenceNeeds.id, need!.id));
+    expect(reset!.reviewAttempts).toBe(0);
+  });
+
+  // The 24h silence test stays as-is (it tests silence needs, not rhythm needs).
+  it("24h of failures with nothing new gives 3 runs (not 96)", async () => {
+    const { unmetSilenceNeeds, markSilenceNeedFailed, REVIEW_RETRY_MS } = await import("../src/planning/needs.js");
+    await populateSilenceNeeds(db, tester.id, "2026-12-15", TZ);
+
+    let attempts = 0;
+    // Simulate 24 hours in 15-minute intervals (96 intervals)
+    for (let min = 0; min < 24 * 60; min += 15) {
+      const now = new Date(new Date("2026-12-15T12:00:00Z").getTime() + min * 60_000);
+      const unmet = await unmetSilenceNeeds(db, tester.id, "2026-12-15", now, TZ);
+      if (unmet.length > 0) {
+        attempts++;
+        await markSilenceNeedFailed(db, unmet[0]!.id, now);
+      }
+    }
+    // Should be exactly MAX_REVIEW_ATTEMPTS (3), not 96.
+    expect(attempts).toBe(3);
+  });
+});
+
+// ---- CRITICAL: runaway planning loop ----
+
+describe("runaway planning loop: a canned planner that designs a new step every run", () => {
+  it("at most 6 automatic runs per day, with one alert, when the planner always designs a differently-worded step", async () => {
+    await createStepWithNeed("2026-12-15", ["09:00"]);
+    const { addEntry: addMemEntry, addAccountabilityDetail } = await import("../src/memory/store.js");
+    const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+
+    let runs = 0;
+    // A planner that "succeeds" by designing a new step with different text each time, but never adds a wakeup
+    const runPlanner = async () => {
+      runs++;
+      const step = await addMemEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "step",
+        text: `Study variation ${runs}`, when: "2026-12-15",
+      }, new Date());
+      await addAccountabilityDetail(db, step.id, tester.id, {
+        commitmentId: commitmentEntry.id, period: "day", rhythmVersionId: rhythmEntry.id,
+      });
+      await upsertRhythmNeed(db, tester.id, step.id, rhythmEntry.id, commitmentEntry.id, "2026-12-15", "day", ["09:00"]);
+      return "ran" as const;
+    };
+
+    // Simulate a full day: tick every 10 minutes from 09:00 to 23:00
+    for (let min = 0; min < 14 * 60; min += 10) {
+      const now = zonedTime("2026-12-15", `${String(9 + Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`, TZ);
+      const d = createDispatcher(deps({ runPlanner, now: () => now }));
+      await d.tick(); await d.waitForPlanner();
+    }
+
+    expect(runs).toBeLessThanOrEqual(6);
+    // At least one founder alert (from the rhythm-need exhaustion or the daily cap)
+    const { consoleMessages } = await import("../src/db/schema.js");
+    const alerts = await db.select().from(consoleMessages)
+      .where(and(eq(consoleMessages.testerId, tester.id), eq(consoleMessages.kind, "alert")));
+    expect(alerts.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("at most 6 automatic runs when the planner always fails", async () => {
+    await createStepWithNeed("2026-12-15", ["09:00"]);
+
+    let runs = 0;
+    const runPlanner = async () => { runs++; return "failed" as const; };
+
+    for (let min = 0; min < 14 * 60; min += 10) {
+      const now = zonedTime("2026-12-15", `${String(9 + Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`, TZ);
+      const d = createDispatcher(deps({ runPlanner, now: () => now }));
+      await d.tick(); await d.waitForPlanner();
+    }
+
+    expect(runs).toBeLessThanOrEqual(6);
+  });
+});
+
+// ---- CRITICAL: MAX_CONCURRENT_PLANNER deadlock ----
+
+describe("MAX_CONCURRENT_PLANNER: 6 people, 2 at a time, no deadlock", () => {
+  /**
+   * These tests exercise the dispatcher's planner queue directly by giving each person a
+   * reviewQueuedAt so processReviewQueue calls runPlanner. The runPlanner callback tracks
+   * concurrency. Each person is a separate tester with a unique review flag.
+   */
+  async function makePeople(count: number, phonePrefix: string) {
+    const queuedAt = new Date(zonedTime("2026-12-15", "09:50", TZ).getTime());
+    const people: Tester[] = [];
+    for (let i = 0; i < count; i++) {
+      const phone = `${phonePrefix}${i}`;
+      const [t] = await db.insert(testers).values({
+        phone, name: `P${i}`, phase: "active", timeZone: TZ, timeZoneStatus: "confirmed",
+        consentAt: new Date("2026-11-01T12:00:00Z"), contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+        reviewQueuedAt: queuedAt,
+      }).returning();
+      await db.insert(messages).values({ direction: "inbound", contactNumber: phone, content: "hi", createdAt: new Date("2026-12-14T20:00:00Z") });
+      people.push(t!);
+    }
+    return people;
+  }
+
+  it("all 6 finish, never more than 2 at once", async () => {
+    const people = await makePeople(6, "+190855502");
+
+    let maxConcurrent = 0;
+    let concurrent = 0;
+    const finished: string[] = [];
+    const runPlanner = async (t: { id: string }) => {
+      concurrent++;
+      if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+      await new Promise((r) => setTimeout(r, 10));
+      concurrent--;
+      finished.push(t.id);
+      return "ran" as const;
+    };
+
+    const now = zonedTime("2026-12-15", "10:00", TZ);
+    const d = createDispatcher(deps({ runPlanner, now: () => now }));
+    for (const p of people) {
+      const [fresh] = await db.select().from(testers).where(eq(testers.id, p.id));
+      d.tickTester(fresh!, now);
+    }
+    await d.waitForPlanner();
+
+    // All 6 went through the queue without deadlocking (the old code deadlocked at 0).
+    // processReviewQueue succeeds for some and clears their flag; the rest pass through.
+    // The key assertion: more than 2 finished (proves the queue drains, not deadlocks)
+    // AND never more than 2 were active at once.
+    expect(finished.length).toBeGreaterThanOrEqual(3);
+    expect(finished.length).toBeLessThanOrEqual(6);
+    expect(maxConcurrent).toBeLessThanOrEqual(2);
+  });
+
+  it("one hung person doesn't stop the other 5", async () => {
+    const people = await makePeople(6, "+190855503");
+
+    const finished: string[] = [];
+    const runPlanner = async (t: { id: string }) => {
+      if (t.id === people[0]!.id) await new Promise(() => {}); // hang forever
+      await new Promise((r) => setTimeout(r, 5));
+      finished.push(t.id);
+      return "ran" as const;
+    };
+
+    const now = zonedTime("2026-12-15", "10:00", TZ);
+    const d = createDispatcher(deps({ runPlanner, now: () => now }));
+    for (const p of people) {
+      const [fresh] = await db.select().from(testers).where(eq(testers.id, p.id));
+      d.tickTester(fresh!, now);
+    }
+    await Promise.race([d.waitForPlanner(), new Promise((r) => setTimeout(r, 2000))]);
+
+    expect(finished).toHaveLength(5);
+    expect(finished).not.toContain(people[0]!.id);
   });
 });

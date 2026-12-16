@@ -101,6 +101,51 @@ describe("G1 · after-call text includes call notes (F2, PR2)", () => {
   });
 });
 
+// ── #465 F13+X7: four goals all visible ──────────────────────────────────
+
+describe("#465 F13+X7: four goals all in both prompts", () => {
+  async function fourGoals() {
+    const { createPage, addEntry: addMemEntry, addAccountabilityDetail } = await import("../src/memory/store.js");
+    const root = await createPage(db, tester.id, { kind: "root", title: "Root" }, baseNow);
+    if (!root.ok) throw new Error(root.error);
+    const area = await createPage(db, tester.id, { kind: "area", title: "Life", parentId: root.value.id }, baseNow);
+    if (!area.ok) throw new Error(area.error);
+
+    const names = ["Running", "Reading", "Cooking", "Meditating"];
+    for (const name of names) {
+      const goal = await createPage(db, tester.id, { kind: "goal", title: name, parentId: area.value.id }, baseNow);
+      if (!goal.ok) throw new Error(goal.error);
+      const [msg] = await db.insert(messages).values({
+        direction: "inbound", contactNumber: tester.phone,
+        content: `I'll ${name.toLowerCase()} every day`, createdAt: baseNow,
+      }).returning();
+      const commitment = await addMemEntry(db, { pageId: goal.value.id, testerId: tester.id, type: "commitment", text: `${name} every day`, sourceMessageId: msg!.id }, baseNow);
+      await addAccountabilityDetail(db, commitment.id, tester.id, { quotedYes: "yes", quoteMessageId: msg!.id, routeVersion: 0 });
+      const rhythm = await addMemEntry(db, { pageId: goal.value.id, testerId: tester.id, type: "rhythm", text: `${name} every morning`, sourceMessageId: msg!.id }, baseNow);
+      await addAccountabilityDetail(db, rhythm.id, tester.id, { servesCommitments: [commitment.id] });
+    }
+    return names;
+  }
+
+  it("accountabilityBlock includes all 4 goals (3 full + 1 one-line)", async () => {
+    const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
+    const names = await fourGoals();
+    const block = await accountabilityBlock(db, tester, baseNow);
+    for (const name of names) {
+      expect(block).toContain(name);
+    }
+  });
+
+  it("planner portrait includes all 4 goals", async () => {
+    const { buildPlanningPortrait } = await import("../src/planning/portrait.js");
+    const names = await fourGoals();
+    const portrait = await buildPlanningPortrait(db, tester, baseNow);
+    for (const name of names) {
+      expect(portrait.text).toContain(name);
+    }
+  });
+});
+
 // ── G1 PR2: after-call text does NOT offer make_commitment (item 1) ─────
 
 describe("G1 · after-call text is limited to START_TEXT_TOOLS (PR2)", () => {
@@ -135,7 +180,6 @@ describe("G1 · after-call text is limited to START_TEXT_TOOLS (PR2)", () => {
     });
 
     const names = toolNames(model);
-    // The after-call text uses START_TEXT_TOOLS only — no commitment tools
     expect(names).not.toContain("make_commitment");
     expect(names).not.toContain("make_rhythm");
     expect(names).not.toContain("search_memory");
@@ -183,9 +227,7 @@ describe("G1 · onboarding reply includes notes and commitment tools (PR2)", () 
       now: baseNow,
     });
 
-    // The call notes are in the prompt
     expect(sys(model)).toContain("UNIQUE_REPLY_NOTE");
-    // make_commitment is offered
     expect(toolNames(model)).toContain("make_commitment");
   });
 });
@@ -197,7 +239,6 @@ describe("G1 · the unified yes rule appears in every coaching prompt (C1, PR2)"
     const model = new FakeClaudeModel();
     const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: baseNow });
-    // The unified yes rule (DEC-14, DEC-15) should be in the system prompt
     expect(sys(model)).toContain("A specific statement is a yes");
     expect(sys(model)).toContain("easy undo");
   });

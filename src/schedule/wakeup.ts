@@ -175,6 +175,7 @@ export async function runWakeUp(
         return { text: null, reasoning: `move failed (no valid time): ${moved.reason}`, alert: true, timings };
       }
       // Back to pending at the new time, so the dispatcher sends it then.
+      // allowClaimed: the entry was claimed by the dispatcher before the wake-up ran.
       const storeResult = await changeEntry(db, {
         entryId: entry.id,
         dueAt: newDue,
@@ -183,6 +184,7 @@ export async function runWakeUp(
         reason: moved.reason,
         by: "wakeup",
         now,
+        allowClaimed: true,
       });
       if (!storeResult.ok) {
         log.warn({ entryId: entry.id, error: storeResult.error }, "Wake-up move failed; skipped instead");

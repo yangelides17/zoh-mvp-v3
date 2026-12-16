@@ -22,7 +22,7 @@ import {
   testers,
   type Tester,
 } from "../db/schema.js";
-import { cancelEntry, stopRule } from "./store.js";
+import { cancelEntry, pointerMatches, pointerRef, stopRule } from "./store.js";
 
 /**
  * Cancel pending entries whose pointers reference the forgotten items.
@@ -45,10 +45,11 @@ export async function forgetCancelEntries(
   let cancelled = 0;
   for (const entry of pending) {
     const pointers = await db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entry.id));
+    // #465 F28: use pointerMatches (prefix comparison) since refs are now 8-char hex.
     const hasForgetRef = pointers.some((p) => {
-      if (p.kind === "message" && forgottenMessageIds.includes(p.ref)) return true;
-      if (p.kind === "memory_page" && forgottenPageIds.some((id) => p.ref.startsWith(id.slice(0, 8)))) return true;
-      if (p.kind === "memory_entry" && forgottenEntryIds.some((id) => p.ref.startsWith(id.slice(0, 8)))) return true;
+      if (p.kind === "message" && forgottenMessageIds.some((id) => pointerMatches(p.ref, id))) return true;
+      if (p.kind === "memory_page" && forgottenPageIds.some((id) => pointerMatches(p.ref, id))) return true;
+      if (p.kind === "memory_entry" && forgottenEntryIds.some((id) => pointerMatches(p.ref, id))) return true;
       return false;
     });
     if (hasForgetRef) {
@@ -157,7 +158,8 @@ export async function onReplace(db: Db, testerId: string, oldEntryId: string, ne
     const pointers = await db.select().from(schedulePointers).where(and(eq(schedulePointers.entryId, entry.id), eq(schedulePointers.kind, "memory_entry")));
     for (const p of pointers) {
       if (oldEntryId.startsWith(p.ref) || p.ref.startsWith(oldEntryId.slice(0, 8))) {
-        await db.update(schedulePointers).set({ ref: newEntryId }).where(eq(schedulePointers.id, p.id));
+        // #465 F28: use the canonical 8-char ref.
+        await db.update(schedulePointers).set({ ref: pointerRef(newEntryId) }).where(eq(schedulePointers.id, p.id));
       }
     }
   }

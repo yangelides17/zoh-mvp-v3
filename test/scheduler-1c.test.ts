@@ -445,6 +445,7 @@ describe("store hooks", () => {
       runPlanner: async (_t, _now, trigger) => { plannerRan = true; plannerTrigger = trigger; },
     }));
     await d.tickTester(t, baseNow);
+    await d.waitForPlanner();
     expect(plannerRan).toBe(true);
     expect(plannerTrigger).toBe("review");
     // Flag should be cleared.
@@ -467,13 +468,16 @@ describe("store hooks", () => {
     }));
     // First tick: planner fails → flag stays.
     await d.tickTester(t, baseNow);
+    await d.waitForPlanner();
     expect(attempts).toBe(1);
     const [after1] = await db.select().from(testers).where(eq(testers.id, t.id));
     expect(after1!.reviewQueuedAt).not.toBeNull();
 
-    // Second tick: planner succeeds → flag cleared.
+    // #465 F9: second tick after backoff (5 min): planner succeeds → flag cleared.
+    const afterBackoff = new Date(baseNow.getTime() + 6 * 60_000);
     const freshTester = (await db.select().from(testers).where(eq(testers.id, t.id)))[0]!;
-    await d.tickTester(freshTester, baseNow);
+    await d.tickTester(freshTester, afterBackoff);
+    await d.waitForPlanner();
     expect(attempts).toBe(2);
     const [after2] = await db.select().from(testers).where(eq(testers.id, t.id));
     expect(after2!.reviewQueuedAt).toBeNull();

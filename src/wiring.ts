@@ -103,7 +103,8 @@ export function appDeps(
     const plannerModel = createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: PLANNER_MAX_TOKENS, effort: "high", timeoutMs: 180_000 });
     const plannerChecker = createClaudeModel({ apiKey: config.claude.apiKey, model: CHECKER_MODEL, maxTokens: CHECKER_MAX_TOKENS, timeoutMs: 15_000 });
     const lockPool = extra.pool;
-    deps.runPlanner = async (tester, now, trigger = "console") => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- drizzle-orm schema inference yields two structurally-identical but nominally-distinct Tester types
+    deps.runPlanner = (async (tester: any, now: Date, trigger = "console"): Promise<"ran" | "skipped_lock" | "skipped_break" | "failed" | void> => {
       const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as Logger;
       // Per-tester advisory lock: skip when the keeper or another CLI holds it
       if (lockPool) {
@@ -120,7 +121,7 @@ export function appDeps(
         const result = await runPlanningPass({ db, log, model: plannerModel, checker: plannerChecker, trigger }, tester, now);
         return result.outcome;
       }
-    };
+    }) as NonNullable<typeof deps.runPlanner>;
   }
   // #282: the onboarding call: Gemini transcribes recording 1, the coach's model writes the call notes, and
   // #261 PR 2: Confirm creates a claimed entry and immediately runs the wake-up for it,

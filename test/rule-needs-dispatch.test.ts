@@ -66,6 +66,7 @@ async function day(times: string[], model: FakeClaudeModel, o: { theyReplyAt?: s
       },
     });
     await d.tickTester(await fresh(), at(t));
+    await d.waitForPlanner();
   }
   return { sent, passes };
 }
@@ -279,7 +280,7 @@ describe("a migrated tester and a new one", () => {
     // And the dispatcher treats them alike: the unplanned kickoff gets each of them one run.
     const runs: string[] = [];
     const d = createDispatcher({ db, log, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => at("09:05"), wakeUp: echoWakeUp, runPlanner: async (who) => { runs.push(who.id); return "ran"; } });
-    for (const t of [old, tester]) for (let i = 0; i < 2; i++) await d.tickTester(await fresh(t), at("09:05"));
+    for (const t of [old, tester]) for (let i = 0; i < 2; i++) { await d.tickTester(await fresh(t), at("09:05")); await d.waitForPlanner(); }
     expect(ruleRuns).toBe(2);
     expect(new Set(runs)).toEqual(new Set([old.id, tester.id]));
     // Nothing left to send for either: no entries were planned by the stand-in.
@@ -293,14 +294,25 @@ describe("judge failure", () => {
     const yesterday = "2026-12-14";
     await seedStep(db, tester, committed, yesterday, ["18:00"], "Read chapter 1");
 
-    // A model that throws when the judge calls it.
+    // A model that throws when the judge calls it, then designs a step (the designer gets the second call).
+    const { entryRef } = await import("../src/memory/store.js");
+    const eref = (id: string) => `e:${id.slice(0, 8)}`;
+    const pref = (id: string) => `p:${id.slice(0, 8)}`;
     const broken = new FakeClaudeModel();
-    broken.script(new Error("model overloaded"));
+    broken.script(
+      new Error("model overloaded"),
+      // #465 F20: the designer must design a step for today, otherwise the coverage check fails.
+      { tools: [
+        { name: "design_step", input: { commitment_id: eref(committed.commitment.id), goal_page_id: pref(committed.goal.id), text: "Study today", period: "day", period_date: DAY, rhythm_version_id: eref(committed.rhythm.id) } },
+        { name: "write_brief", input: { brief: "Catching up.", refs: {} } },
+      ]},
+      "Done.",
+    );
     // The nightly pass runs the judge, which throws → alert raised, designer still runs.
     const { runPlanningPass: rpp } = await import("../src/planning/pass.js");
     const result = await rpp({ db, model: broken, checker: new FakeClaudeModel("SAFE"), log, trigger: "nightly" }, await fresh(), at("03:00"));
-    // The judge failed but the pass continued (outcome is "ran" because the designer ran).
-    expect(result.outcome).toBe("ran");
+    // #465 F20: a judge that throws makes the run "failed", even though the designer still runs.
+    expect(result.outcome).toBe("failed");
 
     const alerts = await db.select().from(consoleMessages).where(eq(consoleMessages.topic, "planning_error"));
     expect(alerts).toHaveLength(1);
