@@ -512,17 +512,14 @@ export async function addLog(
   const { serviceDate } = await import("../time.js");
   const logDate = input.as_of ?? serviceDate(now, tester);
 
-  const entry = await addEntry(db, {
-    pageId: goalPageId, testerId: tester.id, type: "log",
-    text: input.amount_label ? `${input.amount_value ?? ""} ${input.amount_label}` : "progress",
-    sourceMessageId: sourceCheck.messageId,
-    when: logDate,
-    ...(input.as_of ? { asOf: input.as_of } : {}),
-  }, now);
+  // Keep the person's words in the log text; store a number only when it is one.
+  const numericValue = input.amount_value != null && /^[\d.]+$/.test(input.amount_value.trim())
+    ? input.amount_value.trim()
+    : null;
 
   // #444: check over-delivery — cumulative amounts exceed the milestone's measure target
   let overDelivery = false;
-  if (milestoneId && input.amount_value && input.amount_label) {
+  if (milestoneId && numericValue && input.amount_label) {
     const [msDetail] = await db.select({
       measureType: memoryEntryAccountability.measureType,
       measureAmount: memoryEntryAccountability.measureAmount,
@@ -537,19 +534,30 @@ export async function addLog(
           eq(memoryEntryAccountability.amountLabel, input.amount_label),
           eq(memoryEntries.type, "log"),
         ));
-      const sum = existing.reduce((acc, r) => acc + (Number(r.value) || 0), 0) + (Number(input.amount_value) || 0);
+      const sum = existing.reduce((acc, r) => acc + (Number(r.value) || 0), 0) + Number(numericValue);
       overDelivery = sum > Number(msDetail.measureAmount);
     }
   }
 
-  await addAccountabilityDetail(db, entry.id, tester.id, {
-    stepId: stepId ?? null,
-    logMilestoneId: milestoneId ?? null,
-    commitmentId: commitmentId ?? null,
-    amountLabel: input.amount_label ?? null,
-    amountValue: input.amount_value ?? null,
-    logAsOf: input.as_of ?? null,
-    overDelivery: overDelivery || null,
+  // Entry and detail in one transaction so a failure never leaves a log without its details.
+  const entry = await db.transaction(async (tx) => {
+    const e = await addEntry(tx, {
+      pageId: goalPageId, testerId: tester.id, type: "log",
+      text: input.amount_label ? `${input.amount_value ?? ""} ${input.amount_label}` : "progress",
+      sourceMessageId: sourceCheck.messageId,
+      when: logDate,
+      ...(input.as_of ? { asOf: input.as_of } : {}),
+    }, now);
+    await addAccountabilityDetail(tx, e.id, tester.id, {
+      stepId: stepId ?? null,
+      logMilestoneId: milestoneId ?? null,
+      commitmentId: commitmentId ?? null,
+      amountLabel: input.amount_label ?? null,
+      amountValue: numericValue,
+      logAsOf: input.as_of ?? null,
+      overDelivery: overDelivery || null,
+    });
+    return e;
   });
 
   // Proof file pointer (f: ref → memory_entry_sources)

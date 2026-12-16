@@ -193,6 +193,66 @@ describe("N10 · commitment stores the proposal message", () => {
   });
 });
 
+// ── Holding messages (timings.holding) are ignored in yes-search ─────────
+
+describe("findQuotedYes skips holding outbound messages", () => {
+  it("a holding text is not treated as ZOH's last message", async () => {
+    const { findQuotedYes } = await import("../src/planning/verify.js");
+    // ZOH's real proposal
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100",
+      content: "So you'll read 10 pages a day — that right?",
+      createdAt: new Date("2026-12-01T13:40:00Z"),
+    });
+    // Their yes
+    const [yes] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "Yeah I'll do it",
+      createdAt: new Date("2026-12-01T13:50:00Z"),
+    }).returning();
+    // A holding text *after* their yes (timings.holding = 1)
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100",
+      content: "Reading that now 📖",
+      timings: { holding: 1 },
+      createdAt: new Date("2026-12-01T13:51:00Z"),
+    });
+
+    // findQuotedYes should still find the yes — the holding msg shouldn't reset the "since ZOH last wrote" window.
+    const result = await findQuotedYes(db, tester, "I'll do it", baseNow);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.messageId).toBe(yes!.id);
+  });
+});
+
+describe("findProposalMessage skips holding outbound messages", () => {
+  it("proposal is the real outbound, not the holding text", async () => {
+    const { findProposalMessage } = await import("../src/planning/verify.js");
+    // Real proposal
+    const [proposal] = await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100",
+      content: "Shall we try 10 pages a day?",
+      createdAt: new Date("2026-12-01T13:40:00Z"),
+    }).returning();
+    // A holding text after the proposal
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100",
+      content: "Watching that now 🎥",
+      timings: { holding: 1 },
+      createdAt: new Date("2026-12-01T13:45:00Z"),
+    });
+    // Their yes
+    const [yes] = await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "yes",
+      createdAt: new Date("2026-12-01T13:50:00Z"),
+    }).returning();
+
+    const result = await findProposalMessage(db, { phone: "+19085550100" }, yes!.id);
+    expect(result).toBe(proposal!.id);
+  });
+});
+
 // ── N32: a failed save must return "NOT SAVED" ─────────────────────────
 
 describe("N32 · failed make_commitment returns NOT SAVED", () => {

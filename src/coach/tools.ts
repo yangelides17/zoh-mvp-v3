@@ -507,9 +507,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           if (!purpose) return { ok: false, error: "purpose is required for create_reminder." };
           // Parse due_at as local time.
           const dueDate = zonedTime(due_at.slice(0, 10), due_at.slice(11, 16), tester.timeZone);
-          // Check quiet hours before writing.
-          const clock = quietClock(tester);
-          const quiet = quietRefusal(tester, dueDate);
+          // Check quiet hours with fresh step data so a recently-designed step adjusts the window.
+          const { withDaySteps } = await import("../tracker/quiet.js");
+          const clock = await withDaySteps(db, tester, at);
+          const quiet = quietRefusal(tester, dueDate, clock);
           if (quiet) return { ok: false, error: quiet };
           const result = await addScheduleEntry(db, {
             testerId: tester.id,
@@ -592,8 +593,10 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
             if (!entry) return { ok: false, error: NO_REMINDER };
             if (!founder && teamsOwn(entry)) return { ok: false, error: THE_TEAMS };
             const newDue = new_due_at ? zonedTime(new_due_at.slice(0, 10), new_due_at.slice(11, 16), tester.timeZone) : undefined;
-            // A move is promised like a new reminder is, so it gets the same quiet-hours check.
-            const quiet = newDue && quietRefusal(tester, newDue);
+            // A move is promised like a new reminder is, so it gets the same quiet-hours check (fresh step data).
+            const { withDaySteps: wds2 } = await import("../tracker/quiet.js");
+            const moveClock = await wds2(db, tester, at);
+            const quiet = newDue && quietRefusal(tester, newDue, moveClock);
             if (quiet) return { ok: false, error: quiet };
             const changeResult = await changeScheduleEntry(db, {
               entryId: entry_id,
@@ -975,8 +978,8 @@ async function stillOn(db: Db, tester: Tester): Promise<string> {
 const quietClock = (tester: Tester): QuietClock => ({ timeZone: tester.timeZone, quietHoursStart: tester.quietHoursStart, quietHoursEnd: tester.quietHoursEnd, quietHoursChosen: tester.quietHoursChosen });
 
 /** Why a reminder can't be set or moved to this time: it's inside their quiet hours. Undefined when it can. */
-function quietRefusal(tester: Tester, due: Date): string | undefined {
-  if (!quietNow(due, quietClock(tester))) return undefined;
+function quietRefusal(tester: Tester, due: Date, clock?: QuietClock): string | undefined {
+  if (!quietNow(due, clock ?? quietClock(tester))) return undefined;
   return `That time (${localClock(due, tester.timeZone)}) is in your quiet hours (${tester.quietHoursStart} to ${tester.quietHoursEnd}). Offer another time, or changing their quiet hours (set_quiet_hours only after their yes).`;
 }
 
