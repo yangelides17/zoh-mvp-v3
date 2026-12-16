@@ -7,7 +7,7 @@ import { runMemoryTool } from "../src/memory/coach-tools.js";
 import { messageRef } from "../src/memory/helpers.js";
 import { serviceDate } from "../src/time.js";
 import { createGeminiWatcher, VideoWatchError, videoSeconds } from "../src/video/gemini.js";
-import { FakeWatcher, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, FakeWatcher, inboundEvent, makeApp, postWebhook, type TestApp, seedCommitment, seedStep } from "./helpers.js";
 
 const CLIP = "https://cdn.sendblue.test/v/squat.mov";
 const videoFetcher = async () => ({ bytes: new Uint8Array([0, 0, 0, 7]), contentType: "video/quicktime" });
@@ -27,6 +27,9 @@ describe("#163: Gemini watches videos", () => {
       testerId: tester.id, goalSlug: "reading", status: "locked", version: 1, step: "3 sets of 10 squats", stepTime: "07:00", minutes: 15,
       days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "photo", reason: "Habit.", startDate: "2026-01-01", lockedAt: new Date("2026-01-01T12:00:00Z"),
     });
+    // #445: today's step, as the planning pass designed it.
+    const today = serviceDate(new Date(), tester);
+    await seedStep(t.db, tester, await seedCommitment(t.db, tester, new Date(Date.now() - 86_400_000)), today, ["07:00"], "3 sets of 10 squats");
     return tester;
   }
 
@@ -38,7 +41,7 @@ describe("#163: Gemini watches videos", () => {
     await t.queue.idle();
 
     expect(watcher.requests[0]).toMatchObject({ video: new Uint8Array([0, 0, 0, 7]), contentType: "video/quicktime", caption: "last set" });
-    expect(watcher.requests[0]!.step).toContain("3 sets of 10 squats (15 min)");
+    expect(watcher.requests[0]!.step).toContain("3 sets of 10 squats");
     expect(t.replier.received.at(-1)!.at(-1)!.text).toBe(`[Sent a video. Watched for you, what it shows:]\n${watcher.account}\nlast set`);
     const [stored] = await t.db.select().from(messages).where(eq(messages.mediaUrl, CLIP));
     expect(stored!.transcript).toBe(watcher.account);
@@ -91,7 +94,7 @@ describe("#163: Gemini watches videos", () => {
     const tester = (await t.db.select().from(testers))[0]!;
     const [video] = await t.db.select().from(messages).where(eq(messages.mediaUrl, CLIP));
     watcher.account = "Knees track over toes on all three; slight cave on the last (0:52).";
-    const ctx = { at: new Date(), budget: { lookups: 0, searches: 0 }, media: t.media, watcher };
+    const ctx = { at: new Date(), budget: { lookups: 0, searches: 0 }, media: t.media, watcher, checker: new FakeClaudeModel("SAFE") };
     const result = await runMemoryTool(t.db, tester, "open_file", { ref: messageRef(video!.id), question: "did the knees cave?" }, ctx);
     expect(watcher.requests.at(-1)).toMatchObject({ question: "did the knees cave?", video: new Uint8Array([0, 0, 0, 7]) });
     expect(result).toMatchObject({ ok: true, message: expect.stringContaining("slight cave on the last") });

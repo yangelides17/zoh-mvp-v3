@@ -2,7 +2,8 @@
 /**
  * Rebuild one tester's memory from their saved texts (#250, #268).
  *
- * Usage: npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--snapshots <folder>]
+ * Local:   npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--cleanup-only] [--production] [--snapshots <folder>]
+ * Railway: railway ssh -e <env> -s app -- node dist/memory/rebuild-cli.js <last 4> --all [--production]
  *
  * Deletes their memory rows (keeping forget topics and memory_forgotten), replays texts
  * day by day through the nightly writer.
@@ -10,15 +11,18 @@
  * --all: every day since the tester's first text (not just the last 14 days).
  *        Skips forgotten texts. Cancels pending schedule entries whose pointers
  *        broke, and runs the planner once for active testers.
+ * --production: required when RAILWAY_ENVIRONMENT is "production" (or unset).
  * --cleanup-only: skip the rebuild; only cancel pending schedule entries with broken
  *        pointers and run the planner for active testers.
+ * --no-planning: skip the planning pass entirely (useful when rebuilding a checkpoint
+ *        that will be migrated separately).
  * --snapshots <folder>: write night-NN.json, night-NN.txt and report.json.
  */
 
-import { and, count, eq, like, sql } from "drizzle-orm";
+import { count, eq, like } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
 import { createDb } from "../db/client.js";
-import { memoryEntries, memoryPages, scheduleEntries, schedulePointers, testers, type Tester } from "../db/schema.js";
+import { memoryPages, testers, type Tester } from "../db/schema.js";
 import type { ClaudeModel, ModelRequest, ModelResponse, TokenUsage } from "../claude/replier.js";
 import { maskNumber } from "../pipeline/inbound.js";
 import { ownsNumber, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
@@ -27,16 +31,17 @@ import { daysDue, KEEPER_MAX_TOKENS, MEMORY_RUN_AT } from "./keeper.js";
 import { renderMemory, writeDay } from "./writer.js";
 import { addDays, zonedTime } from "../time.js";
 import { localDate } from "../coach/state.js";
-import { deleteMemoryKeepForget } from "./store.js";
-import { cancelEntry, pendingEntries, entryPointers } from "../schedule/store.js";
-import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
+import { deleteMemoryKeepAccountability } from "./store.js";
+import { rebuildDelete } from "./rebuild-delete.js";
+import { lockTester } from "./tester-lock.js";
+import { postRebuildCleanup } from "./rebuild-cleanup.js";
 
 /** Use the same models the live nightly keeper uses (CLAUDE_MODEL env var, default matches wiring.ts). */
 const WRITER_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
 const CHECKER_MODEL = "claude-haiku-4-5-20251001";
 
 function usage(): never {
-  console.error("Usage: DATABASE_URL=... ANTHROPIC_API_KEY=... npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--snapshots <folder>]");
+  console.error("Usage: DATABASE_URL=... ANTHROPIC_API_KEY=... npm run memory:rebuild -- <last 4 digits> [--all] [--dry-run] [--production] [--snapshots <folder>]");
   process.exit(1);
 }
 
@@ -92,6 +97,7 @@ const digits = process.argv[2]?.replace(/\D/g, "");
 const dryRun = process.argv.includes("--dry-run");
 const allFlag = process.argv.includes("--all");
 const cleanupOnly = process.argv.includes("--cleanup-only");
+const noPlanning = process.argv.includes("--no-planning");
 const snapshotsIdx = process.argv.indexOf("--snapshots");
 const snapshotsDir = snapshotsIdx !== -1 ? process.argv[snapshotsIdx + 1] : undefined;
 if (snapshotsIdx !== -1 && !snapshotsDir) {
@@ -107,55 +113,8 @@ if (!dryRun && !apiKey) {
   process.exit(1);
 }
 
-/** Cancel pending schedule entries with broken memory pointers, then run the planner for active testers. */
-async function postRebuildCleanup(db: import("../db/client.js").Db, tester: Tester, now: Date, apiKey: string | undefined): Promise<number> {
-  let cost = 0;
-  const pending = await pendingEntries(db, tester.id);
-  let cancelled = 0;
-  for (const entry of pending) {
-    const ptrs = await entryPointers(db, entry.id);
-    let broken = false;
-    for (const p of ptrs) {
-      if (p.kind === "memory_entry") {
-        const prefix = p.ref.replace(/^e:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryEntries.id }).from(memoryEntries).where(
-          and(eq(memoryEntries.testerId, tester.id), sql`${memoryEntries.id}::text like ${`${prefix}%`}`),
-        ).limit(1);
-        if (!row) { broken = true; break; }
-      } else if (p.kind === "memory_page") {
-        const prefix = p.ref.replace(/^p:/, "").toLowerCase();
-        const [row] = await db.select({ id: memoryPages.id }).from(memoryPages).where(
-          and(eq(memoryPages.testerId, tester.id), sql`${memoryPages.id}::text like ${`${prefix}%`}`),
-        ).limit(1);
-        if (!row) { broken = true; break; }
-      }
-    }
-    if (broken) {
-      await cancelEntry(db, entry.id, "rebuild: pointer no longer resolves", "planner", now);
-      cancelled++;
-    }
-  }
-  if (cancelled > 0) console.log(`Cancelled ${cancelled} schedule entries with broken pointers.`);
-  else console.log("No broken pointers found.");
-
-  const isActive = await isTesterActiveForPlanner(db, tester, now);
-  if (isActive && apiKey) {
-    console.log("Running planner...");
-    const { createClaudeModel } = await import("../claude/replier.js");
-    const { runPlanner } = await import("../schedule/planner.js");
-    const plannerModel = createClaudeModel({ apiKey, model: WRITER_MODEL, maxTokens: 16000, effort: "high", timeoutMs: 180_000 });
-    const plannerChecker = createClaudeModel({ apiKey, model: CHECKER_MODEL, maxTokens: 256, timeoutMs: 15_000 });
-    const log = { info: (...a: unknown[]) => console.log(...a), warn: (...a: unknown[]) => console.warn(...a), error: (...a: unknown[]) => console.error(...a), debug: () => {} } as unknown as import("../pipeline/inbound.js").Logger;
-    const result = await runPlanner({ db, log, model: plannerModel, checker: plannerChecker, now, trigger: "rebuild" }, tester);
-    console.log(`Planner: ${result.entriesCreated} entries, ${result.rounds} rounds, $${result.costUsd.toFixed(4)}`);
-    cost = result.costUsd;
-  } else if (!isActive) {
-    console.log("Tester is inactive (stopped or no text in 14 days), skipping planner.");
-  }
-  return cost;
-}
-
-const { db, close } = createDb(dbUrl);
+const { db, pool, close } = createDb(dbUrl);
+let unlockTester: (() => Promise<void>) | undefined;
 try {
   // Find the tester
   const found = await db.select().from(testers).where(like(testers.phone, `%${digits}`));
@@ -166,8 +125,22 @@ try {
   let tester: Tester = found[0]!;
   console.log(`Found: ${tester.name ?? "(no name)"} ${maskNumber(tester.phone)}`);
 
-  // Check owns
+  // Acquire per-tester advisory lock (blocking — waits if the keeper holds it).
+  // Prevents the keeper from writing this tester's memory while the CLI runs.
+  unlockTester = await lockTester(pool, tester.id);
+  console.log("Advisory lock acquired (keeper will skip this tester until we're done).");
+
+  // #409: refuse to run on production unless --production is explicitly passed.
+  // RAILWAY_ENVIRONMENT defaults to "production" when unset, so an unset variable also refuses.
   const appEnv = (process.env.RAILWAY_ENVIRONMENT ?? "production") as "staging" | "production";
+  const productionFlag = process.argv.includes("--production");
+  if (appEnv === "production" && !productionFlag) {
+    console.error("Refusing to run on production without --production flag.");
+    console.error("To rebuild on production: npm run memory:rebuild -- <last 4> --all --production");
+    process.exit(1);
+  }
+
+  // Check owns
   const routing: Routing = {
     appEnv,
     devNumbers: (process.env.DEV_NUMBERS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
@@ -182,7 +155,7 @@ try {
     const now = new Date();
     if (!apiKey) { console.error("ANTHROPIC_API_KEY is required for --cleanup-only (planner needs it)"); process.exit(1); }
     console.log("Cleanup only (no rebuild)...");
-    const cost = await postRebuildCleanup(db, tester, now, apiKey);
+    const cost = await postRebuildCleanup(db, tester, now, apiKey, noPlanning);
     const [pageCount] = await db.select({ n: count() }).from(memoryPages).where(eq(memoryPages.testerId, tester.id));
     console.log(`\nDone. Cleanup cost: $${cost.toFixed(4)}. ${pageCount?.n ?? 0} pages.`);
     process.exit(0);
@@ -199,8 +172,8 @@ try {
   }
   console.log(`Days to replay: ${days.length} (${days[0]} to ${days.at(-1)})${allFlag ? " [--all]" : ""}`);
 
-  // Cost estimate (rough: ~$0.03/night writer + ~$0.005/night checker)
-  const estimatedCost = days.length * 0.035;
+  // Cost estimate (rough: ~$0.12/night writer + ~$0.02/night extraction + ~$0.01/night checker)
+  const estimatedCost = days.length * 0.15;
   console.log(`Estimated cost: ~$${estimatedCost.toFixed(2)}`);
 
   if (dryRun) {
@@ -214,9 +187,9 @@ try {
   console.log("Press Ctrl+C to cancel, or wait 5 seconds...");
   await new Promise((r) => setTimeout(r, 5000));
 
-  // Delete memory rows (keeping forget topics and memory_forgotten)
-  await deleteMemoryKeepForget(db, tester.id);
-  console.log("Memory deleted (forget topics kept).");
+  // Delete memory rows (keeping forget topics, memory_forgotten and accountability)
+  await rebuildDelete(db, tester.id);
+  console.log("Memory deleted (forget topics and accountability kept).");
 
   // Set up models
   const client = new Anthropic({ apiKey });
@@ -262,7 +235,10 @@ try {
 
     // Write snapshot if requested (dynamic import: eval/ is outside src/ rootDir)
     if (snapshotsDir) {
-      const { takeSnapshot, saveSnapshot } = await import("../../eval/memory-lab/snapshot.js");
+      // Dynamic import from eval/ (outside src/ rootDir): hide the path from tsc so it doesn't follow it.
+      const snapshotPath = ["../../eval/memory-lab/snapshot", ".js"].join("");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dynamic path hides eval/ from tsc rootDir
+      const { takeSnapshot, saveSnapshot } = await import(/* @vite-ignore */ snapshotPath) as any;
       const snapshot = await takeSnapshot(db, tester.id);
       const rendered = await renderMemory(db, tester);
       saveSnapshot(snapshotsDir, dayNumber, snapshot, rendered);
@@ -283,13 +259,52 @@ try {
     console.log(`Snapshots written to ${snapshotsDir}`);
   }
 
+  // #423: re-file the onboarding call in one pass (replaces the per-piece loop).
+  // The rebuild deletes memory but not the call: if it was filed, its piecesFiled and filedAt
+  // are still set. Reset them so the filing path runs again.
+  {
+    const { getCall, toFile, callPieces } = await import("../onboarding/call.js");
+    const { fileCall } = await import("./writer.js");
+    const { createFile, createChunk, findFileByCall } = await import("./files.js");
+    const { onboardingCalls } = await import("../db/schema.js");
+    const call = await getCall(db, tester.id);
+    if (call?.filedAt) {
+      // Reset so the filing logic runs
+      await db.update(onboardingCalls).set({ piecesFiled: 0, filedAt: null, updatedAt: now }).where(eq(onboardingCalls.id, call.id));
+    }
+    const freshCall = await getCall(db, tester.id);
+    if (toFile(freshCall)) {
+      console.log("Re-filing onboarding call...");
+      const card = freshCall!.card!;
+      const pieces = callPieces(freshCall!);
+      // Create file row BEFORE fileCall so the writer can point to it
+      try {
+        const existing = await findFileByCall(db, freshCall!.id);
+        if (!existing) {
+          const file = await createFile(db, { testerId: tester.id, callId: freshCall!.id, kind: "audio", summary: "Onboarding call recording" }, now);
+          for (const p of pieces) {
+            if (p.text) await createChunk(db, { fileId: file.id, testerId: tester.id, heading: p.label, text: p.text }, now);
+          }
+        }
+      } catch (err) { console.error("  Call file row failed (non-fatal):", err instanceof Error ? err.message : err); }
+      const cliLog = { info: console.log, warn: console.warn, error: console.error } as unknown as import("../pipeline/inbound.js").Logger;
+      await fileCall(db, writerModel, checkerModel, tester, { id: freshCall!.id, card }, pieces, now, cliLog);
+      await db.update(onboardingCalls).set({ piecesFiled: pieces.length, filedAt: now, updatedAt: now }).where(eq(onboardingCalls.id, freshCall!.id));
+      const { memoryEntries: meTable } = await import("../db/schema.js");
+      const [kept] = await db.select({ n: count() }).from(meTable).where(eq(meTable.sourceCallId, freshCall!.id));
+      console.log(`  Call filed: ${pieces.length} pieces, ${kept?.n ?? 0} entries kept.`);
+    }
+  }
+
   // #268: post-rebuild cleanup (also used by --cleanup-only)
-  const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey);
+  const cleanupCost = await postRebuildCleanup(db, tester, now, apiKey, noPlanning);
   totalCost += cleanupCost;
 
   const [pageCount] = await db.select({ n: count() }).from(memoryPages).where(eq(memoryPages.testerId, tester.id));
   console.log(`\nDone. ${days.length} days replayed, $${totalCost.toFixed(2)} spent. ${pageCount?.n ?? 0} pages.`);
   console.log(`${maskNumber(tester.phone)} memory rebuilt.`);
 } finally {
+  // Release the advisory lock before closing (best-effort; also released on disconnect).
+  if (unlockTester) try { await unlockTester(); } catch { /* closing anyway */ }
   await close();
 }

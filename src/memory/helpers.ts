@@ -1,10 +1,9 @@
-import { and, asc, desc, eq, gte, lt, ne, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, gte, lt, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   flags,
   memoryForgotten,
   messages,
-  plans,
   type Message,
   type Tester,
 } from "../db/schema.js";
@@ -90,15 +89,6 @@ export async function textsOn(db: Db, tester: Tester, date: string): Promise<Mes
       ),
     )
     .orderBy(asc(sentTime), asc(messages.id));
-}
-
-/** Locked plan versions for a goal, oldest first: the step path. */
-export async function stepPath(db: Db, testerId: string, goalSlug: string) {
-  return db
-    .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, testerId), eq(plans.goalSlug, goalSlug), ne(plans.status, "draft")))
-    .orderBy(asc(plans.version));
 }
 
 /** Goal switch reasons, keyed "from→to". */

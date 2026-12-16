@@ -1,17 +1,17 @@
 import { owns, PRODUCTION_ONLY, type Routing } from "../testers/env.js";
-import { and, asc, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, like, lte } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import { localDate } from "../coach/state.js";
-import { describePlan } from "../coach/tools.js";
+import { accountabilityBlock } from "../coach/accountability-context.js";
+import { TAKEAWAY_HEAD } from "../coach/today.js";
+import { computeStreak, getActiveGoalPages, judgedSteps } from "../memory/views.js";
 import type { Db } from "../db/client.js";
-import { consoleMessages, messages, plans, stepDays, takeaways, testers, type Plan, type Tester } from "../db/schema.js";
+import { consoleMessages, memoryEntries, messages, testers, type Tester } from "../db/schema.js";
 import { evidenceText, learnings } from "../coach/week.js";
 import { safeError } from "../errors.js";
 import { addDays, localClock } from "../time.js";
-import { isStepDay } from "../tracker/plan.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { testerNow, isJumping } from "../testers/clock.js";
-import { goalMetrics } from "../testers/goals.js";
 import { suggestionsForCoach } from "./suggestions.js";
 
 /**
@@ -169,72 +169,64 @@ export function summaryDate(now: Date): string | undefined {
 
 export const summaryKey = (testerId: string, sunday: string) => `summary:${testerId}:${sunday}`;
 
-/** The plan version that applied on a local date: the newest locked one started by then and not yet ended. */
-export function planOn(goalPlans: Plan[], date: string): Plan | undefined {
-  return goalPlans
-    .filter((p) => p.startDate && p.startDate <= date && (!p.endsOn || p.endsOn >= date))
-    .sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
-}
-
 export interface WeekNumbers {
   from: string;
   to: string;
+  /** #445: steps judged in the week (what was asked of them), and how many were kept or partly kept. */
   committed: number;
   done: number;
   reduced: number;
+  /** Their longest running streak across their goals now. */
   streak: number;
-  /** Where the current plan is headed, if anywhere (#78). */
-  destination?: string;
-  /** "Understood: …" and "Explained only: …" lines for the week, with evidence (#78). */
+  /** The goals they're working toward. */
+  goals: string[];
+  /** The lessons saved in the week (#78). */
   learnings: string[];
 }
 
-/** The seven local days before `sunday`: step days committed and done on the focus goal, and the streak now. */
+/** The seven local days before `sunday`: steps judged and kept, the streak now, and the week's saved lessons. */
 export async function weekNumbers(db: Db, tester: Tester, sunday: string): Promise<WeekNumbers> {
   const from = addDays(sunday, -7);
   const to = addDays(sunday, -1);
-  const out: WeekNumbers = { from, to, committed: 0, done: 0, reduced: 0, streak: 0, learnings: [] };
-  if (!tester.goalSlug) return out;
-  const goalPlans = await db
-    .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, tester.id), eq(plans.goalSlug, tester.goalSlug), eq(plans.status, "locked")));
-  const dates = Array.from({ length: 7 }, (_, i) => addDays(from, i));
-  const committed = new Set(dates.filter((d) => {
-    const plan = planOn(goalPlans, d);
-    return plan && isStepDay(plan, d);
-  }));
-  const rows = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), inArray(stepDays.date, [...committed])));
-  out.committed = committed.size;
-  out.done = rows.filter((r) => r.status === "done" || r.status === "done_reduced").length;
-  out.reduced = rows.filter((r) => r.status === "done_reduced").length;
-  out.streak = (await goalMetrics(db, tester.id, tester.goalSlug, to)).current?.length ?? 0;
-  const current = goalPlans.filter((p) => p.startDate && p.startDate <= to).sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
-  if (current?.destination) out.destination = current.destination;
-  // The same "understood" as the coach's Sunday look-back: applied this week.
+  const judged = await judgedSteps(db, tester.id, from, to);
+  const pages = await getActiveGoalPages(db, tester.id, to, 10);
+  // #465 N24 (DEC-38): streak is per commitment, not per goal. Find the max across all open commitments.
+  const allStreaks: number[] = [];
+  for (const p of pages) {
+    const { goalPageView: gpv } = await import("../memory/views.js");
+    const gv = await gpv(db, p.id, "coach", to, tester.timeZone);
+    for (const cv of gv.commitments) {
+      if (cv.entry.status !== "open") continue;
+      const s = await computeStreak(db, p.id, to, tester.timeZone, cv.entry.id);
+      allStreaks.push(s?.length ?? 0);
+    }
+  }
+  const streaks = allStreaks;
   const lessons = await db
-    .select()
-    .from(takeaways)
-    .where(and(eq(takeaways.testerId, tester.id), lte(takeaways.day, to)));
-  const { understood, explained } = learnings(lessons, from);
-  const each = (l: { text: string }, evidence: string) => `"${l.text}" (${evidence})`;
-  if (understood.length) out.learnings.push(`Understood this week: ${understood.map((l) => each(l, evidenceText(l))).join("; ")}`);
-  if (explained.length) out.learnings.push(`Explained only so far: ${explained.map((l) => each(l, evidenceText(l))).join("; ")}`);
-  return out;
+    .select({ text: memoryEntries.text })
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), like(memoryEntries.text, `${TAKEAWAY_HEAD}%`), gte(memoryEntries.when, from), lte(memoryEntries.when, to)));
+  return {
+    from,
+    to,
+    committed: judged.length,
+    done: judged.filter((j) => j.verdict === "kept" || j.verdict === "partly_kept").length,
+    reduced: judged.filter((j) => j.verdict === "partly_kept").length,
+    streak: Math.max(0, ...streaks),
+    goals: pages.map((p) => p.title),
+    learnings: lessons.map((l) => l.text),
+  };
 }
 
 /** One tester's weekly summary: the numbers, then the coach's read of the week when Claude is set up. */
 export async function weeklySummary(db: Db, tester: Tester, sunday: string, now: Date, model?: ClaudeModel): Promise<string> {
   const n = await weekNumbers(db, tester, sunday);
   const numbers = [
-    `Week of ${n.from} to ${n.to}: ${n.done} of ${n.committed} step days done${n.reduced ? ` (${n.reduced} reduced)` : ""}`,
+    `Week of ${n.from} to ${n.to}: ${n.done} of ${n.committed} steps kept${n.reduced ? ` (${n.reduced} partly)` : ""}`,
     `streak ${n.streak}`,
   ].join(", ");
-  // Progress as understanding (#78): the destination and the week's learnings with their evidence.
-  const progress = [`Headed for: ${n.destination ?? "no destination yet"}.`, ...(n.learnings.length ? n.learnings : ["No lessons applied this week."])].join("\n");
+  // Progress as understanding (#78): where they're headed and the week's saved lessons.
+  const progress = [`Headed for: ${n.goals.join("; ") || "no goal yet"}.`, ...(n.learnings.length ? n.learnings : ["No lessons saved this week."])].join("\n");
   const facts = `${numbers}.\n${progress}`;
   if (!model) return facts;
   const record = await weekRecord(db, tester, n);
@@ -242,20 +234,16 @@ export async function weeklySummary(db: Db, tester: Tester, sunday: string, now:
   return `${facts}\n${read}`;
 }
 
-/** The week as the summary reads it: each day's step, and the v2 daily summaries. */
+/** The week as the summary reads it: each judged step with its verdict and why, and the daily summaries. */
 async function weekRecord(db: Db, tester: Tester, n: WeekNumbers): Promise<string> {
   const { getDailies } = await import("../memory/store.js");
-  const days = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), gte(stepDays.date, n.from)))
-    .orderBy(asc(stepDays.date));
+  const judged = await judgedSteps(db, tester.id, n.from, n.to);
   const allDailies = await getDailies(db, tester.id, 100);
   const docs = allDailies.filter((d) => d.date >= n.from).sort((a, b) => a.date.localeCompare(b.date));
   const open = await suggestionsForCoach(db, tester.id);
   const lines = [
-    "Step days:",
-    ...days.filter((d) => d.date <= n.to).map((d) => `- ${d.date}: ${d.status ?? "open"}${d.step ? `, step: ${d.step}` : ""}${d.note ? `, ${d.note}` : ""}${d.proofSeen ? ` (proof: ${d.proofSeen})` : ""}`),
+    "Steps:",
+    ...judged.map((j) => `- ${j.date}: ${j.verdict.replace("_", " ")}, step: ${j.text}${j.reason ? ` (${j.reason})` : ""}`),
     "Daily notes:",
     ...docs.filter((d) => d.date <= n.to).map((d) => `- ${d.date}: ${d.summary}`.trim()),
   ];
@@ -265,15 +253,6 @@ async function weekRecord(db: Db, tester: Tester, n: WeekNumbers): Promise<strin
 
 /** Who they are and their last texts, for a why or a summary. Names only; never their number. */
 async function testerContext(db: Db, tester: Tester, now: Date): Promise<string> {
-  const [plan] = tester.goalSlug
-    ? await db
-        .select()
-        .from(plans)
-        .where(and(eq(plans.testerId, tester.id), eq(plans.goalSlug, tester.goalSlug), eq(plans.status, "locked")))
-        .orderBy(desc(plans.version))
-        .limit(1)
-    : [];
-  const streak = tester.goalSlug ? ((await goalMetrics(db, tester.id, tester.goalSlug, localDate(now, tester.timeZone))).current?.length ?? 0) : 0;
   const recent = await db
     .select()
     .from(messages)
@@ -285,8 +264,8 @@ async function testerContext(db: Db, tester: Tester, now: Date): Promise<string>
     .map((m) => `${m.direction === "inbound" ? "Them" : "ZOH"} (${m.createdAt.toISOString().slice(0, 16)}): ${m.content ?? m.transcript?.slice(0, 300) ?? m.description ?? "(media)"}`); // #163: a document's words can run to pages
   return [
     `Tester: ${tester.name ?? "unnamed"}, ${tester.phase}${tester.stoppedAt ? ", stopped" : ""}`,
-    plan ? `Plan v${plan.version}: ${describePlan(plan)}` : "No locked plan",
-    `Focus streak: ${streak}`,
+    // #445: what they've agreed to and how it's going, as the coach reads it.
+    await accountabilityBlock(db, tester, now),
     "Last texts:",
     ...texts,
   ].join("\n");

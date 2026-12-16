@@ -28,7 +28,6 @@ import {
 import { addEntry, createPage, ensureRequiredPages, pageRef } from "../src/memory/store.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { writeBrief } from "../src/schedule/brief.js";
-import { buildPortrait } from "../src/schedule/portrait.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { resetTester } from "../src/testers/testers.js";
 import { zonedTime } from "../src/time.js";
@@ -123,7 +122,7 @@ describe("the nightly person notes (#311 PR B)", () => {
     const keeper = createMemoryKeeper({
       db, log: noopLog, model: new FakeClaudeModel(), checker: new WordChecker(), allowedNumbers: ["*"],
       personNotes: (t, now) => nightlyNotes({ db, model: writer, checker: new WordChecker(), log: noopLog }, t, now),
-      afterMemoryPass: async (t) => void planned.push(t.id),
+      planningPass: async (t) => void planned.push(t.id),
     });
     await keeper.tick(at(THU, "03:05"));
 
@@ -182,7 +181,7 @@ describe("the nightly person notes (#311 PR B)", () => {
     const keeper = createMemoryKeeper({
       db, log: noopLog, model: new FakeClaudeModel(), checker: new WordChecker(), allowedNumbers: ["*"],
       personNotes: (t, now) => nightlyNotes({ db, model: failing, checker: new WordChecker(), log: noopLog }, t, now),
-      afterMemoryPass: async (t) => void planned.push(t.id),
+      planningPass: async (t) => void planned.push(t.id),
     });
     await keeper.tick(at(THU, "03:05"));
     expect(planned).toHaveLength(1);
@@ -201,7 +200,7 @@ describe("the nightly person notes (#311 PR B)", () => {
       personNotes: async () => {
         throw new Error("should not run");
       },
-      afterMemoryPass: async (t) => void planned.push(t.id),
+      planningPass: async (t) => void planned.push(t.id),
     });
     await db.insert(messageRows).values({ direction: "inbound", contactNumber: ME, content: "busy day", createdAt: at(THU, "12:00") });
     const plannedBefore = planned.length;
@@ -254,7 +253,7 @@ describe("the nightly person notes (#311 PR B)", () => {
     await saveCardEdit(db, tester, edit, "Yanni", at(THU, "11:00"));
 
     const model = new FakeClaudeModel("Hey Sam!");
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: at(THU, "12:00") });
+    await createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: at(THU, "12:00") });
     expect(model.memoryOf()).toContain(edit);
 
     const friday = new FakeClaudeModel().script(saves());
@@ -272,19 +271,6 @@ describe("the nightly person notes (#311 PR B)", () => {
     expect(sundayInput).not.toContain("THE CARD AS IT STANDS");
   });
 
-  it("the planner's portrait carries both notes; re-planning after a goal switch reads them too", async () => {
-    await night(new FakeClaudeModel().script(saves()), new WordChecker(), at(THU, "03:05"));
-    const portrait = await buildPortrait(db, tester, at(THU, "03:10"));
-    expect(portrait).toContain(CARD);
-    expect(portrait).toContain(PRIORITIES);
-
-    await db.update(testers).set({ phase: "planning" }).where(eq(testers.id, tester.id));
-    await fresh();
-    const model = new FakeClaudeModel("Let's pick the new one.");
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "I want to switch to running" }], now: at(THU, "12:00") });
-    expect(model.memoryOf()).toContain(CARD);
-    expect(model.memoryOf()).toContain(PRIORITIES);
-  });
 });
 
 describe("forgetting and resetting the person notes (#311 PR B)", () => {
@@ -303,6 +289,7 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
       at: at(THU, "12:00"),
       budget: { lookups: 0, searches: 0 },
       replan: () => void currentNotes(db, tester.id).then((n) => (atReplan = `${n.card!.text}\n${n.priorities!.text}`)),
+      checker: new FakeClaudeModel("SAFE"),
     });
     expect(result.ok).toBe(true);
     await new Promise((r) => setTimeout(r, 0));
@@ -343,7 +330,7 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
 
   it("'forget everything' and a reset delete both notes; after a reset the writer reads nothing from before it", async () => {
     await night(new FakeClaudeModel().script(saves()), new WordChecker(), at(THU, "03:05"));
-    await runMemoryTool(db, tester, "forget", { everything: true }, { at: at(THU, "12:00"), budget: { lookups: 0, searches: 0 } });
+    await runMemoryTool(db, tester, "forget", { everything: true }, { at: at(THU, "12:00"), budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
     expect(await db.select().from(personNotes)).toHaveLength(0);
 
     await fresh();
@@ -356,7 +343,8 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
     await db.update(testers).set({ isTestUser: true }).where(eq(testers.id, tester.id));
     tester = await resetTester(db, await fresh(), at("2026-12-04", "09:00"));
     expect(await db.select().from(personNotes)).toHaveLength(0);
-    expect(await db.select().from(memoryEntries).where(eq(memoryEntries.text, "OLD LIFE: hates mornings"))).toHaveLength(1);
+    // #465 X11: a reset now deletes all memory, so the old entry is gone too.
+    expect(await db.select().from(memoryEntries).where(eq(memoryEntries.text, "OLD LIFE: hates mornings"))).toHaveLength(0);
     const material = await notesMaterial(db, tester, at("2026-12-05", "03:05"), { rebuild: false });
     expect(material).not.toContain("OLD LIFE");
     expect(material).not.toContain("done, 10 pages");
@@ -395,5 +383,19 @@ describe("the console's person card (#311 PR B)", () => {
     } finally {
       await t.close();
     }
+  });
+});
+
+describe("what the notes writer reads about their steps (#445)", () => {
+  it("their judged steps with each verdict and why, and what they've committed to; nothing from the old plan", async () => {
+    const { seedCommitment, seedJudgedStep } = await import("./helpers.js");
+    const c = await seedCommitment(db, tester, at("2026-11-29", "12:00"), { commitment: "Read 10 pages a night", rhythm: "Every night at 7" });
+    const [MON, TUE] = ["2026-11-30", "2026-12-01"];
+    await seedJudgedStep(db, tester, c, MON, "kept", { text: "10 pages of Dune" });
+    await seedJudgedStep(db, tester, c, TUE, "missed");
+    const material = await notesMaterial(db, tester, at(THU, "03:05"), { rebuild: false });
+    expect(material).toContain(`STEPS\n${MON} kept "10 pages of Dune": Their photo shows it\n${TUE} missed "Read 10 pages (${TUE})": No reply that day`);
+    expect(material).toMatch(/WHAT THEY'VE COMMITTED TO\n2026-11-29 commitment \(open\): "Read 10 pages a night"\n2026-11-29 rhythm \(open\): "Every night at 7"/);
+    for (const gone of ["STEP DAYS", "PLAN HISTORY", "TAKEAWAYS", "Ten pages a night builds the habit"]) expect(material, gone).not.toContain(gone);
   });
 });

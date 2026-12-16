@@ -24,9 +24,9 @@ import { messageRef } from "../src/memory/helpers.js";
 import { createPage, ensureRequiredPages } from "../src/memory/store.js";
 import { writeBrief } from "../src/schedule/brief.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
-import { allRules, changeEntry } from "../src/schedule/store.js";
+import { activeRules, changeEntry } from "../src/schedule/store.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, seedCommitment, seedMissedStep, seedStep, type TestApp } from "./helpers.js";
 
 /** #311: the person context (cached, overnight) and the status sheet (live), split by how often each part changes. */
 
@@ -76,17 +76,17 @@ beforeEach(async () => {
 
 describe("the status sheet after lock (#311)", () => {
   it("keeps the live facts and drops the reference lines; the console's fuller sheet keeps them", async () => {
-    await db.insert(stepDays).values({ testerId: tester.id, date: WED, status: "done", step: "12 pages", note: "on the train" });
+    await seedStep(db, tester, await seedCommitment(db, tester, at("2026-11-30", "08:00")), THU, ["19:00"], "12 pages of Dune");
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     const s = await sheet();
-    expect(s).toContain("Locked plan (version 1");
-    expect(s).not.toContain("reason: Ten pages");
-    expect(s).toContain(`Yesterday:\n- Wed ${WED}, done: "12 pages" (they said: on the train)`);
-    expect(s).toContain("Streak:");
-    for (const gone of ["Goal list:", "Goal slugs for choose_goal", "Saved plan answers", "Still open, required", "Time zone:", "Quiet hours:", "Their words when they committed"]) {
+    // #445: today and its step; nothing of the old plan (what they've agreed to is the accountability state).
+    expect(s).toContain(`Today: Thu ${THU}.`);
+    expect(s).toMatch(/Today's step \[e:\w{8}\]: "12 pages of Dune"\. Verdict: not judged yet\. Logs: none yet\./);
+    for (const gone of ["Locked plan", "Streak:", "Yesterday:", "Goal list:", "Goal slugs for choose_goal", "Saved plan answers", "Still open, required", "Time zone:", "Quiet hours:", "Their words when they committed"]) {
       expect(s, gone).not.toContain(gone);
     }
     const full = await sheet({ full: true });
-    for (const kept of ["Goal list:", "Time zone:", "Quiet hours: 22:00 to 09:00 (default)"]) expect(full, kept).toContain(kept);
+    for (const kept of ["Time zone:", "Quiet hours: 22:00 to 09:00 (default)"]) expect(full, kept).toContain(kept);
   });
 
   it("an unsettled time zone and quiet hours they chose stay on the sheet", async () => {
@@ -97,14 +97,8 @@ describe("the status sheet after lock (#311)", () => {
     expect(s).toContain("Quiet hours: 23:00 to 08:00 (they chose these)");
   });
 
-  it("switch_goal lists the goals, which the sheet no longer carries", async () => {
-    const model = new FakeClaudeModel("Sounds good!");
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "can I see the other goals?" }], now: NOW });
-    const tool = model.requests[0]!.tools!.find((x) => x.name === "switch_goal") as { description: string };
-    expect(tool.description).toContain("• Get fitter");
-    expect(tool.description).toContain("exercise = Get fitter");
-    expect(tool.description).not.toContain("something_else");
-  });
+  // #443: switch_goal retired — goals are shown in the accountability block, not in a tool description.
+  it.skip("switch_goal lists the goals (retired)", () => {});
 });
 
 describe("planned texts on the sheet (#311)", () => {
@@ -123,7 +117,7 @@ describe("planned texts on the sheet (#311)", () => {
 
   it("lists pending texts for the next week by day, time and label, never the planner's words", async () => {
     await copyRulesForTester(db, tester.id);
-    const kickoff = (await allRules(db, tester.id)).find((r) => r.title === "kickoff")!;
+    const kickoff = (await activeRules(db, tester.id)).find((r) => r.title === "kickoff")!;
     await entry({ ruleId: kickoff.id, purpose: "Kickoff: remind them of the 12 pages and the train" });
     await entry({ createdBy: "founder", purpose: "Founder asked ZOH to text about: the marathon", dueAt: at("2026-12-05", "11:00"), tooLateAt: at("2026-12-05", "14:00") });
     await entry({ purpose: "Check in about the book club: ask if Marco came", dueAt: at("2026-12-06", "18:00"), tooLateAt: at("2026-12-06", "21:00") });
@@ -150,7 +144,7 @@ describe("planned texts on the sheet (#311)", () => {
       { tools: [{ name: "manage_schedule", input: { action: "create_reminder", due_at: `${THU}T15:00`, purpose: "Stretch before the run", why: "they asked", reason: "they asked" } }] },
       "Done, I'll text you at 3!",
     );
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "remind me at 3 to stretch" }], now: NOW });
+    await createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }).reply({ tester, turns: [{ role: "user", text: "remind me at 3 to stretch" }], now: NOW });
     const after = JSON.stringify(model.requests.at(-1)!.messages);
     expect(after).toContain(`${PLANNED_HEADER}:\\n- Thu 3:00 PM: Stretch before the run`);
     // #366: where a change goes is said once, with their repeating texts.
@@ -169,47 +163,49 @@ describe("planned texts on the sheet (#311)", () => {
 });
 
 describe("the person context (#311)", () => {
-  it("goes in Yanni's order (brief, coaching, root, goal, step history, days, files, call notes), with the goal page's destination and why, and no plan, commitment words or root About", async () => {
+  it("goes in Yanni's order (brief, coaching, root, goal, step history, days, files, call notes), with nothing from the old plan, no commitment words or root About", async () => {
     const { root } = await ensureRequiredPages(db, tester, NOW);
     await db.update(memoryPages).set({ about: "ROOT ABOUT" }).where(eq(memoryPages.id, root.id));
     const area = await createPage(db, tester.id, { kind: "area", title: "Reading", parentId: root.id }, NOW);
     if (!area.ok) throw new Error(area.error);
-    await createPage(db, tester.id, { kind: "goal", title: "Read more", parentId: area.value.id, goalSlug: "reading" }, NOW);
+    const goal = await createPage(db, tester.id, { kind: "goal", title: "Read more", parentId: area.value.id, goalSlug: "reading" }, NOW);
+    if (!goal.ok) throw new Error(goal.error);
     await writeBrief(db, { testerId: tester.id, brief: "Reading on the train is working.", refs: {}, runId: "r", at: at(THU, "03:00") });
-    await db.insert(stepDays).values({ testerId: tester.id, date: MON, status: "done" });
+    await seedMissedStep(db, tester, await seedCommitment(db, tester, at("2026-11-29", "12:00"), { goalPage: goal.value }), MON);
     await db.insert(memoryDaily).values({ testerId: tester.id, date: WED, summary: "Read on the train." });
     await db.insert(messageRows).values({ direction: "inbound", contactNumber: ME, mediaUrl: "https://cdn.example/p.jpg", mediaContentType: "image/jpeg", createdAt: at(WED, "19:00") });
     await db.insert(onboardingCalls).values({ testerId: tester.id, notes: "Loves sci-fi." });
 
     const block = await memoryBlock(db, tester, NOW);
-    expect(block).toContain("Destination: Finish Dune by New Year's");
-    expect(block).toContain("Why this plan (v1): Ten pages a night builds the habit.");
-    for (const gone of ["Current plan", "I'm all in on this", "ROOT ABOUT"]) expect(block, gone).not.toContain(gone);
+    // #445: nothing from the old plan (its destination, its reason, its step path): what they've committed to is the accountability state.
+    for (const gone of ["Destination:", "Why this plan", "Step path:", "Current plan", "I'm all in on this", "ROOT ABOUT"]) expect(block, gone).not.toContain(gone);
     const order = [BRIEF_LABEL, "Coaching [coaching]", "[root]", "Read more [goal, focus]", "STEP HISTORY", "RECENT DAYS", "FILES THEY SENT", "FROM THEIR ONBOARDING CALL"].map((h) => block.indexOf(h));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
-  it("step history: up to 14 days before yesterday, with how each went, never ZOH's take or what they can now do, nothing from before 'forget everything'", async () => {
-    const days = Array.from({ length: 16 }, (_, i) => {
+  it("step history: up to 14 judged steps before today, each with its verdict and why, nothing from before 'forget everything'", async () => {
+    const c = await seedCommitment(db, tester, at("2026-11-14", "12:00"));
+    // Nov 15 to Nov 30, each judged missed the night after.
+    for (let i = 0; i < 16; i++) {
       const d = new Date(Date.UTC(2026, 10, 15 + i)).toISOString().slice(0, 10);
-      return { testerId: tester.id, date: d, status: "done" as const, reflection: `felt ok ${d}`, coachTake: "PRIVATE TAKE", canDo: "PRIVATE CAN DO" };
-    });
-    await db.insert(stepDays).values(days); // Nov 15 – Nov 30
+      await seedMissedStep(db, tester, c, d, `no reply ${d}`);
+    }
+    // Today's step is open: it's in the accountability state, not the history.
+    await seedStep(db, tester, c, TUE, ["19:00"], "TODAY'S OPEN STEP");
     const block = await memoryBlock(db, tester, at(TUE, "10:00"));
-    expect(block).not.toContain(`Mon ${MON}`); // yesterday: on the sheet
-    expect(block).toContain("reflection: felt ok 2026-11-29");
-    expect(block).toContain("reflection: felt ok 2026-11-16");
-    expect(block).not.toContain("felt ok 2026-11-15"); // the 15th day back
-    for (const hidden of ["PRIVATE TAKE", "PRIVATE CAN DO"]) expect(block).not.toContain(hidden);
+    expect(block).toContain(`- Mon ${MON}, missed: "Read 10 pages (${MON})" (no reply ${MON})`);
+    expect(block).toContain("no reply 2026-11-17");
+    expect(block).not.toContain("no reply 2026-11-16"); // the 15th back
+    expect(block.slice(block.indexOf("STEP HISTORY"))).not.toContain("TODAY'S OPEN STEP");
 
     await db.update(testers).set({ memorySince: at("2026-11-25", "12:00") }).where(eq(testers.id, tester.id));
     tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
     const after = await memoryBlock(db, tester, at(TUE, "10:00"));
     // The day of "forget everything" is left out whole: that morning's words were forgotten too.
-    expect(after).toContain("felt ok 2026-11-26");
-    expect(after).not.toContain("felt ok 2026-11-25");
-    expect(after).not.toContain("felt ok 2026-11-24");
+    expect(after).toContain("no reply 2026-11-26");
+    expect(after).not.toContain("no reply 2026-11-25");
+    expect(after).not.toContain("no reply 2026-11-24");
   });
 
   it("file index: Monday's photo is listed on Thursday and opens; forgotten, deleted and pre-reset files aren't listed", async () => {
@@ -224,7 +220,7 @@ describe("the person context (#311)", () => {
     const block = await memoryBlock(db, tester, NOW);
     expect(block).toContain(`FILES THEY SENT (newest first; open_file with the m: ref to see one again)\n- ${messageRef(monday!.id)} Mon ${MON} photo: treadmill photo`);
     for (const hidden of ["FORGOTTEN", "DELETED", "BEFORE RESET"]) expect(block).not.toContain(hidden);
-    const opened = await runMemoryTool(db, tester, "open_file", { ref: messageRef(monday!.id) }, { at: NOW, budget: { lookups: 0, searches: 0 } });
+    const opened = await runMemoryTool(db, tester, "open_file", { ref: messageRef(monday!.id) }, { at: NOW, budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
     expect(opened.ok).toBe(true);
   });
 
@@ -239,7 +235,7 @@ describe("the person context (#311)", () => {
   it("a reply and a text ZOH starts at the same moment read the same person context; the started text's goal has no brief", async () => {
     await writeBrief(db, { testerId: tester.id, brief: "Train reading is working.", refs: {}, runId: "r", at: at(THU, "03:00") });
     const model = new FakeClaudeModel("Hey Sam!");
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
     await coach.startText!({ tester, turns: [], now: NOW, moment: "checkin", goal: "Purpose: Check-in", wakeUp: true });
     expect(model.memoryOf(0)).toContain("Train reading is working.");
@@ -247,20 +243,20 @@ describe("the person context (#311)", () => {
     expect(JSON.stringify(model.requests.at(-1)!.messages)).not.toContain("Situation brief");
   });
 
-  it("every reply's core has the one precedence line, newest texts first; a request uses at most 4 cache breakpoints", async () => {
+  it("every reply's core has the one precedence line, newest texts first; a request uses at most 5 cache breakpoints", async () => {
     expect(instructionsFor([]).core).toContain("Newer and more direct wins: their newest texts > the STATE > Current priorities > the person card > the rest of memory > the planner's account");
     const model = new FakeClaudeModel("Hey!");
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
+    await createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: NOW });
     const req = model.requests[0]!;
     const marked = req.system.filter((b) => "cache_control" in b && b.cache_control).length + (req.cacheLast ? 1 : 0);
-    expect(marked).toBeLessThanOrEqual(4);
+    expect(marked).toBeLessThanOrEqual(5); // #443: +1 for the accountability block
   });
 });
 
 describe("memory lookups (#311)", () => {
   it(`${MAX_SEARCHES} searches a reply, then refused; ${MAX_LOOKUPS} lookups in all`, async () => {
     const budget = { lookups: 0, searches: 0 };
-    const run = (name: string, input: object) => runMemoryTool(db, tester, name, input, { at: NOW, budget });
+    const run = (name: string, input: object) => runMemoryTool(db, tester, name, input, { at: NOW, budget, checker: new FakeClaudeModel("SAFE") });
     for (let i = 0; i < 4; i++) expect((await run("search_memory", { query: `dune ${i}` })).ok).toBe(true);
     expect(await run("search_memory", { query: "dune 5" })).toMatchObject({ ok: false });
     const { root } = await ensureRequiredPages(db, tester, NOW);
@@ -284,7 +280,7 @@ describe("the person context's size is kept with the reply (#311)", () => {
       startText: (r) => coach!.startText!(r),
     };
     t = await makeApp({ replier });
-    coach = createCoach({ db: t.db, model: new FakeClaudeModel("Nice!") });
+    coach = createCoach({ db: t.db, model: new FakeClaudeModel("Nice!"), checker: new FakeClaudeModel("SAFE") });
     await activeTester(t.db, { consentAt: new Date(Date.now() - 86_400_000), contextStartedAt: new Date(Date.now() - 86_400_000) });
     await postWebhook(t, inboundEvent({ content: "hey" }));
     await t.queue.idle();

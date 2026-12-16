@@ -178,7 +178,7 @@ describe("jumping", () => {
 });
 
 describe("what happens on the way", () => {
-  it("jump 1d with no replies: the day's entries dispatch in order at their own times, then the day closes missed", async () => {
+  it("jump 1d with no replies: the day's entries dispatch in order at their own times", async () => {
     const dev = await setup();
     await seedEntries(dev.id, MON);
     await seedEntries(dev.id, TUE);
@@ -188,15 +188,13 @@ describe("what happens on the way", () => {
     const sentRows = await t.db.select().from(scheduleEntries).where(and(eq(scheduleEntries.testerId, dev.id), eq(scheduleEntries.status, "sent")));
     const monSent = sentRows.filter((e) => e.updatedAt >= at(MON, "08:00") && e.updatedAt <= at(MON, "22:00"));
     expect(monSent.map((e) => e.purpose).sort()).toEqual(["Check-in", "Follow-up", "Kickoff"]);
-    const [monday] = await t.db.select().from(stepDays).where(and(eq(stepDays.testerId, dev.id), eq(stepDays.date, MON)));
-    expect(monday?.status).toBe("missed");
     // Each entry is a real text on the tester's clock, then one log line.
     const sent = await t.db.select().from(messages).where(and(eq(messages.contactNumber, DEV), eq(messages.direction, "outbound"), gt(messages.createdAt, at(MON, "08:00"))));
     expect(sent.map((m) => m.createdAt.toISOString()).sort()).toEqual([at(MON, "09:00"), at(MON, "18:50"), at(MON, "19:25")].map((d) => d.toISOString()));
     const out = sendsSince(before);
     expect(out).toHaveLength(4); // 3 entries + 1 log line
     expect(out[3]).toBe(
-      "⏩ Tue Nov 3, 8:00 am · sent: Kickoff Mon 9:00 am, Check-in Mon 6:50 pm, Follow-up Mon 7:25 pm · Mon missed · next: Kickoff 9:00 am (in 1h)",
+      "⏩ Tue Nov 3, 8:00 am · sent: Kickoff Mon 9:00 am, Check-in Mon 6:50 pm, Follow-up Mon 7:25 pm · next: Kickoff 9:00 am (in 1h)",
     );
   });
 
@@ -217,10 +215,7 @@ describe("what happens on the way", () => {
     // The log line is the last send.
     const log = sendsSince(before).at(-1)!;
     expect(log).toContain("⏩");
-    // The went_quiet flag: checkWentQuiet runs in the day-keeper extension. The day-keeper
-    // in the jump calls tickTester, but checkWentQuiet is not yet wired into it. The
-    // dispatcher's unanswered cap (3 texts) achieves the same silence behavior.
-    // For now, verify entries were blocked after the cap.
+    // #465 X1 (DEC-37): checkWentQuiet deleted; the unanswered cap (3 texts) is the only silence stop.
     const blocked = await t.db.select().from(scheduleEntries).where(and(eq(scheduleEntries.testerId, dev.id), eq(scheduleEntries.status, "missed")));
     expect(blocked.length).toBeGreaterThan(0);
   });

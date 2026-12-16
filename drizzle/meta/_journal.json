@@ -337,6 +337,97 @@
       "when": 1796751370847,
       "tag": "0047_peaceful_aaron_stack",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796935986324,
+      "tag": "0048_glossy_spencer_smythe",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796943893935,
+      "tag": "0049_flashy_doctor_doom",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796998287643,
+      "tag": "0050_open_doctor_doom",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797010887696,
+      "tag": "0051_thankful_baron_zemo",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797201402555,
+      "tag": "0052_marvelous_blazing_skull",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797208663325,
+      "tag": "0053_hesitant_revanche",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797209588259,
+      "tag": "0054_young_lady_deathstrike",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797212585909,
+      "tag": "0055_illegal_dazzler",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797293370973,
+      "tag": "0056_glamorous_the_leader",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797333453319,
+      "tag": "0057_eager_warstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797362349629,
+      "tag": "0058_unique_pestilence",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797373895658,
+      "tag": "0059_futuristic_the_hood",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797376576285,
+      "tag": "0060_same_baron_zemo",
+      "breakpoints": true
     }
   ]
 }

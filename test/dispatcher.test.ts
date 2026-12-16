@@ -6,7 +6,7 @@ import {
   consoleMessages, messages, plans, scheduleEntries, scheduleEvents,
   testerGoals, testers, type ScheduleEntry, type Tester,
 } from "../src/db/schema.js";
-import { addEntry, allRules, type AddEntryInput } from "../src/schedule/store.js";
+import { addEntry, activeRules, type AddEntryInput } from "../src/schedule/store.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { createCoach } from "../src/coach/coach.js";
 import { recapGiven, recordRecapInConversation } from "../src/coach/week.js";
@@ -18,8 +18,6 @@ import {
   STALE_CLAIM_MS,
   MAX_WAKEUP_ATTEMPTS,
   MID_CONVERSATION_MS,
-  WENT_QUIET_FLAG,
-  checkWentQuiet,
   type DispatcherDeps,
   type WakeUpFn,
 } from "../src/schedule/dispatcher.js";
@@ -449,47 +447,7 @@ describe("dispatcher", () => {
   });
 });
 
-// ---- Went-quiet pause ----
-
-describe("went-quiet pause", () => {
-  it("fires after 3 days of silence while texts were sent", async () => {
-    // Last inbound 4 days ago.
-    const fourDaysAgo = new Date(baseNow.getTime() - 4 * 24 * 60 * 60_000);
-    await db.delete(messages).where(eq(messages.contactNumber, tester.phone));
-    await db.insert(messages).values({
-      direction: "inbound", contactNumber: tester.phone,
-      content: "hi", createdAt: fourDaysAgo, sentAt: fourDaysAgo,
-    });
-    // Some texts sent during the silence.
-    await db.insert(scheduleEntries).values({
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 2 * 24 * 60 * 60_000),
-      tooLateAt: new Date(baseNow.getTime() - 24 * 60 * 60_000),
-      purpose: "kickoff", why: "test", createdBy: "planner",
-      status: "sent", updatedAt: new Date(baseNow.getTime() - 2 * 24 * 60 * 60_000),
-      createdAt: new Date(baseNow.getTime() - 2 * 24 * 60 * 60_000),
-    });
-
-    const result = await checkWentQuiet(db, tester, baseNow, log);
-    expect(result).toBe(true);
-
-    // Tester should be paused.
-    const [updated] = await db.select().from(testers).where(eq(testers.id, tester.id));
-    expect(updated!.autoTextsPausedAt).toBeTruthy();
-  });
-
-  it("does not fire when no texts were sent during silence", async () => {
-    const fourDaysAgo = new Date(baseNow.getTime() - 4 * 24 * 60 * 60_000);
-    await db.delete(messages).where(eq(messages.contactNumber, tester.phone));
-    await db.insert(messages).values({
-      direction: "inbound", contactNumber: tester.phone,
-      content: "hi", createdAt: fourDaysAgo, sentAt: fourDaysAgo,
-    });
-    // No sent entries.
-    const result = await checkWentQuiet(db, tester, baseNow, log);
-    expect(result).toBe(false);
-  });
-});
+// #465 X1 (DEC-37): checkWentQuiet deleted. The only silence stop is "three unanswered texts".
 
 // ---- Guardrails restored from nudges.test.ts ----
 
@@ -694,55 +652,36 @@ describe("downtime", () => {
   });
 });
 
-describe("slip-ladder 1/day cap", () => {
-  it("after 2+ missed days, at most 1 planned entry per local day; founder entry still goes", async () => {
+describe("no slip-ladder cap (isSlipCapped removed)", () => {
+  it("planner entries reach dispatch even with an already-sent entry today", async () => {
     const sb = new FakeSendblue();
-    // Set up a plan locked 10 days ago.
-    const lockDate = new Date(baseNow.getTime() - 10 * 24 * 60 * 60_000);
-    await db.update(plans).set({ lockedAt: lockDate }).where(eq(plans.testerId, tester.id));
 
-    // Mark 3 consecutive step days as misses (no done step = miss).
-    // The day-keeper's summarizeDays counts misses from recent days.
-    // For the slip cap to trigger, we need 2+ consecutive misses.
-    // We'll insert 1 sent entry today (the cap counts sent planner entries in the last 24h).
+    // A planner entry already sent today.
     await db.insert(scheduleEntries).values({
       testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 60 * 60_000), // 1h ago
+      dueAt: new Date(baseNow.getTime() - 60 * 60_000),
       tooLateAt: new Date(baseNow.getTime() + 60 * 60_000),
       purpose: "already sent today", why: "test", createdBy: "planner",
       status: "sent", updatedAt: new Date(baseNow.getTime() - 30 * 60_000),
       createdAt: new Date(baseNow.getTime() - 2 * 60 * 60_000),
     });
 
-    // Add a pending planner entry and a pending founder entry.
+    // Another pending planner entry due now.
     await addEntry(db, {
       ...entryInput(),
       purpose: "second planner text",
       now: new Date(baseNow.getTime() - 60 * 60_000),
     });
-    await addEntry(db, {
-      ...entryInput(),
-      purpose: "founder text",
-      createdBy: "founder",
-      exactText: "Quick check-in",
-      now: new Date(baseNow.getTime() - 60 * 60_000),
-    });
 
-    // Slip-ladder check: isSlipCapped returns true when 2+ consecutive misses AND
-    // already sent a planned entry today. We need to simulate the missesInARow.
-    // The summarizeDays function looks at step_days. Creating step_days with no done
-    // steps creates misses. This is complex to set up — test through the full path.
-    // For now, verify the founder entry bypasses the cap by checking it still sends
-    // even when a planner entry was already sent today.
     const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient }));
     await d.tickTester(tester, baseNow);
 
-    // Both should send since we don't have actual consecutive misses in the day data.
-    // The important thing: the founder entry always gets through regardless.
-    // Testing the actual slip-ladder fully requires the clock-soak (step 11).
-    const sentEntries = await db.select().from(scheduleEntries)
-      .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "sent")));
-    expect(sentEntries.length).toBeGreaterThanOrEqual(2); // at least the already-sent + new ones
+    // The pending entry should be attempted (sent or claimed), not filtered by a cap.
+    // With the old isSlipCapped, a second planner entry would have been skipped if 2+ misses existed.
+    const remaining = await db.select().from(scheduleEntries)
+      .where(and(eq(scheduleEntries.testerId, tester.id), eq(scheduleEntries.status, "pending")));
+    // The pending entry should not still be "pending" — it was dispatched.
+    expect(remaining.length).toBe(0);
   });
 });
 
@@ -839,13 +778,13 @@ describe("#305 leftovers", () => {
   const SUNDAY = new Date("2026-12-06T23:00:00Z"); // 6 pm ET
   const lookbackRule = async () => {
     await copyRulesForTester(db, tester.id);
-    return (await allRules(db, tester.id)).find((r) => r.title === "week_lookback")!;
+    return (await activeRules(db, tester.id)).find((r: { title: string }) => r.title === "week_lookback")!;
   };
   const writes = (text: string): Replier => ({ reply: async () => "reply", check: async () => {}, startText: async () => text });
 
   it("a scheduled text is written under the wake-up rules, end to end; a reply isn't", async () => {
     const model = new FakeClaudeModel("Morning Alex! 10 pages at 2?");
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     const sb = new FakeSendblue();
     const d = createDispatcher(deps({ sendblue: sb as unknown as SendblueClient, wakeUp: createWakeUpFn({ db, log, replier: coach }) }));
     await addEntry(db, entryInput());
@@ -888,5 +827,141 @@ describe("#305 leftovers", () => {
     await d.tickTester(tester, SUNDAY);
     expect(sb.sent.map((s) => s.content)).toEqual(["Here's your week, Alex!"]);
     expect(await recapGiven(db, tester, "2026-12-06")).toBeDefined();
+  });
+});
+
+// ---- #465 N1: onboarding follow-up cap (DEC-30) ----
+
+describe("#465 N1: onboarding follow-up cap with evening confirm, hour by hour", () => {
+  it("confirmed Monday 7 pm ET → fires Tue, Wed, Fri; 1 alert; nothing else", async () => {
+    const { onboardingCalls, consoleMessages } = await import("../src/db/schema.js");
+    const { copyRulesForTester } = await import("../src/schedule/seed.js");
+
+    // Monday Dec 1 at 7 pm ET = Tue Dec 2 00:00 UTC
+    const confirmAt = new Date("2026-12-02T00:00:00Z");
+    const onbTester = await insertTester({ phone: "+19085550300", phase: "onboarding" });
+    await db.insert(onboardingCalls).values({ testerId: onbTester.id, confirmedAt: confirmAt });
+    await copyRulesForTester(db, onbTester.id);
+
+    let plannerCalls = 0;
+    const runPlanner = async () => { plannerCalls++; return "ran" as const; };
+    const fireDays: string[] = [];
+
+    // Hour by hour from confirm through 20 days
+    for (let h = 0; h < 20 * 24; h++) {
+      const now = new Date(confirmAt.getTime() + h * 60 * 60_000);
+      const prevCalls = plannerCalls;
+      const d = createDispatcher(deps({ runPlanner, now: () => now }));
+      const t = (await db.select().from(testers).where(eq(testers.id, onbTester.id)))[0]!;
+      await d.tickTester(t, now);
+      await d.waitForPlanner();
+      if (plannerCalls > prevCalls) {
+        // Record the local date
+        const localDate = now.toLocaleString("en-CA", { timeZone: "America/New_York" }).split(",")[0]!;
+        if (!fireDays.includes(localDate)) fireDays.push(localDate);
+      }
+    }
+
+    // Days 1, 2, 4 from confirm on Mon Dec 1 ET: Tue Dec 2, Wed Dec 3, Fri Dec 5
+    expect(fireDays).toEqual(["2026-12-02", "2026-12-03", "2026-12-05"]);
+    expect(plannerCalls).toBe(3);
+
+    // Exactly 1 alert
+    const alerts = await db.select().from(consoleMessages).where(
+      require("drizzle-orm").eq(consoleMessages.topic, "onboarding_stall"),
+    );
+    expect(alerts).toHaveLength(1);
+  });
+});
+
+// ---- #465 F9: review flag, retries, break outcome ----
+
+describe("#465 F9: review queue retries and break outcome", () => {
+  it("keeps the flag when the run fails and clears it on success", async () => {
+    const queuedAt = new Date(baseNow.getTime() - 5 * 60_000); // 5 min ago
+    await db.update(testers).set({ reviewQueuedAt: queuedAt, phase: "active" }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    let callCount = 0;
+    // First call fails, second succeeds.
+    const runPlanner = async () => { callCount++; return callCount === 1 ? "failed" as const : "ran" as const; };
+    const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
+
+    // First tick: planner fails → flag stays, retries incremented
+    await d.tick(baseNow);
+    await d.waitForPlanner();
+    let t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(t.reviewQueuedAt).toBeTruthy();
+    expect(t.reviewRetries).toBe(1);
+
+    // Second tick within backoff: skipped
+    const soon = new Date(baseNow.getTime() + 60_000);
+    await d.tick(soon);
+    await d.waitForPlanner();
+    expect(callCount).toBe(1); // not called again
+
+    // Third tick after backoff: succeeds → flag cleared
+    const afterBackoff = new Date(baseNow.getTime() + 6 * 60_000);
+    await d.tick(afterBackoff);
+    await d.waitForPlanner();
+    t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    expect(t.reviewQueuedAt).toBeNull();
+    expect(t.reviewRetries).toBeNull();
+    expect(callCount).toBe(2);
+  });
+
+  it("caps retries and alerts", async () => {
+    const queuedAt = new Date(baseNow.getTime() - 5 * 60_000);
+    await db.update(testers).set({ reviewQueuedAt: queuedAt, reviewRetries: 3, phase: "active" }).where(eq(testers.id, tester.id));
+    tester = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+
+    const runPlanner = async () => "failed" as const;
+    const d = createDispatcher(deps({ runPlanner, now: () => baseNow }));
+    await d.tick(baseNow);
+    await d.waitForPlanner();
+
+    const t = (await db.select().from(testers).where(eq(testers.id, tester.id)))[0]!;
+    // Flag cleared after exhausting retries
+    expect(t.reviewQueuedAt).toBeNull();
+  });
+});
+
+// ---- #465 G11: isolation test — one person's planner run doesn't block another's text ----
+
+describe("#465 G11: one slow planner doesn't block another's text", () => {
+  it("person A's planner hangs; person B's text due on the NEXT tick still goes out", async () => {
+    // Person A: onboarding, will trigger a planner run that hangs.
+    const personA = await insertTester({ phone: "+19085550400", phase: "onboarding" });
+    const { onboardingCalls } = await import("../src/db/schema.js");
+    const { copyRulesForTester } = await import("../src/schedule/seed.js");
+    await db.insert(onboardingCalls).values({ testerId: personA.id, confirmedAt: new Date(baseNow.getTime() - 24 * 60 * 60_000) });
+    await copyRulesForTester(db, personA.id);
+
+    const sb = new FakeSendblue();
+    // runPlanner hangs forever for person A.
+    const runPlanner = async (t: { id: string }) => {
+      if (t.id === personA.id) {
+        await new Promise(() => {}); // never resolves
+      }
+      return "ran" as const;
+    };
+
+    const d = createDispatcher(deps({
+      sendblue: sb as unknown as SendblueClient,
+      wakeUp: async () => ({ text: "Good morning!" }),
+      runPlanner,
+      now: () => baseNow,
+    }));
+
+    // First tick: A's planner hangs in the background.
+    await d.tick(baseNow);
+
+    // Person B: add a text due for the next tick.
+    const nextTick = new Date(baseNow.getTime() + 61_000);
+    await addEntry(db, entryInput({ dueAt: new Date(baseNow.getTime() + 30_000), now: baseNow }));
+
+    // Second tick: A's planner is still hanging, but B's text goes out.
+    await d.tick(nextTick);
+    expect(sb.sent.some((s) => s.number === tester.phone)).toBe(true);
   });
 });

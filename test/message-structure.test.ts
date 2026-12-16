@@ -8,7 +8,7 @@ import { buildStateBlock, STATE_HEADER } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { messages as messageRows, plans, testers, type Tester } from "../src/db/schema.js";
 import { zonedTime } from "../src/time.js";
-import { DEV, FakeClaudeModel, ME, WESTERN, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, type TestApp, seedCommittedDays } from "./helpers.js";
 
 /**
  * #309: app notes as system messages, and each reply only ever adds to what it sent. Every shape a reply can take is
@@ -25,7 +25,7 @@ let model: FakeClaudeModel;
 beforeEach(async () => {
   const { db } = await makeDb();
   model = new FakeClaudeModel();
-  t = await makeApp({ replier: createCoach({ db, model }) });
+  t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
 });
 afterEach(async () => {
   await t.close();
@@ -53,10 +53,12 @@ async function active(): Promise<Tester> {
     commitment: "I'm in",
     lockedAt: at("08:30"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester!, at("08:00"), MON, 7, "19:00");
   return tester!;
 }
 
-const coach = (o: { appNotes?: boolean } = {}) => createCoach({ db: t.db, model, ...o });
+const coach = (o: { appNotes?: boolean } = {}) => createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), ...o });
 const reply = (tester: Tester, text: string, extra: object = {}, c = coach()) =>
   c.reply({ tester, turns: [{ role: "user", text }], now: at("10:00"), ...extra });
 
@@ -108,15 +110,14 @@ describe("every shape a reply takes is valid and append-only", () => {
     expect(model.stateOf(0)).toMatch(new RegExp(`^\\${STATE_HEADER.slice(0, 6)}`));
   });
 
-  it("tool rounds: a tool that changes the sheet brings a fresh one; their yes reads as settled", async () => {
+  it("tool rounds: a tool that changes the sheet brings a fresh one", async () => {
     const tester = await active();
-    model.script({ tools: [{ name: "mark_agreed", input: {} }] }, "Locked in for 7.");
-    await reply(tester, "yes I'm in");
+    model.script({ tools: [{ name: "set_quiet_hours", input: { start: "23:00", end: "07:00" } }] }, "Done, I'll keep it to those hours.");
+    await reply(tester, "only text me between 7 and 11");
     expectAppendOnly(model.requests);
-    expect(model.stateOf(0)).not.toContain("They said yes to it today");
+    expect(model.stateOf(0)).not.toContain("they chose these");
     expect(model.notesOf(1)).toHaveLength(2);
-    expect(model.stateOf(1)).toContain("They said yes to it today");
-    expect(model.stateOf(1)).toContain(": settled.");
+    expect(model.stateOf(1)).toContain("Quiet hours: 23:00 to 07:00 (they chose these)");
   });
 
   it("a tool that changes nothing on the sheet brings no new one", async () => {
@@ -183,30 +184,6 @@ describe("every shape a reply takes is valid and append-only", () => {
     expect(JSON.stringify(req!.messages[0])).not.toContain("They sent more");
     expect(model.notesOf(0)[0]).toContain("They sent more before your reply went out");
     expect(model.notesOf(0)[0]).toContain(model.stateOf(0));
-  });
-
-  it("onboarding finishing partway through a reply: the reply goes on with the fresh sheet, instructions unchanged", async () => {
-    await onTextOnboarding(t.db, ME, WESTERN, DEV);
-    model.script(
-      "intro",
-      { tools: [{ name: "save_name", input: { name: "Alex" } }, { name: "choose_goal", input: { slug: "exercise" } }] },
-      "Let's go, Alex. Have you lifted before?",
-      { tools: [{ name: "save_plan_inputs", input: { what: "dumbbells, used to lift in college" } }] },
-      "When are you free?",
-    );
-    await text(ME, "Start");
-    await text(ME, "Alex. Exercise, wanna get back to the gym");
-    await text(ME, "dumbbells, used to lift in college");
-    model.script({ tools: [{ name: "save_plan_inputs", input: { when: "mornings 7:30", how_long: "20 min" } }] }, "Where will you work out?");
-    await text(ME, "mornings 7:30, 20 min");
-    // Get fitter needs where: this one finishes onboarding partway through the reply.
-    const from = model.requests.length;
-    model.script({ tools: [{ name: "save_plan_inputs", input: { where: "home, has dumbbells" } }] }, "Which exercises do you like doing with the dumbbells?");
-    await text(ME, "at home, I've got dumbbells");
-    const finishing = model.requests.slice(from);
-    expect(finishing).toHaveLength(2);
-    expectAppendOnly(finishing);
-    expect(model.stateOf(-1)).toContain("ONBOARDING JUST FINISHED");
   });
 
   it("the call phase (#282): one app note, its own tools, no web tools", async () => {
@@ -294,7 +271,7 @@ describe("the binding report", () => {
     const reporting = new Reporting();
     const { db } = await makeDb();
     await t.close();
-    t = await makeApp({ replier: createCoach({ db, model: reporting }) });
+    t = await makeApp({ replier: createCoach({ db, model: reporting, checker: new FakeClaudeModel("SAFE") }) });
     reporting.script("Hey! I'm ZOH.");
     await text(ME, "hi");
     const [inbound] = await t.db.select().from(messageRows).where(eq(messageRows.direction, "inbound"));
@@ -343,7 +320,7 @@ describe("a refused app note is logged (#309)", () => {
     });
     const { db } = await makeDb();
     await t.close();
-    t = await makeApp({ replier: createCoach({ db, model }), logger: { level: "info", stream } });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }), logger: { level: "info", stream } });
     model.script(Object.assign(new Error("messages.1: role 'system' is not supported on this model"), { status: 400 }), "Hey! I'm ZOH.");
     await text(ME, "hi");
     expect(lines.find((l) => l.msg === "Coach call: app note refused; redone the old way")).toMatchObject({ notesRefused: expect.stringContaining("not supported") });

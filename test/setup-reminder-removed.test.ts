@@ -12,7 +12,7 @@ import { addEntry } from "../src/schedule/store.js";
 import { createCoach } from "../src/coach/coach.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
-import { needsForDays } from "../src/schedule/needs.js";
+import { needsForDays, type StepSchedule } from "../src/schedule/needs.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
@@ -27,7 +27,7 @@ const noop = () => {};
 const log: Logger = { info: noop, warn: noop, error: noop, debug: noop } as unknown as Logger;
 
 async function tick(at = now): Promise<void> {
-  const coach = createCoach({ db, model });
+  const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
   const sendblue = {
     sendMessage: async (m: { content: string }) => {
       sent.push(m.content);
@@ -137,10 +137,13 @@ describe("the setup reminder is no longer a default (#384)", () => {
   it("with a setup step in the plan, the evening before a step day calls for no setup text, and the step day's texts are unchanged", async () => {
     await syncRuleDefaults(db);
     const mine = await db.select().from(rules).where(eq(rules.testerId, tester.id));
-    const [plan] = await db.select().from(plans).where(eq(plans.testerId, tester.id));
 
-    // Mon Dec 7 is a step day and the evening before one (Tue Dec 8).
-    const needs = needsForDays(mine, plan, tester, ["2026-12-07", "2026-12-08"]);
+    // Mon Dec 7 and Tue Dec 8 are step days at 14:00.
+    const stepSchedule: StepSchedule = {
+      "2026-12-07": [{ time: "14:00", minutes: 60 }],
+      "2026-12-08": [{ time: "14:00", minutes: 60 }],
+    };
+    const needs = needsForDays(mine, stepSchedule, tester, ["2026-12-07", "2026-12-08"]);
 
     expect(needs.filter((n) => n.date === "2026-12-07").map((n) => n.ruleTitle).sort()).toEqual(["checkin", "followup", "kickoff"]);
     expect(needs.filter((n) => n.date === "2026-12-08").map((n) => n.ruleTitle).sort()).toEqual(["checkin", "followup", "kickoff"]);

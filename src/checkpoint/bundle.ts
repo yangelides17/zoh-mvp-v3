@@ -24,6 +24,7 @@ import {
   JSON_ID_REWRITERS,
   JSON_NO_IDS,
   SCHEDULE_POINTER_KINDS,
+  MEMORY_SOURCE_POINTER_KINDS,
   INSERT_ORDER,
   DEFERRED_FK_COLUMNS,
 } from "./registry.js";
@@ -49,6 +50,10 @@ function refPreservingId(oldId: string): string {
 const TEXT_ARRAY_COLUMNS = new Set([
   "memory_pages.other_names",
   "memory_daily.source_message_ids",
+  "memory_entry_accountability.serves_commitments",
+  "memory_entry_accountability.verdict_log_ids",
+  "rhythm_needs.expected_work_times",
+  "rhythm_needs.met_by",
 ]);
 
 /** All jsonb columns — string values round-tripped through JSON need an explicit ::jsonb cast. */
@@ -523,15 +528,35 @@ function rewriteRow(
     if (textId.table === tableName) {
       const camelCol = textId.column.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase());
       const val = (result[camelCol] ?? result[textId.column]) as string | undefined;
-      if (val && textId.referencesTable === "_dynamic" && tableName === "schedule_pointers") {
+      if (val && textId.referencesTable === "_dynamic") {
         // Dynamic: look up what kind of pointer this is
         const kind = (result.kind ?? result.kind) as string;
-        const targetTable = SCHEDULE_POINTER_KINDS[kind];
+        const kindMap = tableName === "schedule_pointers" ? SCHEDULE_POINTER_KINDS
+          : tableName === "memory_entry_sources" ? MEMORY_SOURCE_POINTER_KINDS : undefined;
+        const targetTable = kindMap?.[kind];
         if (targetTable && targetTable !== "goals") {
           // goals refs are slugs, not UUIDs — don't rewrite
           if (idMap.has(val)) {
-            if (camelCol in result) result[camelCol] = idMap.get(val);
-            else result[textId.column] = idMap.get(val);
+            // Full UUID ref: remap and normalize to 8-char
+            const newId = idMap.get(val)!;
+            const normalized = newId.slice(0, 8).toLowerCase();
+            if (camelCol in result) result[camelCol] = normalized;
+            else result[textId.column] = normalized;
+          } else if (val.length === 8 && /^[0-9a-f]{8}$/.test(val)) {
+            // #465 G10: 8-char ref — find the old ID by prefix and remap
+            for (const [oldId, newId] of idMap) {
+              if (oldId.startsWith(val)) {
+                const normalized = newId.slice(0, 8).toLowerCase();
+                if (camelCol in result) result[camelCol] = normalized;
+                else result[textId.column] = normalized;
+                break;
+              }
+            }
+          } else if (val.length > 8 && /^[0-9a-f]/.test(val)) {
+            // Old full-length ref without e:/p: prefix: normalize to 8-char
+            const normalized = val.slice(0, 8).toLowerCase();
+            if (camelCol in result) result[camelCol] = normalized;
+            else result[textId.column] = normalized;
           }
         }
       } else if (val && idMap.has(val)) {

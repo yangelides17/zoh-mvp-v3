@@ -1,0 +1,1 @@
+ALTER TABLE "memory_entry_accountability" ADD COLUMN "streak_anchor_date" date;

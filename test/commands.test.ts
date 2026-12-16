@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { alertFailure } from "../src/console/alerts.js";
 import { addRequest } from "../src/console/requests.js";
@@ -10,10 +10,9 @@ import { zonedTime } from "../src/time.js";
 import { createDispatcher, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import { SYSTEM_DOWN_REPLY, type Logger } from "../src/pipeline/inbound.js";
-import { goalMetrics } from "../src/testers/goals.js";
 import { activePause, pausedOn } from "../src/testers/pauses.js";
 import { getTester } from "../src/testers/testers.js";
-import { LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp, seedCommittedDays } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { scheduleEntries } from "../src/db/schema.js";
 
@@ -86,6 +85,8 @@ async function setup(): Promise<Tester> {
     { direction: "inbound", contactNumber: ME, content: "I'm in", createdAt: new Date(lockedAt.getTime() - 60_000), sentAt: new Date(lockedAt.getTime() - 60_000) },
     { direction: "outbound", contactNumber: ME, content: "LET'S GO", createdAt: lockedAt, sentAt: lockedAt },
   ]);
+  // #445: what they've agreed to, and a step each day at 7 pm, as the planning pass designs them.
+  await seedCommittedDays(t.db, tester!, new Date(lockedAt.getTime() - 90_000), MON, 10, "19:00");
   return tester!;
 }
 
@@ -116,7 +117,7 @@ async function onboardingPlannerTick(tester: import("../src/db/schema.js").Teste
     await copyRulesForTester(t.db, tester.id);
     testerRules = await activeRules(t.db, tester.id);
   }
-  const needs = needsForDays(testerRules, undefined, { ...tester, ...clock }, [date]);
+  const needs = needsForDays(testerRules, {}, { ...tester, ...clock }, [date]);
   const existing = await t.db.select().from(seTable).where(andOp(eqOp(seTable.testerId, tester.id), inOp(seTable.status, ["pending", "claimed", "sent"])));
   for (const need of needs) {
     if (need.windowEmpty) continue;
@@ -276,31 +277,6 @@ describe("pause", () => {
 });
 
 describe("paused days", () => {
-  it("are never misses: the streak neither breaks nor grows, and no second-miss alert", async () => {
-    const tester = await setup();
-    for (const d of [MON, TUE, WED]) await done(tester.id, d);
-    await tool("pause_texts", { reason: "family visit", back_on: SAT }, at(THU, "08:00"));
-    await ticks(THU, "21:50", "22:10");
-    await ticks(FRI, "21:50", "22:10");
-    // The first tick after the pause lifts also closes yesterday: Friday ended inside the pause.
-    await ticks(SAT, "08:55", "09:10");
-    const rows = await t.db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.status, "missed")));
-    expect(rows).toEqual([]);
-    await done(tester.id, SAT);
-    const { current } = await goalMetrics(t.db, tester.id, "reading", SAT);
-    expect(current?.length).toBe(4);
-    expect(await alerts("second_miss")).toHaveLength(0);
-  });
-
-  it("a step day that ends after they're back counts as usual", async () => {
-    const tester = await setup();
-    await tool("pause_texts", { reason: "flu" }, at(MON, "08:00"));
-    await tool("resume_texts", {}, at(TUE, "12:00"));
-    await ticks(TUE, "22:00", "22:10");
-    const missed = await t.db.select().from(stepDays).where(and(eq(stepDays.testerId, tester.id), eq(stepDays.status, "missed")));
-    expect(missed.map((r) => r.date)).toEqual([TUE]);
-  });
-
   it("pausedOn: a day is paused when its end falls inside a pause", () => {
     const clock = { timeZone: TZ, quietHoursStart: "22:00", quietHoursEnd: "09:00" };
     const pause = { id: "p", testerId: "x", startedAt: at(MON, "12:00"), until: null, reason: null, endedAt: at(WED, "10:00"), endedBy: "tester" as const };

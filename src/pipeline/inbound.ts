@@ -19,13 +19,14 @@ import type { SendblueClient } from "../sendblue/client.js";
 import type { Transcriber } from "../transcription/speaches.js";
 import { isAllowed } from "../config.js";
 import { safeError } from "../errors.js";
-import { alertFailure, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
+import { alertFailure, alertGaps, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, OPT_OUT_CONFIRMATION, optOut } from "../testers/commands.js";
 import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
 import { saveCheckpoint, loadCheckpoint, clockReal, checkpointStatus, listCheckpoints } from "../checkpoint/operations.js";
 import { aheadBy, jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
 import { getOrCreateTester, getTester, resetTester, updateTester } from "../testers/testers.js";
+import { isBlocked } from "../testers/blocked.js";
 import { envReply, ownsNumber, type AppEnv, type BuildInfo, type Routing } from "../testers/env.js";
 
 export type Logger = Pick<FastifyBaseLogger, "info" | "warn" | "error" | "debug">;
@@ -68,9 +69,16 @@ export interface PipelineDeps {
   fetchMedia: MediaFetcher;
   /** Describes photos as they arrive, for coach memory; missing when Claude isn't configured. */
   describer?: MediaDescriber;
+  /** #411: full photo reader for file chunks; missing when Claude isn't configured. */
+  fileReader?: import("../media/reader.js").FileReader;
   now?: () => Date;
   /** Defaults to RETRY_DELAYS_MS; tests pass zeros. */
   retryDelaysMs?: number[];
+  /**
+   * #344: once the retries are spent, one more try that allows gaps in ZOH's context, before the system-down reply.
+   * On through wiring; off in tests, so a broken read fails loudly.
+   */
+  allowGaps?: boolean;
   /** #16: every tester's reply line (one draft at a time, typing holds); the app makes one. */
   lines?: ReplyLines;
   /** #163: a video or document still being read this long after it arrived gets a holding text; off when missing (tests, the eval). */
@@ -86,9 +94,7 @@ export const HOLDING_AFTER_MS = 0;
 /** #162: what ZOH says the moment it starts something slow; fixed, so it goes at once with no Claude call. */
 export const STATUS_TEXTS: Record<Exclude<WebActivity, "thinking">, string> = { search: "looking that up 🔎", reading: "reading it now 📖", watching: "watching it now 👀" };
 
-/** #163: what ZOH says while it watches or reads a file they sent (the same as #162's status texts). */
 export const HOLDING_TEXTS = { video: STATUS_TEXTS.watching, document: STATUS_TEXTS.reading } as const;
-
 /** #162: status texts per reply, the holding text for a file they sent included. */
 export const MAX_STATUS_TEXTS = 2;
 
@@ -185,6 +191,12 @@ async function handleInbound(deps: PipelineDeps, stored: Message): Promise<void>
   if (!(await ownsNumber(db, routingOf(deps), inbound.contactNumber))) {
     log.info({ messageId: inbound.id }, "Number moved to the other app before the reply; not answering");
     await updateMessage(db, inbound.id, { status: "RECEIVED_OTHER_APP" });
+    return;
+  }
+
+  // #432: blocked (and deleted) between the webhook and here: no tester is made again, nothing is answered.
+  if (await isBlocked(db, inbound.contactNumber)) {
+    log.info({ messageId: inbound.id }, "Number was blocked before the reply; not answering");
     return;
   }
 
@@ -329,7 +341,8 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     latest.timings.trigger = JSON.stringify({ kind: "reply", inboundIds: batch.map((p) => p.inbound.id) });
     const reply = await sendReply(deps, tester, sendblue, batch, media, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
-    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, tester);
+    // #344: a reply written with gaps may not have seen the founders' due texts, so none count as carried in it.
+    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, outcome.gaps ? undefined : tester);
     else await releaseClaims(db, claimed);
     claimed = [];
     batch = [];
@@ -415,7 +428,7 @@ async function closeClaims(db: Db, ids: readonly string[], reply: SentReply, tes
         eq(scheduleEntries.testerId, tester.id),
         eq(scheduleEntries.createdBy, "founder"),
         sql`${scheduleEntries.exactText} is null`,
-        sql`(${scheduleEntries.createdByRef} is null or ${scheduleEntries.createdByRef} not like 'request:%')`,
+        sql`(${scheduleEntries.createdByRef} is null or (${scheduleEntries.createdByRef} not like 'request:%' and ${scheduleEntries.createdByRef} not like 'suggestion:%'))`,
         eq(scheduleEntries.status, "pending"),
         lte(scheduleEntries.dueAt, at),
       ));
@@ -431,7 +444,7 @@ async function releaseClaims(db: Db, ids: readonly string[]): Promise<void> {
  * A finished draft carries the actions it took (#132), handed on if it's dropped before sending. `fromCoach`: the
  * coach wrote it (not the fallback or system-down text), so what it claimed is carried.
  */
-type DraftOutcome = { kind: "text"; text: string; actions: string[]; fromCoach: boolean } | { kind: "dropped"; draft: DroppedDraft };
+type DraftOutcome = { kind: "text"; text: string; actions: string[]; fromCoach: boolean; gaps?: boolean } | { kind: "dropped"; draft: DroppedDraft };
 
 /**
  * The reply text from the coach, or the fallback, with retries. Before the plan locks it reads the
@@ -507,6 +520,15 @@ async function draftReply(
   let fromCoach = false;
   let emptyRetried = false;
   let failures = 0;
+  /** #344: the retries are spent and this try allows gaps; what it went without. */
+  let gapsTry = false;
+  let missing: Map<string, string> | undefined;
+  /** Says what a try went without, however it ended: sent, failed anyway, or dropped because they texted again. */
+  const reportGaps = async (how: string) => {
+    if (!missing) return;
+    log.error({ ...ctx, missing: [...missing] }, `A reply's context had gaps; ${how}`);
+    await alertGaps(db, tester.id, missing, how, now());
+  };
   for (let attempt = 1; ; attempt++) {
     try {
       // Reloaded each attempt: a failed attempt may already have saved answers or moved the tester on.
@@ -516,6 +538,7 @@ async function draftReply(
       const at = clock();
       claims.nows.push(at);
       replyText = await replier.reply({
+        ...(gapsTry ? { onGaps: (m: Map<string, string>) => (missing = m) } : {}),
         tester: fresh,
         turns,
         now: at,
@@ -602,6 +625,7 @@ async function draftReply(
       fromCoach = true;
       break;
     } catch (err) {
+      if (err instanceof DraftDroppedError || interrupted()) await reportGaps("that draft was dropped when they texted again");
       if (err instanceof DraftDroppedError) return { kind: "dropped", draft: err.draft };
       // Failed while they texted again: the next round tries with everything.
       if (interrupted()) return { kind: "dropped", draft: { actions: [] } };
@@ -618,6 +642,12 @@ async function draftReply(
         break;
       }
       const delay = searched ? undefined : delays[failures++];
+      if (delay === undefined && deps.allowGaps && !gapsTry && !searched) {
+        // #344: a background read may be what's broken: once more from their texts and whatever else loads.
+        gapsTry = true;
+        log.error({ ...ctx, err: safeError(err) }, "Claude reply failed after retries; trying once more with gaps allowed");
+        continue;
+      }
       if (delay === undefined) {
         replyText = SYSTEM_DOWN_REPLY;
         log.error({ ...ctx, err: safeError(err) }, "Claude reply failed after retries; sending the system-down reply");
@@ -631,8 +661,9 @@ async function draftReply(
       if (interrupted()) return { kind: "dropped", draft: { actions: [] } };
     }
   }
+  await reportGaps(fromCoach ? "ZOH replied without it" : "the reply failed even so, and they got a stand-in text");
   timings.claude_ms = now().getTime() - claudeStart.getTime();
-  return { kind: "text", text: replyText, actions, fromCoach };
+  return { kind: "text", text: replyText, actions, fromCoach, ...(missing ? { gaps: true } : {}) };
   }
 }
 
@@ -851,6 +882,99 @@ async function describeMedia(
     if (description) await updateMessage(deps.db, inbound.id, { description });
   } catch (err) {
     deps.log.error({ messageId: inbound.id, contact: maskNumber(inbound.contactNumber), err: safeError(err) }, "Describing media failed");
+  }
+
+  // #411: create file and chunk rows for every inbound media, after the description.
+  try {
+    const { getTesterByPhone } = await import("../testers/testers.js");
+    const tester = await getTesterByPhone(deps.db, inbound.contactNumber);
+    if (!tester) return;
+    await ingestFile(deps, inbound, tester, prepared, kind);
+  } catch (err) {
+    deps.log.error({ messageId: inbound.id, err: safeError(err) }, "File ingest failed");
+  }
+}
+
+/** #411: create a file row and searchable chunks for an inbound media message. */
+async function ingestFile(
+  deps: PipelineDeps,
+  inbound: Message,
+  tester: { id: string },
+  prepared: PreparedMedia | undefined,
+  kind: string,
+): Promise<void> {
+  const { createFile, createChunk } = await import("../memory/files.js");
+  const now = deps.now?.() ?? new Date();
+  const summary = inbound.description ?? inbound.transcript?.slice(0, 100) ?? undefined;
+  const doc = prepared?.document;
+  const pageCount = doc?.kind === "pdf" ? doc.pages : doc?.kind === "text" ? doc.pages : undefined;
+
+  const file = await createFile(deps.db, {
+    testerId: tester.id,
+    messageId: inbound.id,
+    kind,
+    name: undefined,
+    pages: pageCount,
+    summary,
+  }, now);
+
+  if (kind === "image" && prepared?.image && deps.fileReader) {
+    // Full photo reading: pass originalBytes so the reader can tile dense images
+    const originalBytes = inbound.mediaKey && deps.media ? (await deps.media.get(inbound.mediaKey))?.bytes : undefined;
+    const { files: filesTable } = await import("../db/schema.js");
+    const { eq: eqOp } = await import("drizzle-orm");
+    let result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
+    if (result.cutOff) {
+      // Cut-off reading: flag and retry (the reader will tile if it has originalBytes)
+      await deps.db.update(filesTable).set({ status: "flagged", updatedAt: now }).where(eqOp(filesTable.id, file.id));
+      result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
+    }
+    // Mark "failed" if the reader errored — the backfill CLI will retry it
+    if (result.error) {
+      deps.log.error({ messageId: inbound.id, err: result.error }, "photo.read.failed");
+      await deps.db.update(filesTable).set({ status: "failed", updatedAt: now }).where(eqOp(filesTable.id, file.id));
+      return;
+    }
+    if (result.transcription) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
+    }
+    // Keep the whole-image transcription as its own chunk so a bad strip read never loses the readable one
+    if (result.wholeImageTranscription && result.tiled) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
+    }
+    if (result.description) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, now);
+    }
+    if (result.stripErrors) deps.log.warn({ messageId: inbound.id, stripErrors: result.stripErrors }, "photo.read.stripErrors");
+    if (result.calls) deps.log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
+  } else if (doc?.kind === "pdf") {
+    // PDF: one chunk per page
+    const { extractText } = await import("unpdf");
+    const bytes = inbound.mediaKey && deps.media ? (await deps.media.get(inbound.mediaKey))?.bytes : undefined;
+    if (bytes) {
+      const { totalPages, text: fullText } = await extractText(bytes, { mergePages: false });
+      const pages = typeof fullText === "string" ? [fullText] : fullText;
+      for (let i = 0; i < pages.length; i++) {
+        const pageText = pages[i]?.trim();
+        if (pageText) {
+          await createChunk(deps.db, { fileId: file.id, testerId: tester.id, pageFrom: i + 1, pageTo: i + 1, heading: `Page ${i + 1}`, text: pageText }, now);
+        }
+      }
+    } else if (doc.text) {
+      // Fallback: merged text as one chunk
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: doc.pages, text: doc.text }, now);
+    }
+  } else if (doc?.kind === "text" && doc.text) {
+    await createChunk(deps.db, { fileId: file.id, testerId: tester.id, text: doc.text }, now);
+  } else if (kind === "audio" && inbound.transcript) {
+    // Voice notes: chunked by time (simple: one chunk with the full transcript)
+    await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcript", text: inbound.transcript }, now);
+  } else if (kind === "video") {
+    const watched = prepared?.video;
+    const transcript = watched && "account" in watched ? watched.account : inbound.transcript;
+    if (transcript) {
+      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcript", text: transcript }, now);
+    }
   }
 }
 

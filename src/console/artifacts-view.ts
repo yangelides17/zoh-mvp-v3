@@ -1,7 +1,7 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import type { Db } from "../db/client.js";
-import { messages, stepDays, type Message, type OnboardingCall, type Tester } from "../db/schema.js";
+import { memoryEntries, messages, type Message, type OnboardingCall, type Tester } from "../db/schema.js";
 import { messageTime } from "../memory/helpers.js";
 import { getCall } from "../onboarding/call.js";
 
@@ -27,7 +27,7 @@ export async function artifactsData(db: Db, tester: Tester): Promise<ArtifactsDa
     .from(messages)
     .where(and(eq(messages.contactNumber, tester.phone), isNotNull(messages.mediaUrl)));
   const stepDates = new Set(
-    (await db.select({ date: stepDays.date }).from(stepDays).where(eq(stepDays.testerId, tester.id))).map((d) => d.date),
+    (await db.select({ date: memoryEntries.when }).from(memoryEntries).where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "step"), isNotNull(memoryEntries.when)))).map((d) => d.date!),
   );
   const media = sent
     .map((message) => {

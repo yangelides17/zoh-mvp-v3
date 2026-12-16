@@ -48,17 +48,3 @@ export async function currentBrief(db: Db, testerId: string): Promise<PlannerBri
   return row;
 }
 
-/** All briefs for a tester, newest first (for the console). */
-export async function briefHistory(db: Db, testerId: string, limit = 10): Promise<PlannerBrief[]> {
-  return db
-    .select()
-    .from(plannerBriefs)
-    .where(eq(plannerBriefs.testerId, testerId))
-    .orderBy(desc(plannerBriefs.at))
-    .limit(limit);
-}
-
-/** Format a brief for display (stamped with its time). */
-export function formatBrief(brief: PlannerBrief): string {
-  return `[Situation brief as of ${brief.at.toISOString()}]\n${brief.brief}`;
-}

@@ -6,7 +6,7 @@ import { coachingHistory } from "../src/coaching/history.js";
 import { CAPABILITIES, CONSOLE_INSTRUCTIONS, createConsoleCoach, nextChance, stepLog } from "../src/console/chat.js";
 import { addRequest, addThreadLine, APP_AUTHOR, claimRequest, COACH_AUTHOR, NOT_SENT_TOPIC, requestRef } from "../src/console/requests.js";
 import { createCoach } from "../src/coach/coach.js";
-import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, GOALS, PLAN_AGREEMENT } from "../src/coach/prompt.js";
+import { buildStateBlock, CALL_WAITING_INSTRUCTIONS, FIXED_INSTRUCTIONS, fullVoiceInstructions, GOALS } from "../src/coach/prompt.js";
 import { loadCoachState } from "../src/coach/state.js";
 import { runTool } from "../src/coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../src/coach/voice.js";
@@ -18,7 +18,7 @@ import { zonedTime } from "../src/time.js";
 import { createDispatcher, MAX_UNANSWERED, type Dispatcher } from "../src/schedule/dispatcher.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { DEV, echoWakeUp, FakeClaudeModel, startedText, LINE, ME, makeApp, type TestApp } from "./helpers.js";
+import { DEV, echoWakeUp, FakeClaudeModel, startedText, LINE, ME, makeApp, type TestApp, seedCommittedDays } from "./helpers.js";
 
 const TZ = "America/New_York";
 const PASSWORD = "open sesame";
@@ -45,7 +45,7 @@ beforeEach(async () => {
     now: () => now,
     consoleCoach: { answer: (id, at) => coach!.answer(id, at) },
   });
-  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT" });
+  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT", checker: new FakeClaudeModel("SAFE") });
   scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {
@@ -94,6 +94,8 @@ async function seed(o: { stopped?: boolean; phase?: Tester["phase"] } = {}): Pro
     startDate: "2026-11-02",
     lockedAt: at("2026-11-01", "12:00"),
   });
+  // #445: what they've agreed to, with a step each day as the planning pass designs them.
+  await seedCommittedDays(t.db, tester!, at("2026-11-01", "11:00"), "2026-11-02", 10, "19:00");
   await say(tester!, "inbound", at("2026-11-02", "19:30"), "10 down, page 40");
   await say(tester!, "outbound", at("2026-11-02", "19:31"), "Love it Sam");
   return tester!;
@@ -153,7 +155,7 @@ describe("console chat route", () => {
     expect(system).toContain(CONSOLE_INSTRUCTIONS);
     expect(system).toContain("VOICE PAGE TEXT");
     expect(system).toContain("Them: 10 down, page 40");
-    expect(system).toContain("Locked plan (version 1");
+    expect(system).toContain("# ACCOUNTABILITY STATE");
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
     expect(page.body).toContain("why did she miss Monday?");
     expect(page.body).toContain("Monday was done, page 40.");
@@ -233,8 +235,10 @@ describe("console chat route", () => {
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
     expect(page.body).toContain("note for the coach");
     expect(page.body).toContain("Traveling next week");
-    expect(page.body).toContain("for the coach to bring up");
-    expect(page.body).toContain("Cancel</button>");
+    // #434: the card says who writes it and where it rides, with a quiet ✕ to cancel.
+    expect(page.body).toContain("ZOH writes it");
+    expect(page.body).toContain("next fitting text");
+    expect(page.body).toContain('aria-label="Cancel"');
     expect(page.body).toContain("ZOH is thinking");
     expect(page.body).not.toContain('name="exact"');
   });
@@ -242,7 +246,7 @@ describe("console chat route", () => {
 
 describe("console coach capabilities", () => {
   it("is a list of capabilities, each drafted for a founder to confirm (#155)", () => {
-    expect(Object.keys(CAPABILITIES)).toEqual(["save_note", "add_guidance", "plan_request", "send_text", "suggest_next_step", "propose_plan_change", "decide_suggestion", "cancel", "take_back", "mark_alert"]);
+    expect(Object.keys(CAPABILITIES)).toEqual(["save_note", "add_guidance", "plan_request", "send_text", "suggest_next_step", "propose_plan_change", "decide_suggestion", "cancel", "take_back", "mark_alert", "change_schedule"]);
   });
 
   it("suggest_next_step files the founder's next step as approved by them, shown in the chat as a card (#63)", async () => {
@@ -354,57 +358,25 @@ describe("console coach capabilities", () => {
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
     expect(page.body).toContain("ZOH is thinking");
     model.script("She didn't miss Tuesday.");
-    expect(await createConsoleCoach({ db: t.db, model, voice: "v" }).answer(tester.id, new Date(now.getTime() + 2000))).toMatchObject({ author: COACH_AUTHOR, body: "She didn't miss Tuesday." });
+    expect(await createConsoleCoach({ db: t.db, model, voice: "v", checker: new FakeClaudeModel("SAFE") }).answer(tester.id, new Date(now.getTime() + 2000))).toMatchObject({ author: COACH_AUTHOR, body: "She didn't miss Tuesday." });
   });
 
   it("reads the voice, not the texting coach's rule sections (#196)", async () => {
     const tester = await seed();
     await addThreadLine(t.db, { testerId: tester.id, kind: "founder", author: "Yanni", body: "how's she doing?", at: now });
     model.script("Doing well.");
-    await createConsoleCoach({ db: t.db, model }).answer(tester.id, new Date(now.getTime() + 1000));
+    await createConsoleCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") }).answer(tester.id, new Date(now.getTime() + 1000));
     const system = model.requests.at(-1)!.system[0]!.text;
     expect(system).toContain(`VOICE PAGE (how you text testers)\n${splitVoicePage(loadVoiceDoc()).voice}`);
-    expect(system).not.toContain(PLAN_AGREEMENT);
     expect(system).not.toContain("<!-- rules:");
   });
 
   it("answers nothing when the latest founder line already has an answer", async () => {
     const tester = await seed();
     await chat(tester, "hi");
-    const coach = createConsoleCoach({ db: t.db, model, voice: "v" });
+    const coach = createConsoleCoach({ db: t.db, model, voice: "v", checker: new FakeClaudeModel("SAFE") });
     expect(await coach.answer(tester.id, now)).toBeUndefined();
     expect(model.requests).toHaveLength(1);
-  });
-
-  it("shows a dated step log: past days with how they went, rest days, today and the week ahead", async () => {
-    const tester = await seed();
-    const [plan] = await t.db
-      .update(plans)
-      .set({ days: ["mon", "wed", "fri"], startDate: "2026-10-26" })
-      .where(eq(plans.testerId, tester.id))
-      .returning();
-    await t.db.insert(stepDays).values([
-      { testerId: tester.id, date: "2026-10-28", planId: plan!.id, status: "missed" },
-      { testerId: tester.id, date: "2026-10-30", planId: plan!.id, status: "done_reduced", note: "half" },
-      { testerId: tester.id, date: "2026-11-02", planId: plan!.id, status: "done", step: "20 pages", stepKind: "harder" },
-    ]);
-    const log = await stepLog(t.db, tester, plan!, TUE);
-    const lines = log.split("\n");
-    expect(lines[0]).toBe("Tue, Oct 20: before this plan");
-    expect(lines).toContain("Mon, Oct 26: step day, nothing recorded");
-    expect(lines).toContain("Tue, Oct 27: rest day");
-    expect(lines).toContain("Wed, Oct 28: missed");
-    expect(lines).toContain("Fri, Oct 30: done (smaller version) (half)");
-    // Each day's step with its kind (#88).
-    expect(lines).toContain("Mon, Nov 2 (yesterday): done, step (harder): 20 pages");
-    expect(lines).toContain("Tue, Nov 3 (today): rest day");
-    expect(lines).toContain("Wed, Nov 4 (tomorrow): step day at 19:00");
-    expect(lines.at(-1)).toBe("Tue, Nov 10: rest day");
-
-    // The console coach gets it in its record.
-    await chat(tester, "how's her week?");
-    expect(model.requests[0]!.system.at(-1)!.text).toContain("STEP LOG (their focus goal");
-    expect(model.requests[0]!.system.at(-1)!.text).toContain("Wed, Oct 28: missed");
   });
 
   it("says when ZOH can next reach them", async () => {
@@ -534,9 +506,10 @@ describe("send exactly this, through the dispatcher", () => {
     expect(sentTexts()).toEqual([]);
   });
 
-  it(`never goes past ${MAX_UNANSWERED} unanswered texts from ZOH; goes once they reply`, async () => {
+  // #435 reversed #10's rule 1: the cap holds only texts ZOH starts on its own, never the founders' words.
+  it(`still goes past ${MAX_UNANSWERED} unanswered texts from ZOH`, async () => {
     const tester = await seed();
-    // 3 sent entries (hit the cap). Using schedule_entries, not nudges.
+    // 3 sent entries (ZOH's own cap is hit). Using schedule_entries, not nudges.
     for (let i = 0; i < 3; i++) {
       await t.db.insert(scheduleEntries).values({
         testerId: tester.id,
@@ -549,10 +522,6 @@ describe("send exactly this, through the dispatcher", () => {
     }
     await exact(tester, "Fourth");
     await scheduler.tick(at(TUE, "12:01"));
-    expect(sentTexts()).toEqual([]);
-    await say(tester, "inbound", at(TUE, "12:05"), "sorry, busy day");
-    await say(tester, "outbound", at(TUE, "12:06"), "No worries");
-    await scheduler.tick(at(TUE, "12:10"));
     expect(sentTexts()).toEqual(["Fourth"]);
   });
 
@@ -702,10 +671,10 @@ describe("when a request goes: agreed in the console chat", () => {
     await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Shoes", exact: false, sendNow: false, delivery: "own_text", dueAt: at(TUE, "17:00"), expiresAt: at(TUE, "22:00"), at: now });
     await addRequest(t.db, { testerId: tester.id, author: "Yanni", body: "Article", exact: false, sendNow: false, delivery: "morning", at: now });
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
-    expect(page.body).toContain("its own text");
+    expect(page.body).toContain("Text to Sam");
     expect(page.body).toContain("at Nov 3, 5:00 PM");
     expect(page.body).toContain("dropped if not out by Nov 3, 10:00 PM");
-    expect(page.body).toContain("with the morning text");
+    expect(page.body).toContain("morning text");
   });
 });
 
@@ -909,7 +878,8 @@ describe("#69: marking an alert from the chat", () => {
     expect(draft!.body).toContain("Mark reviewed");
     await confirmNewest(tester);
     expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, alert!.id)))[0]).toMatchObject({ seenBy: "Yanni" });
-    expect((await t.db.select().from(plans).where(eq(plans.id, plan!.id)))[0]!.needsReview).toBe(false);
+    // #445: the old plan row is history: nothing writes to it.
+    expect((await t.db.select().from(plans).where(eq(plans.id, plan!.id)))[0]!.needsReview).toBe(true);
   });
 });
 
@@ -942,7 +912,8 @@ describe("#214: drafts under Needs You", () => {
     expect(html).toContain("Safe travels!");
     expect(html).toContain(`/drafts/${draft.id}/confirm`);
     expect(html).toContain(`/drafts/${draft.id}/cancel`);
-    expect(html).toContain(`draft [${draft.id.slice(0, 8)}]`);
+    // #434: the card no longer shows the draft's code.
+    expect(html).not.toContain(`draft [${draft.id.slice(0, 8)}]`);
     expect(html).toContain('<span class="badge">3</span>');
     expect(await t.db.select().from(suggestions)).toEqual([]);
     expect((await t.db.select().from(plans).where(eq(plans.testerId, tester.id)))[0]!.stepTime).toBe("19:00");
@@ -954,7 +925,7 @@ describe("#214: drafts under Needs You", () => {
     const tester = await seed();
     const draft = await draftPlanChange(tester);
     const before = await updates(tester, [draft.id]);
-    expect(before.cards![0]!.html).toContain("Do it");
+    expect(before.cards![0]!.html).toContain(">Approve<");
     expect(needsYou(before.side.html)).toContain(`/drafts/${draft.id}/confirm`);
     expect((await post(`/console/testers/${tester.id}/drafts/${draft.id}/confirm`, {}, cookieFor("Stamati"))).statusCode).toBe(303);
     const html = await page(tester);
@@ -1030,12 +1001,12 @@ describe("#214: when ZOH asks about a founder's proposal", () => {
   // Mapped replacement: the console creates a schedule entry when the suggestion is queued.
   // The wake-up writes each entry; entries within 30 min wake together.
   // Deleted: '"now": the card says so; ZOH's own text asks it within a minute, once; the plan waits for their answer'
-  //   - The entry is created by createNowEntry; the dispatcher sends it. The suggestion-outcome bridge
-  //     (marking outcome "delivered" when the entry sends) is not yet wired.
+  //   - The entry is created by createNowEntry; the dispatcher sends it alone and marks the next step raised (#434,
+  //     test/founder-next-step-context.test.ts).
   // Deleted: '"now" mid-conversation: the reply carries it; after 10 quiet minutes it goes on its own'
   //   - The dispatcher blocks on "reply in progress" (2 min) then sends when clear.
   // Deleted: '"morning": never in a reply; the next morning text carries it, a rest day's included'
-  //   - The entry is created by createMorningEntry; the dispatcher sends it.
+  //   - #434: no entry (it went out on its own within a minute): it waits on the sheet for the morning text.
   // Deleted: '"morning" after a miss: the after-a-miss kickoff doesn't carry it; the next ordinary one does'
   //   - The planner decides when to place the entry; the dispatcher sends entries when due.
 

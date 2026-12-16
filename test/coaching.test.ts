@@ -11,7 +11,7 @@ import { consoleMessages, messages, plans, testers, type Tester } from "../src/d
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import { zonedTime } from "../src/time.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
-import { ME, makeApp, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, makeApp, type TestApp } from "./helpers.js";
 
 // #158: the Coaching card: the team's lasting guidance, their own style requests, what ZOH learned, with a history.
 
@@ -91,7 +91,7 @@ async function said(tester: Tester, content: string, when: Date) {
 }
 async function savePreference(tester: Tester, preference: string, extra: Record<string, unknown> = {}) {
   const m = await said(tester, preference, now);
-  const result = await runMemoryTool(t.db, await fresh(tester), "save_preference", { preference, ...extra }, { at: now, budget: budget(), sourceMessageId: m.id });
+  const result = await runMemoryTool(t.db, await fresh(tester), "save_preference", { preference, ...extra }, { at: now, budget: budget(), sourceMessageId: m.id, checker: new FakeClaudeModel("SAFE") });
   expect(result.ok).toBe(true);
 }
 describe("team guidance on the Coaching card", () => {
@@ -174,7 +174,8 @@ describe("team guidance on the Coaching card", () => {
     await savePreference(tester, "no emojis");
     const res = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}?tab=progress`, headers: { cookie: cookie("Yanni") } });
     expect(res.statusCode).toBe(200);
-    for (const text of [">Coaching Preferences</h2>", "More curious with her", "no emojis", "texted", "Saved plan settings", "10 pages", "19:00", "photo"]) expect(res.body).toContain(text);
+    // #465 N14: commitments replace the saved plan settings on the coaching card.
+    for (const text of [">Coaching Preferences</h2>", "More curious with her", "no emojis", "texted", "Commitments"]) expect(res.body).toContain(text);
   });
 
   it("the card sits folded at the top of the Progress tab, not on Memory, and a change lands back on it", async () => {
@@ -185,7 +186,8 @@ describe("team guidance on the Coaching card", () => {
     const card = progress.indexOf(`<details id="coaching"`);
     expect(card).toBeGreaterThan(-1);
     expect(progress.slice(card, progress.indexOf(">", card))).not.toContain(" open");
-    expect(card).toBeLessThan(progress.indexOf("10 pages"));
+    // #465 N14: the card shows commitments; check it's above the step log heading.
+    expect(card).toBeLessThan(progress.indexOf("Step log"));
     expect(await tab("memory")).not.toContain(`id="coaching"`);
     const res = await post(`/console/testers/${tester.id}/coaching/guidance`, { text: "More curious with her" });
     expect(res.headers.location).toBe(`/console/testers/${tester.id}?tab=progress#coaching`);
@@ -213,7 +215,7 @@ describe("clearing", () => {
     const tester = await seed();
     await addGuidance(t.db, tester, "Her dad's sick, go easy on misses", "Yanni", now);
     await savePreference(tester, "no emojis");
-    const result = await runMemoryTool(t.db, await fresh(tester), "forget", { everything: true }, { at: now, budget: budget() });
+    const result = await runMemoryTool(t.db, await fresh(tester), "forget", { everything: true }, { at: now, budget: budget(), checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect(await listGuidance(t.db, tester.id)).toEqual([]);
     expect((await fresh(tester)).styleNotes).toBe("");

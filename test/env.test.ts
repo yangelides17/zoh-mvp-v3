@@ -13,7 +13,7 @@ import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { envReply, owns, parseEnv, routeOf, versionLabel, type AppEnv, type Routing } from "../src/testers/env.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
-import { DEV, FakeClaudeModel, LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp } from "./helpers.js";
+import { DEV, FakeClaudeModel, LINE, ME, inboundEvent, makeApp, postWebhook, echoWakeUp, fakePlannerTick, entryMoment, type TestApp, seedCommittedDays } from "./helpers.js";
 import { syncRuleDefaults } from "../src/schedule/seed.js";
 import { scheduleEntries } from "../src/db/schema.js";
 
@@ -260,6 +260,8 @@ describe("texts ZOH starts follow the route", () => {
     await syncRuleDefaults(t.db);
     const dev = await devTester("staging");
     const full = (await getTester(t.db, dev.id))!;
+    // #445: what they've agreed to, with a step each day as the planning pass designs them.
+    await seedCommittedDays(t.db, full, at("2026-11-01", "11:00"), "2026-11-02", 3, "19:00");
     await t.db.insert(messages).values([
       { direction: "inbound", contactNumber: DEV, content: "I'm in", createdAt: at("2026-11-01", "11:59") },
       { direction: "outbound", contactNumber: DEV, content: "LET'S GO", createdAt: at("2026-11-01", "12:00") },

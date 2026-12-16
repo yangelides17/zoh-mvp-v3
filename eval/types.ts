@@ -178,6 +178,8 @@ export const seedSchema = z.object({
                 detail: z.string().optional(),
                 when: z.string().optional(),
                 status: z.enum(["current", "expired", "open", "done", "dropped"]).default("current"),
+                /** #422: a file pointer on this entry — the file is created from seed.files by matching file_ref. */
+                file_ref: z.string().optional(),
               }),
             )
             .default([]),
@@ -185,6 +187,13 @@ export const seedSchema = z.object({
       ),
       daily: z.array(z.object({ date: z.string(), summary: z.string() })).default([]),
       forget_topics: z.array(z.string()).default([]),
+      /** #422: files to seed, referenced by entries' file_ref field. */
+      files: z.array(z.object({
+        ref: z.string(),
+        kind: z.string().default("document"),
+        summary: z.string().optional(),
+        chunks: z.array(z.object({ heading: z.string().optional(), text: z.string() })).default([]),
+      })).default([]),
     })
     .optional(),
   /**

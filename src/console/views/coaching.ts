@@ -60,10 +60,9 @@ export function coachingCardHtml(card: CoachingCard, testerId: string): string {
         )
         .join("")}</ul>`
     : `<p class="muted">No recent notes.</p>`;
-  const p = card.plan;
-  const plan = p
-    ? `<div>${esc(p.step)}</div><div class="muted">${esc(p.days.join(" "))} at ${esc(p.stepTime)}${p.place ? `, ${esc(p.place)}` : ""} · proof: ${esc(p.proof)}${p.proofNote ? ` (${esc(p.proofNote)})` : ""} · v${esc(p.version)}</div>`
-    : `<div class="muted">No plan locked yet.</div>`;
+  const commitmentHtml = card.commitments.length
+    ? card.commitments.map((c) => `<div>${esc(c.text)}${c.rhythms.length ? `<div class="muted">${c.rhythms.map(esc).join("; ")}</div>` : ""}</div>`).join("")
+    : `<div class="muted">No open commitments.</div>`;
   const quiet = `<div class="muted">Quiet hours ${esc(card.quiet.start)} to ${esc(card.quiet.end)} (${card.quiet.chosen ? "they chose these" : "default"})</div>`;
   const history = card.history.length ? `<ul>${card.history.map(change).join("")}</ul>` : `<p class="muted">No changes yet.</p>`;
   return `<details id="coaching" class="card coaching"><summary><h2 style="display:inline">Coaching Preferences</h2></summary>
@@ -71,6 +70,6 @@ export function coachingCardHtml(card: CoachingCard, testerId: string): string {
 <h3>Their style requests</h3>${style}
 <h3>Learned preferences</h3>${learned}
 <h3>Recent notes</h3>${notes}
-<h3>Saved plan settings</h3>${plan}${quiet}<p class="muted"><a href="#plans">Plan versions</a> · to change them, ask in console chat (the tester agrees first).</p>
+<h3>Commitments</h3>${commitmentHtml}${quiet}<p class="muted">To change them, ask in console chat (the tester agrees first).</p>
 <details><summary><h3 style="display:inline">History</h3></summary>${history}</details></details>`;
 }

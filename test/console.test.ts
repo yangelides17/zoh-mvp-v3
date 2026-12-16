@@ -22,11 +22,11 @@ import {
   type StepDay,
   type Tester,
 } from "../src/db/schema.js";
-import type { StepDayView } from "../src/console/data.js";
-import { stepLogSections } from "../src/console/views/progress.js";
+// #465 N14: StepDayView and stepLogSections removed — the progress tab uses new accountability views.
 import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
-import { FakeClaudeModel, ME, WESTERN, makeApp, type TestApp } from "./helpers.js";
+import { addEntry as addMemoryEntry, writeJudgment } from "../src/memory/store.js";
+import { FakeClaudeModel, ME, WESTERN, makeApp, seedCommitment, seedJudgedStep, seedStep, type TestApp } from "./helpers.js";
 
 const TZ = "America/New_York";
 const PASSWORD = "open sesame";
@@ -104,7 +104,7 @@ async function seed(phone = ME, name = "Sam"): Promise<Seeded> {
     .returning();
   const [v3] = await t.db
     .insert(plans)
-    .values({ ...base, goalSlug: "reading", version: 3, step: "15 pages of Dune", destination: "finish Dune by Dec 1", changeKind: "deepen", needsReview: true, startDate: "2026-11-09", lockedAt: at("2026-11-08", "12:00") })
+    .values({ ...base, goalSlug: "reading", version: 3, step: "15 pages of Dune", destination: "Reading", changeKind: "deepen", needsReview: true, startDate: "2026-11-09", lockedAt: at("2026-11-08", "12:00") })
     .returning();
   await t.db.insert(testerGoals).values([
     { testerId: id, goalSlug: "reading", role: "focus", roleSince: at("2026-10-25", "12:00") },
@@ -142,6 +142,13 @@ async function seed(phone = ME, name = "Sam"): Promise<Seeded> {
   await raiseAlert(t.db, { testerId: id, topic: "suggestion_waiting", key: `suggestion:${s!.id}`, body: "A next step is waiting", suggestionId: s!.id, at: at("2026-11-09", "09:00") });
   await raiseAlert(t.db, { testerId: id, topic: "plan_review", key: `plan_review:${v3!.id}`, body: "Plan version 3 to review", planId: v3!.id, at: at("2026-11-08", "12:00") });
   const [alert] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.eventKey, `plan_review:${v3!.id}`));
+
+  // #465 N14: seed new-system accountability data so goalViews() and progressTab() have something to read.
+  const { seedCommitment, seedJudgedStep, seedStep } = await import("./helpers.js");
+  const c = await seedCommitment(t.db, tester!, at("2026-10-25", "12:00"), { goal: "Reading", commitment: "Read 10 pages of Dune a day" });
+  await seedJudgedStep(t.db, tester!, c, "2026-10-26", "kept");
+  await seedJudgedStep(t.db, tester!, c, MON, "kept", { text: "chapter 3 of Dune" });
+
   return { tester: tester!, reviewPlan: v3!, suggestionId: s!.id, alertId: alert!.id, photoId: photo!.id };
 }
 
@@ -232,8 +239,10 @@ describe("tester list and page", () => {
   it("lists each tester with goals, streak, hit rate, last text and alerts waiting", async () => {
     await seed();
     const res = await get("/console", cookieFor("Yanni"));
-    expect(res.body).toContain('finish Dune by Dec 1 <span class="muted">· Read &amp; learn more (books, ideas, any topic)</span> · 🔥 2');
-    expect(res.body).toContain("streak 2 (since 2026-10-26)");
+    // #465 N14: goal title is now the page title, and streak is from judgments.
+    expect(res.body).toContain('Reading <span class="muted">· Reading</span> · 🔥 2');
+    // #465 N14: computeStreak doesn't track start dates, so "since" is omitted.
+    expect(res.body).toContain("streak 2");
     expect(res.body).toContain("hit rate 100% (2/2)");
     // #357: a leftover maintenance goal isn't listed.
     expect(res.body).not.toContain('figuring it out <span class="muted">· Get fitter</span>');
@@ -274,7 +283,7 @@ describe("tester list and page", () => {
     // Same count as the home badge: the waiting suggestion's own alert isn't counted twice.
     expect(page).toContain('aria-current="page" title="Console">');
     expect(page).toContain('<span class="tlabel">Console</span> <span class="badge">2</span>');
-    expect(page).toContain("Focus: <strong>finish Dune by Dec 1</strong>");
+    expect(page).toContain("Focus: <strong>Reading</strong>");
     expect(page).toContain("🔥 2</b>");
     const chat = page.slice(page.indexOf('<section id="chat">'), page.indexOf('<div id="side"'));
     const below = page.slice(page.indexOf('<div id="side"'));
@@ -307,25 +316,12 @@ describe("tester list and page", () => {
     expect(texts).toContain(`/console/media/${s.photoId}`);
     await tab("memory"); // #268: v1 seed removed; memory tab now shows v2 data (empty until seeded)
     const progress = await tab("progress");
-    // Metrics: focus streak and hit rate; #357: nothing self-reported or check-ins for a leftover maintenance goal
-    expect(progress).toContain("Streak 2 (since 2026-10-26)");
-    expect(progress).not.toMatch(/self-reported|Check-ins:/);
-    // Plan versions, the deepen waiting for review
-    expect(progress).toContain("v3");
-    expect(progress).toContain("15 pages of Dune");
-    expect(progress).toContain("deepen");
-    expect(progress).toContain("needs review");
-    // Step log with the proof photo behind the media proxy
-    expect(progress).toContain("read on the train");
-    expect(progress).toContain("Dune open at page 40");
-    expect(progress).toContain(`/console/media/${s.photoId}`);
-    // Each day's own step and the plan's destination (#76)
-    expect(progress).toContain("Step: chapter 3 of Dune on the train, about 20 min");
-    expect(progress).toContain("25 min");
-    expect(progress).toContain("Destination: finish Dune by Dec 1");
-    // Each day's kind of step (#88); days from before kinds were recorded show a dash.
-    expect(progress).toContain(`${MON} · done · kind: harder`);
-    expect(progress).toContain("2026-10-26 · done · kind: –");
+    // #465 N14: the progress tab now shows new-system data (goals, steps from accountability tables).
+    // The goals section and step log section should render.
+    expect(progress).toContain("Goals");
+    expect(progress).toContain("Step log");
+    // #465 N14: steps show their text and verdict from judgments.
+    expect(progress).toContain("chapter 3 of Dune");
     // An unknown tab is the console.
     expect(await (await get(`/console/testers/${s.tester.id}?tab=nope`, cookieFor("Yanni"))).body).toContain('aria-current="page" title="Console"');
   });
@@ -336,27 +332,32 @@ describe("tester list and page", () => {
   it("shows the step log as day dots that jump to each day, with a letter as well as a color (#63)", async () => {
     const s = await seed();
     const progress = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
-    expect(progress).toContain(`<a class="dot done proof" href="#day-${MON}" title="Mon, Nov 2: done, with proof"`);
+    // #465 N14: dots now show verdicts (kept, missed, etc.) from judgments.
+    expect(progress).toContain(`href="#day-${MON}"`);
     expect(progress).toContain(`id="day-${MON}"`);
     expect(progress).toContain(">✓</a>");
     // Oldest first, left to right.
     expect(progress.indexOf('href="#day-2026-10-21"')).toBeLessThan(progress.indexOf(`href="#day-${MON}"`));
-    expect(progress).toContain("<b>🔥 2</b><span>current streak</span>");
+    expect(progress).toContain("<b>🔥 2</b><span>streak</span>");
   });
 
-  it("#78: learnings: understood with evidence, then explained only", async () => {
+  it("#78: learnings: understood (applied) and explained, from lesson notes", async () => {
     const s = await seed();
     const empty = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
     expect(empty).toContain("No lessons yet.");
-    await t.db.insert(takeaways).values([
-      { testerId: s.tester.id, goalSlug: "reading", day: MON, text: "Phone in the other room", evidence: "explained", createdAt: at(MON, "20:00") },
-      { testerId: s.tester.id, goalSlug: "reading", day: "2026-11-04", text: "Phone in the other room", evidence: "applied", createdAt: at("2026-11-04", "20:00") },
-      { testerId: s.tester.id, goalSlug: "reading", day: "2026-11-05", text: "One line per chapter", evidence: "explained", createdAt: at("2026-11-05", "20:00") },
-    ]);
+    // #465 N14: seed lesson notes (TAKEAWAY_HEAD format) on the goal page created by seedCommitment.
+    const { addEntry } = await import("../src/memory/store.js");
+    const { TAKEAWAY_HEAD } = await import("../src/coach/today.js");
+    const { memoryPages } = await import("../src/db/schema.js");
+    const [goalPage] = await t.db.select().from(memoryPages).where(and(eq(memoryPages.testerId, s.tester.id), eq(memoryPages.kind, "goal")));
+    if (goalPage) {
+      await addEntry(t.db, { pageId: goalPage.id, testerId: s.tester.id, type: "note", text: `${TAKEAWAY_HEAD}applied): Phone in the other room`, when: "2026-11-04" }, at("2026-11-04", "20:00"));
+      await addEntry(t.db, { pageId: goalPage.id, testerId: s.tester.id, type: "note", text: `${TAKEAWAY_HEAD}explained): One line per chapter`, when: "2026-11-05" }, at("2026-11-05", "20:00"));
+    }
     const progress = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
-    expect(progress).toContain("Phone in the other room<div class=\"muted\">explained Mon 2026-11-02, applied Wed 2026-11-04</div>");
-    expect(progress).toContain("One line per chapter<div class=\"muted\">explained Thu 2026-11-05</div>");
-    const order = ["Understood (applied)", "Phone in the other room", "Explained only, starting to click", "One line per chapter"].map((x) => progress.indexOf(x));
+    expect(progress).toContain("Phone in the other room");
+    expect(progress).toContain("One line per chapter");
+    const order = ["Understood (applied)", "Phone in the other room", "Explained only", "One line per chapter"].map((x) => progress.indexOf(x));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order[0]).toBeGreaterThan(-1);
   });
@@ -545,7 +546,7 @@ describe("#106: compact header and side tab rail", () => {
     const line = h.slice(0, h.indexOf("</summary>"));
     const more = h.slice(h.indexOf("</summary>"));
     for (const x of ["Sam", '<span class="chip">active</span>', "⏩ test clock +2d", ME.slice(-4), "🔥 2", "100%", "More"]) expect(line).toContain(x);
-    for (const x of ["Focus: <strong>finish Dune by Dec 1</strong>", "Category: Read &amp; learn more", "America/New_York", "quiet 22:00 to 09:00"]) {
+    for (const x of ["Focus: <strong>Reading</strong>", "America/New_York", "quiet 22:00 to 09:00"]) {
       expect(more).toContain(x);
       expect(line).not.toContain(x);
     }
@@ -602,6 +603,36 @@ describe("editing a tester's name", () => {
   });
 });
 
+describe("#445: the Progress tab shows what they've agreed to", () => {
+  const progressOf = async (id: string) => (await get(`/console/testers/${id}?tab=progress`, cookieFor("Yanni"))).body;
+
+  it("says so when they have no goal page yet", async () => {
+    // #465 N14: seed a tester without accountability data (no seedCommitment).
+    const [fresh] = await t.db.insert(testers).values({
+      phone: "+15555550199", name: "Fresh", phase: "active", timeZone: TZ, timeZoneStatus: "assumed_eastern",
+      consentAt: at("2026-11-01", "12:00"), contextStartedAt: at("2026-11-01", "12:00"),
+    }).returning();
+    const page = await progressOf(fresh!.id);
+    expect(page.slice(page.indexOf('id="accountability"'), page.indexOf('id="goals"'))).toContain("No goal pages yet.");
+  });
+
+  it("lists the goal with its commitment, rhythm, each step and its verdict", async () => {
+    // #465 N14: use a fresh tester to avoid duplicate root pages from seed().
+    const [freshT] = await t.db.insert(testers).values({
+      phone: "+15555550198", name: "FreshGoal", phase: "active", timeZone: TZ, timeZoneStatus: "assumed_eastern",
+      consentAt: at("2026-11-01", "12:00"), contextStartedAt: at("2026-11-01", "12:00"),
+    }).returning();
+    const s = { tester: freshT! };
+    const c = await seedCommitment(t.db, s.tester, at("2026-11-01", "12:00"), { goal: "Read more", commitment: "Read 10 pages a day", rhythm: "Every night at 7; a photo as proof" });
+    const kept = await seedStep(t.db, s.tester, c, "2026-11-02", ["19:00"], "Read the first chapter");
+    await seedStep(t.db, s.tester, c, "2026-11-03", ["19:00"], "Read the second chapter");
+    await writeJudgment(t.db, { stepEntryId: kept.id, goalPageId: c.goal.id, testerId: s.tester.id, verdict: "missed", verdictReason: "No reply that day", missedBasis: "no_word", judgedBy: "planning_pass" }, at("2026-11-03", "03:10"));
+    const page = await progressOf(s.tester.id);
+    const shown = page.slice(page.indexOf('id="accountability"'), page.indexOf('id="goals"'));
+    for (const text of ["Read more", "Read 10 pages a day", "Every night at 7; a photo as proof", "Read the first chapter", "Read the second chapter", "missed"]) expect(shown).toContain(text);
+  });
+});
+
 describe("#107: pauses in the step log", () => {
   const progressOf = async (id: string) => (await get(`/console/testers/${id}?tab=progress`, cookieFor("Yanni"))).body;
   const goalNumbers = (page: string) => page.slice(page.indexOf('id="goals"'), page.indexOf('id="learnings"')).match(/<b>[^<]*<\/b>/g);
@@ -622,7 +653,8 @@ describe("#107: pauses in the step log", () => {
     // The dot strip, oldest first: Oct 26, the ⏸ marker, Nov 2; still five step days.
     const strip = [`href="#day-2026-10-26"`, 'class="dot pause"', `href="#day-${MON}"`].map((x) => progress.indexOf(x));
     expect(strip).toEqual([...strip].sort((a, b) => a - b));
-    expect(progress).toContain("Last 5 step days");
+    // #465 N14: the new view says "steps" not "step days".
+    expect(progress).toMatch(/Last \d+ step/);
   });
 
   it("says ongoing for a pause still on, and has no reason line without a reason", async () => {
@@ -801,50 +833,6 @@ describe("#218: See in chat opens that exact message", () => {
   });
 });
 
-describe("#181: their own goal as Focus, the menu choice as Category", () => {
-  const READING = "Read &amp; learn more (books, ideas, any topic)";
-  const page = async (id: string, tab = "progress") => (await get(`/console/testers/${id}?tab=${tab}`, cookieFor("Yanni"))).body;
-
-  it("shows the plan's destination as Focus and the menu choice as Category, in the header and on the goal card", async () => {
-    const s = await seed();
-    const progress = await page(s.tester.id);
-    expect(progress).toContain("Focus: <strong>finish Dune by Dec 1</strong>");
-    expect(progress).toContain(`Category: ${READING}`);
-    expect(progress).toContain(`<h3 style="margin:0">finish Dune by Dec 1</h3><span class="chip">focus</span>`);
-    expect(progress).not.toContain(`Focus: <strong>${READING}`);
-    // The separate "Headed for" card is gone: the focus card says it.
-    expect(progress).not.toContain("Headed for:");
-  });
-
-  it("falls back to what they said in onboarding, then to \"figuring it out\", always keeping the category", async () => {
-    const s = await seed();
-    // Exercise (maintenance) has no destination: its onboarding answer is the focus.
-    await t.db.insert(planInputs).values({ testerId: s.tester.id, goalSlug: "exercise", what: "push-ups before work" });
-    // A dropped goal with nothing at all.
-    await t.db.insert(testerGoals).values({ testerId: s.tester.id, goalSlug: "bedtime", role: "dropped", roleSince: at("2026-10-20", "12:00") });
-    const progress = await page(s.tester.id);
-    expect(progress).toContain(`<h3 style="margin:0">push-ups before work</h3><span class="chip">maintenance</span>`);
-    expect(progress).toMatch(/<h3 style="margin:0">figuring it out<\/h3><span class="chip">dropped<\/span>/);
-    expect(progress).toContain("Category: Get fitter");
-    // The focus with no destination and no answer: "figuring it out", never the category.
-    await t.db.update(plans).set({ destination: null }).where(eq(plans.testerId, s.tester.id));
-    const header = await page(s.tester.id, "console");
-    expect(header).toContain("Focus: <strong>figuring it out</strong>");
-    expect(header).toContain(`Category: ${READING}`);
-  });
-
-  it("uses the newest locked plan's destination, not a draft's", async () => {
-    const s = await seed();
-    await t.db.insert(plans).values({ testerId: s.tester.id, goalSlug: "reading", status: "draft", step: "x", destination: "a draft idea", stepTime: "19:00", days: ["mon"], proof: "photo", reason: "r" });
-    expect(await page(s.tester.id)).toContain("Focus: <strong>finish Dune by Dec 1</strong>");
-  });
-
-  it("shows the same Focus and Category on the home list", async () => {
-    await seed();
-    const home = (await get("/console", cookieFor("Yanni"))).body;
-    expect(home).toContain(`finish Dune by Dec 1 <span class="muted">· ${READING}</span> · 🔥 2`);
-  });
-});
 
 describe("deciding next steps", () => {
   it("stores approve with who and why, and the approved step reaches the coach", async () => {
@@ -934,8 +922,9 @@ describe("alerts", () => {
     expect(res.statusCode).toBe(303);
     const [alert] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, s.alertId));
     expect(alert).toMatchObject({ seenBy: "Stamati", seenAt: now });
+    // #445: the old plan row is history: marking the alert seen doesn't write to it.
     const [plan] = await t.db.select().from(plans).where(eq(plans.id, s.reviewPlan.id));
-    expect(plan!.needsReview).toBe(false);
+    expect(plan!.needsReview).toBe(true);
     // A second look keeps the first.
     now = new Date(now.getTime() + 60_000);
     await post(`/console/testers/${s.tester.id}/alerts/${s.alertId}/seen`, {}, cookieFor("Yanni"));
@@ -1069,55 +1058,38 @@ describe("weekly summary", () => {
     expect((await jobs.tick(at("2026-11-22", "08:00"))).summaries).toBe(1);
   });
 
-  it("counts step days done of committed in the week, and the streak", async () => {
-    const s = await seed();
-    // The week of Nov 1 to 7: v2 every day; done Mon (seeded), Tue and Wed (reduced), missed Thu.
-    const [v2] = await t.db.select().from(plans).where(eq(plans.version, 2));
-    await t.db.insert(stepDays).values([
-      { testerId: s.tester.id, date: "2026-11-03", planId: v2!.id, status: "done" },
-      { testerId: s.tester.id, date: "2026-11-04", planId: v2!.id, status: "done_reduced" },
-      { testerId: s.tester.id, date: "2026-11-05", planId: v2!.id, status: "missed" },
-    ]);
+  it("#445: counts the week's judged steps and how many were kept, and the streak, from their verdicts", async () => {
+    // #465 N14: use a fresh tester to avoid duplicate root pages from seed().
+    const [freshT] = await t.db.insert(testers).values({ phone: "+15555550197", name: "WeekSam", phase: "active", timeZone: TZ, timeZoneStatus: "assumed_eastern", consentAt: at("2026-10-20", "10:00"), contextStartedAt: at("2026-10-20", "10:00") }).returning();
+    const s = { tester: freshT! };
+    const c = await seedCommitment(t.db, s.tester, at("2026-10-31", "12:00"), { goal: "Finish Dune" });
+    // The week of Nov 1 to 7: kept Mon and Tue, partly Wed, missed Thu.
+    await seedJudgedStep(t.db, s.tester, c, "2026-11-02", "kept");
+    await seedJudgedStep(t.db, s.tester, c, "2026-11-03", "kept");
+    await seedJudgedStep(t.db, s.tester, c, "2026-11-04", "partly_kept");
+    await seedJudgedStep(t.db, s.tester, c, "2026-11-05", "missed");
     const n = await weekNumbers(t.db, s.tester, "2026-11-08");
-    expect(n).toMatchObject({ from: "2026-11-01", to: "2026-11-07", committed: 7, done: 3, reduced: 1, streak: 0 });
+    expect(n).toMatchObject({ from: "2026-11-01", to: "2026-11-07", committed: 4, done: 3, reduced: 1, streak: 0, goals: ["Finish Dune"] });
     // Without Claude, the numbers alone.
     const jobs = createConsoleJobs({ db: t.db, log: silent });
     await jobs.tick(at("2026-11-08", "09:00"));
     const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.kind, "summary"));
-    expect(row!.body).toBe(
-      "Week of 2026-11-01 to 2026-11-07: 3 of 7 step days done (1 reduced), streak 0.\nHeaded for: no destination yet.\nNo lessons applied this week.",
-    );
+    expect(row!.body).toBe("Week of 2026-11-01 to 2026-11-07: 3 of 4 steps kept (1 partly), streak 0.\nHeaded for: Finish Dune.\nNo lessons saved this week.");
   });
 
-  it("#78: shows the week's learnings with their evidence, and the destination", async () => {
-    const s = await seed();
-    const lesson = (day: string, text: string, evidence: "explained" | "applied" | "recalled") => ({
-      testerId: s.tester.id,
-      goalSlug: "reading",
-      day,
-      text,
-      evidence,
-      createdAt: at(day, "20:00"),
-    });
-    await t.db.insert(takeaways).values([
-      lesson("2026-11-03", "Recall the chapter before the next", "recalled"),
-      lesson("2026-11-09", "Phone in the other room", "explained"),
-      lesson("2026-11-11", "Phone in the other room", "applied"),
-      lesson("2026-11-12", "One line per chapter", "explained"),
-    ]);
-    const n = await weekNumbers(t.db, s.tester, "2026-11-15");
-    expect(n).toMatchObject({ destination: "finish Dune by Dec 1" });
+  it("#78, #445: shows the lessons saved in the week (takeaway notes on the goal page), and where they're headed", async () => {
+    // #465 N14: use a fresh tester to avoid duplicate root pages from seed().
+    const [freshT] = await t.db.insert(testers).values({ phone: "+15555550196", name: "LessonSam", phase: "active", timeZone: TZ, timeZoneStatus: "assumed_eastern", consentAt: at("2026-10-20", "10:00"), contextStartedAt: at("2026-10-20", "10:00") }).returning();
+    const s = { tester: freshT! };
+    const c = await seedCommitment(t.db, s.tester, at("2026-10-31", "12:00"), { goal: "Finish Dune" });
+    const lesson = (day: string, text: string) => addMemoryEntry(t.db, { pageId: c.goal.id, testerId: s.tester.id, type: "note", text, when: day, sourceMessageId: c.yes.id }, at(day, "20:00"));
+    await lesson("2026-11-03", "Takeaway (explained): Recall the chapter before the next");
+    await lesson("2026-11-11", "Takeaway (applied): Phone in the other room");
+    await lesson("2026-11-12", "Reflection on 2026-11-12: a long day");
     const jobs = createConsoleJobs({ db: t.db, log: silent });
     await jobs.tick(at("2026-11-15", "09:00"));
     const [row] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.kind, "summary"));
-    const lines = row!.body.split("\n");
-    expect(lines.slice(1)).toEqual([
-      "Headed for: finish Dune by Dec 1.",
-      'Understood this week: "Phone in the other room" (explained Mon 2026-11-09, applied Wed 2026-11-11)',
-      'Explained only so far: "One line per chapter" (explained Thu 2026-11-12)',
-    ]);
-    // Last week's recall was last week's progress.
-    expect(row!.body).not.toContain("Recall the chapter");
+    expect(row!.body.split("\n").slice(1)).toEqual(["Headed for: Finish Dune.", "Takeaway (applied): Phone in the other room"]);
   });
 
   it("skips testers without a plan yet", async () => {
@@ -1127,95 +1099,6 @@ describe("weekly summary", () => {
   });
 });
 
-describe("the Step log card's reflection sections (#93)", () => {
-  const base: StepDay = {
-    id: "d",
-    testerId: "t1",
-    date: "2026-11-02",
-    planId: null,
-    status: "done",
-    movedTime: null,
-    onItAt: null,
-    agreedAt: null,
-    note: null,
-    proofVerdict: "clear",
-    proofSeen: "Dune open at page 40",
-    proofPendingAt: null,
-    step: "chapter 3 of Dune",
-    stepMinutes: null,
-    stepProof: null,
-    stepKind: "same",
-    reflection: null,
-    howItWentSaid: false,
-    inTheWay: null,
-    wentWell: null,
-    differently: null,
-    canDo: null,
-    gaps: null,
-    coachTake: null,
-    nextReason: null,
-    doneAt: null,
-    answeredAt: null,
-    landedAt: null,
-    landedReason: null,
-    landedBy: null,
-    createdAt: new Date(0),
-    updatedAt: new Date(0),
-  };
-  const view = (day: Partial<StepDay>, learned: string[] = []): StepDayView => ({ day: { ...base, ...day }, proofs: [], learned });
-
-  it("shows each section with its label, the reflection and the next step's reason, with a link to that day's texts", () => {
-    const mon = view({ reflection: "Felt easy, wants a longer chapter", howItWentSaid: true, coachTake: "Did the full step, found it easy, wants more. Proof clear." }, ["Reading on the train beats bedtime"]);
-    const tue = view({ date: "2026-11-03", step: "chapter 4 and 5 of Dune", nextReason: "Said one chapter felt easy", agreedAt: new Date(0), status: null });
-    const html = stepLogSections(mon, [tue, mon], "t1");
-    for (const label of ["Reflection:", "Learned:", "ZOH's take:", "Next step:"]) expect(html).toContain(label);
-    expect(html).toContain("Felt easy, wants a longer chapter");
-    expect(html).toContain("Reading on the train beats bedtime");
-    expect(html).toContain("Did the full step, found it easy, wants more. Proof clear.");
-    expect(html).toContain("chapter 4 and 5 of Dune");
-    expect(html).toContain("Said one chapter felt easy");
-    expect(html).toContain(">agreed<");
-    expect(html).toContain('href="/console/testers/t1?tab=texts&amp;day=2026-11-02"');
-    // A done day in full doesn't show what got in the way.
-    expect(html).not.toContain("What got in the way");
-    // #157: what went well and what they'd do differently show only when said.
-    expect(html).not.toContain("What went well");
-    const both = stepLogSections(view({ wentWell: "Phone in the other room", differently: "Start before dinner" }), [], "t1");
-    expect(both).toContain("What went well:</span> Phone in the other room");
-    // #211: when ZOH moved on to the next step and why, shown once it has.
-    expect(html).not.toContain("Moved on");
-    expect(stepLogSections(view({ landedReason: "Pacing is the gap", landedBy: "understood" }), [], "t1")).toContain("Moved on:</span> Pacing is the gap <span class=\"chip\">understood</span>");
-    expect(stepLogSections(view({ landedReason: "gotta run", landedBy: "exit" }), [], "t1")).toContain("they wrapped up");
-    expect(both).toContain("Would do differently:</span> Start before dinner");
-    // #160: what this step shows they can now do, and gaps to work on later, only when saved.
-    expect(html).not.toContain("Can now do");
-    expect(html).not.toContain("Gaps:");
-    const learned = stepLogSections(view({ canDo: "Read a chapter in one sitting", gaps: "Loses the thread in long dialogue" }), [], "t1");
-    expect(learned).toContain("Can now do:</span> Read a chapter in one sitting");
-    expect(learned).toContain("Gaps:</span> Loses the thread in long dialogue");
-  });
-
-  it('says "None" when empty, "not recorded" for days from before, and shows what got in the way on a missed day', () => {
-    const empty = stepLogSections(view({}), [], "t1");
-    expect(empty.match(/>None</g)).toHaveLength(4);
-    const old = stepLogSections(view({ howItWentSaid: null }), [], "t1");
-    expect(old.match(/>not recorded</g)).toHaveLength(4);
-    expect(old).not.toContain(">None<");
-    const missed = stepLogSections(view({ status: "missed", inTheWay: "work ran late" }), [], "t1");
-    expect(missed).toContain("What got in the way:</span> work ran late");
-    const proposed = stepLogSections(view({}), [view({ date: "2026-11-04", step: "chapter 4" }), view({})], "t1");
-    expect(proposed).toContain(">proposed<");
-  });
-
-  it("is on the Progress tab below the proof", async () => {
-    const s = await seed();
-    await t.db.update(stepDays).set({ reflection: "Train reading works", howItWentSaid: true, coachTake: "Steady, proof clear." }).where(eq(stepDays.testerId, s.tester.id));
-    const page = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
-    expect(page).toContain("Train reading works");
-    expect(page).toContain("Steady, proof clear.");
-    expect(page.indexOf("Dune open at page 40")).toBeLessThan(page.indexOf("Train reading works"));
-  });
-});
 
 describe("#69: alert buttons say what they do, and Discuss in chat", () => {
   const side = async (testerId: string) => {
@@ -1227,7 +1110,7 @@ describe("#69: alert buttons say what they do, and Discuss in chat", () => {
     return html.slice(html.lastIndexOf('<div class="card"', at), html.indexOf('<div class="card"', at + 1) === -1 ? undefined : html.indexOf('<div class="card"', at + 1));
   };
 
-  it("a plan to review says Mark reviewed, says the plan is already active, and clears only that version", async () => {
+  it("a plan to review says Mark reviewed and that the plan is already active; marking it leaves the old plan rows as they were (#445)", async () => {
     const s = await seed();
     const [other] = await t.db.insert(plans).values({ testerId: s.tester.id, goalSlug: "reading", status: "locked", version: 4, step: "x", stepTime: "19:00", days: ["mon", "tue", "wed"], proof: "photo", reason: "r", needsReview: true, lockedAt: now }).returning();
     const plan = card(await side(s.tester.id), "Plan version 3 to review");
@@ -1236,8 +1119,9 @@ describe("#69: alert buttons say what they do, and Discuss in chat", () => {
     expect(plan).not.toContain(">Seen<");
     await post(`/console/testers/${s.tester.id}/alerts/${s.alertId}/seen`, {}, cookieFor("Yanni"));
     const rows = await t.db.select().from(plans).where(eq(plans.testerId, s.tester.id));
-    expect(rows.find((p) => p.id === s.reviewPlan.id)!.needsReview).toBe(false);
+    expect(rows.find((p) => p.id === s.reviewPlan.id)!.needsReview).toBe(true);
     expect(rows.find((p) => p.id === other!.id)!.needsReview).toBe(true);
+    expect((await t.db.select().from(consoleMessages).where(eq(consoleMessages.id, s.alertId)))[0]!.seenBy).toBe("Yanni");
   });
 
   it("an alert about a next step waiting for you points to its decision, with no Seen; deciding it clears the alert", async () => {

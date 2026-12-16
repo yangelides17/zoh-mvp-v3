@@ -11,19 +11,17 @@
  */
 
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, asc, desc, eq, gte, inArray, lt, lte, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryDaily,
   memoryEntries,
   memoryPages,
   messages,
+  onboardingCalls,
   pauses,
   personNoteRuns,
   personNotes,
-  plans,
-  stepDays,
-  takeaways,
   type PersonNote,
   type PersonNoteKind,
   type Tester,
@@ -35,11 +33,12 @@ import { addDays, localClock, weekdayOf } from "../time.js";
 import { safeError } from "../errors.js";
 import { getCall } from "../onboarding/call.js";
 import { plannedTexts } from "../schedule/planned.js";
-import { plannerCost } from "../schedule/planner.js";
-import { isTesterActiveForPlanner } from "../schedule/planner-guard.js";
-import { forgottenMessageIds } from "../schedule/portrait.js";
+import { gapsLine, newGaps, noteGaps, read, type Gaps } from "../coach/gaps.js";
+import { isTesterActiveForPlanner, plannerCost } from "../schedule/planner-guard.js";
+import { forgottenMessageIds } from "../schedule/texts.js";
 import { memoryStart, messageRef, messageTime } from "./helpers.js";
 import { entryRef, getForgetTopics, pageRef } from "./store.js";
+import { judgedSteps } from "./views.js";
 import { sensitiveCheck } from "./writer.js";
 import { MEMORY_RUN_AT } from "./keeper.js";
 
@@ -93,7 +92,7 @@ export async function saveCardEdit(db: Db, tester: Tester, text: string, by: str
  * "Forget X": drops every line of both notes (and the card's pinned edit) that cites a forgotten text, page or entry, or,
  * given the topic and a checker, that touches the topic. Runs before the planner's replan, so it reads them clean.
  */
-export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker?: ClaudeModel }): Promise<void> {
+export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker: ClaudeModel }): Promise<void> {
   try {
     await scrubLines(db, tester, opts);
   } catch {
@@ -102,7 +101,7 @@ export async function scrubNotes(db: Db, tester: Tester, opts: { refs: string[];
   }
 }
 
-async function scrubLines(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker?: ClaudeModel }): Promise<void> {
+async function scrubLines(db: Db, tester: Tester, opts: { refs: string[]; topic?: string; checker: ClaudeModel }): Promise<void> {
   const rows = await db.select().from(personNotes).where(eq(personNotes.testerId, tester.id));
   for (const row of rows) {
     const keep = async (text: string | null) => {
@@ -132,9 +131,26 @@ export async function notesSections(db: Db, tester: Tester): Promise<string[]> {
 /**
  * Before their plan locks (re-planning after a goal switch), ZOH reads no memory block, but it does read the notes:
  * the person it already knows. None before their first night, and none after a reset.
+ *
+ * #465 F2: also loads the onboarding call's notes (until filed), so the after-call text and
+ * onboarding follow-ups have the full picture.
  */
-export async function planningNotesBlock(db: Db, tester: Tester): Promise<string | undefined> {
-  const sections = await notesSections(db, tester);
+export async function planningNotesBlock(db: Db, tester: Tester, gaps?: Gaps): Promise<string | undefined> {
+  // #344: on a last try, a card that can't be read is named in its place.
+  const missed = gaps && newGaps();
+  const sections = await read(missed, "their person card", () => notesSections(db, tester), []);
+
+  // F2: load the onboarding call's notes, as memoryBlock does for active testers (context.ts §8).
+  // Without this the after-call text has no call notes and says "mornings" for someone who trains after work.
+  sections.push(...(await read(missed, "their onboarding call's notes", async () => {
+    const [call] = await db.select({ notes: onboardingCalls.notes, filedAt: onboardingCalls.filedAt }).from(onboardingCalls).where(eq(onboardingCalls.testerId, tester.id));
+    return call?.notes && !call.filedAt ? [`FROM THEIR ONBOARDING CALL (what they told the team on a video call before you joined)\n${call.notes}`] : [];
+  }, [])));
+
+  if (missed?.missing.size) {
+    noteGaps(gaps, missed);
+    sections.push(gapsLine(missed.missing.keys()));
+  }
   return sections.length ? ["MEMORY (from before this new plan: who they are and what matters to them now)", ...sections].join("\n\n") : undefined;
 }
 
@@ -229,35 +245,17 @@ export async function notesMaterial(db: Db, tester: Tester, now: Date, opts: { r
     .orderBy(asc(memoryDaily.date));
   if (dailies.length) sections.push(`DAILY SUMMARIES\n${dailies.map((d) => `${d.date}: ${d.summary}`).join("\n")}`);
 
-  const days = await db
-    .select()
-    .from(stepDays)
-    .where(and(eq(stepDays.testerId, tester.id), gte(stepDays.date, from), lt(stepDays.date, today)))
-    .orderBy(asc(stepDays.date));
-  const dayLines = days
-    .filter((d) => d.status)
-    .map((d) => {
-      const said = [
-        d.reflection && `how it went: ${d.reflection}`,
-        d.wentWell && `went well: ${d.wentWell}`,
-        d.inTheWay && `in the way: ${d.inTheWay}`,
-        d.differently && `differently: ${d.differently}`,
-        d.gaps && `still shaky: ${d.gaps}`,
-      ].filter(Boolean);
-      return `${d.date} ${d.status}${d.step ? ` "${d.step}"` : ""}${said.length ? `: ${said.join("; ")}` : ""}`;
-    });
-  if (dayLines.length) sections.push(`STEP DAYS\n${dayLines.join("\n")}`);
+  // #445: how their steps went (each with its verdict and why), and what they've committed to since.
+  const judged = await judgedSteps(db, tester.id, from, addDays(today, -1));
+  if (judged.length) sections.push(`STEPS\n${judged.map((j) => `${j.date} ${j.verdict.replace("_", " ")} "${j.text}"${j.reason ? `: ${j.reason}` : ""}`).join("\n")}`);
 
-  const taken = await db.select().from(takeaways).where(and(eq(takeaways.testerId, tester.id), gte(takeaways.day, from))).orderBy(asc(takeaways.day));
-  if (taken.length) sections.push(`TAKEAWAYS\n${taken.map((t) => `${t.day}: ${t.text}`).join("\n")}`);
-
-  const planRows = await db
+  const agreed = await db
     .select()
-    .from(plans)
-    .where(and(eq(plans.testerId, tester.id), eq(plans.status, "locked"), gte(plans.createdAt, start)))
-    .orderBy(asc(plans.createdAt));
-  if (planRows.length) {
-    sections.push(`PLAN HISTORY\n${planRows.map((p) => `v${p.version ?? "?"} ${localDate(p.createdAt, tester.timeZone)} ${p.goalSlug}: "${p.step}"${p.destination ? ` toward "${p.destination}"` : ""}; why: ${p.reason}`).join("\n")}`);
+    .from(memoryEntries)
+    .where(and(eq(memoryEntries.testerId, tester.id), inArray(memoryEntries.type, ["commitment", "rhythm"]), gte(memoryEntries.createdAt, start)))
+    .orderBy(asc(memoryEntries.createdAt));
+  if (agreed.length) {
+    sections.push(`WHAT THEY'VE COMMITTED TO\n${agreed.map((e) => `${localDate(e.createdAt, tester.timeZone)} ${e.type} (${e.status === "expired" ? "since replaced" : e.status}): "${e.text}"`).join("\n")}`);
   }
 
   const breaks = await db.select().from(pauses).where(and(eq(pauses.testerId, tester.id), gte(pauses.startedAt, start))).orderBy(asc(pauses.startedAt));

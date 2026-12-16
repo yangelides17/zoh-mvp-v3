@@ -8,6 +8,7 @@ import { clearedSessionCookie, decodeSession, encodeSession, newSession, parseCo
 import {
   CHUNK,
   consoleTab,
+  goalPageViews,
   mediaMessage,
   progressTab,
   recentLines,
@@ -20,12 +21,15 @@ import {
   waitingAlerts,
   liveItems,
   waitingSuggestionIds,
+  textsSinceReply,
   type SideSection,
 } from "../console/data.js";
+import { audience, blastLines, cancelBlast, draftBlast, MAX_BLAST_FILES, refusal as blastRefusal, sendBlast } from "../console/blast.js";
+import { blastPreview, blastView } from "../console/views/blast.js";
 import { cancelSuggestion, decideSuggestion, SuggestionError, type Decision, type SuggestionKind } from "../console/suggestions.js";
 import { metricsPage } from "../console/metrics.js";
 import { listPage } from "../console/views/home.js";
-import { ICON_SVG, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
+import { ICON_SVG, layout, loginPage, MANIFEST, namePage, notConfiguredPage, withStagingBanner } from "../console/views/layout.js";
 import { memoryInspector, memoryPageInspector, memoryPageView } from "../console/memory-view.js";
 import { memoryPageHtml, memoryTabHtml } from "../console/views/memory.js";
 import { personNotesHtml } from "../console/views/person.js";
@@ -33,6 +37,7 @@ import { currentNotes, saveCardEdit } from "../memory/person.js";
 import { artifactsData } from "../console/artifacts-view.js";
 import { artifactsTabHtml } from "../console/views/artifacts.js";
 import { metricsView } from "../console/views/metrics.js";
+import { accountabilityHtml } from "../console/views/accountability.js";
 import { progressTabHtml } from "../console/views/progress.js";
 import { scheduleTabHtml } from "../console/views/schedule.js";
 import { loadScheduleTab } from "../console/schedule-data.js";
@@ -40,17 +45,25 @@ import { asTab, testerView, type Tab } from "../console/views/tester.js";
 import { checkpointsPanelHtml, checkpointAllowHtml, checkpointExportHtml } from "../console/views/checkpoints.js";
 import { coachThinking, consoleTabHtml, itemHtml, newest, sideHtml, textItemsHtml, textsTabHtml, thinkingLabel, threadItemsHtml, type ThreadContext } from "../console/views/threads.js";
 import { turnPanelHtml } from "../console/views/turn-panel.js";
-import { confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
+import { cardChange, cardFields, confirmDraft, editDraft, postFounderMessage, type ConsoleCoach } from "../console/chat.js";
+import { editQueuedText } from "../schedule/founder-entries.js";
+import type { TesterHeader } from "../console/data.js";
+import { quietNow } from "../time.js";
+import { withDaySteps } from "../tracker/quiet.js";
 import { cancelDraft } from "../console/drafts.js";
 import { owns, PRODUCTION_ONLY, routeOf, type BuildInfo, type Routing } from "../testers/env.js";
 import { addThreadLine, cancelRequest, COACH_AUTHOR } from "../console/requests.js";
 import type { Db } from "../db/client.js";
-import { checkpoints, consoleMessages, goals, memoryEntries, messages, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Message, type Tester } from "../db/schema.js";
+import { blasts, checkpoints, consoleMessages, goals, memoryEntries, messages, PROOF_METHODS, SUGGESTION_KINDS, testers, type CallBox, type Message, type Tester } from "../db/schema.js";
 import { addGuidance, CoachingError, deleteLearnedPreference, editGuidance, removeGuidance, removeStatedPreference } from "../coaching/coaching.js";
 import { coachingCard } from "../console/coaching-card.js";
 import { coachingCardHtml } from "../console/views/coaching.js";
 import { testerNow } from "../testers/clock.js";
 import { NAME_MAX, updateTester } from "../testers/testers.js";
+import { maskNumber } from "../pipeline/inbound.js";
+import { listBlocked, unblockNumber } from "../testers/blocked.js";
+import { deleteCounts, DeleteError, deleteTester } from "../testers/delete.js";
+import { deleteConfirmView, settingsView } from "../console/views/settings.js";
 import { safeError } from "../errors.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UPLOAD_BYTES, type SendblueClient } from "../sendblue/client.js";
@@ -62,10 +75,9 @@ import type { RecordingTranscriber } from "../transcription/recordings.js";
 import { memoryBlock } from "../memory/context.js";
 import { searchMemory, renderPageForCoach } from "../memory/writer.js";
 import { findPage, getForgetTopics } from "../memory/store.js";
-import { readTexts, formatText, forgottenMessageIds } from "../schedule/portrait.js";
+import { readTexts, formatText, forgottenMessageIds } from "../schedule/texts.js";
 import { approveCard, BOX_FIELDS, confirmCall, founderLock, getCall, makeCard, processRecording, recording, saveBox, saveCard, saveRecording, type Which } from "../onboarding/call.js";
 import { onboardingPanelHtml } from "../console/views/onboarding.js";
-import { designsFor } from "../coach/designs.js";
 
 /**
  * The founder console (spec: GitHub issue "Founder console"): read every tester and decide on next
@@ -85,12 +97,16 @@ export interface ConsoleRouteOptions extends ConsoleConfig {
   /** Staging and production (#82): the staging console says so on every page, and texts only numbers it owns. */
   routing?: Routing;
   build?: BuildInfo;
-  /** #261: run the planner for a tester on demand. */
-  runPlanner?: (tester: Tester, now: Date) => Promise<void>;
+  /** #442: run the planning pass for a tester on demand. */
+  runPlanner?: (tester: Tester, now: Date) => Promise<unknown>;
   /** #261 follow-up #6: shown as a banner on the Schedule tab when rule seeding failed. */
   ruleSeedError?: string;
   /** #282: the onboarding call: recording 1 read (Gemini, then Claude's call notes), and the first-step text. */
   onboarding?: OnboardingDeps;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: import("../claude/replier.js").ClaudeModel;
+  /** #435: the numbers this app texts (`*`: everyone), so a blast's list leaves out the rest. */
+  allowedNumbers?: readonly string[];
   /** #345: the pipeline's reply lines, so a console load can drain in-flight replies. */
   lines?: import("../pipeline/conversation.js").ReplyLines;
   now?: () => Date;
@@ -214,13 +230,121 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     return html(reply, metricsView(await metricsPage(opts.db, clock(), { includeTest }), name, includeTest));
   }));
 
+  /** What the thread's cards need (#434): who they're to, their time zone, and whether it's their quiet hours now. */
+  const threadContext = async (header: TesterHeader, now: Date): Promise<ThreadContext> => ({
+    testerId: header.tester.id,
+    titles: header.titles,
+    now,
+    to: header.tester.name ?? "them",
+    zone: header.tester.timeZone,
+    quiet: quietNow(now, await withDaySteps(opts.db, header.tester, now)),
+    unanswered: await textsSinceReply(opts.db, header.tester),
+  });
+
+  /**
+   * #434: what a founder typed or switched on a card, sent with whichever of its buttons they pressed. Undefined
+   * when the form carries nothing from the card; an error when the words or the Why are too long.
+   */
+  const cardForm = (body: Form | undefined): { text?: string; why?: string; exactly?: boolean; zohWrites?: boolean } | { error: string } | undefined => {
+    const text = body?.text?.trim() || undefined;
+    const why = body?.why?.trim();
+    const flag = (v: string | undefined) => (v === "true" ? true : v === "false" ? false : undefined);
+    if ((text?.length ?? 0) > 1000 || (why?.length ?? 0) > 500) return { error: "the words take up to 1000 characters and the Why up to 500" };
+    const form = { text, why, exactly: flag(body?.exactly), zohWrites: flag(body?.zoh_writes) };
+    return Object.values(form).some((v) => v !== undefined) ? form : undefined;
+  };
+
+  // #432: Settings holds the blocked list; Unblock lets the number start again as a brand-new one.
+  app.get("/console/settings", page(async (_request, reply, name) => html(reply, settingsView(await listBlocked(opts.db), name))));
+  app.post("/console/settings/blocked/:id/unblock", action(async (request, reply) => {
+    if (isUuid(request.params.id)) await unblockNumber(opts.db, request.params.id);
+    return reply.redirect("/console/settings", 303);
+  }));
+
+  // #435: one text to every active tester, or to the people named. Drafted, checked (who gets it), then sent.
+  const blastDeps = { routing, allowedNumbers: opts.allowedNumbers ?? [], media: opts.media, sendblue: opts.sendblue };
+  const draftOf = async (id: string) => (isUuid(id) ? (await opts.db.select().from(blasts).where(and(eq(blasts.id, id), eq(blasts.status, "draft"))))[0] : undefined);
+  app.get("/console/blast", page(async (_request, reply, name) => html(reply, blastView(await blastLines(opts.db), name))));
+  app.post("/console/blast", action(async (request, reply, name) => {
+    let text = request.body?.text;
+    let named = request.body?.named;
+    const files: UploadedFile[] = [];
+    let why: string | undefined;
+    if (request.isMultipart()) {
+      try {
+        for await (const part of request.parts({ limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_BLAST_FILES, fields: 4 } })) {
+          if (part.type === "file") {
+            const bytes = await part.toBuffer();
+            if (part.filename && bytes.length) files.push({ bytes: new Uint8Array(bytes), contentType: part.mimetype || "application/octet-stream", name: part.filename });
+          } else if (part.fieldname === "text") text = String(part.value);
+          else if (part.fieldname === "named") named = String(part.value);
+        }
+      } catch (err) {
+        if (err instanceof app.multipartErrors.RequestFileTooLargeError) why = "A file is over 100 MB, Sendblue's limit.";
+        else if (err instanceof app.multipartErrors.FilesLimitError) why = `At most ${MAX_BLAST_FILES} files a blast.`;
+        else throw err;
+      }
+    }
+    const body = text?.trim() ?? "";
+    why ??= blastRefusal(body, files, MAX_CHAT_CHARS) ?? (files.length && !opts.media ? "Files can't be attached here (no bucket set up)." : undefined);
+    if (why) return html(reply, blastView(await blastLines(opts.db), name, { error: why, text: body, named }), 400);
+    const blast = await draftBlast(opts.db, { media: opts.media, read: opts.chat?.readFile }, { author: name, body, named: named?.trim() || null, files, now: clock() });
+    return reply.redirect(`/console/blast/${blast.id}`, 303);
+  }));
+  app.get("/console/blast/:id", page(async (request, reply, name) => {
+    const blast = await draftOf(request.params.id);
+    if (!blast) return reply.redirect("/console/blast", 303);
+    return html(reply, blastPreview(blast, await audience(opts.db, { ...blastDeps, named: blast.named, now: clock() }), name));
+  }));
+  app.post("/console/blast/:id/send", action(async (request, reply, name) => {
+    const blast = await draftOf(request.params.id);
+    if (!blast) return reply.redirect("/console/blast", 303);
+    const sent = await sendBlast(opts.db, blastDeps, blast.id, clock());
+    if (sent.ok) return reply.redirect("/console/blast", 303);
+    return html(reply, blastPreview(blast, await audience(opts.db, { ...blastDeps, named: blast.named, now: clock() }), name, sent.error), 400);
+  }));
+  app.post("/console/blast/:id/cancel", action(async (request, reply) => {
+    if (isUuid(request.params.id)) await cancelBlast(opts.db, opts.media, request.params.id);
+    return reply.redirect("/console/blast", 303);
+  }));
+
+  // #432: delete a tester and everything stored for the number, confirmed by its last 4 digits.
+  // Reached from the menu on a tester's card on the home page.
+  app.get("/console/testers/:id/delete", page(async (request, reply, name) => {
+    const { id } = request.params;
+    const [tester] = isUuid(id) ? await opts.db.select().from(testers).where(eq(testers.id, id)) : [];
+    if (!tester) return html(reply, "Not found", 404);
+    return html(reply, deleteConfirmView(tester, await deleteCounts(opts.db, tester), name));
+  }));
+  app.post("/console/testers/:id/delete", action(async (request, reply, name) => {
+    const { id } = request.params;
+    if (!isUuid(id)) return reply.code(404).send({ error: "not found" });
+    const [tester] = await opts.db.select().from(testers).where(eq(testers.id, id));
+    if (!tester) return reply.code(404).send({ error: "not found" });
+    const refuse = async (why: string) => html(reply, deleteConfirmView(tester, await deleteCounts(opts.db, tester), name, why), 409);
+    if ((request.body?.last4 ?? "").trim() !== tester.phone.slice(-4)) return refuse("those aren't the last 4 digits of this number.");
+    const block = request.body?.block === "1";
+    let filesLeft: string[];
+    try {
+      ({ filesLeft } = await deleteTester(opts.db, opts.media, tester, { block, by: name, at: clock(), lines: opts.lines }));
+    } catch (err) {
+      if (err instanceof DeleteError) return refuse(err.message);
+      throw err;
+    }
+    makingCard.delete(id);
+    cardFailed.delete(id);
+    request.log.info({ event: "console.delete", contact: maskNumber(tester.phone), by: name, blocked: block, files_left: filesLeft.length }, "console.delete");
+    if (filesLeft.length) return html(reply, layout("Deleted · ZOH", `<div class="card warn">Deleted, but ${filesLeft.length} file${filesLeft.length === 1 ? "" : "s"} couldn't be removed from the bucket.</div><p><a href="/console">Back to testers</a></p>`, { name }));
+    return reply.redirect("/console", 303);
+  }));
+
   /** A tester's page (#63): the header, then one tab. Undefined for an unknown tester. `msg`: the text to open the texts at (#218). */
   const testerHtml = async (reply: FastifyReply, id: string, want: unknown, name: string, notice?: string, code = 200, msg?: string, memView?: string) => {
     const now = await nowFor(id);
     const header = await testerHeader(opts.db, id, now);
     if (!header) return undefined;
     const tab = asTab(want, header.onboarding);
-    const ctx: ThreadContext = { testerId: id, titles: header.titles, now };
+    const ctx = await threadContext(header, now);
     let content: string;
     if (tab === "onboarding") {
       content = onboardingPanelHtml(header.tester, header.call, await opts.db.select().from(goals).orderBy(asc(goals.sortOrder)), clock(), makingCard.has(id), cardFailed.get(id));
@@ -230,10 +354,9 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     } else if (tab === "texts") {
       const from = msg === undefined ? undefined : isUuid(msg) ? await textsFrom(opts.db, header.tester, msg) : undefined;
       const texts = from ?? (await textsChunk(opts.db, header.tester));
-      const designs = await designsFor(opts.db, texts.map((m) => m.id));
       content = from
-        ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg, designs })
-        : textsTabHtml(texts, header.tester, now, CHUNK, { missing: msg !== undefined, designs });
+        ? textsTabHtml(from, header.tester, now, CHUNK, { target: msg })
+        : textsTabHtml(texts, header.tester, now, CHUNK, { missing: msg !== undefined });
     }
     else if (tab === "memory") {
       const { data, timeline } = await memoryInspector(opts.db, header.tester, now);
@@ -254,7 +377,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       if (header.tester.checkpointOk) checkpointPanels += checkpointExportHtml(header.tester, id);
       content = scheduleTabHtml(schedData, id, checkpointPanels);
     }
-    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
+    else content = coachingCardHtml(await coachingCard(opts.db, header.tester, now), id) + personNotesHtml(await currentNotes(opts.db, header.tester.id), id) + `<h2 id="accountability">Goals and commitments</h2>${accountabilityHtml(await goalPageViews(opts.db, header.tester, now))}` + progressTabHtml(header.goals, await progressTab(opts.db, header.tester), id, header.titles);
     html(reply, testerView(header, tab, content, name, notice), code);
     // Sent. Not the reply itself: awaiting a Fastify reply gives undefined, which callers read as "no such tester".
     return true;
@@ -445,7 +568,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const header = await testerHeader(opts.db, id, now);
     if (!header) return reply.code(404).send({ error: "not found" });
     const items = await threadChunk(opts.db, id, { before });
-    const html = threadItemsHtml(items, { testerId: id, titles: header.titles, now });
+    const html = threadItemsHtml(items, await threadContext(header, now));
     return reply.header("cache-control", "no-store").send({ html, before: items.length >= CHUNK ? String(items[0]!.at.getTime()) : null });
   }));
 
@@ -458,7 +581,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const texts = await textsChunk(opts.db, tester, { before });
     return reply
       .header("cache-control", "no-store")
-      .send({ html: textItemsHtml(texts, testerNow(tester, clock()), undefined, await designsFor(opts.db, texts.map((m) => m.id))), before: texts.length >= CHUNK ? String(texts[0]!.createdAt.getTime()) : null });
+      .send({ html: textItemsHtml(texts, testerNow(tester, clock())), before: texts.length >= CHUNK ? String(texts[0]!.createdAt.getTime()) : null });
   }));
 
   // Live updates (#63): what's new after the page's cursors, checked every few seconds while it's visible.
@@ -472,7 +595,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const threadAfter = cursor(query(request).thread);
     if (threadAfter) {
       const header = await testerHeader(opts.db, id, now);
-      const ctx: ThreadContext = { testerId: id, titles: header!.titles, now };
+      const ctx = await threadContext(header!, now);
       const items = await threadChunk(opts.db, id, { after: threadAfter }, LIVE_MAX);
       out.thread = { html: threadItemsHtml(items, ctx), after: String(newest(items.map((i) => i.at), threadAfter).getTime()) };
       out.thinking = thinkingLabel(coachThinking(await recentLines(opts.db, id), now));
@@ -482,7 +605,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const ids = String(query(request).live ?? "").split(",").filter(isUuid).slice(0, LIVE_CARDS);
     if (ids.length) {
       const header = await testerHeader(opts.db, id, now);
-      const ctx: ThreadContext = { testerId: id, titles: header!.titles, now };
+      const ctx = await threadContext(header!, now);
       out.cards = (await liveItems(opts.db, id, ids)).map((item) => {
         const html = itemHtml(item, ctx);
         return { id: item.id, sig: /data-sig="([^"]+)"/.exec(html)?.[1] ?? "", html };
@@ -491,7 +614,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const textsAfter = cursor(query(request).texts);
     if (textsAfter) {
       const texts = await textsChunk(opts.db, tester, { after: textsAfter }, LIVE_MAX);
-      out.texts = { html: textItemsHtml(texts, now, undefined, await designsFor(opts.db, texts.map((m) => m.id))), after: String(newest(texts.map((m) => m.createdAt), textsAfter).getTime()) };
+      out.texts = { html: textItemsHtml(texts, now), after: String(newest(texts.map((m) => m.createdAt), textsAfter).getTime()) };
     }
     return reply.header("cache-control", "no-store").send(out);
   }));
@@ -764,7 +887,13 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       const why = `This number is on ${routeOf(routing, tester.phone, tester.route)} right now, so this console can't act for them.`;
       return (await testerHtml(reply, id, "console", name, `Not done: ${why}`, 409)) ? reply : reply.code(409).send({ error: why });
     }
-    const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), files: { media: opts.media, sendblue: opts.sendblue } });
+    // #434: what's on the card when the button is pressed is what's confirmed, edits included.
+    const form = cardForm(request.body);
+    if (form) {
+      const saved = "error" in form ? { ok: false as const, error: form.error } : await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), checker: opts.checker!, change: cardChange(form) });
+      if (!saved.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${saved.error}.`, 409)) ? reply : reply.code(409).send({ error: saved.error });
+    }
+    const done = await confirmDraft(opts.db, { testerId: id, draftId: did, founder: name, now: testerNow(tester, clock()), checker: opts.checker!, files: { media: opts.media, sendblue: opts.sendblue } });
     if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not done: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
@@ -774,23 +903,58 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
     const { id, did } = request.params;
     if (!isUuid(id) || !isUuid(did)) return reply.code(404).send({ error: "not found" });
     const on = request.body?.on === "true";
-    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input) => ({ ...input, alert_on_answer: on }) });
+    // #434: the switch sits on the card, so whatever else is typed there is kept with it.
+    const form = cardForm(request.body);
+    const typed = form && !("error" in form) ? cardChange(form) : undefined;
+    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), checker: opts.checker!, change: (input, action) => ({ ...(typed ? typed(input, action) : input), alert_on_answer: on }) });
     if (!done.ok) return reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
   }));
 
-  // #168: a founder edits a card's words before Do it (a word-for-word text, or what ZOH brings up).
+  // #434 (was #168): a founder saves what's on a draft card without sending it: its words or brief, the Why, the
+  // lock, or who writes it. The card's switches come here; its main button saves and confirms in one go.
   app.post("/console/testers/:id/drafts/:did/edit", action(async (request, reply, name) => {
     const { id, did } = request.params;
     if (!isUuid(id) || !isUuid(did)) return reply.code(404).send({ error: "not found" });
-    const words = request.body?.text?.trim();
-    if (!words || words.length > 1000) return reply.code(400).send({ error: "1 to 1000 characters are needed" });
+    const form = cardForm(request.body);
+    if (!form) return reply.code(400).send({ error: "1 to 1000 characters are needed" });
+    if ("error" in form) return reply.code(400).send({ error: form.error });
     const [draft] = await opts.db.select().from(consoleMessages).where(and(eq(consoleMessages.id, did), eq(consoleMessages.testerId, id), eq(consoleMessages.kind, "draft")));
-    const field = draft?.draftAction === "send_text" ? "words" : draft?.draftAction === "plan_request" ? "what" : undefined;
-    if (!field) return reply.code(409).send({ error: "only a text's or a request's words can be edited here" });
-    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), change: (input) => ({ ...input, [field]: words }) });
+    if (!draft || !cardFields(draft.draftAction, (draft.draftInput ?? {}) as Record<string, unknown>)) return reply.code(409).send({ error: "only a message to them can be edited here" });
+    const done = await editDraft(opts.db, { testerId: id, draftId: did, founder: name, now: await nowFor(id), checker: opts.checker!, change: cardChange(form) });
     if (!done.ok) return (await testerHtml(reply, id, "console", name, `Not saved: ${done.error}.`, 409)) ? reply : reply.code(409).send({ error: done.error });
     return back(reply, id, "chat");
+  }));
+
+  /** #434: a text waiting for its time, edited from its card: refused once the scheduler has taken it. */
+  const editQueued = async (request: FastifyRequest<{ Params: Params; Body: Form }>, reply: FastifyReply, name: string, ref: string) => {
+    const { id } = request.params;
+    const form = cardForm(request.body);
+    if (!form || "error" in form || (!form.text && form.exactly === undefined)) return reply.code(400).send({ error: form && "error" in form ? form.error : "1 to 1000 characters are needed" });
+    const saved = await editQueuedText(opts.db, { testerId: id, ref, text: form.text, exactly: form.exactly, at: await nowFor(id) });
+    if (saved) return back(reply, id, "chat");
+    const why = "it's already going out (or gone), so it can't be edited";
+    return (await testerHtml(reply, id, "console", name, `Not saved: ${why}.`, 409)) ? reply : reply.code(409).send({ error: why });
+  };
+
+  app.post("/console/testers/:id/requests/:rid/edit", action(async (request, reply, name) => {
+    const { id, rid } = request.params;
+    if (!isUuid(id) || !isUuid(rid)) return reply.code(404).send({ error: "not found" });
+    const [row] = await opts.db.select().from(consoleMessages).where(and(eq(consoleMessages.id, rid), eq(consoleMessages.testerId, id), eq(consoleMessages.kind, "request")));
+    if (!row) return reply.code(404).send({ error: "not found" });
+    if (row.exact) return editQueued(request, reply, name, `request:${rid}`);
+    // A brief ZOH writes from is read fresh when it writes, so the request itself is what's edited.
+    const text = request.body?.text?.trim();
+    if (!text || text.length > 1000) return reply.code(400).send({ error: "1 to 1000 characters are needed" });
+    const [saved] = await opts.db.update(consoleMessages).set({ body: text }).where(and(eq(consoleMessages.id, rid), eq(consoleMessages.requestStatus, "pending"))).returning({ id: consoleMessages.id });
+    if (!saved) return reply.code(409).send({ error: "not pending any more" });
+    return back(reply, id, "chat");
+  }));
+
+  app.post("/console/testers/:id/suggestions/:sid/edit", action(async (request, reply, name) => {
+    const { id, sid } = request.params;
+    if (!isUuid(id) || !isUuid(sid)) return reply.code(404).send({ error: "not found" });
+    return editQueued(request, reply, name, `suggestion:${sid}`);
   }));
 
   // #168: a file the founders attached in the chat, streamed from our private bucket.
@@ -974,6 +1138,7 @@ export async function consoleRoutes(app: FastifyInstance, opts: ConsoleRouteOpti
       db: opts.db, media: opts.media, testerId: tester.id, testerPhone: tester.phone,
       migrationIdx: currentMigrationIdx(migrationsFolder), takenAt: testerNow(tester, now),
     });
+    // utc-ok: server-side export key
     const exportKey = `exports/export-${tester.phone.slice(-4)}-${now.toISOString().slice(0, 10)}.json`;
     await opts.media.put(exportKey, new TextEncoder().encode(JSON.stringify(bundle)), "application/json");
     const url = await opts.media.presign(exportKey, 3600);

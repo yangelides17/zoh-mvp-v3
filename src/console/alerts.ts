@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { consoleMessages, flags, plans, type ConsoleMessage, type Flag } from "../db/schema.js";
+import { consoleMessages, flags, type ConsoleMessage, type Flag } from "../db/schema.js";
 
 /**
  * Alerts for the founder console (spec: GitHub issue "Founder console"). Each event has a key, so it
@@ -55,9 +55,6 @@ export async function markAlertSeen(db: Db, opts: { testerId: string; alertId: s
       .update(consoleMessages)
       .set({ seenAt: opts.at, seenBy: opts.by })
       .where(and(eq(consoleMessages.id, alert.id), isNull(consoleMessages.seenAt)));
-  }
-  if (alert.topic === PLAN_REVIEW_TOPIC && alert.planId) {
-    await db.update(plans).set({ needsReview: false, updatedAt: opts.at }).where(eq(plans.id, alert.planId));
   }
   return alert;
 }
@@ -113,5 +110,20 @@ export async function alertFailure(db: Db, testerId: string, what: string, at: D
     return await raiseAlert(db, { testerId, topic: "failure", key: `failure:${testerId}:${at.toISOString().slice(0, 13)}`, body: what, at });
   } catch {
     return false;
+  }
+}
+
+/**
+ * #344: pieces of ZOH's context that couldn't be loaded, so a text was written without them. One alert per tester,
+ * piece and day, however many texts it touches (`alertFailure`'s hourly key would swallow a second piece).
+ */
+export async function alertGaps(db: Db, testerId: string, missing: Map<string, string>, what: string, at: Date): Promise<void> {
+  for (const [piece, error] of missing) {
+    try {
+      // utc-ok: server-side alert dedup key
+      await raiseAlert(db, { testerId, topic: "failure", key: `gap:${testerId}:${piece}:${at.toISOString().slice(0, 10)}`, body: `Couldn't load ${piece}; ${what} (${error.slice(0, 120)})`, at });
+    } catch {
+      // The alert is best effort: the text it's about still goes out.
+    }
   }
 }

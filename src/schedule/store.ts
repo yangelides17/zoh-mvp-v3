@@ -12,8 +12,6 @@ import {
   memoryForgotten,
   memoryPages,
   messages,
-  plans,
-  testerGoals,
   scheduleEntries,
   schedulePointers,
   scheduleLinks,
@@ -52,6 +50,8 @@ export interface AddEntryInput {
   why: string;
   wrongIf?: string;
   exactText?: string;
+  /** #434: approved wording ZOH may adjust if they've texted since (with `exactText`). */
+  adjustable?: boolean;
   testerAsked?: boolean;
   /** Founder's "send now": skips quiet hours only (word-for-word texts). */
   sendNow?: boolean;
@@ -164,18 +164,10 @@ async function checkPointers(
         }
         break;
       }
-      case "plan": {
-        const prefix = refPrefix(p.ref, "");
-        const [row] = await db.select({ id: plans.id }).from(plans).where(and(uuidLike(plans.id, prefix), eq(plans.testerId, testerId))).limit(1);
-        if (!row) return `Pointer to plan ${p.ref} does not resolve`;
-        break;
-      }
-      case "goal": {
-        // Goal refs use the slug, not a UUID.
-        const [row] = await db.select({ id: testerGoals.id }).from(testerGoals).where(and(eq(testerGoals.goalSlug, p.ref), eq(testerGoals.testerId, testerId))).limit(1);
-        if (!row) return `Pointer to goal ${p.ref} does not resolve`;
-        break;
-      }
+      // #445: plans and the goal menu are history. What a text is about is the commitment or its goal page.
+      case "plan":
+      case "goal":
+        return `A ${p.kind} pointer is no longer used: point at the commitment (memory_entry) or the goal page (memory_page)`;
     }
   }
   return null;
@@ -262,6 +254,7 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
       why,
       wrongIf: input.wrongIf ?? null,
       exactText: input.exactText ?? null,
+      adjustable: input.adjustable ?? false,
       testerAsked: input.testerAsked ?? false,
       sendNow: input.sendNow ?? false,
       createdBy,
@@ -274,10 +267,10 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
     })
     .returning();
 
-  // Insert pointers (already validated and normalized above)
+  // Insert pointers (already validated and normalized above). #465 F28: refs go through pointerRef.
   if (normalizedPointers?.length) {
     for (const p of normalizedPointers) {
-      await db.insert(schedulePointers).values({ entryId: entry!.id, kind: p.kind, ref: p.ref });
+      await db.insert(schedulePointers).values({ entryId: entry!.id, kind: p.kind, ref: pointerRef(p.ref) });
     }
   }
 
@@ -312,11 +305,33 @@ export async function addEntry(db: Db, input: AddEntryInput): Promise<AddEntryRe
   return { entry: entry!, warnings };
 }
 
-/** Change a pending entry. */
-export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok: true } | StoreError> {
+/**
+ * Change a pending entry. #465 N4/DEC-25: the status check is in the UPDATE WHERE itself,
+ * so a race can't change a sent entry. `allowClaimed` is for the dispatcher's internal move
+ * (claimed → pending at a new time); external callers never set it.
+ */
+export async function changeEntry(db: Db, input: ChangeEntryInput & { allowClaimed?: boolean }): Promise<{ ok: true } | StoreError> {
   if (!input.reason?.trim()) {
     return { ok: false, error: `A reason is required for every change` };
   }
+  // #465 N4: a move gets the same time checks as a new text
+  if (input.dueAt !== undefined) {
+    if (input.dueAt.getTime() <= input.now.getTime()) {
+      return { ok: false, error: `due_at must be in the future (got ${input.dueAt.toISOString()}, now is ${input.now.toISOString()})` };
+    }
+    if (input.dueAt.getTime() - input.now.getTime() > MAX_DAYS_AHEAD_MS) {
+      return { ok: false, error: `due_at must be within 14 days` };
+    }
+  }
+  // Check: too_late_at after due_at (uses existing value when only one changes)
+  if (input.dueAt !== undefined || input.tooLateAt !== undefined) {
+    const dueAt = input.dueAt ?? (await db.select({ d: scheduleEntries.dueAt }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId)))[0]?.d;
+    const tooLateAt = input.tooLateAt ?? (await db.select({ t: scheduleEntries.tooLateAt }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId)))[0]?.t;
+    if (dueAt && tooLateAt && tooLateAt.getTime() < dueAt.getTime()) {
+      return { ok: false, error: `too_late_at must be after due_at` };
+    }
+  }
+
   const set: Record<string, unknown> = { updatedAt: input.now };
   if (input.dueAt !== undefined) set.dueAt = input.dueAt;
   if (input.tooLateAt !== undefined) set.tooLateAt = input.tooLateAt;
@@ -328,7 +343,17 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
   // #261 follow-up #11: link to a need without cancelling
   if (input.ruleId !== undefined) set.ruleId = input.ruleId;
 
-  await db.update(scheduleEntries).set(set).where(eq(scheduleEntries.id, input.entryId));
+  // #465 N4/DEC-25: status check in the UPDATE WHERE, not a pre-read.
+  const allowedStatuses = input.allowClaimed
+    ? [sql`'pending'`, sql`'claimed'`]
+    : [sql`'pending'`];
+  const updated = await db.update(scheduleEntries).set(set)
+    .where(and(eq(scheduleEntries.id, input.entryId), sql`${scheduleEntries.status} IN (${sql.join(allowedStatuses, sql`, `)})`))
+    .returning({ id: scheduleEntries.id });
+  if (updated.length === 0) {
+    const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, input.entryId));
+    return { ok: false, error: `Only a pending entry can be changed (this one is ${current?.status ?? "not found"})` };
+  }
   await logEvent(db, { entryId: input.entryId, at: input.now, kind: "changed", by: input.by, note: input.reason });
 
   // Auto-mark the need met when rule_id and need_date are provided
@@ -341,13 +366,18 @@ export async function changeEntry(db: Db, input: ChangeEntryInput): Promise<{ ok
   return { ok: true };
 }
 
-/** Cancel a pending entry. */
+/** Cancel a pending entry. #465 N4: refuses anything not pending. */
 export async function cancelEntry(db: Db, entryId: string, reason: string, by: string, now: Date): Promise<{ ok: true } | StoreError> {
   if (!reason?.trim()) return { ok: false, error: `A reason is required for every change` };
-  await db
+  const updated = await db
     .update(scheduleEntries)
     .set({ status: "cancelled", outcome: reason, updatedAt: now })
-    .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")));
+    .where(and(eq(scheduleEntries.id, entryId), eq(scheduleEntries.status, "pending")))
+    .returning({ id: scheduleEntries.id });
+  if (updated.length === 0) {
+    const [current] = await db.select({ status: scheduleEntries.status }).from(scheduleEntries).where(eq(scheduleEntries.id, entryId));
+    return { ok: false, error: `Only a pending entry can be cancelled (this one is ${current?.status ?? "not found"})` };
+  }
   await logEvent(db, { entryId, at: now, kind: "cancelled", by, note: reason });
   return { ok: true };
 }
@@ -509,12 +539,6 @@ export async function startRule(db: Db, ruleId: string, reason: string, by: stri
   return { ok: true };
 }
 
-// ---- Links ----
-
-export async function addLink(db: Db, entryId: string, otherId: string, kind: ScheduleLinkKind): Promise<void> {
-  await db.insert(scheduleLinks).values({ entryId, otherId, kind }).onConflictDoNothing();
-}
-
 // ---- Needs ----
 
 export async function meetNeed(db: Db, ruleId: string, testerId: string, date: string, entryId: string): Promise<void> {
@@ -559,7 +583,7 @@ async function logEvent(db: Db, input: LogEventInput): Promise<void> {
  * Texts ZOH started (sent schedule entries) that went out after `since`. A group's entries share one text,
  * so texts are counted, not entries.
  */
-export async function startedTextsSince(db: Db, testerId: string, since: Date): Promise<number> {
+export async function startedTextsSince(db: Db, testerId: string, since: Date, opts: { zohOnly?: boolean } = {}): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(distinct ${messages.id})`.mapWith(Number) })
     .from(scheduleEntries)
@@ -568,6 +592,8 @@ export async function startedTextsSince(db: Db, testerId: string, since: Date): 
       and(
         eq(scheduleEntries.testerId, testerId),
         eq(scheduleEntries.status, "sent"),
+        // #435: the unanswered cap counts only texts ZOH started on its own, not the founders'.
+        opts.zohOnly ? ne(scheduleEntries.createdBy, "founder") : undefined,
         sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`,
       ),
     );
@@ -589,29 +615,9 @@ export async function pendingEntries(db: Db, testerId: string, now?: Date): Prom
     .orderBy(scheduleEntries.dueAt);
 }
 
-/** Entries for a tester within a date range. */
-export async function entriesInRange(db: Db, testerId: string, from: Date, to: Date): Promise<ScheduleEntry[]> {
-  return db
-    .select()
-    .from(scheduleEntries)
-    .where(
-      and(
-        eq(scheduleEntries.testerId, testerId),
-        gte(scheduleEntries.dueAt, from),
-        lte(scheduleEntries.dueAt, to),
-      ),
-    )
-    .orderBy(scheduleEntries.dueAt);
-}
-
 /** Pointers for an entry. */
 export async function entryPointers(db: Db, entryId: string) {
   return db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entryId));
-}
-
-/** Events for an entry. */
-export async function entryEvents(db: Db, entryId: string) {
-  return db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, entryId)).orderBy(scheduleEvents.at);
 }
 
 /** Active rules for a tester. */
@@ -619,9 +625,19 @@ export async function activeRules(db: Db, testerId: string) {
   return db.select().from(rules).where(and(eq(rules.testerId, testerId), eq(rules.active, true)));
 }
 
-/** All rules for a tester (including inactive). */
-export async function allRules(db: Db, testerId: string) {
-  return db.select().from(rules).where(eq(rules.testerId, testerId));
+// ---- #465 F28/G10: one link format ----
+
+/**
+ * The canonical pointer ref for a UUID: its first 8 hex characters.
+ * Every writer must use this; the database check (migration G10) rejects anything else.
+ */
+export function pointerRef(uuid: string): string {
+  return uuid.replace(/^[emp]:/, "").slice(0, 8).toLowerCase();
+}
+
+/** Compare a pointer ref to a UUID (either direction: ref to full, or full to ref). */
+export function pointerMatches(ref: string, uuid: string): boolean {
+  return pointerRef(uuid) === pointerRef(ref);
 }
 
 export { MAX_PENDING, NEAR_ENTRY_MS, DEFAULT_TOO_LATE_MS, logEvent };

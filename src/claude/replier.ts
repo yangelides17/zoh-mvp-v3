@@ -48,6 +48,11 @@ export interface ReplyInput {
   onSections?: (sections: string[]) => void;
   /** #311: told the person context's size in characters, for the message's timings (no alert). */
   onMemory?: (chars: number) => void;
+  /**
+   * #344: given on the last try only, and so allows gaps: a background read that fails is left out (ZOH is told which)
+   * instead of failing the text. Told once, at the end, what was missing (piece → error), for the log and the alert.
+   */
+  onGaps?: (missing: Map<string, string>) => void;
   /** #308: told each Claude call's effort and why it stopped, for the message's timings. */
   onCall?: (call: CallRecord) => void;
   /** #162: told the moment a web search, page read or video watch starts, for a status text. */
@@ -124,6 +129,11 @@ export interface StartTextRequest {
   previous?: string;
   /** #261 PR 2: this text is started by the wake-up; the move_this_text tool is available. */
   wakeUp?: boolean;
+  /**
+   * #434: a review of words the founders approved (they're in `goal`): it ends in send_this_text or skip_this_text
+   * only, with no other tool. Told why, when it sends them changed.
+   */
+  approved?: { onChanged: (because: string) => void };
   /** #200: told once, at the end, which parts of the instructions the text loaded, for the log. */
   onSections?: (sections: string[]) => void;
   /** #308: told each Claude call's effort and why it stopped, for the log. */
@@ -136,6 +146,11 @@ export interface StartTextRequest {
   onUsage?: (usage: TokenUsage) => void;
   /** #301: told each lookup (search, page open, video watch) for the record. */
   onLookup?: (line: string) => void;
+  /**
+   * #344: given on the last try only, and so allows gaps: a background read that fails is left out (ZOH is told which)
+   * instead of failing the text. Told once, at the end, what was missing (piece → error), for the log and the alert.
+   */
+  onGaps?: (missing: Map<string, string>) => void;
 }
 
 /** #308: one Claude call, for the record: how hard it thought, and why it stopped (`max_tokens` is a cut-off). */
@@ -225,6 +240,8 @@ export interface ModelRequest {
   toolChoice?: "auto" | "none";
   /** #308: this call's effort, in place of the model's default. */
   effort?: Effort;
+  /** #465 N5: override the model's default max_tokens for this call (e.g. checker calls that need more room). */
+  maxTokens?: number;
   /** Cuts the call off (#16: the draft was interrupted). */
   signal?: AbortSignal;
   /** #162: told when a web search or page read starts (the call streams, so it's the moment it happens). */
@@ -312,7 +329,7 @@ export function createClaudeModel(opts: ClaudeModelOptions): ClaudeModel {
       const stream = client.messages.stream(
         {
           model: opts.model,
-          max_tokens: opts.maxTokens,
+          max_tokens: req.maxTokens ?? opts.maxTokens,
           system: req.system,
           messages: req.messages,
           ...(withTools ? { tools: req.tools } : {}),

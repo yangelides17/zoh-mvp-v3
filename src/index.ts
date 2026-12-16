@@ -19,7 +19,7 @@ try {
   process.exit(1);
 }
 
-const { db, close: closeDb, migrate } = createDb(config.databaseUrl);
+const { db, pool, close: closeDb, migrate } = createDb(config.databaseUrl);
 try {
   await migrate();
 } catch (err) {
@@ -39,6 +39,7 @@ try {
   // #261 follow-up #6: raise a founder alert for every tester so it's visible in the console
   try {
     const rows = await db.select({ id: testers.id }).from(testers).limit(10);
+    // utc-ok: server-side daily dedup key
     const key = `rule_seed_failed:${new Date().toISOString().slice(0, 10)}`;
     const body = `Rule defaults failed to sync: ${ruleSeedError}; the planner is off`;
     for (const row of rows) {
@@ -48,7 +49,7 @@ try {
 }
 
 
-const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError });
+const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError, pool });
 const { app, queue, resume } = await buildApp(deps);
 let resumeTimer: NodeJS.Timeout | undefined;
 let dispatcher: Dispatcher | undefined;
@@ -94,7 +95,7 @@ dispatcher = dispatcherFor(deps, app.log, { lineNumber: config.sendblue.number }
 dispatcher.start();
 
 // Coach memory: each tester's day is filed overnight (3 am their time); checked once a minute.
-keeper = memoryKeeperFor(config, deps, app.log, { ruleSeedFailed });
+keeper = memoryKeeperFor(config, deps, app.log, { ruleSeedFailed, pool });
 keeper.start();
 
 // Founder console: a one-line why on each alert, and weekly summaries Sunday 8 am Eastern; checked once a minute.

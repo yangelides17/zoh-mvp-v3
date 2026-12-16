@@ -68,8 +68,8 @@ export async function addRequest(
     /** #169: a question whose answer comes back to the founders (an alert unless `alertOnAnswer` is false). */
     question?: boolean;
     alertOnAnswer?: boolean;
-    /** #168: a founder's file sent with it (word for word only), already on Sendblue's media host. */
-    media?: { key: string; contentType: string; name: string; account: string; partial: boolean; sendblueUrl: string };
+    /** #168: a founder's file sent with it (word for word only); #407: it goes up to Sendblue as the text goes out. */
+    media?: { key: string; contentType: string; name: string; account: string; partial: boolean };
   },
 ): Promise<ConsoleMessage> {
   const [row] = await db
@@ -85,7 +85,6 @@ export async function addRequest(
             mediaName: opts.media.name,
             mediaAccount: opts.media.account,
             mediaPartial: opts.media.partial,
-            sendblueMediaUrl: opts.media.sendblueUrl,
           }
         : {}),
       kind: "request",
@@ -121,6 +120,19 @@ export async function cancelRequest(db: Db, opts: { testerId: string; requestId:
   const row = await markCancelled(db, opts);
   if (row && opts.by) await addThreadLine(db, { testerId: opts.testerId, kind: "coach", author: APP_AUTHOR, body: `${opts.by} cancelled: ${clip(row.body, 120)}`, at: opts.at });
   return row;
+}
+
+/**
+ * #433: a pending request's own text was moved, so its time moves with it: left at the old time, a reply could carry
+ * it before the founders' new time, and its drop-after could pass with the text still planned. A drop-after the new
+ * time has passed becomes the end of that day (`dayEnd`).
+ */
+export async function moveRequest(db: Db, opts: { testerId: string; requestId: string; dueAt: Date; dayEnd: Date }): Promise<void> {
+  const pending = and(eq(consoleMessages.id, opts.requestId), eq(consoleMessages.testerId, opts.testerId), eq(consoleMessages.kind, "request"), eq(consoleMessages.requestStatus, "pending"));
+  const [request] = await db.select({ expiresAt: consoleMessages.expiresAt }).from(consoleMessages).where(pending);
+  if (!request) return;
+  const expiresAt = request.expiresAt && request.expiresAt <= opts.dueAt ? opts.dayEnd : request.expiresAt;
+  await db.update(consoleMessages).set({ dueAt: opts.dueAt, expiresAt }).where(pending);
 }
 
 async function markCancelled(db: Db, opts: { testerId: string; requestId: string; at: Date }): Promise<ConsoleMessage | undefined> {

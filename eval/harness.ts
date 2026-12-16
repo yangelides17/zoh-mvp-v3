@@ -19,9 +19,11 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
 import { stepLog, type ConsoleCoach } from "../src/console/chat.js";
 import { buildStateBlock } from "../src/coach/prompt.js";
-import { loadCoachState, loadCurrentPlan } from "../src/coach/state.js";
+import { loadCoachState } from "../src/coach/state.js";
+import { TAKEAWAY_HEAD } from "../src/coach/today.js";
+import { judgedSteps } from "../src/memory/views.js";
 import { weekStart } from "../src/coach/week.js";
-import { serviceDate } from "../src/time.js";
+import { serviceDate, weekdayOf } from "../src/time.js";
 import { addRequest, addThreadLine, claimRequest, closeRequest, COACH_AUTHOR } from "../src/console/requests.js";
 import { addGuidance } from "../src/coaching/coaching.js";
 import { listGuidance } from "../src/coaching/guidance.js";
@@ -31,6 +33,7 @@ import { startPause } from "../src/testers/pauses.js";
 import { evalApiKey } from "./cli.js";
 import { EvalClock, evalDay, zonedDate } from "./clock.js";
 import { billedDollars, type BilledUsage } from "./cost.js";
+import type { MediaFetcher } from "../src/media/storage.js";
 import { evalMediaFetcher, evalTranscriber, evalWatcher, parseMediaLine } from "./media.js";
 import { localDate } from "../src/coach/state.js";
 import { guessTimeZone } from "../src/testers/area-codes.js";
@@ -82,9 +85,6 @@ export function evalConfig(env: NodeJS.ProcessEnv, phone: string): Config {
     ANTHROPIC_API_KEY: evalApiKey(env),
     CLAUDE_MODEL: env.CLAUDE_MODEL,
     CLAUDE_MAX_TOKENS: env.CLAUDE_MAX_TOKENS,
-    // #312: the step designer's model and effort, so a side-by-side column can try another.
-    STEP_DESIGNER_MODEL: env.STEP_DESIGNER_MODEL,
-    STEP_DESIGNER_EFFORT: env.STEP_DESIGNER_EFFORT,
     ALLOWED_NUMBERS: phone,
     TYPING_INDICATOR: "false",
     LOG_LEVEL: "silent",
@@ -212,6 +212,10 @@ export async function startEvalApp(opts: {
   consoleCoach?: ConsoleCoach;
   /** Run the overnight memory pass when the clock passes 3 am (the memory feature). */
   memory?: boolean;
+  /** Use the real wake-up from wiring instead of the echo. The sim needs it; existing tests don't. */
+  realWakeUp?: boolean;
+  /** Override the media fetcher (the sim serves generated images; existing tests use fixtures). */
+  fetchMedia?: MediaFetcher;
 }): Promise<EvalApp> {
   const client = new PGlite();
   const db = drizzle({ client, schema });
@@ -225,7 +229,7 @@ export async function startEvalApp(opts: {
       media: undefined,
       // Case photos come from eval/fixtures; voice notes carry their transcript (eval/media.ts).
       transcriber: evalTranscriber,
-      fetchMedia: evalMediaFetcher,
+      fetchMedia: opts.fetchMedia ?? evalMediaFetcher,
       // Photo descriptions are for memory's search, not the reply being graded: skip the extra Claude call.
       describer: undefined,
       // #185: the eval's voice notes aren't real audio; nothing to rewrap.
@@ -248,12 +252,15 @@ export async function startEvalApp(opts: {
   // #261 PR 2: seed rules and wire an echo wake-up so "advance to" lines can send entries.
   const { syncRuleDefaults } = await import("../src/schedule/seed.js");
   try { await syncRuleDefaults(db as unknown as Db); } catch { /* non-fatal in eval */ }
-  const { createWakeUpFn } = await import("../src/schedule/wakeup.js");
-  const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
-    opts.replier
-      ? async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" })
-      : async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
-  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: evalWakeUp });
+  // The sim uses the real wake-up (through the full voice + coach path); existing tests use an echo.
+  const wakeUpOverride = opts.realWakeUp
+    ? undefined // dispatcherFor falls through to createWakeUpFn from wiring
+    : (() => {
+        const evalWakeUp: import("../src/schedule/dispatcher.js").WakeUpFn =
+          async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
+        return evalWakeUp;
+      })();
+  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: wakeUpOverride });
   const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
   return {
     built,
@@ -454,25 +461,17 @@ async function readStepLog(app: EvalApp, lessons = false): Promise<string | unde
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return undefined;
   const today = serviceDate(app.clock.now(), tester);
-  const plan = await loadCurrentPlan(app.db, tester, today);
-  if (!plan) return undefined;
-  const log = await stepLog(app.db, tester, plan, today);
+  const log = await stepLog(app.db, tester, today);
   if (!lessons) return log;
-  // Read at the end: today's step, proof and anything ZOH saved during the conversation are in it.
-  const days = await app.db.select().from(schema.stepDays).where(eq(schema.stepDays.testerId, tester.id)).orderBy(asc(schema.stepDays.date));
-  const kept = await app.db.select().from(schema.takeaways).where(eq(schema.takeaways.testerId, tester.id)).orderBy(asc(schema.takeaways.day));
-  // The same tally the coach's look-back reads, so the grader checks counts instead of recounting them.
-  const week = days.filter((d) => d.status && d.date >= weekStart(today) && d.date <= today);
-  const n = (status: string) => week.filter((d) => d.status === status).length;
+  // Read at the end: today's steps, their logs and anything ZOH saved during the conversation are in it.
+  const week = await judgedSteps(app.db, tester.id, weekStart(today), today);
+  const n = (verdict: string) => week.filter((j) => j.verdict === verdict).length;
+  const notes = await app.db.select().from(schema.memoryEntries).where(and(eq(schema.memoryEntries.testerId, tester.id), eq(schema.memoryEntries.type, "note"), eq(schema.memoryEntries.status, "current"))).orderBy(asc(schema.memoryEntries.createdAt));
   return [
-    "(Read at the end of the conversation: today's step and what ZOH saved during it are included.)",
-    `This week (${weekStart(today)} to today): ${n("done")} done in full, ${n("done_reduced")} smaller, ${n("missed")} missed.`,
+    "(Read at the end of the conversation: today's steps and what ZOH saved during it are included.)",
+    `This week (${weekStart(today)} to today): ${n("kept")} kept, ${n("partly_kept")} partly kept, ${n("missed")} missed, ${n("excused")} excused.`,
     log,
-    ...days.flatMap((d) => [
-      ...(d.proofSeen ? [`Proof for ${d.date}: ${d.proofSeen}`] : []),
-      ...(d.reflection ? [`Reflection for ${d.date}: ${d.reflection}`] : []),
-    ]),
-    ...kept.map((k) => `Lesson (${k.evidence}, ${k.day}): ${k.text}`),
+    ...notes.filter((e) => e.text.startsWith("Reflection on ") || e.text.startsWith(TAKEAWAY_HEAD)).map((e) => e.text),
   ].join("\n");
 }
 
@@ -757,6 +756,7 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
       { testerId: tester!.id, kind: "priorities", text: seed.person_notes.priorities, asOf, at: now },
     ]);
   }
+  if (seed.plan) await migrateSeed(app, tester!, now);
   // #168: a founder's file, as the grader needs it to judge the line ZOH writes about it.
   for (const t of seed.team.filter((x) => x.kind === "file")) {
     context.push({ from: "founder", text: `Yanni attached "${t.name ?? "file.txt"}" (what's in it: ${t.account ?? "not read"})`, at: new Date(now.getTime() - t.hours_ago * 60 * 60_000).toISOString() });
@@ -765,6 +765,33 @@ export async function seedTester(app: EvalApp, seed: Seed): Promise<TranscriptLi
 }
 
 const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * #445: cases are still written in the old shape (a locked plan, step days, takeaways). The real migration turns the
+ * seed into what the app runs on now (a goal page, commitment, rhythm, judged steps, logs); then today's step is
+ * designed as the planning pass would have overnight, from the plan's own step and time, when today is one of its days.
+ */
+async function migrateSeed(app: EvalApp, seeded: schema.Tester, now: Date): Promise<void> {
+  const { migrateTester } = await import("../src/migration/migrate.js");
+  const { getTester } = await import("../src/testers/testers.js");
+  const { addAccountabilityDetail, addEntry } = await import("../src/memory/store.js");
+  const { upsertRhythmNeed } = await import("../src/planning/needs.js");
+  const result = await migrateTester(app.db, seeded, { dryRun: false, goalPageOverrides: new Map() });
+  if (result.skipped) throw new Error(`Seed couldn't be migrated: ${result.skipReason ?? "skipped"}`);
+  const tester = (await getTester(app.db, seeded.id))!;
+  const today = serviceDate(now, tester);
+  const [plan] = await app.db.select().from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))).orderBy(desc(schema.plans.version)).limit(1);
+  if (!plan || !plan.days.includes(weekdayOf(today)) || (plan.startDate && plan.startDate > today)) return;
+  const entries = await app.db.select().from(schema.memoryEntries).where(and(eq(schema.memoryEntries.testerId, tester.id), eq(schema.memoryEntries.status, "open")));
+  const commitment = entries.find((e) => e.type === "commitment");
+  const rhythm = entries.find((e) => e.type === "rhythm");
+  if (!commitment || !rhythm) return;
+  const [todays] = await app.db.select().from(schema.memoryEntries).where(and(eq(schema.memoryEntries.testerId, tester.id), eq(schema.memoryEntries.type, "step"), eq(schema.memoryEntries.when, today)));
+  const [row] = await app.db.select().from(schema.stepDays).where(and(eq(schema.stepDays.testerId, tester.id), eq(schema.stepDays.date, today)));
+  const step = todays ?? (await addEntry(app.db, { pageId: commitment.pageId, testerId: tester.id, type: "step", text: row?.step ?? plan.step, when: today }, now));
+  if (!todays) await addAccountabilityDetail(app.db, step.id, tester.id, { commitmentId: commitment.id, period: "day", rhythmVersionId: rhythm.id });
+  await upsertRhythmNeed(app.db, tester.id, step.id, rhythm.id, commitment.id, today, "day", [row?.movedTime ?? plan.stepTime]);
+}
 
 /**
  * The seeded goal as their focus and next steps as the founders left them.
@@ -936,7 +963,36 @@ async function seedMemory(app: EvalApp, tester: schema.Tester, mem: NonNullable<
     await addForgetTopic(app.db, tester.id, topic, at);
   }
 
-  // 8. Mark memory as filed through yesterday.
+  // 8. #422: Seed files and link file pointers on entries.
+  if (mem.files?.length) {
+    const { createFile, createChunk } = await import("../src/memory/files.js");
+    const { addEntrySource } = await import("../src/memory/store.js");
+    const fileIdByRef = new Map<string, string>();
+    for (const f of mem.files) {
+      const file = await createFile(app.db, { testerId: tester.id, messageId: sourceId, kind: f.kind, summary: f.summary }, at);
+      fileIdByRef.set(f.ref, file.id);
+      for (const c of f.chunks) {
+        await createChunk(app.db, { fileId: file.id, testerId: tester.id, heading: c.heading, text: c.text }, at);
+      }
+    }
+    // Link entries that reference a file
+    const allEntries = await app.db.select().from(schema.memoryEntries).where(eq(schema.memoryEntries.testerId, tester.id));
+    // Build a map from entry text to the case entry's file_ref
+    const entryFileRefs = new Map<string, string>();
+    for (const p of mem.pages) {
+      for (const e of p.entries) {
+        if (e.file_ref) entryFileRefs.set(e.text, e.file_ref);
+      }
+    }
+    for (const dbEntry of allEntries) {
+      const ref = entryFileRefs.get(dbEntry.text);
+      if (ref && fileIdByRef.has(ref)) {
+        await addEntrySource(app.db, dbEntry.id, tester.id, "file", fileIdByRef.get(ref)!);
+      }
+    }
+  }
+
+  // 9. Mark memory as filed through yesterday.
   await app.db.update(schema.testers).set({ memoryThrough: localDate(now, tester.timeZone, -1) }).where(eq(schema.testers.id, tester.id));
 }
 
@@ -1001,7 +1057,7 @@ async function seedMemoryFromFixture(app: EvalApp, tester: schema.Tester, fixtur
     });
   }
 
-  await seedMemory(app, tester, { pages, daily, forget_topics: [] }, now);
+  await seedMemory(app, tester, { pages, daily, forget_topics: [], files: [] }, now);
 }
 
 /** Runs one conversation end to end against a fresh app and reads back what was saved. */
@@ -1095,7 +1151,14 @@ export async function runConversation(plan: ConversationPlan, tester: Tester, op
 async function readCoachSheet(app: EvalApp, now: Date): Promise<string | undefined> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return undefined;
-  const sheet = buildStateBlock(await loadCoachState(app.db, tester, { now, isFirstText: false }));
+  // #445: with the sheet, what they've agreed to and how it's going (the coach reads both), and what they've logged.
+  const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
+  const logs = await app.db.select({ text: schema.memoryEntries.text, when: schema.memoryEntries.when }).from(schema.memoryEntries).where(and(eq(schema.memoryEntries.testerId, tester.id), eq(schema.memoryEntries.type, "log"))).orderBy(asc(schema.memoryEntries.createdAt));
+  const sheet = [
+    buildStateBlock(await loadCoachState(app.db, tester, { now, isFirstText: false })),
+    await accountabilityBlock(app.db, tester, now),
+    ...(logs.length ? [`LOGS\n${logs.map((l) => `- ${l.when ?? ""}: ${l.text}`).join("\n")}`] : []),
+  ].join("\n\n");
   // #282: what the call covered sits in ZOH's memory block; the grader needs it to judge a re-asked question.
   const [call] = await app.db.select({ notes: schema.onboardingCalls.notes }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
   return call?.notes ? `${sheet}\n\nFROM THEIR ONBOARDING CALL (in ZOH's memory)\n${call.notes}` : sheet;
@@ -1134,15 +1197,15 @@ export async function readSavedState(client: PGlite, phone: string): Promise<Rec
   return out;
 }
 
-/** Ids of the tester's flags, pauses, plans and takeaways, so the run's new ones can be told apart (rows carry the real clock). */
+/** Ids of the tester's flags, pauses, commitments, logs, judgments and notes, so the run's new ones can be told apart (rows carry the real clock). */
 export async function savedIds(app: Pick<EvalApp, "db" | "phone">): Promise<Set<string>> {
   const tester = await getTesterByPhone(app.db, app.phone);
   if (!tester) return new Set();
   const rows = [
     ...(await app.db.select({ id: schema.flags.id }).from(schema.flags).where(eq(schema.flags.testerId, tester.id))),
     ...(await app.db.select({ id: schema.pauses.id }).from(schema.pauses).where(eq(schema.pauses.testerId, tester.id))),
-    ...(await app.db.select({ id: schema.plans.id }).from(schema.plans).where(eq(schema.plans.testerId, tester.id))),
-    ...(await app.db.select({ id: schema.takeaways.id }).from(schema.takeaways).where(eq(schema.takeaways.testerId, tester.id))),
+    // #445: what they've agreed to, logged and been judged on, and the notes ZOH saved, are memory entries.
+    ...(await app.db.select({ id: schema.memoryEntries.id }).from(schema.memoryEntries).where(and(eq(schema.memoryEntries.testerId, tester.id), inArray(schema.memoryEntries.type, [...SAVED_KINDS])))),
     ...(await app.db.select({ id: schema.suggestions.id }).from(schema.suggestions).where(eq(schema.suggestions.testerId, tester.id))),
     // #366: the schedule as it stood: entries by id, and each rule by id with its on/off and time, so a change shows.
     ...(await app.db.select({ id: schema.scheduleEntries.id }).from(schema.scheduleEntries).where(and(eq(schema.scheduleEntries.testerId, tester.id), eq(schema.scheduleEntries.status, "pending")))),
@@ -1153,6 +1216,8 @@ export async function savedIds(app: Pick<EvalApp, "db" | "phone">): Promise<Set<
 }
 
 const EXTRAS_ON = "extras:on";
+/** #445: the entry kinds a run can save that the page shows. */
+const SAVED_KINDS = ["commitment", "rhythm", "log", "judgment", "note"] as const;
 /** A rule as it stands: any change to whether it's on, its days or its time makes a new mark. */
 const ruleMark = (r: schema.Rule) => `${r.id}:${r.active}:${JSON.stringify(r.days)}:${r.window.from}-${r.window.to}`;
 
@@ -1186,36 +1251,30 @@ export async function readSaved(app: EvalApp, before: Set<string>): Promise<stri
   const fresh = <T extends { id: string }>(rows: T[]) => rows.filter((r) => !before.has(r.id));
   const flagged = fresh(await app.db.select().from(schema.flags).where(eq(schema.flags.testerId, tester.id)));
   const paused = fresh(await app.db.select().from(schema.pauses).where(eq(schema.pauses.testerId, tester.id)));
-  const versions = fresh(await app.db.select().from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))));
-  const lessons = fresh(await app.db.select().from(schema.takeaways).where(eq(schema.takeaways.testerId, tester.id)));
-  const days = await app.db.select().from(schema.stepDays).where(eq(schema.stepDays.testerId, tester.id)).orderBy(asc(schema.stepDays.date));
+  const entries = fresh(await app.db.select().from(schema.memoryEntries).where(and(eq(schema.memoryEntries.testerId, tester.id), inArray(schema.memoryEntries.type, [...SAVED_KINDS]))).orderBy(asc(schema.memoryEntries.createdAt)));
+  const details = new Map((await app.db.select().from(schema.memoryEntryAccountability).where(eq(schema.memoryEntryAccountability.testerId, tester.id))).map((d) => [d.entryId, d]));
   // #169: what ZOH recorded for the team's questions.
   const questions = (await app.db.select().from(schema.consoleMessages).where(and(eq(schema.consoleMessages.testerId, tester.id), eq(schema.consoleMessages.question, true)))).filter(
     (q) => q.answerStatus,
   );
   const style = `Style now: ${tester.styleNotes ? `notes: ${tester.styleNotes}` : "no notes"}${tester.stoppedAt ? "; stopped" : ""}`;
-  // #300: on the onboarding call the plan they started on is locked in place (no new version), so say whether it was.
+  // #300, #445: on the onboarding call, whether their yes by text (make_commitment) lifted the hold.
   const [call] = await app.db.select({ lockedAt: schema.onboardingCalls.planLockedAt }).from(schema.onboardingCalls).where(eq(schema.onboardingCalls.testerId, tester.id));
-  const [callPlan] = call ? await app.db.select({ commitment: schema.plans.commitment }).from(schema.plans).where(and(eq(schema.plans.testerId, tester.id), eq(schema.plans.status, "locked"))) : [];
-  const callLock = call ? [call.lockedAt ? `Their plan from the call: locked (lock_plan) on their words "${callPlan?.commitment ?? ""}"` : "Their plan from the call: not locked (lock_plan never succeeded)"] : [];
-  const designs = await app.db.select().from(schema.stepDesigns).where(eq(schema.stepDesigns.testerId, tester.id)).orderBy(asc(schema.stepDesigns.at));
+  const callLock = call ? [call.lockedAt ? "Their onboarding call: their yes was saved (make_commitment), and the hold is off" : "Their onboarding call: no commitment saved yet (make_commitment never succeeded)"] : [];
   // #158: a guidance line their own request overrode (save_preference named it).
   const overridden = (await listGuidance(app.db, tester.id)).filter((g) => g.overriddenBy);
   const lines = [
     ...callLock,
     ...flagged.map((f) => `Flag ${f.kind}: ${f.detail ?? ""}`),
     ...paused.map((x) => `Pause: ${x.reason ?? "no reason"}${x.until ? `, back on ${x.until}` : ""}`),
-    ...versions.map((x) => `New plan version ${x.version}${x.changeKind ? ` (${x.changeKind})` : ""}: ${x.step}, ${x.days.join(" ")} at ${x.stepTime}${x.endsOn ? `, until ${x.endsOn}` : ""}`),
-    ...lessons.map((k) => `Takeaway (${k.evidence}, ${k.day}): ${k.text}`),
-    ...days.flatMap((d) => (d.reflection ? [`Reflection for ${d.date}: ${d.reflection}`] : [])),
-    // #160: what the step shows they can now do, and gaps, so the grader can check both against the conversation.
-    ...days.flatMap((d) => [...(d.canDo ? [`Can now do (${d.date}): ${d.canDo}`] : []), ...(d.gaps ? [`Gaps (${d.date}): ${d.gaps}`] : [])]),
-    ...days.flatMap((d) => (d.step && !d.status ? [`Step set for ${d.date}${d.agreedAt ? ", agreed" : ", not agreed"}: ${d.step}`] : [])),
-    // A step moved for its day only (move_today) keeps its step text: show the new time too.
-    ...days.flatMap((d) => (d.movedTime ? [`Moved for ${d.date} only: to ${d.movedTime}`] : [])),
+    ...entries.map((e) => {
+      const d = details.get(e.id);
+      if (e.type === "log") return `Log: ${e.text}${d?.amountLabel ? ` (${[d.amountValue, d.amountLabel].filter(Boolean).join(" ")})` : ""}`;
+      if (e.type === "judgment") return `Verdict ${d?.verdict ?? "?"}: ${d?.verdictReason ?? ""}`;
+      if (e.type === "note") return `Note: ${e.text}`;
+      return `New ${e.type}${e.status === "expired" ? " (since replaced)" : ""}: ${e.text}${d?.quotedYes ? `, on their words "${d.quotedYes}"` : ""}`;
+    }),
     ...questions.map((q) => `Team question "${q.body}": ${q.answerStatus === "answered" ? `recorded their answer: ${q.answer}` : "recorded that they talked past it"}`),
-    // #312: each step design, how long it took and what it cost, and what it designed (or why it didn't).
-    ...designs.map((d) => `Step design for ${d.targetDate} (${d.purpose}, ${d.status}, ${d.model ?? "?"} ${d.effort ?? ""}, ${d.durationMs === null ? "?" : Math.round(d.durationMs / 1000)}s, $${d.costUsd ?? "?"}): ${d.result ? `${d.result.step} | why: ${d.result.why}${d.result.alternatives?.length ? ` | alternatives: ${d.result.alternatives.join("; ")}` : ""}${d.result.ask ? ` | ask: ${d.result.ask}` : ""}` : (d.error ?? "")}${d.lookups ? `\n  looked up: ${d.lookups.split("\n").join("; ")}` : ""}`),
     ...overridden.map((g) => `Team guidance "${g.text}": marked overridden by their request "${g.overriddenBy}"`),
     ...(await scheduleSaved(app.db, tester, before)),
   ];
@@ -1228,13 +1287,9 @@ export async function readMemory(app: EvalApp): Promise<string> {
   if (!tester) return "(no tester)";
   const { renderMemory } = await import("../src/memory/writer.js");
   const v2 = await renderMemory(app.db, tester);
-  // ZOH also sees its step-day record (streak, misses) in every reply; show it so counts can be checked.
-  const days = await app.db
-    .select()
-    .from(schema.stepDays)
-    .where(eq(schema.stepDays.testerId, tester.id))
-    .orderBy(desc(schema.stepDays.date));
-  const record = `Step days on record, newest first: ${days.map((d) => `${d.date} ${d.status ?? "open"}`).join(", ") || "none"}`;
+  // ZOH also sees how their steps went; show the verdicts so counts can be checked.
+  const judged = (await judgedSteps(app.db, tester.id, "2000-01-01", "2999-12-31")).reverse();
+  const record = `Steps judged, newest first: ${judged.map((j) => `${j.date} ${j.verdict}`).join(", ") || "none"}`;
   return `${v2 || "(no memory)"}\n\n${record}`;
 }
 

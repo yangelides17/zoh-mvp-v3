@@ -1,9 +1,6 @@
 import { readFileSync } from "node:fs";
 import type Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
-// The coach first: it and the designer import each other, and the designer's tool must be built before the coach reads it.
-import "../src/coach/coach.js";
-import { DESIGN_STEP_TOOL } from "../src/coach/designer.js";
 import { TOOL_DEFINITIONS } from "../src/coach/tools.js";
 import { WATCH_VIDEO_TOOL } from "../src/coach/web.js";
 import { MEMORY_TOOL_DEFINITIONS } from "../src/memory/coach-tools.js";
@@ -19,7 +16,7 @@ function shapeOf(tool: Anthropic.Tool): unknown {
   return { name: tool.name, input_schema: strip(tool.input_schema) };
 }
 
-const SHAPED_TOOLS = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL, DESIGN_STEP_TOOL];
+const SHAPED_TOOLS = [...TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, WATCH_VIDEO_TOOL, MANAGE_SCHEDULE_TOOL, REQUEST_REPLAN_TOOL];
 
 // #360: rewriting what the tools say changes no tool itself. The fixture was recorded before the rewrite; when a
 // tool's name, fields or allowed values change on purpose, record it again (shapeOf over SHAPED_TOOLS).

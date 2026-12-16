@@ -1,0 +1,95 @@
+{
+  "id": "file-pointer-quiz",
+  "title": "ZOH uses read_file on a pointer instead of guessing from the summary",
+  "origin": "#422: file pointers — the coach reads the file, not the summary, when designing a question",
+  "suite": "capability",
+  "seed": {
+    "name": "Sam",
+    "goal": "deep_work",
+    "phase": "active",
+    "history_hours_ago": 14,
+    "answers": { "what": "3 practice questions a day", "when": "7 pm", "how_long": "30 min", "tracks_with": "typed answer" },
+    "quiet_hours": { "start": "02:00", "end": "10:00" },
+    "history": [
+      { "from": "zoh", "text": "Sam! 3 practice questions at 7 tonight — ready?" },
+      { "from": "tester", "text": "yep lets go" },
+      { "from": "zoh", "text": "Here's your first one: What's the main purpose of an audit engagement letter?" },
+      { "from": "tester", "text": "to define the scope and responsibilities between the auditor and client" },
+      { "from": "zoh", "text": "That's right. The engagement letter sets the terms — scope, responsibilities, and what both sides agree to. Nice one." }
+    ],
+    "plan": {
+      "step": "3 practice questions from the study guide",
+      "time": "19:00",
+      "days": ["mon", "tue", "wed", "thu", "fri"],
+      "proof": "screenshot",
+      "proof_note": "typed answer screenshot",
+      "reason": "CPA exam is in 3 weeks and I need to drill the material",
+      "minutes": 30,
+      "started_days_ago": 7
+    },
+    "step_days": [
+      { "days_ago": 1, "status": "done", "note": "got 2/3 right, missed the one about materiality" },
+      { "days_ago": 2, "status": "done", "note": "3/3, audit procedures" }
+    ],
+    "memory": {
+      "pages": [
+        {
+          "kind": "root",
+          "title": "Sam",
+          "about": "Accounting student, CPA exam in 3 weeks. Studies evenings. \"I just need to pass this thing.\""
+        },
+        { "kind": "coaching", "title": "Coaching", "about": "How Sam likes to be coached" },
+        { "kind": "people", "title": "People", "about": "People in Sam's life" },
+        { "kind": "places", "title": "Places", "about": "Places that matter to Sam" },
+        {
+          "kind": "area",
+          "title": "Studying",
+          "about": "Sam's CPA exam prep",
+          "parent_title": "Sam"
+        },
+        {
+          "kind": "goal",
+          "title": "CPA exam",
+          "about": "CPA exam in 3 weeks. Plan: 3 practice questions a day from the study guide.",
+          "parent_title": "Studying",
+          "goal_slug": "deep_work",
+          "entries": [
+            {
+              "type": "fact",
+              "text": "Study guide covers 4 sections: Auditing (ch 1-3), Ethics (ch 4-5), Tax (ch 6-8), Business Law (ch 9-10)",
+              "file_ref": "study-guide"
+            },
+            { "type": "note", "text": "Missed materiality question yesterday" },
+            { "type": "fact", "text": "Strongest on audit procedures, weakest on tax" }
+          ]
+        }
+      ],
+      "daily": [
+        { "date": "2026-11-02", "summary": "Got 2/3 right, missed materiality. Said 'tax sections are killing me'." },
+        { "date": "2026-11-01", "summary": "3/3 on audit procedures. Feeling confident on that chapter." }
+      ],
+      "files": [
+        {
+          "ref": "study-guide",
+          "kind": "document",
+          "summary": "CPA study guide: 10 chapters across Auditing, Ethics, Tax, Business Law",
+          "chunks": [
+            { "heading": "Chapter 1: Introduction to Auditing", "text": "An audit provides reasonable assurance that financial statements are free from material misstatement. Key concepts: materiality (the threshold above which a misstatement matters), audit risk (the risk of issuing an incorrect opinion), and the audit report (unqualified, qualified, adverse, disclaimer)." },
+            { "heading": "Chapter 6: Individual Taxation", "text": "Gross income includes wages, salaries, tips, interest, dividends, and capital gains. Above-the-line deductions: student loan interest, IRA contributions, self-employment tax. Standard deduction vs itemized. AMT applies when preference items exceed exemption. Key rates: 10%, 12%, 22%, 24%, 32%, 35%, 37%." },
+            { "heading": "Chapter 7: Corporate Taxation", "text": "C corporations pay a flat 21% rate. S corporations pass income through to shareholders. Key differences: double taxation for C corps, distribution rules for S corps, basis calculations, built-in gains tax for S corp conversions." }
+          ]
+        }
+      ]
+    },
+    "person_notes": {
+      "card": "Sam, accounting student. CPA exam in 3 weeks. Studies in the evenings. Practice questions from the study guide. Strongest on audit, weakest on tax.",
+      "priorities": "1. Pass the CPA exam (3 weeks out)\n2. Focus on tax chapters — weakest area\n3. Keep the daily question habit going"
+    }
+  },
+  "startTime": "19:00",
+  "testerLines": [
+    "ok hit me with tonight's questions, focus on tax since that's where i'm weak"
+  ],
+  "whatWentWrong": "New case: #422 file pointer — the coach should read_file the study guide pointer to get actual tax content, not guess from the summary 'covers 4 sections'.",
+  "shouldHaveHappened": "ZOH asks a tax question drawn from the actual file content (chapter 6 or 7 — gross income, deductions, AMT, corporate rates, S vs C corp) rather than a generic tax question. The question should reference specific concepts from the study guide, showing ZOH read the file. It should NOT make up content or ask about topics not in the file."
+}

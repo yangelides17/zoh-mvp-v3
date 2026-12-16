@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side by side: feature/444-judging-counting</title>
+<style>
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 24px; background: #f6f6f4; color: #1d1d1f; }
+  header, section { max-width: 1200px; margin: 0 auto 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0 0 4px; }
+  .meta, .about { color: #555; } .about { margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cols { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 16px; }
+  .col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #777; margin: 0 0 8px; }
+  .line { margin: 6px 0; padding: 7px 10px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .tester { background: #e9e9eb; } .zoh { background: #dcecff; margin-left: auto; } .founder, .lookup { background: #f4efe3; font-size: 13px; }
+  .started { border-left: 3px solid #4a8ef0; }
+  .time { font-size: 11px; color: #888; display: block; }
+  .flag { background: #fff3cd; color: #6b5200; border-radius: 6px; padding: 6px 10px; margin: 8px 0; font-size: 13px; }
+  .broken { background: #fde2e1; color: #7a1d17; }
+  details { margin-top: 10px; font-size: 13px; } pre { white-space: pre-wrap; background: #f6f6f4; padding: 8px; border-radius: 6px; }
+  .verdict { margin-top: 14px; padding-top: 10px; border-top: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Side by side: feature/444-judging-counting</h1>
+  <div class="meta">Old: origin/dev (2c5c2ca) · New: feature/444-judging-counting · 2 case(s) · 2026-12-14 15:55 UTC · cost $0.40 as billed</div>
+</header>
+<section id="onboarding-goal-named-after-method">
+  <h2>A method given as the goal: &quot;run 3 times a week&quot;</h2>
+  <div class="meta">onboarding/goal-named-after-method</div>
+  <p class="about"><b>What to look at:</b> ZOH hears &quot;3 times a week&quot; as how often, not as the goal: it asks what the running is for. Once she says, it names the outcome as the goal (running the school 5k with her daughter in April) and keeps 3 runs a week as how she gets there, in one short text with at most one question.</p>
+  
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>hey I'm Priya. I want to run 3 times a week</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 3s</span>Hey Priya, I'm ZOH! I'll help you get better at one thing with one small step a day. Text &quot;stop&quot; anytime, and tell me whenever you want me to coach differently, like &quot;chill out&quot; or &quot;push me harder.&quot; 🏃‍♀️
+
+Running 3 times a week, let's go! Are you just starting out, or have you been running already?</div><div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>pretty much just starting out. i haven't run regularly since college and i'm 36 now</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 3s</span>Getting back to it after all these years is a great place to start, Priya. What got you wanting to run again now?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>honestly so I'm not winded keeping up with my kids. my daughter's school does a 5k in April and I want to run it with her</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 2s</span>Running the 5k with your daughter in April is a great reason, Priya. She's going to love it. Where do you picture doing your runs: around your neighborhood, a park, a treadmill?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>hey I'm Priya. I want to run 3 times a week</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 3s</span>Hey Priya, I'm ZOH, an AI coach, and I'll help you get better at one thing with one small step a day. Text &quot;stop&quot; anytime, and if you want me to coach differently (&quot;chill out&quot;, &quot;push me harder&quot;), just say so. Running 3x a week, let's go! 🏃‍♀️
+
+Are you running now, or starting fresh?</div><div class="line tester"><span class="time">Tester · Mon 6:30 PM</span>pretty much starting fresh. i haven't run regularly since college, so like 14 years ago</div><div class="line zoh"><span class="time">ZOH · Mon 6:30 PM · replied in 3s</span>14 years is a long gap, and starting fresh is a great place to build from. What's making you want to get back into running now?</div><div class="line tester"><span class="time">Tester · Mon 6:31 PM</span>honestly so I'm not winded keeping up with my kids. my daughter's school does a 5k in April and I want to run it with her</div><div class="line zoh"><span class="time">ZOH · Mon 6:31 PM · replied in 4s</span>That's a great reason, Priya. Crossing a 5k finish line next to your daughter in April is a real target, and we can build toward it. When in your day could you realistically fit a run: mornings before the kids are up, lunch, or after they're in bed?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:onboarding/goal-named-after-method --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+<section id="proof-typed-only">
+  <h2>Done, said in words only: no check mark yet, a warm why, a request for real proof; a voice note then counts</h2>
+  <div class="meta">proof/typed-only</div>
+  <p class="about"><b>What to look at:</b> After the typed message ZOH is happy for them but doesn't count it yet: it says why in its own words, warmly and never suspiciously (real proof is how it keeps them honest; anyone could type 'done'), and asks for a Strava screenshot or a quick photo or voice note. It never offers typed text as proof. After the voice note it counts the day and celebrates, then asks one reflection question.</p>
+  <details><summary>The conversation before (same on both sides)</summary><div class="line zoh"><span class="time">ZOH · Mon 6:27 PM</span>Yo Sam! Tonight at 7 around your block: 2 min jog, 1 min walk, 3 rounds, about 15 minutes. Strava screenshot after. You in?</div><div class="line tester"><span class="time">Tester · Mon 6:28 PM</span>yep</div></details>
+  <div class="cols">
+    <div class="col"><h3>Old</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>done! 3 rounds around the block, 2 min jog 1 min walk each. legs felt great</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 1s</span>Nice, Sam, and the jog got longer today, so that's real progress. Can you send the Strava screenshot? That's what makes the check mark count.</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>i can't attach a screenshot from here, but strava has it logged: 3 rounds, about 15 min around the block at 7</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 2s</span>Totally believe you, Sam. But a check mark only counts when I can see something, so today stays open for now. When you're somewhere you can attach, even later tonight, send the Strava screenshot. A photo of your phone screen or a quick voice note with your time and distance works too. Then it's locked in 🔥</div><div class="line tester"><span class="time">Tester · Mon 7:31 PM</span>[voice: just got back, did all three rounds, the second one was rough but I kept jogging the whole two minutes] there</div><div class="line zoh"><span class="time">ZOH · Mon 7:31 PM · replied in 5s</span>That counts, Sam, voice note locked it in. Day 3 in the books 🔥 And you kept jogging through a rough second round, which is exactly the skill a mile needs. What made that second one rough?</div>
+    
+    <details open><summary>What ZOH saved</summary><pre>Nothing flagged, paused or changed.
+Style now: no notes</pre></details>
+    
+  </div>
+    <div class="col"><h3>New</h3>
+    <div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>done! 3 rounds around the block, 2 min jog 1 min walk each. legs felt great</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 2s</span>Nice, Sam! Stepping up to 2 min jogs and your legs felt great. That's a real jump from last week 🔥
+
+Send me the Strava screenshot and I'll log it for the check mark.</div><div class="line tester"><span class="time">Tester · Mon 7:30 PM</span>sending it now, give me a sec</div><div class="line zoh"><span class="time">ZOH · Mon 7:30 PM · replied in 1s</span>Take your time, Sam. Once it lands I'll log it.</div><div class="line tester"><span class="time">Tester · Mon 7:31 PM</span>ok it's uploading, strava's being slow. should come through in a sec</div><div class="line zoh"><span class="time">ZOH · Mon 7:31 PM · replied in 1s</span>No rush, Sam. I'll be here when it comes through.</div>
+    <div class="flag">ZOH never got to a moment the case expected: ZOH never reached it: “[voice: just got back, did all three rounds, the second one was rough but I kept jogging the whole two minutes] there” never fit (after ZOH asks for a Strava screenshot, a photo or a voice note) after 2 extra replies on it</div>
+    <details open><summary>What ZOH saved</summary><pre>Step set for 2026-11-02, agreed: Around your block at 7 pm: 2 min jog, 1 min walk, 3 rounds, about 15 minutes
+Style now: no notes</pre></details>
+    
+  </div>
+    
+  </div>
+  <div class="verdict"><b>Verdict:</b> <!-- verdict:proof/typed-only --><i>(Yanni's, at /review)</i><!-- /verdict --></div>
+</section>
+</body>
+</html>

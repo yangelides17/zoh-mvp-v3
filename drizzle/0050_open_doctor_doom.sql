@@ -1,0 +1,1 @@
+ALTER TABLE "memory_daily" ADD COLUMN "metadata" jsonb;

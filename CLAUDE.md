@@ -129,6 +129,13 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
 - Production holds real users' data: never write to it outside the app's own code paths, never without both
   founders' OK, and never copy real conversations into evals, issues or sessions. Production data reaches
   staging only through the checkpoint export (#345), for testers with `checkpoint_ok` set.
+- Database queries go through Railway (`railway ssh -e <env> -s app -- ...`, naming the environment every time:
+  the link defaults to production), the console, or `railway logs`; never a direct connection from a laptop.
+  **Staging:** hand-written queries and scripts may read and write whenever development or testing needs it.
+  **Production:** hand-written queries may read only, each inside a read-only transaction (`BEGIN READ ONLY`)
+  until the read-only login exists (#408); writes stay with the app's own code paths, as above. Read facts
+  (flags, counts, statuses, schedule entries), and a tester's texts only to debug that tester's problem. A
+  lookup used more than a couple of times becomes a command in the repo.
 - Webhook handler stays fast: store, answer 2xx, then do slow work in the `TaskQueue`.
 - Replies only go to `ALLOWED_NUMBERS` (`*` on production since launch: everyone).
 - Each app (staging, production) only stores, answers or texts numbers it owns (`owns` in `src/testers/env.ts`);

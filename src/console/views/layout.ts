@@ -43,6 +43,11 @@ input, select, textarea, button { font: inherit; color: inherit; background: var
 textarea { width: 100%; min-height: 44px; resize: vertical; } button { cursor: pointer; } button:hover { border-color: var(--muted); }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 button.small { padding: 3px 10px; font-size: 13px; }
+.menu { position: relative; } .menu > summary { list-style: none; padding: 0 8px; font-size: 20px; line-height: 1; } .menu > summary::-webkit-details-marker { display: none; }
+.menu-items { position: absolute; right: 0; top: 28px; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); white-space: nowrap; }
+.tester-wrap { position: relative; } .card-menu { position: absolute; right: 8px; bottom: 8px; z-index: 2; } .card-menu[open] { z-index: 4; }
+.delete-warning { border: 2px solid var(--warn); background: var(--warn-soft); } .delete-warning h2 { margin-top: 0; color: var(--warn); }
+button.danger { background: var(--warn); color: #fff; border-color: var(--warn); font-weight: 600; }
 form.inline { display: inline; } details > summary { cursor: pointer; } details > summary::marker { color: var(--muted); }
 .ob .card { padding: 18px 20px; margin: 14px 0; } .ob h3 { margin: 0 0 12px; } .ob-head { margin: 18px 0 0; }
 .ob-rec { display: flex; flex-direction: column; gap: 10px; } .ob-rec h3 { margin: 0; } .ob-rec + * { margin-top: 16px; }
@@ -112,6 +117,17 @@ section#chat { scroll-margin-top: 100vh; }
 .event.app { background: none; border: none; text-align: center; color: var(--muted); font-size: 12px; padding: 2px; }
 .event .head { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 4px; }
 .idea { border-left: 4px solid var(--accent); } .idea.waiting { border-left-color: var(--warn); }
+/* #434: the card for anything the founders send or approve: who and what on top, the message as the body, actions below. */
+.card-top { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; } .card-top .status { margin-left: auto; font-weight: 600; }
+.card-body { font-size: 16px; line-height: 1.45; white-space: pre-wrap; margin: 2px 0 6px; }
+textarea.card-body { display: block; width: calc(100% + 12px); margin: 0 -6px 6px; padding: 4px 6px; background: none; border-color: transparent; border-radius: 8px; resize: none; field-sizing: content; min-height: 0; }
+textarea.card-body:hover { border-color: var(--line); } textarea.card-body:focus { border-color: var(--accent); background: var(--card); outline: none; }
+.card-why > summary { color: var(--muted); font-size: 13px; } .card-why > * + * { margin-top: 6px; }
+.card-note { margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: var(--warn-soft); font-size: 13px; }
+.card-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; } .card-foot { margin-top: 6px; }
+.btn { display: inline-block; cursor: pointer; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 3px 10px; font-size: 13px; } .btn:hover { border-color: var(--muted); }
+button.chip.switch { border: none; cursor: pointer; } button.chip.switch:hover { outline: 1px solid var(--muted); }
+button.x { border: none; background: none; color: var(--muted); padding: 3px 8px; border-radius: 999px; } button.x:hover { background: var(--soft); color: var(--warn); }
 .typing { color: var(--muted); font-size: 13px; margin: 6px 4px; min-height: 1em; }
 /* #168: one rounded bar: + to attach on the left, the box, send on the right; a file dropped on the chat lands here. */
 .composer { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; padding: 6px; border: 1px solid var(--line); border-radius: 26px; background: var(--card); }
@@ -424,7 +440,7 @@ const SCRIPT = `(function () {
 
 export function layout(title: string, body: string, opts: { name?: string; wide?: boolean } = {}): string {
   const top = opts.name
-    ? `<nav class="top"><a class="brand" href="/console">ZOH</a><div class="row"><a href="/console/metrics">Metrics</a><span class="muted">${esc(opts.name)}</span><form class="inline" method="post" action="/console/logout"><button class="small">Log out</button></form></div></nav>`
+    ? `<nav class="top"><a class="brand" href="/console">ZOH</a><div class="row"><details class="menu"><summary aria-label="Menu">⋮</summary><div class="menu-items"><a href="/console/blast">Text everyone</a><a href="/console/metrics">Metrics</a><a href="/console/settings">Settings</a></div></details><span class="muted">${esc(opts.name)}</span><form class="inline" method="post" action="/console/logout"><button class="small">Log out</button></form></div></nav>`
     : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

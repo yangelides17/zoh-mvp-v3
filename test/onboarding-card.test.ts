@@ -9,7 +9,7 @@ import { ensureRequiredPages, pageRef } from "../src/memory/store.js";
 import { CARD_INSTRUCTIONS, NOT_TRUE } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { zonedTime } from "../src/time.js";
-import { FakeClaudeModel, FakeRecordingTranscriber, ME, makeApp, type FakeStep, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, FakeRecordingTranscriber, ME, makeApp, seedCommitment, type FakeStep, type TestApp } from "./helpers.js";
 
 /**
  * #284: after the call, recording 2 and the summary card; approving the card completes onboarding, and that night's
@@ -43,8 +43,9 @@ afterEach(async () => {
 
 const cookie = () => `${SESSION_COOKIE}=${encodeURIComponent(encodeSession(newSession(now, "Yanni"), SECRET))}`;
 
-/** A tester who has had the call: confirmed at 18:00 with recording 1 read, a few texts, and (unless not) the plan locked. */
-async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
+/** A tester who has had the call: confirmed at 18:00 with recording 1 read, a few texts, and (unless not) the plan locked.
+ *  #465 N12: withCommitment seeds an open commitment, needed for makeCard. */
+async function afterCall(opts: { locked?: boolean; withCommitment?: boolean } = {}): Promise<Tester> {
   const confirmed = zonedTime("2026-11-10", "18:00", TZ);
   const [tester] = await t.db
     .insert(testers)
@@ -59,6 +60,8 @@ async function afterCall(opts: { locked?: boolean } = {}): Promise<Tester> {
     { contactNumber: ME, direction: "outbound", content: "Maya! First step: the white cross.", createdAt: zonedTime("2026-11-10", "18:01", TZ) },
     { contactNumber: ME, direction: "inbound", content: "honestly texting you is fun", createdAt: zonedTime("2026-11-10", "18:20", TZ) },
   ]);
+  // #465 N12: makeCard now requires an open commitment.
+  if (opts.withCommitment !== false) await seedCommitment(t.db, tester!, zonedTime("2026-11-10", "18:30", TZ));
   return tester!;
 }
 
@@ -213,7 +216,10 @@ describe("after the call", () => {
     expect(item).toContain(`src="/console/testers/${tester.id}/onboarding/recording/2"`);
     // …and no longer the Memory tab.
     expect(await page("memory")).not.toContain("Onboarding call");
-    expect(await t.db.select().from(memoryEntries)).toHaveLength(0);
+    // #465 N12: accountability entries (commitment, rhythm) exist from the commitment seed,
+    // but no call-filed entries (sourceCallId would be set by the nightly pass).
+    const entries = await t.db.select().from(memoryEntries);
+    expect(entries.filter((e) => e.sourceCallId !== null)).toHaveLength(0);
     // Nothing reaches the tester.
     expect(t.sendblue.sends.length).toBe(sends);
   });
@@ -222,7 +228,7 @@ describe("after the call", () => {
 describe("filing the call into memory overnight", () => {
   /** Approves a card (as given) with recording 2 in, and returns the root page's ref the writer files to. */
   async function approved(card = CARD): Promise<{ tester: Tester; root: string; ref: string }> {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     await t.db.update(onboardingCalls).set({ rec2Key: "console/rec2", rec2Status: "ready", rec2Transcript: REC2, card, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
     const { root } = await ensureRequiredPages(t.db, tester, now);
     return { tester, root: pageRef(root.id), ref: callRef((await call()).id) };
@@ -234,7 +240,7 @@ describe("filing the call into memory overnight", () => {
   const firstLines = (w: FakeClaudeModel) => w.requests.filter((r) => r.messages.length === 1).map((r) => String(r.messages[0]!.content).split("\n")[0]);
 
   it("files nothing from the call before the card is approved", async () => {
-    await afterCall();
+    await afterCall({ withCommitment: false });
     await t.db.update(onboardingCalls).set({ card: CARD }).where(eq(onboardingCalls.id, (await call()).id));
     const writer = new FakeClaudeModel("Done");
     now = zonedTime("2026-11-12", "03:30", TZ);
@@ -243,24 +249,26 @@ describe("filing the call into memory overnight", () => {
     expect((await call()).filedAt).toBeNull();
   });
 
-  it("files each transcript piece in order with the approved card, then checks the card; entries cite the call, and ZOH stops reading the notes", async () => {
+  it("#423: files all transcript pieces in one pass with the approved card; entries cite the call, and ZOH stops reading the notes", async () => {
     const { root, ref, tester } = await approved();
     const writer = new FakeClaudeModel("Done");
-    writer.script(...pass(root, ref, "Nurse on 12-hour shifts"), ...pass(root, ref, "Wants to surprise nephew Leo"), ...pass(root, ref, "Texting ZOH feels like a friend"), "Done");
+    // #423: compare step (returns []), then one writer run that files 3 entries
+    writer.script(
+      "[]", // compare step
+      { tools: [{ name: "open_pages", input: { pages: [root] } }] },
+      { tools: [{ name: "add_entry", input: { page: root, type: "fact", text: "Nurse on 12-hour shifts", source: ref } }] },
+      { tools: [{ name: "add_entry", input: { page: root, type: "fact", text: "Wants to surprise nephew Leo", source: ref } }] },
+      { tools: [{ name: "add_entry", input: { page: root, type: "fact", text: "Texting ZOH feels like a friend", source: ref } }] },
+      "Done",
+    );
     now = zonedTime("2026-11-12", "03:30", TZ);
     expect(await memoryBlock(t.db, tester)).toContain(NOTES);
     await keeper(writer).tick();
-    expect(firstLines(writer)).toEqual([
-      "ONBOARDING CALL: Recording 1 (before ZOH joined), part 1 of 2",
-      "ONBOARDING CALL: Recording 1 (before ZOH joined), part 2 of 2",
-      "ONBOARDING CALL: Recording 2 (after ZOH joined)",
-      "THE APPROVED CARD",
-    ]);
-    // Each piece pass reads one full piece and the card; the card check reads no transcript.
-    expect(String(writer.requests[0]!.messages[0]!.content)).toContain("The cube, for my nephew Leo.");
-    expect(String(writer.requests[0]!.messages[0]!.content).split("THE APPROVED CARD")[0]).not.toContain("12-hour shifts");
-    expect(String(writer.requests[0]!.messages[0]!.content)).toContain("THE APPROVED CARD\n" + CARD);
-    expect(String(writer.requests.at(-1)!.messages[0]!.content)).not.toContain("Speaker 2");
+    // The writer run sees all transcript pieces in one message
+    const writerMsg = String(writer.requests[1]!.messages[0]!.content);
+    expect(writerMsg).toContain("ONBOARDING CALL: Recording 1 (before ZOH joined), part 1 of 2");
+    expect(writerMsg).toContain("ONBOARDING CALL: Recording 2 (after ZOH joined)");
+    expect(writerMsg).toContain("THE APPROVED CARD\n" + CARD);
     expect(writer.requests.flatMap((r) => r.tools.map((x) => x.name))).not.toContain("write_daily_summary");
     const entries = await t.db.select().from(memoryEntries);
     expect(entries.map((e) => e.text).sort()).toEqual(["Nurse on 12-hour shifts", "Texting ZOH feels like a friend", "Wants to surprise nephew Leo"]);
@@ -286,28 +294,28 @@ describe("filing the call into memory overnight", () => {
     expect(alerts.map((a) => a.body)).toEqual([expect.stringContaining("nothing from their onboarding call")]);
   });
 
-  it("a failure partway resumes at the next piece an hour later", async () => {
+  it("#423: a failure retries the whole call an hour later", async () => {
     const { root, ref } = await approved();
     const failing = new FakeClaudeModel("Done");
-    failing.script(...pass(root, ref, "Nurse on 12-hour shifts"), new Error("Claude is down"));
+    // #423: compare step returns [], then the writer run fails
+    failing.script("[]", new Error("Claude is down"));
     now = zonedTime("2026-11-12", "03:30", TZ);
     const k = keeper(failing, () => now);
     await k.tick();
-    expect(await call()).toMatchObject({ piecesFiled: 1, filedAt: null });
-    // Within the hour: nothing. After it: the rest, starting at piece 2.
+    expect(await call()).toMatchObject({ piecesFiled: 0, filedAt: null });
+    // Within the hour: nothing. After it: retries the whole call.
     now = zonedTime("2026-11-12", "04:00", TZ);
     await k.tick();
-    expect(failing.requests.filter((r) => r.messages.length === 1)).toHaveLength(2);
     const next = new FakeClaudeModel("Done");
+    next.script("[]", ...pass(root, ref, "Nurse on 12-hour shifts"), ...pass(root, ref, "Wants to surprise nephew Leo"), ...pass(root, ref, "Texting ZOH feels like a friend"));
     const k2 = createMemoryKeeper({ db: t.db, log: silent, model: next, checker: new FakeClaudeModel("SAFE"), allowedNumbers: [ME], now: () => now });
     now = zonedTime("2026-11-12", "04:31", TZ);
     await k2.tick();
-    expect(firstLines(next)).toEqual(["ONBOARDING CALL: Recording 1 (before ZOH joined), part 2 of 2", "ONBOARDING CALL: Recording 2 (after ZOH joined)", "THE APPROVED CARD"]);
     expect(await call()).toMatchObject({ piecesFiled: 3, filedAt: now });
   });
 
   it("the founders' edits: an edited line is what's filed, a deleted line leaves memory alone, and Not true deletes it from memory", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     // From their texts: a fact the founders mark Not true, and one they just leave off the card.
     const [text] = await t.db.insert(messages).values({ contactNumber: ME, direction: "inbound", content: "I work nights and I have a dog", createdAt: now }).returning();
     const { root: rootPage } = await ensureRequiredPages(t.db, tester, now);
@@ -317,17 +325,16 @@ describe("filing the call into memory overnight", () => {
     await t.db.update(onboardingCalls).set({ card: edited, cardEdited: true, cardApprovedAt: now, cardApprovedBy: "Yanni" }).where(eq(onboardingCalls.testerId, tester.id));
     const root = pageRef(rootPage.id);
     const writer = new FakeClaudeModel("Done");
-    writer.script("Done", "Done", { tools: [{ name: "open_pages", input: { pages: [root] } }] }, { tools: [{ name: "delete_entry", input: { entry: `e:${wrong!.id.slice(0, 8)}`, why: "Works nights" } }] }, "Done");
+    // #423: compare step returns [] (no atoms), then the writer run opens pages and deletes the "Not true" entry
+    writer.script("[]", { tools: [{ name: "open_pages", input: { pages: [root] } }] }, { tools: [{ name: "delete_entry", input: { entry: `e:${wrong!.id.slice(0, 8)}`, why: "Works nights" } }] }, "Done");
     now = zonedTime("2026-11-12", "03:30", TZ);
     await keeper(writer).tick();
-    // Every pass is given the card as approved: the edited line, never the original.
-    for (const r of writer.requests.filter((x) => x.messages.length === 1)) {
-      expect(String(r.messages[0]!.content)).toContain("10-hour shifts");
-      expect(String(r.messages[0]!.content)).not.toContain("She's a nurse on 12-hour shifts.");
-    }
-    // The card check, and only it, can delete: Not true is gone (and its text never refiled); the rest stays.
-    expect(writer.requests.at(-1)!.tools.map((x) => x.name)).toContain("delete_entry");
-    expect(writer.requests[0]!.tools.map((x) => x.name)).not.toContain("delete_entry");
+    // The writer run sees the edited card: 10-hour shifts, not 12.
+    const writerReq = writer.requests[1]!; // request 0 is the compare step
+    expect(String(writerReq.messages[0]!.content)).toContain("10-hour shifts");
+    expect(String(writerReq.messages[0]!.content)).not.toContain("She's a nurse on 12-hour shifts.");
+    // The writer's tools include delete_entry for "Not true" lines.
+    expect(writerReq.tools.map((x) => x.name)).toContain("delete_entry");
     expect((await t.db.select().from(memoryEntries)).map((e) => e.text)).toEqual(["Has a dog"]);
     expect(await t.db.select().from(memoryForgotten).where(eq(memoryForgotten.messageId, text!.id))).toHaveLength(1);
     // The transcripts are never changed.
@@ -335,7 +342,7 @@ describe("filing the call into memory overnight", () => {
   });
 
   it("a card never approved changes nothing for the tester: ZOH keeps the notes, their plan stands, nothing is sent", async () => {
-    const tester = await afterCall();
+    const tester = await afterCall({ withCommitment: false });
     await t.db.insert(plans).values({ testerId: tester.id, goalSlug: "fun_skill", status: "locked", version: 1, step: "The white cross", stepTime: "20:00", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], proof: "video", reason: "call", startDate: "2026-11-10", lockedAt: now });
     await form("card/make");
     const writer = new FakeClaudeModel("Done");

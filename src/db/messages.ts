@@ -104,11 +104,6 @@ export async function recentConversation(
   return rows.reverse();
 }
 
-export async function getMessage(db: Db, id: string): Promise<Message | undefined> {
-  const rows = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
-  return rows[0];
-}
-
 /** Every status that means an inbound text's handling finished, with or without a reply. */
 const FINISHED = ["REPLIED", "REPLIED_WITH_ERRORS", "REPLY_DROPPED", "RECEIVED_NOT_ALLOWED", "RECEIVED_OTHER_APP"];
 const unfinished = or(isNull(messages.status), notInArray(messages.status, FINISHED));

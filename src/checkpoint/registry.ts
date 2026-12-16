@@ -50,6 +50,13 @@ export const TESTER_ID_TABLES = new Map<
   [schema.personNoteRuns, { tableName: "person_note_runs", testerIdColumn: "tester_id" }],
   [schema.onboardingCalls, { tableName: "onboarding_calls", testerIdColumn: "tester_id" }],
   [schema.stepDesigns, { tableName: "step_designs", testerIdColumn: "tester_id" }],
+  [schema.memoryEntrySources, { tableName: "memory_entry_sources", testerIdColumn: "tester_id" }],
+  [schema.memoryEntryAccountability, { tableName: "memory_entry_accountability", testerIdColumn: "tester_id" }],
+  [schema.files, { tableName: "files", testerIdColumn: "tester_id" }],
+  [schema.fileChunks, { tableName: "file_chunks", testerIdColumn: "tester_id" }],
+  [schema.rhythmNeeds, { tableName: "rhythm_needs", testerIdColumn: "tester_id" }],
+  [schema.silenceNeeds, { tableName: "silence_needs", testerIdColumn: "tester_id" }],
+  [schema.goalProposals, { tableName: "goal_proposals", testerIdColumn: "tester_id" }],
 ]);
 
 /**
@@ -83,8 +90,8 @@ export const PHONE_KEYED_TABLES = new Map<
 /** Shared/reference tables: never copied, references matched by key on the target. */
 export const SHARED_TABLES = new Set(["goals", "rule_defaults"]);
 
-/** The checkpoints table itself: never copied into a bundle. */
-export const META_TABLES = new Set(["checkpoints"]);
+/** Never copied into a bundle: the checkpoints table itself, the app's own blocked list (#432) and its blasts (#435). */
+export const META_TABLES = new Set(["checkpoints", "blocked_numbers", "blasts"]);
 
 // ---- Phone columns ----
 
@@ -132,9 +139,10 @@ export interface JsonIdRewriter {
   rewrite: (value: unknown, idMap: Map<string, string>) => unknown;
 }
 
-/** schedule_pointers.ref is a text column (not JSON) containing an ID — handled as a soft pointer. */
+/** Text columns containing IDs — handled as soft pointers. "_dynamic" means the target table depends on a kind column. */
 export const TEXT_ID_COLUMNS: { table: string; column: string; referencesTable: string }[] = [
   { table: "schedule_pointers", column: "ref", referencesTable: "_dynamic" },
+  { table: "memory_entry_sources", column: "ref_id", referencesTable: "_dynamic" },
 ];
 
 /**
@@ -149,6 +157,9 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "plans", column: "days" },
   { table: "suggestions", column: "plan_changes" },
   { table: "console_messages", column: "draft_input" },
+  // #435: a blast is never copied into a bundle (META_TABLES); its files and names hold no ids.
+  { table: "blasts", column: "files" },
+  { table: "blasts", column: "not_queued" },
   { table: "onboarding_calls", column: "suggested" },
   { table: "onboarding_calls", column: "box" },
   { table: "onboarding_calls", column: "touched" },
@@ -163,8 +174,13 @@ export const JSON_NO_IDS: { table: string; column: string }[] = [
   { table: "rules", column: "window" },
   { table: "memory_pages", column: "other_names" }, // text[] stored as array, but declared via sql
   { table: "memory_daily", column: "source_message_ids" }, // text[] of message IDs — but these are for search, not FK
+  { table: "memory_daily", column: "metadata" }, // #421: atom records with ref prefixes, not full IDs
   { table: "goals", column: "plan_questions" },
   { table: "schedule_needs", column: "declined" }, // text, not jsonb, but in case
+  // #442: goal_proposals.refs contains ref prefixes (m:abc12345), not full IDs
+  { table: "goal_proposals", column: "refs" },
+  // #465 F27: atoms the writer didn't file, stored as disposition records with no IDs.
+  { table: "person_note_runs", column: "unfiled_atoms" },
 ];
 
 /**
@@ -197,6 +213,13 @@ export const SCHEDULE_POINTER_KINDS: Record<string, string> = {
   goal: "goals", // shared table — ref is a slug, not a UUID; skip rewrite
 };
 
+/** #410: memory_entry_sources.ref_id target depends on kind. */
+export const MEMORY_SOURCE_POINTER_KINDS: Record<string, string> = {
+  file: "files",        // will exist after #411
+  step_day: "step_days",
+  design_run: "step_designs",
+};
+
 // ---- Self-referencing and forward-referencing FKs ----
 
 /**
@@ -214,6 +237,25 @@ export const DEFERRED_FK_COLUMNS: { table: string; column: string; strategy: "de
   // memory_pages.parent_id has a check constraint: non-root pages must have a parent.
   { table: "memory_pages", column: "parent_id", strategy: "sort" },
   { table: "memory_entries", column: "replaces_id", strategy: "defer" },
+  // #420: linked_goal_page_id is a self-ref on memory_pages (nullable)
+  { table: "memory_pages", column: "linked_goal_page_id", strategy: "defer" },
+  // #420: accountability detail table FKs that reference memory_entries (which may be inserted later)
+  { table: "memory_entry_accountability", column: "commitment_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "closed_by_log_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "rhythm_version_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "milestone_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "todo_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "step_id", strategy: "defer" },
+  { table: "memory_entry_accountability", column: "log_milestone_id", strategy: "defer" },
+  // #442: rules.scope references memory_entries (may be inserted later)
+  { table: "rules", column: "scope", strategy: "defer" },
+  // #442: rhythm_needs and silence_needs reference memory_entries
+  { table: "rhythm_needs", column: "rhythm_id", strategy: "defer" },
+  { table: "rhythm_needs", column: "commitment_id", strategy: "defer" },
+  { table: "rhythm_needs", column: "step_id", strategy: "defer" },
+  { table: "silence_needs", column: "commitment_id", strategy: "defer" },
+  { table: "silence_needs", column: "milestone_id", strategy: "defer" },
+  { table: "silence_needs", column: "next_wakeup_entry_id", strategy: "defer" },
 ];
 
 // ---- Columns explicitly known not to be FK or pointer ----
@@ -258,6 +300,10 @@ export const INSERT_ORDER: string[] = [
   "memory_forgotten",
   "memory_pages",
   "memory_entries",
+  "memory_entry_sources",
+  "files",
+  "file_chunks",
+  "memory_entry_accountability",
   "memory_daily",
   "memory_forget_topics",
   "memory_changes",
@@ -265,6 +311,9 @@ export const INSERT_ORDER: string[] = [
   "rules",
   "schedule_entries",
   "schedule_needs",
+  "rhythm_needs",
+  "silence_needs",
+  "goal_proposals",
   "planner_briefs",
   "planner_runs",
   "person_notes",

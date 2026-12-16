@@ -293,7 +293,7 @@ export function resolveTime(startDate: Date, day: number, time: string, timeZone
   // day 1 = startDate. Work in UTC to avoid DST issues: add days, then parse at the right time.
   const date = new Date(startDate);
   date.setUTCDate(date.getUTCDate() + (day - 1));
-  const dateStr = date.toISOString().slice(0, 10);
+  const dateStr = date.toISOString().slice(0, 10); // utc-ok: synthetic test loader
   // Parse "YYYY-MM-DDThh:mm" in the tester's time zone.
   const formatter = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   // Build a Date at the given local time in the given time zone.
@@ -330,7 +330,7 @@ export function resolveTime(startDate: Date, day: number, time: string, timeZone
 export function resolveDate(startDate: Date, day: number): string {
   const d = new Date(startDate);
   d.setUTCDate(d.getUTCDate() + (day - 1));
-  return d.toISOString().slice(0, 10);
+  return d.toISOString().slice(0, 10); // utc-ok: synthetic test loader
 }
 
 /**
@@ -380,6 +380,7 @@ export async function loadScenarioIncremental(
   startDate: Date,
 ): Promise<IncrementalLoader> {
   if (fixtures.length === 0) throw new Error("No fixture files provided");
+  // utc-ok: synthetic test loader
   if (startDate.getUTCDay() !== 1) throw new Error(`Start date must be a Monday, got ${startDate.toISOString().slice(0, 10)}`);
 
   const scenario = fixtures[0]!.scenario;

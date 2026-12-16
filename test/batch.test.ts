@@ -152,13 +152,13 @@ describe("what a dropped draft did is kept and handed on (real coach)", () => {
   it("its finished action stays saved, the redraft is told it and its unsent words, and takes its own action", async () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
     await onTextOnboarding(db, ME);
     model.script(
       // Draft 1: saves the name, writes a line, then its next call is cut off by the second text.
       { tools: [{ name: "save_name", input: { name: "Sam" } }], text: "Nice to meet you, Sam!" },
       // Draft 2: its own action from the second text, then the reply.
-      { tools: [{ name: "choose_goal", input: { slug: "reading" } }] },
+      { tools: [{ name: "set_quiet_hours", input: { start: "23:00", end: "07:00" } }] },
       "Sam, reading it is. When in your day could 10 minutes of it fit?",
     );
     const cut = (() => {
@@ -181,7 +181,7 @@ describe("what a dropped draft did is kept and handed on (real coach)", () => {
 
     expect(sent()).toEqual(["Sam, reading it is. When in your day could 10 minutes of it fit?"]);
     const tester = await getTesterByPhone(t.db, ME);
-    expect(tester).toMatchObject({ name: "Sam", goalSlug: "reading" });
+    expect(tester).toMatchObject({ name: "Sam", quietHoursStart: "23:00" });
     // The redraft's first call (the third) is told what draft 1 did and wrote; save_name isn't run twice.
     const redraft = JSON.stringify(model.requests[2]!.messages.at(-1));
     expect(redraft).toContain("never sent");
@@ -410,14 +410,14 @@ describe("a short grace before a ready reply goes out (#132)", () => {
   it("a finished draft dropped during the grace hands on what it did, and the redraft doesn't redo it (real coach)", async () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }), lines: new ReplyLines({ holdMs: 5000, graceMs: 300 }) });
     await onTextOnboarding(db, ME);
     model.script(
       // Draft 1 finishes: saves the name and writes its reply, then waits out the grace.
       { tools: [{ name: "save_name", input: { name: "Sam" } }] },
       "Nice to meet you, Sam!",
       // Draft 2, after the second text lands in the grace.
-      { tools: [{ name: "choose_goal", input: { slug: "reading" } }] },
+      { tools: [{ name: "set_quiet_hours", input: { start: "23:00", end: "07:00" } }] },
       "Sam, reading it is. When in your day could 10 minutes of it fit?",
     );
     await post("I'm Sam");
@@ -427,7 +427,7 @@ describe("a short grace before a ready reply goes out (#132)", () => {
     await until(() => sent().length === 1, 4000);
 
     expect(sent()).toEqual(["Sam, reading it is. When in your day could 10 minutes of it fit?"]);
-    expect(await getTesterByPhone(t.db, ME)).toMatchObject({ name: "Sam", goalSlug: "reading" });
+    expect(await getTesterByPhone(t.db, ME)).toMatchObject({ name: "Sam", quietHoursStart: "23:00" });
     const redraft = JSON.stringify(model.requests[2]!.messages.at(-1));
     expect(redraft).toContain("never sent");
     expect(redraft).toContain("save_name");
