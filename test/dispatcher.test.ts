@@ -6,7 +6,7 @@ import {
   consoleMessages, messages, plans, scheduleEntries, scheduleEvents,
   testerGoals, testers, type ScheduleEntry, type Tester,
 } from "../src/db/schema.js";
-import { addEntry, allRules, type AddEntryInput } from "../src/schedule/store.js";
+import { addEntry, activeRules, type AddEntryInput } from "../src/schedule/store.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { createCoach } from "../src/coach/coach.js";
 import { recapGiven, recordRecapInConversation } from "../src/coach/week.js";
@@ -797,7 +797,7 @@ describe("#305 leftovers", () => {
   const SUNDAY = new Date("2026-12-06T23:00:00Z"); // 6 pm ET
   const lookbackRule = async () => {
     await copyRulesForTester(db, tester.id);
-    return (await allRules(db, tester.id)).find((r) => r.title === "week_lookback")!;
+    return (await activeRules(db, tester.id)).find((r: { title: string }) => r.title === "week_lookback")!;
   };
   const writes = (text: string): Replier => ({ reply: async () => "reply", check: async () => {}, startText: async () => text });
 

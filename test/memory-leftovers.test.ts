@@ -387,3 +387,49 @@ describe("X10 · getAllLinks is dead code", () => {
     expect("getAllLinks" in store).toBe(false);
   });
 });
+
+// ---- Shared-rhythm cleanup (#465 X12 leftover from #476) ----
+
+describe("a rhythm shared between commitments stays until all are ended", () => {
+  async function setupSharedRhythm() {
+    const c = await seedCommitment(db, tester, baseNow, { commitment: "Study 2 hours", rhythm: "Every evening" });
+    // A second commitment sharing the same rhythm.
+    const [msg2] = await db.insert(messages).values({ direction: "inbound", contactNumber: tester.phone, content: "yes to flashcards", createdAt: baseNow }).returning();
+    const c2 = await addEntry(db, { pageId: c.goal.id, testerId: tester.id, type: "commitment", text: "Flashcards daily", sourceMessageId: msg2!.id }, baseNow);
+    await addAccountabilityDetail(db, c2.id, tester.id, { quotedYes: "yes", quoteMessageId: msg2!.id, routeVersion: 0 });
+    // Link the existing rhythm to also serve c2.
+    const { memoryEntryAccountability: mea } = await import("../src/db/schema.js");
+    await db.update(mea).set({ servesCommitments: [c.commitment.id, c2.id] }).where(eq(mea.entryId, c.rhythm.id));
+    return { c, c2, rhythm: c.rhythm, goal: c.goal };
+  }
+
+  const budget = (): LookupBudget => ({ lookups: 0, searches: 0 });
+  const checker = new FakeClaudeModel("SAFE");
+
+  it("closing the first commitment leaves the shared rhythm open", async () => {
+    const { c, rhythm } = await setupSharedRhythm();
+    await runMemoryTool(db, tester, "close_item", { ref: `e:${c.commitment.id.slice(0, 8)}`, status: "done", quoted_words: "I'm in" }, { at: baseNow, budget: budget(), checker });
+    const [r] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, rhythm.id));
+    expect(r!.status).toBe("open");
+  });
+
+  it("closing both commitments drops the shared rhythm", async () => {
+    const { c, c2, rhythm } = await setupSharedRhythm();
+    const r1 = await runMemoryTool(db, tester, "close_item", { ref: `e:${c.commitment.id.slice(0, 8)}`, status: "done", quoted_words: "I'm in" }, { at: baseNow, budget: budget(), checker });
+    expect(r1.ok).toBe(true);
+    const r2 = await runMemoryTool(db, tester, "close_item", { ref: `e:${c2.id.slice(0, 8)}`, status: "done", quoted_words: "I'm in" }, { at: baseNow, budget: budget(), checker });
+    expect(r2.ok).toBe(true);
+    const [r] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, rhythm.id));
+    expect(r!.status).toBe("dropped");
+  });
+
+  it("close_goal drops all commitments and the shared rhythm in one go", async () => {
+    const { goal, rhythm } = await setupSharedRhythm();
+    await runMemoryTool(db, tester, "close_goal", { page: `p:${goal.id.slice(0, 8)}`, status: "done", quoted_words: "I'm in" }, { at: baseNow, budget: budget(), checker });
+    const entries = await db.select().from(memoryEntries).where(eq(memoryEntries.pageId, goal.id));
+    const commitments = entries.filter((e) => e.type === "commitment");
+    const rhythms = entries.filter((e) => e.type === "rhythm");
+    for (const c of commitments) expect(c.status).toBe("done");
+    for (const r of rhythms) expect(r.status).toBe("dropped");
+  });
+});

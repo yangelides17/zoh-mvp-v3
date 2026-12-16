@@ -539,12 +539,6 @@ export async function startRule(db: Db, ruleId: string, reason: string, by: stri
   return { ok: true };
 }
 
-// ---- Links ----
-
-export async function addLink(db: Db, entryId: string, otherId: string, kind: ScheduleLinkKind): Promise<void> {
-  await db.insert(scheduleLinks).values({ entryId, otherId, kind }).onConflictDoNothing();
-}
-
 // ---- Needs ----
 
 export async function meetNeed(db: Db, ruleId: string, testerId: string, date: string, entryId: string): Promise<void> {
@@ -626,19 +620,9 @@ export async function entryPointers(db: Db, entryId: string) {
   return db.select().from(schedulePointers).where(eq(schedulePointers.entryId, entryId));
 }
 
-/** Events for an entry. */
-export async function entryEvents(db: Db, entryId: string) {
-  return db.select().from(scheduleEvents).where(eq(scheduleEvents.entryId, entryId)).orderBy(scheduleEvents.at);
-}
-
 /** Active rules for a tester. */
 export async function activeRules(db: Db, testerId: string) {
   return db.select().from(rules).where(and(eq(rules.testerId, testerId), eq(rules.active, true)));
-}
-
-/** All rules for a tester (including inactive). */
-export async function allRules(db: Db, testerId: string) {
-  return db.select().from(rules).where(eq(rules.testerId, testerId));
 }
 
 // ---- #465 F28/G10: one link format ----
