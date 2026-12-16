@@ -95,7 +95,7 @@ export async function getMilestonesForCommitment(db: Db, commitmentId: string): 
         eq(memoryEntries.type, "milestone"),
       ),
     )
-    .orderBy(asc(sql`cast(${memoryEntryAccountability.orderKey} as double precision)`));
+    .orderBy(asc(sql`cast(${memoryEntryAccountability.orderKey} as double precision)`), asc(memoryEntries.createdAt));
   return rows.map((r, i) => ({ entry: r.entry, detail: r.detail, label: `M${i + 1}` }));
 }
 
@@ -149,14 +149,35 @@ async function checkRouteVersion(
   };
 }
 
-/** Bump route_version after a successful mutation. Returns the new version. */
-async function bumpRouteVersion(db: Db, commitmentId: string): Promise<number> {
+/**
+ * Atomically bump route_version iff it still equals seenVersion.
+ * Returns the new version on success, or a MilestoneError if the version moved
+ * (a concurrent change slipped in between checkRouteVersion and this call).
+ */
+async function bumpRouteVersion(
+  db: Db,
+  commitmentId: string,
+  seenVersion: number,
+): Promise<number | MilestoneError> {
   const [row] = await db
     .update(memoryEntryAccountability)
     .set({ routeVersion: sql<number>`route_version + 1` })
-    .where(eq(memoryEntryAccountability.entryId, commitmentId))
+    .where(
+      and(
+        eq(memoryEntryAccountability.entryId, commitmentId),
+        eq(memoryEntryAccountability.routeVersion, seenVersion),
+      ),
+    )
     .returning({ routeVersion: memoryEntryAccountability.routeVersion });
-  return row?.routeVersion ?? 0;
+  if (row) return row.routeVersion ?? 0;
+  // Concurrent change — return the normal "Route changed" error
+  const current = await getRouteVersion(db, commitmentId);
+  const milestones = await getMilestonesForCommitment(db, commitmentId);
+  return {
+    ok: false as const,
+    error: `Route changed since you last read it (seen version ${seenVersion}, current ${current}). Here is the current order.`,
+    currentOrder: milestones,
+  };
 }
 
 // ─── Milestone tools ────────────────────────────────────────────────────
@@ -271,10 +292,11 @@ export async function insertMilestone(
     if (needsRebalance(newKey)) await rebalance(tx, opts.commitmentId);
 
     // Bump version only after all validation passed
-    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
+    const bumpResult = await bumpRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (typeof bumpResult !== "number") return bumpResult;
     const freshMilestones = await getMilestonesForCommitment(tx, opts.commitmentId);
     const newMs = freshMilestones.find((m) => m.entry.id === entry.id);
-    return { ok: true as const, milestones: freshMilestones, newMilestone: newMs, newVersion };
+    return { ok: true as const, milestones: freshMilestones, newMilestone: newMs, newVersion: bumpResult };
   });
   if (txResult.ok) {
     // #442: create pre-milestone rules when a commitment gets its first milestone
@@ -333,8 +355,9 @@ export async function moveMilestone(
     await updateAccountabilityDetail(tx, target.entry.id, { orderKey: newKey });
     if (needsRebalance(newKey)) await rebalance(tx, opts.commitmentId);
 
-    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
-    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
+    const bumpResult = await bumpRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (typeof bumpResult !== "number") return bumpResult;
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion: bumpResult };
   });
 }
 
@@ -389,8 +412,9 @@ export async function replaceMilestone(
       await updateAccountabilityDetail(tx, target.entry.id, detailPatch);
     }
 
-    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
-    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
+    const bumpResult = await bumpRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (typeof bumpResult !== "number") return bumpResult;
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion: bumpResult };
   });
 }
 
@@ -475,8 +499,9 @@ export async function closeMilestone(
       closedOn: today,
     });
 
-    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
-    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
+    const bumpResult = await bumpRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (typeof bumpResult !== "number") return bumpResult;
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion: bumpResult };
   });
   if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
     const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
@@ -517,8 +542,9 @@ export async function dropMilestone(
       dropReason: opts.reason,
     });
 
-    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
-    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
+    const bumpResult = await bumpRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (typeof bumpResult !== "number") return bumpResult;
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion: bumpResult };
   });
   if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
     const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
@@ -603,31 +629,23 @@ export async function setRoute(
           .update(memoryEntries)
           .set({ status: "dropped", updatedAt: new Date() })
           .where(eq(memoryEntries.id, m.entry.id));
-        await updateAccountabilityDetail(tx, m.entry.id, { dropReason: "replaced by set_route" });
+        await updateAccountabilityDetail(tx, m.entry.id, { dropReason: "replaced by set_route", orderKey: null });
       }
     }
 
     // Build the final order: done/dropped milestones keep their positions,
     // new and kept-open milestones fill the remaining slots.
-    // Collect done/dropped positions first (they're immovable).
-    const doneSlots = new Map<number, MilestoneView>(); // position → milestone
+    // Collect non-open milestones' positions (they're immovable).
+    const doneSlots = new Map<number, MilestoneView>();
     for (const m of existing) {
-      if (m.entry.status !== "open") {
-        const pos = parseFloat(m.detail.orderKey ?? "0");
-        doneSlots.set(pos, m);
+      if (m.entry.status !== "open" && m.detail.orderKey) {
+        doneSlots.set(parseFloat(m.detail.orderKey), m);
       }
     }
 
     // Move kept-open milestones to temporary negative keys to avoid collisions
     for (const m of existing) {
       if (keptLabels.has(m.label) && m.entry.status === "open") {
-        await updateAccountabilityDetail(tx, m.entry.id, { orderKey: `-${m.detail.orderKey}` });
-      }
-    }
-    // Also move dropped-by-set_route milestones to negative keys
-    for (const m of existing) {
-      if (!keptLabels.has(m.label) && m.entry.status === "open") {
-        // These were just set to "dropped" above but still have their old key
         await updateAccountabilityDetail(tx, m.entry.id, { orderKey: `-${m.detail.orderKey}` });
       }
     }
@@ -687,8 +705,9 @@ export async function setRoute(
       }
     }
 
-    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
-    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
+    const bumpResult = await bumpRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    if (typeof bumpResult !== "number") return bumpResult;
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion: bumpResult };
   });
 
   if (txResult.ok) {

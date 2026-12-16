@@ -783,11 +783,15 @@ export async function runTool(db: Db, state: CoachState, name: string, rawInput:
           if (cEntry.status !== "open") { result = { ok: false, error: `That commitment is ${cEntry.status}, not open.` }; break; }
           // Validate dates and measures before passing to setRoute
           const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+          const realDate = (s: string) => { const d = new Date(`${s}T12:00:00Z`); return d.toISOString().slice(0, 10) === s; };
           let validationErr: string | null = null;
           for (const m of inp.milestones) {
-            if (m.by && !dateRe.test(m.by)) { validationErr = `Invalid date "${m.by}" on milestone "${m.text}". Use YYYY-MM-DD.`; break; }
-            if (m.from && !dateRe.test(m.from)) { validationErr = `Invalid date "${m.from}". Use YYYY-MM-DD.`; break; }
-            if (m.to && !dateRe.test(m.to)) { validationErr = `Invalid date "${m.to}". Use YYYY-MM-DD.`; break; }
+            for (const [field, val] of [["by", m.by], ["from", m.from], ["to", m.to]] as const) {
+              if (val && (!dateRe.test(val) || !realDate(val))) {
+                validationErr = `"${val}" is not a real date. Use YYYY-MM-DD.`; break;
+              }
+            }
+            if (validationErr) break;
             if (m.measure_type && (!m.measure_label || m.measure_amount == null)) {
               validationErr = `Milestone "${m.text}" has a measure_type but no measure_label or measure_amount.`; break;
             }

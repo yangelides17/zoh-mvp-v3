@@ -781,3 +781,160 @@ describe("full milestone lifecycle through runTool (PR7)", () => {
     expect(after.map((m) => `${m.label}:${m.entry.status}`)).toEqual(["M1:done", "M2:done"]);
   });
 });
+
+// ── Fix 1: set_route doesn't crash on second change ──────────────────
+
+describe("set_route survives repeated changes (fix 1, PR7)", () => {
+  it("close a, then set route four times with swaps and drops, a stays M1 done", async () => {
+    // Setup: yes message
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone,
+      content: "proposal", createdAt: new Date(baseNow.getTime() - 2000),
+      sentAt: new Date(baseNow.getTime() - 2000),
+    });
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "yes let's do it all", createdAt: new Date(baseNow.getTime() - 1000),
+    });
+    const committed = await seedCommitment(db, tester, new Date(baseNow.getTime() - 60000));
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+    const cRef = committed.commitment.id.slice(0, 8);
+
+    // Set initial route: a, b, c
+    const r1 = await runTool(db, state, "set_route", {
+      commitment_id: cRef, quoted_yes: "yes let's do it all",
+      seen_version: 0,
+      milestones: [{ text: "a" }, { text: "b" }, { text: "c" }],
+    }, baseNow) as { ok: true; message: string };
+    expect(r1.ok).toBe(true);
+    const v1 = parseInt(r1.message.match(/route_version: (\d+)/)![1]!);
+
+    // Log and close M1 (a)
+    const block = await accountabilityBlock(db, tester, baseNow);
+    const m1Ref = block.match(/M1 \[e:([a-f0-9]{8})\]/)![1]!;
+    await runTool(db, state, "add_log", { milestone: m1Ref }, baseNow);
+    const logRef = ((await runTool(db, state, "add_log", { milestone: m1Ref }, baseNow)) as { ok: true; message: string }).message.match(/e:([a-f0-9]{8})/)![1]!;
+    const closeR = await runTool(db, state, "close_milestone", {
+      commitment_id: cRef, milestone_label: "M1", log_entry_id: logRef, seen_version: v1,
+    }, baseNow) as { ok: true; message: string };
+    expect(closeR.ok).toBe(true);
+    let v = parseInt(closeR.message.match(/route_version: (\d+)/)![1]!);
+
+    // Change 1: keep b and c (a is done and stays). Read labels from the block.
+    const block2 = await accountabilityBlock(db, tester, baseNow);
+    const bLabel1 = block2.match(/(M\d+).*?: b/)![1]!;
+    const cLabel1 = block2.match(/(M\d+).*?: c/)![1]!;
+    const r2 = await runTool(db, state, "set_route", {
+      commitment_id: cRef, quoted_yes: "yes let's do it all",
+      seen_version: v,
+      milestones: [{ label: bLabel1, text: "b" }, { label: cLabel1, text: "c" }],
+    }, baseNow) as { ok: true; message: string };
+    expect(r2.ok).toBe(true);
+    v = parseInt(r2.message.match(/route_version: (\d+)/)![1]!);
+
+    // Change 2: swap b and c. Read labels again.
+    const block3 = await accountabilityBlock(db, tester, baseNow);
+    const bLabel2 = block3.match(/(M\d+).*?: b/)![1]!;
+    const cLabel2 = block3.match(/(M\d+).*?: c/)![1]!;
+    const r3 = await runTool(db, state, "set_route", {
+      commitment_id: cRef, quoted_yes: "yes let's do it all",
+      seen_version: v,
+      milestones: [{ label: cLabel2, text: "c" }, { label: bLabel2, text: "b" }],
+    }, baseNow) as { ok: true; message: string };
+    expect(r3.ok).toBe(true);
+    v = parseInt(r3.message.match(/route_version: (\d+)/)![1]!);
+
+    // Change 3: drop c, add d. Read labels again.
+    const block4 = await accountabilityBlock(db, tester, baseNow);
+    const bLabel3 = block4.match(/(M\d+).*?: b/)![1]!;
+    const r4 = await runTool(db, state, "set_route", {
+      commitment_id: cRef, quoted_yes: "yes let's do it all",
+      seen_version: v,
+      milestones: [{ label: bLabel3, text: "b" }, { text: "d" }],
+    }, baseNow) as { ok: true; message: string };
+    expect(r4.ok).toBe(true);
+    v = parseInt(r4.message.match(/route_version: (\d+)/)![1]!);
+
+    // Change 4: drop_milestone on b, then set route again. Read b's label.
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "yeah drop b", createdAt: baseNow,
+    });
+    const block4b = await accountabilityBlock(db, tester, baseNow);
+    const bLabel4 = block4b.match(/(M\d+).*?: b/)![1]!;
+    const dropR = await runTool(db, state, "drop_milestone", {
+      commitment_id: cRef, milestone_label: bLabel4, reason: "done differently",
+      quoted_yes: "yeah drop b", seen_version: v,
+    }, baseNow) as { ok: true; message: string };
+    expect(dropR.ok).toBe(true);
+    v = parseInt(dropR.message.match(/route_version: (\d+)/)![1]!);
+
+    // Read the block to find d's current label
+    const block5 = await accountabilityBlock(db, tester, baseNow);
+    const dLabel = block5.match(/(M\d+).*?: d/)![1]!;
+    const r5 = await runTool(db, state, "set_route", {
+      commitment_id: cRef, quoted_yes: "yes let's do it all",
+      seen_version: v,
+      milestones: [{ label: dLabel, text: "d" }, { text: "e" }],
+    }, baseNow) as { ok: true; message: string };
+    expect(r5.ok).toBe(true);
+
+    // After all changes, "a" must be M1 and done
+    const final = await getMilestonesForCommitment(db, committed.commitment.id);
+    const aMs = final.find((m) => m.entry.text === "a");
+    expect(aMs).toBeDefined();
+    expect(aMs!.label).toBe("M1");
+    expect(aMs!.entry.status).toBe("done");
+  });
+});
+
+// ── Fix 2: impossible dates refused ──────────────────────────────────
+
+describe("impossible dates refused (fix 2, PR7)", () => {
+  it("2026-02-31 is not a real date", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "yes", createdAt: baseNow,
+    });
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone,
+      content: "q", createdAt: new Date(baseNow.getTime() - 1000),
+      sentAt: new Date(baseNow.getTime() - 1000),
+    });
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+    const result = await runTool(db, state, "set_route", {
+      commitment_id: committed.commitment.id.slice(0, 8),
+      quoted_yes: "yes",
+      seen_version: 0,
+      milestones: [{ text: "M1", by: "2026-02-31" }],
+    }, baseNow);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("not a real date");
+  });
+});
+
+// ── Fix 3: atomic version bump ───────────────────────────────────────
+
+describe("atomic version bump (fix 3, PR7)", () => {
+  it("bumpRouteVersion fails if version moved since check", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 0, milestones: [{ text: "ch1" }],
+    });
+    // Version is now 1. Manually bump it to simulate a concurrent change.
+    await db.update(memoryEntryAccountability)
+      .set({ routeVersion: 99 })
+      .where(eq(memoryEntryAccountability.entryId, cid));
+
+    // Try to set route with seenVersion 1 — should fail at bump time
+    const result = await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 1, milestones: [{ text: "ch1 updated" }],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("Route changed");
+  });
+});

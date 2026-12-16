@@ -2616,21 +2616,7 @@
       "change": "new"
     },
     {
-      "text": "Invalid date \"${m.by}\" on milestone \"${m.text}\". Use YYYY-MM-DD.",
-      "file": "src/coach/tools.ts",
-      "where": "runTool",
-      "kind": "tool result",
-      "change": "new"
-    },
-    {
-      "text": "Invalid date \"${m.from}\". Use YYYY-MM-DD.",
-      "file": "src/coach/tools.ts",
-      "where": "runTool",
-      "kind": "tool result",
-      "change": "new"
-    },
-    {
-      "text": "Invalid date \"${m.to}\". Use YYYY-MM-DD.",
+      "text": "\"${val}\" is not a real date. Use YYYY-MM-DD.",
       "file": "src/coach/tools.ts",
       "where": "runTool",
       "kind": "tool result",
