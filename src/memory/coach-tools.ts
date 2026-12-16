@@ -1,12 +1,12 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 /** #465 N5: forget-identification and summary rewrites need room beyond the checker's default 256. */
 const CHECKER_EXTENDED_MAX_TOKENS = 2048;
 import type { Db } from "../db/client.js";
 import { clearCoaching, markOverridden } from "../coaching/coaching.js";
-import { memoryEntries, memoryEntryAccountability, memoryForgotten, messages, type Message, type Tester } from "../db/schema.js";
+import { memoryEntries, memoryEntryAccountability, memoryForgotten, messages, scheduleEntries, schedulePointers, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
@@ -772,6 +772,10 @@ ${memTree}`;
       const { ref, status, quoted_words } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      // #465 N30: milestones have their own tool (close_milestone, #474); close_item can't close them.
+      if (entry.type === "milestone") {
+        return { ok: false, error: "Milestones can only be closed with close_milestone (which requires a log as proof)." };
+      }
       // #465: commitments and rhythms need the person's own words (quoted_words verified by findQuotedYes)
       if (entry.type === "commitment" || entry.type === "rhythm") {
         if (!quoted_words) return { ok: false, error: `Closing a ${entry.type} requires quoted_words: the person's own words saying it's done or they want to stop.` };
@@ -782,7 +786,7 @@ ${memTree}`;
         if (!result.ok) return { ok: false, error: result.error };
         // #465 item 4: ending a commitment also drops its open steps and rhythms
         if (entry.type === "commitment") {
-          await dropCommitmentDependents(db, entry.id, at);
+          await dropCommitmentDependents(db, entry.id, at, tester.id);
         }
         return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
       }
@@ -801,15 +805,31 @@ ${memTree}`;
       const { findQuotedYes } = await import("../planning/verify.js");
       const quoteCheck = await findQuotedYes(db, tester, quoted_words, at);
       if (!quoteCheck.ok) return { ok: false, error: quoteCheck.error };
-      await updatePage(db, goalPage, { status }, at);
-      // #465 item 3: close_goal cascades to its open commitments, each of which cascades to its dependents
-      const goalEntries = await getEntries(db, goalPage.id);
-      for (const e of goalEntries) {
-        if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
-          await closeEntry(db, e, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook, { allowAccountability: true });
-          await dropCommitmentDependents(db, e.id, at);
+      // #465 F18: wrap the whole cascade in one transaction
+      await db.transaction(async (tx) => {
+        const txDb = tx as unknown as Db;
+        await updatePage(txDb, goalPage, { status }, at);
+        // #465 item 3: close_goal cascades to its open commitments, each of which cascades to its dependents
+        const goalEntries = await getEntries(txDb, goalPage.id);
+        for (const e of goalEntries) {
+          if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
+            // #465 F18.4: throw on closeEntry failure so the transaction rolls back
+            const result = await closeEntry(txDb, e, status, at, { timeZone: tester.timeZone }, undefined, { allowAccountability: true });
+            if (!result.ok) throw new Error(result.error);
+            await dropCommitmentDependents(txDb, e.id, at, tester.id);
+          }
         }
-      }
+        // #465 F18.1: cancel pending schedule entries pointing at rhythms on this goal page
+        const rhythmEntries = goalEntries.filter(e => e.type === "rhythm");
+        for (const r of rhythmEntries) {
+          await cancelPendingEntriesForRef(txDb, tester.id, r.id.slice(0, 8), "memory_entry", "goal closed", at);
+        }
+        // #465 F18: cancel pending schedule entries pointing at the goal page
+        // #465 F18.4: filter by tester ID to avoid cancelling another person's entries
+        await cancelPendingEntriesForRef(txDb, tester.id, goalPage.id.slice(0, 8), "memory_page", "goal closed", at);
+      });
+      // #465 F18.2: call onAccountabilityChange AFTER the transaction succeeds
+      await ctx.scheduleHook?.onAccountabilityChange?.(db, tester.id, at);
       return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 
@@ -894,36 +914,64 @@ ${memTree}`;
 }
 
 /**
- * #465 item 4: when a commitment is ended through close_item, drop its open steps
+ * #465 item 4: when a commitment is ended through close_item, drop its open/paused steps
  * and end rhythms that serve only this commitment. closeEntry already stops scoped
  * rules and cancels pending wake-ups for the commitment.
+ * #465 F18.1: also cancels pending schedule entries pointing at dropped rhythms.
+ * #465 F18.3: includes paused entries, not just open.
  */
-async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date): Promise<void> {
+async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date, testerId?: string): Promise<void> {
   const linked = await db
     .select({ id: memoryEntries.id, type: memoryEntries.type, status: memoryEntries.status })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(and(
       eq(memoryEntryAccountability.commitmentId, commitmentId),
-      eq(memoryEntries.status, "open"),
+      inArray(memoryEntries.status, ["open", "paused"]),
     ));
   for (const l of linked) {
     await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, l.id));
   }
-  // End rhythms that serve only this commitment
+  // End rhythms that serve only this commitment (not shared with another open commitment)
   const rhythms = await db
     .select({ id: memoryEntries.id, serves: memoryEntryAccountability.servesCommitments })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(and(
       eq(memoryEntries.type, "rhythm"),
-      eq(memoryEntries.status, "open"),
+      inArray(memoryEntries.status, ["open", "paused"]),
     ));
   for (const r of rhythms) {
     const serves = r.serves as string[] | null;
     if (serves && serves.length === 1 && serves[0] === commitmentId) {
       await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, r.id));
+      // #465 F18.1: cancel pending schedule entries pointing at the dropped rhythm
+      if (testerId) {
+        await cancelPendingEntriesForRef(db, testerId, r.id.slice(0, 8), "memory_entry", "rhythm dropped", at);
+      }
     }
+  }
+}
+
+/**
+ * #465 F18.1 + F18.4: cancel pending schedule entries whose pointer matches a ref,
+ * filtered by tester ID on the schedule_entries table to avoid cross-tester collisions.
+ */
+async function cancelPendingEntriesForRef(
+  db: Db, testerId: string, ref: string,
+  kind: "memory_entry" | "memory_page", outcome: string, at: Date,
+): Promise<void> {
+  const pointers = await db.select({ entryId: schedulePointers.entryId })
+    .from(schedulePointers)
+    .where(and(eq(schedulePointers.kind, kind), eq(schedulePointers.ref, ref)));
+  for (const p of pointers) {
+    await db.update(scheduleEntries)
+      .set({ status: "cancelled", outcome, updatedAt: at })
+      .where(and(
+        eq(scheduleEntries.id, p.entryId),
+        eq(scheduleEntries.testerId, testerId),
+        eq(scheduleEntries.status, "pending"),
+      ));
   }
 }
 

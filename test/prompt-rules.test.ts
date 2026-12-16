@@ -70,12 +70,12 @@ const BANNED: { pattern: RegExp; use: string }[] = [
   { pattern: /\bchange the plan\b/i, use: "change what they agreed to" },
   { pattern: /\bdestination\b/i, use: "milestone or goal" },
   { pattern: /\brest is part of the plan\b/i, use: "rest is part of what they agreed to" },
+  // #465 X8: dr: refs removed from the writer's prompts
+  { pattern: /\bdr: ref\b/i, use: "remove step-design run refs" },
 ];
 
 /** Banned terms for later PRs: land as it.fails now, flipped when that PR fixes them. */
 const BANNED_LATER: { pattern: RegExp; text: string; use: string; pr: string }[] = [
-  // X8 (PR8): dr: refs in the writer's prompt
-  { pattern: /\bdr: ref\b/, text: readFileSync("src/memory/writer.ts", "utf8"), use: "remove step-design run refs", pr: "PR8" },
 ];
 
 describe("G3: prompt rules", () => {

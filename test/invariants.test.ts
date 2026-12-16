@@ -211,8 +211,8 @@ describe("G9 · the store refuses accountability kinds from generic tools", () =
       });
     }
 
-    // N30 (later round): close_item on milestones should also be refused, but isn't yet.
-    it.fails("refuses milestone (N30, later round)", async () => {
+    // N30: close_item on milestones is refused; use close_milestone instead.
+    it("refuses milestone (N30)", async () => {
       const committed = await seedCommitment(db, tester, baseNow);
       const milestone = await addEntry(db, {
         pageId: committed.goal.id, testerId: tester.id, type: "milestone",

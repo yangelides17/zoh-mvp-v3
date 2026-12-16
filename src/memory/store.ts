@@ -882,17 +882,6 @@ export async function getLinks(db: Db, pageId: string): Promise<MemoryLink[]> {
     .where(sql`${memoryLinks.fromPageId} = ${pageId} or ${memoryLinks.toPageId} = ${pageId}`);
 }
 
-/** #302: all links across all of a tester's pages. */
-export async function getAllLinks(db: Db, testerId: string): Promise<MemoryLink[]> {
-  const pages = await getPages(db, testerId);
-  if (pages.length === 0) return [];
-  const ids = pages.map((p) => p.id);
-  return db
-    .select()
-    .from(memoryLinks)
-    .where(sql`${memoryLinks.fromPageId} = ANY(${ids}) or ${memoryLinks.toPageId} = ANY(${ids})`);
-}
-
 // ─── Daily summaries ────────────────────────────────────────────────────
 
 export async function writeDaily(
@@ -1377,28 +1366,6 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
   // Delete memory_daily (summaries will be re-filed)
   await db.delete(memoryDaily).where(eq(memoryDaily.testerId, testerId));
 
-  // Find goal pages to keep
-  const goalPages = await db
-    .select({ id: memoryPages.id, parentId: memoryPages.parentId })
-    .from(memoryPages)
-    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, "goal")));
-  const keepPageIds = new Set<string>();
-  for (const gp of goalPages) keepPageIds.add(gp.id);
-
-  // Keep ancestor pages of goal pages (so the tree stays connected)
-  const allPages = await db
-    .select({ id: memoryPages.id, parentId: memoryPages.parentId })
-    .from(memoryPages)
-    .where(eq(memoryPages.testerId, testerId));
-  const pageMap = new Map(allPages.map((p) => [p.id, p.parentId]));
-  for (const gp of goalPages) {
-    let pid = gp.parentId;
-    while (pid && !keepPageIds.has(pid)) {
-      keepPageIds.add(pid);
-      pid = pageMap.get(pid) ?? null;
-    }
-  }
-
   // Find entries with detail rows (accountability kinds with structured data)
   const detailEntryIds = new Set(
     (await db
@@ -1422,12 +1389,44 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
     );
   const linkedTodoIdSet = new Set(linkedTodoIds.map((r) => r.entryId));
 
-  // Get all entries, decide which to delete
+  // Find goal pages to keep: only those with at least one surviving entry
+  // (accountability entries with detail rows, or linked to-dos)
+  const goalPages = await db
+    .select({ id: memoryPages.id, parentId: memoryPages.parentId })
+    .from(memoryPages)
+    .where(and(eq(memoryPages.testerId, testerId), eq(memoryPages.kind, "goal")));
   const allEntries = await db
     .select({ id: memoryEntries.id, type: memoryEntries.type, pageId: memoryEntries.pageId })
     .from(memoryEntries)
     .where(eq(memoryEntries.testerId, testerId));
+  const keepPageIds = new Set<string>();
+  for (const gp of goalPages) {
+    const hasKeptEntry = allEntries.some((e) =>
+      e.pageId === gp.id && (
+        (ACCOUNTABILITY_ENTRY_TYPES.has(e.type as MemoryEntryType) && detailEntryIds.has(e.id)) ||
+        (e.type === "todo" && linkedTodoIdSet.has(e.id)) ||
+        (e.type === "milestone" && detailEntryIds.has(e.id))
+      ),
+    );
+    if (hasKeptEntry) keepPageIds.add(gp.id);
+  }
 
+  // Keep ancestor pages of kept goal pages (so the tree stays connected)
+  const allPages = await db
+    .select({ id: memoryPages.id, parentId: memoryPages.parentId, tier: memoryPages.tier })
+    .from(memoryPages)
+    .where(eq(memoryPages.testerId, testerId));
+  const pageMap = new Map(allPages.map((p) => [p.id, p.parentId]));
+  for (const gp of goalPages) {
+    if (!keepPageIds.has(gp.id)) continue;
+    let pid = gp.parentId;
+    while (pid && !keepPageIds.has(pid)) {
+      keepPageIds.add(pid);
+      pid = pageMap.get(pid) ?? null;
+    }
+  }
+
+  // Decide which entries to delete (allEntries already loaded above)
   const deleteEntryIds: string[] = [];
   for (const e of allEntries) {
     // Keep accountability kinds that have a detail row
@@ -1457,17 +1456,16 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
   // Delete leaf-first to respect parent FK. Sort by tier descending.
   const pagesToCheck = allPages
     .filter((p) => !keepPageIds.has(p.id))
-    .sort((a, b) => {
-      // We don't have tier here, so just delete non-kept pages with no entries
-      return 0;
-    });
+    .sort((a, b) => b.tier - a.tier);
 
+  const deletedPageIds = new Set<string>();
   for (const p of pagesToCheck) {
     if (!pagesWithEntries.has(p.id)) {
-      // Check no child pages remain
-      const hasChild = allPages.some((cp) => cp.parentId === p.id && (keepPageIds.has(cp.id) || pagesWithEntries.has(cp.id)));
+      // Check no child pages remain (excluding pages we already deleted this pass)
+      const hasChild = allPages.some((cp) => cp.parentId === p.id && !deletedPageIds.has(cp.id) && (keepPageIds.has(cp.id) || pagesWithEntries.has(cp.id)));
       if (!hasChild) {
         await db.delete(memoryPages).where(eq(memoryPages.id, p.id));
+        deletedPageIds.add(p.id);
       }
     }
   }
