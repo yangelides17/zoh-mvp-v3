@@ -181,7 +181,12 @@ export function guardFetch(meter?: Meter): () => void {
  * tools, messages), complete response (including thinking), stop reason, all token counts,
  * tool calls, failed calls and retries. Never logs API keys or auth headers.
  */
-export function guardFetchWithLogger(meter: Meter, logger: SimLogger, simClock: () => Date): () => void {
+export function guardFetchWithLogger(
+  meter: Meter,
+  logger: SimLogger,
+  simClock: () => Date,
+  leakChecker?: { check(callId: string, purpose: string, reqBody: unknown): import("./sim/leak-check.js").LeakHit[] },
+): () => void {
   const real = globalThis.fetch;
 
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -202,6 +207,14 @@ export function guardFetchWithLogger(meter: Meter, logger: SimLogger, simClock: 
     const { purpose, round } = currentPurpose();
     const realStart = Date.now();
     const simTime = simClock().toISOString();
+
+    // Leak check: scan non-persona requests for content the coach shouldn't see.
+    if (leakChecker) {
+      const hits = leakChecker.check(callId, purpose, reqBody);
+      for (const hit of hits) {
+        logger.logApp("error", simTime, `LEAK: ${hit.kind} in ${hit.purpose} call ${hit.callId}: ${hit.detail}`);
+      }
+    }
 
     let res: Response;
     let failed = false;
@@ -453,28 +466,35 @@ export async function startEvalApp(opts: {
   const db = drizzle({ client, schema });
   await migrate(db, { migrationsFolder });
   const sendblue = new RecordingSendblue(opts.phone, opts.clock.now);
+  // In sim mode (simLogger set), enable production-parity features.
+  // Remaining overrides that still differ from production:
+  //   transcriber: evalTranscriber — no real Speaches server; voice notes carry their transcript inline.
+  //   rewrapper: undefined — no ffmpeg; eval voice notes aren't real audio.
+  //   watcher: evalWatcher — no Gemini; case videos carry what they show inline.
+  //   sendblue: RecordingSendblue — no real SMS; texts are captured in memory.
+  const isSim = !!opts.simLogger;
+  const simMedia = isSim ? createInMemoryMediaStore() : undefined;
+  const simDescriber = isSim ? await makeSimDescriber(opts.config) : undefined;
+  const simFileReader = isSim ? await makeSimFileReader(opts.config) : undefined;
   const deps = appDeps(
     opts.config,
     db as unknown as Db,
     {
       sendblue,
-      media: undefined,
-      // Case photos come from eval/fixtures; voice notes carry their transcript (eval/media.ts).
+      media: simMedia,
       transcriber: evalTranscriber,
       fetchMedia: opts.fetchMedia ?? evalMediaFetcher,
-      // Photo descriptions are for memory's search, not the reply being graded: skip the extra Claude call.
-      describer: undefined,
-      // #185: the eval's voice notes aren't real audio; nothing to rewrap.
+      describer: isSim ? simDescriber : undefined,
+      fileReader: isSim ? simFileReader : undefined,
       rewrapper: undefined,
-      // #163: case videos carry what they show; never Gemini.
       watcher: evalWatcher,
-      // #163: no "watching it now" here; it never changes the reply being graded.
-      holdingAfterMs: undefined,
+      holdingAfterMs: isSim ? 0 : undefined, // 0 matches production (HOLDING_AFTER_MS)
       allowedNumbers: [opts.phone],
       now: opts.clock.now,
-      // #132: no reply grace here. Turns go one at a time and the grace never changes the words, so it would
-      // only add 2.5 seconds of real time to every turn (and to the free tests that use this harness).
-      lines: new ReplyLines({ holdMs: opts.config.typingHoldSeconds * 1000 }),
+      lines: new ReplyLines({
+        holdMs: opts.config.typingHoldSeconds * 1000,
+        ...(isSim ? { graceMs: Math.round(opts.config.replyGraceSeconds * 1000) } : {}),
+      }),
       ...(opts.replier ? { replier: opts.replier } : {}),
     },
     { webhookSecret: WEBHOOK_SECRET, logger: false, ...(opts.consoleCoach ? { consoleCoach: opts.consoleCoach } : {}) },
@@ -1533,3 +1553,35 @@ function plainRow(row: Record<string, unknown>, phone: string): Record<string, u
     Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v === phone ? maskNumber(phone) : v]),
   );
 }
+
+// ---- Sim-mode helpers ----
+
+/** In-memory MediaStore so ZOH can reopen photos it stored earlier in the conversation. */
+function createInMemoryMediaStore(): import("../src/media/storage.js").MediaStore {
+  const store = new Map<string, { bytes: Uint8Array; contentType: string }>();
+  return {
+    async put(key, body, contentType) { store.set(key, { bytes: new Uint8Array(body), contentType }); },
+    async get(key) { return store.get(key); },
+    async delete(key) { store.delete(key); },
+    async check() { /* in-memory, always available */ },
+    async presign(key) { return `mem://${key}`; },
+    async list(prefix) { return [...store.keys()].filter((k) => k.startsWith(prefix)); },
+  };
+}
+
+/** Create the real photo describer for sim mode (same as production's makeDescriber). */
+async function makeSimDescriber(config: Config) {
+  if (!config.claude.apiKey) return undefined;
+  const { createClaudeModel } = await import("../src/claude/replier.js");
+  const { createMediaDescriber } = await import("../src/memory/describe.js");
+  return createMediaDescriber(createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: 1000, effort: "low" }));
+}
+
+/** Create the real file reader for sim mode (same as production's makeFileReader). */
+async function makeSimFileReader(config: Config) {
+  if (!config.claude.apiKey) return undefined;
+  const { createClaudeModel } = await import("../src/claude/replier.js");
+  const { createFileReader } = await import("../src/media/reader.js");
+  return createFileReader(createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: 8000, effort: "low", timeoutMs: 90_000 }));
+}
+

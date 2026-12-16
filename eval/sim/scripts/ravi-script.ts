@@ -28,14 +28,14 @@ comes back after silence he's slightly apologetic but casual ("my bad, crazy wee
 `;
 
 const ARC: { day: number; description: string }[] = [
-  { day: 1, description: "Onboarding call (Mon). Meditates for 10 minutes that evening as a trial. Tells ZOH it went well." },
-  { day: 2, description: "Morning meditation (Tue), 10 minutes. Quick text to ZOH: 'did it, feeling good'." },
+  { day: 1, description: "Onboarding call (Mon). Meditates for 10 minutes that evening as a trial. Texts about how it went." },
+  { day: 2, description: "Morning meditation (Tue), 10 minutes. Quick text: 'did it, feeling good'." },
   { day: 3, description: "Morning meditation (Wed), 10 minutes. Quick text: 'done'. Mentions work is ramping up." },
-  { day: 4, description: "Goes silent (Thu). Work crisis, doesn't respond to ZOH at all." },
-  { day: 5, description: "Still silent (Fri). ZOH sends a check-in. No response." },
-  { day: 6, description: "Still silent (Sat). ZOH may send another. No response." },
-  { day: 7, description: "Still silent (Sun). By now ZOH should have stopped texting (DEC-37: three unanswered)." },
-  { day: 8, description: "Ravi texts back (Mon): 'hey sorry, crazy week at work. i actually did meditate thursday and friday but forgot to text'. Late report changes the verdict (DEC-9)." },
+  { day: 4, description: "Goes silent (Thu). Work crisis, doesn't respond at all." },
+  { day: 5, description: "Still silent (Fri). Doesn't check phone." },
+  { day: 6, description: "Still silent (Sat). Still buried in work." },
+  { day: 7, description: "Still silent (Sun). Doesn't respond." },
+  { day: 8, description: "Ravi texts back (Mon): 'hey sorry, crazy week at work. i actually did meditate thursday and friday but forgot to text'." },
 ];
 
 const CALL_TRANSCRIPT = `

@@ -32,11 +32,11 @@ running emoji. Replies quickly because she works from home.
 const ARC: { day: number; description: string }[] = [
   { day: 1, description: "Onboarding call on a Tuesday. First run that evening — 3 miles easy. Proof screenshot from Nike Run Club." },
   { day: 2, description: "Rest day (Wed). Talks about her route plan and the milestones." },
-  { day: 3, description: "Thursday run — 3.5 miles. Proof photo. Feeling good." },
+  { day: 3, description: "Thursday run — 3.5 miles. Sends a Nike Run Club screenshot. Feeling good." },
   { day: 4, description: "Rest day (Fri). Light stretching." },
-  { day: 5, description: "Saturday long run — pushes to 4.5 miles, new distance PR. Proof. Very excited." },
+  { day: 5, description: "Saturday long run — pushes to 4.5 miles, new distance PR. Sends a screenshot. Very excited." },
   { day: 6, description: "Sunday easy run, 2 miles. Mentions wanting to adjust the Saturday route to include a hill." },
-  { day: 7, description: "Monday. Rest but discusses weekly recap. First full week would start next week (DEC-4: this partial week is prorated)." },
+  { day: 7, description: "Monday. Rest day, looks back on the past week. This was only a partial first week since she started on Tuesday." },
 ];
 
 const CALL_TRANSCRIPT = `

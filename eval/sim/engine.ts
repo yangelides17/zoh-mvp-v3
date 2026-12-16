@@ -1,19 +1,27 @@
 /**
  * The simulation engine. Runs a persona through the real ZOH pipeline on a
- * local PGlite database with real Claude models. Fakes only SMS transport,
- * clock and media source.
+ * local PGlite database. Fakes only SMS transport and audio transcription;
+ * uses the real coach, planner, memory writer, photo describer and scheduler.
+ *
+ * Production parity (see startEvalApp overrides for what still differs):
+ * - Scheduler ticks every 1 minute, as production does.
+ * - Reply grace enabled (production REPLY_GRACE_SECONDS).
+ * - In-memory MediaStore so ZOH can reopen earlier photos.
+ * - Real photo describer and file reader.
+ * - Date shifted globally so new Date() / Date.now() / PGlite now() follow sim time.
  */
 
-import { EvalClock, zonedDate } from "../clock.js";
+import { zonedDate } from "../clock.js";
 import {
   startEvalApp,
   evalConfig,
   fakeNumber,
   textZoh,
+  textZohBurst,
   createMeter,
-  guardFetch,
   guardFetchWithLogger,
   readSavedState,
+  BURST_SEPARATOR,
   type EvalApp,
 } from "../harness.js";
 import { evalMediaFetcher } from "../media.js";
@@ -22,19 +30,21 @@ import { evalApiKey, loadEvalEnv } from "../cli.js";
 import { generateImage } from "./images.js";
 import { createPersona, type Persona, type PersonaAction, type PersonaProfile, type PersonaTurn } from "./persona.js";
 import { simulateCall } from "./call.js";
-import { runDayChecks, snapshotDb, type DbSnapshot, type DayExpectations, type ToolCall, ONBOARDING_DAY } from "./checks.js";
+import { runDayChecks, snapshotDb, type DbSnapshot, type DayExpectations, ONBOARDING_DAY } from "./checks.js";
 import { writeTranscript, type DaySummary, type TranscriptEntry } from "./transcript.js";
 import { SimLogger, setPurpose, clearPurpose, type StateRecord, type TableChange } from "./logger.js";
 import { generateCostReport, verifyCostTotals } from "./cost-report.js";
 import { generateIndexHtml } from "./index-page.js";
+import { installShiftedDate, SimClock, currentWeekMonday, RealDate } from "./shifted-date.js";
+import { createLeakChecker, type LeakHit } from "./leak-check.js";
 import * as schema from "../../src/db/schema.js";
 import { guessTimeZone } from "../../src/testers/area-codes.js";
 import { eq } from "drizzle-orm";
 
 // ---- Constants ----
 
-/** 10-minute steps for dispatcher ticking. */
-const TICK_STEP_MS = 10 * 60_000;
+/** Scheduler ticks every 1 minute, matching production. */
+const TICK_STEP_MS = 60_000;
 
 /** The nightly pass runs at 3am local. */
 const NIGHTLY_HOUR = 3;
@@ -42,8 +52,8 @@ const NIGHTLY_HOUR = 3;
 /** Area code for the fake number. */
 const AREA_CODE = "718"; // Brooklyn
 
-/** Start day for the simulation. */
-const SIM_START_DATE = "2026-11-02"; // A Monday
+/** Safety cap: max persona sends per sim-hour. */
+const MAX_EXCHANGES_PER_HOUR = 15;
 
 // ---- Types ----
 
@@ -59,53 +69,62 @@ export interface SimOptions {
   verbose?: boolean;
   /** Per-day expectations for the checks. If not provided, day 1 uses ONBOARDING_DAY. */
   dayExpectations?: DayExpectations[];
-  /** Override the start date (default: 2026-11-02, a Monday). */
+  /** Override the start date. Default: Monday of the current real week. */
   startDate?: string;
   /** Override the area code (default: 718, Brooklyn). */
   areaCode?: string;
 }
 
 export interface SimResult {
-  transcript: string; // path to HTML file
+  transcript: string;
   totalCost: number;
   daysCompleted: number;
   daySummaries: DaySummary[];
-  /** Final DB snapshot taken before the app closes — the full picture for the report. */
   finalSnapshot: DbSnapshot;
-  /** Path to the full log directory (eval/sim/output/<persona>-<timestamp>/). */
   logDir?: string;
-  /** Path to the zip of the log directory. */
   logZip?: string;
+  /** Leak check hits found during the run (empty = clean). */
+  leakHits: LeakHit[];
 }
 
 // ---- Sim media store: serves generated images by URL ----
 
-/** In-memory store for sim-generated images so the eval media fetcher can serve them. */
 const _simMedia = new Map<string, { bytes: Uint8Array; contentType: string }>();
 
-/** Register a generated image so the sim fetcher can serve it. */
 function registerSimMedia(url: string, bytes: Buffer, contentType: string): void {
   _simMedia.set(url, { bytes: new Uint8Array(bytes), contentType });
 }
 
-/** Clear all registered sim media (between runs). */
 function clearSimMedia(): void {
   _simMedia.clear();
 }
 
-/** Media fetcher that checks the sim store first, then falls back to the eval fixtures. */
 const simMediaFetcher: MediaFetcher = async (url) => {
   const stored = _simMedia.get(url);
   if (stored) return stored;
   return evalMediaFetcher(url);
 };
 
+// ---- Check-in windows ----
+
+/** Named windows for deduplicating persona check-ins. */
+type CheckInWindow = "morning" | "lunch" | "after_work" | "evening" | "before_bed" | "none";
+
+function currentWindow(hour: number, minute: number): CheckInWindow {
+  if ((hour === 7 && minute >= 30) || (hour === 8 && minute <= 10)) return "morning";
+  if (hour === 12 && minute <= 30) return "lunch";
+  if ((hour === 17 && minute >= 30) || (hour === 18 && minute <= 10)) return "after_work";
+  if (hour === 20 && minute <= 30) return "evening";
+  if (hour === 22 && minute <= 30) return "before_bed";
+  return "none";
+}
+
 // ---- Engine ----
 
 export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const { persona, days: endDay, budget } = opts;
   const timeZone = opts.callBox.timeZone ?? "America/New_York";
-  const simStartDate = opts.startDate ?? SIM_START_DATE;
+  const simStartDate = opts.startDate ?? currentWeekMonday();
   const areaCode = opts.areaCode ?? AREA_CODE;
   const phone = fakeNumber(areaCode, 1);
 
@@ -114,16 +133,41 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const apiKey = evalApiKey(process.env);
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is needed for the sim");
 
-  // Full-run logger: each run gets its own timestamped folder
+  // ---- Shifted Date: one clock for everything ----
+  const simStart = zonedDate(simStartDate, "09:00", timeZone);
+  const shiftHandle = installShiftedDate(simStart.getTime() - RealDate.now());
+  const clock = new SimClock(simStart, shiftHandle);
+
+  // Full-run logger
   const simLogger = new SimLogger(persona.name.toLowerCase());
 
-  // Cost tracking with full logging
+  // Leak checker
+  const simEndDate = addDays(simStartDate, endDay + 1);
+  const leakChecker = createLeakChecker({
+    arcSentences: persona.arc.map((a) => a.description),
+    journalSentences: [],
+    personSentTexts: [],
+    callTranscript: opts.callTranscript,
+    simStart: simStartDate,
+    simEnd: simEndDate,
+  });
+
+  // Cost tracking with full logging and leak checking
   const meter = createMeter();
-  const clock = new EvalClock(zonedDate(simStartDate, "09:00", timeZone));
-  const restoreFetch = guardFetchWithLogger(meter, simLogger, clock.now.bind(clock));
+  const restoreFetch = guardFetchWithLogger(meter, simLogger, clock.now.bind(clock), leakChecker);
+  const allLeakHits: LeakHit[] = [];
+
+  // Print model and effort at start
+  const coachModel = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
+  const personaModelName = opts.personaModel ?? "claude-sonnet-5-5";
+  log(opts, `Sim: ${persona.name}, ${endDay} day(s), budget $${budget}`);
+  log(opts, `  Start: ${simStartDate} (${timeZone})`);
+  log(opts, `  Coach model: ${coachModel}`);
+  log(opts, `  Persona model: ${personaModelName}`);
+  log(opts, `  Scheduler: every ${TICK_STEP_MS / 1000}s (production parity)`);
+  log(opts, `  Log dir: ${simLogger.outputDir}`);
 
   try {
-    resetWatermark();
     clearSimMedia();
     const config = evalConfig(process.env, phone);
     const app = await startEvalApp({
@@ -140,9 +184,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     const { syncRuleDefaults } = await import("../../src/schedule/seed.js");
     try {
       await syncRuleDefaults(app.db as Parameters<typeof syncRuleDefaults>[0]);
-    } catch {
-      /* non-fatal */
-    }
+    } catch { /* non-fatal */ }
 
     // Create the tester in "call" phase
     const { timeZone: tz, status } = guessTimeZone(phone);
@@ -156,13 +198,50 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     });
 
     // Create the persona model
-    const personaModel = createPersona(apiKey, persona, opts.personaModel);
+    const personaModel = createPersona(apiKey, persona, personaModelName);
 
-    // Track everything
+    // ---- State that persists across days ----
     const daySummaries: DaySummary[] = [];
     let totalCost = 0;
     let daysCompleted = 0;
     let stoppedEarly = false;
+    const dayHistories: string[] = [];        // "--- Day N (date, weekday) ---\n..."
+    const journalEntries: string[] = [];      // log_truth entries
+    let callNotes = "";                        // onboarding call transcript for persona
+
+    // Unread texts the persona hasn't been shown yet.
+    const unreadTexts: string[] = [];
+    let sentWatermark = 0;
+
+    // Exchange rate-limiting per hour
+    let exchangeHourStart = clock.now().getTime();
+    let exchangeCount = 0;
+
+    /** Collect new ZOH texts from sendblue, add to entries and unread list. */
+    function collectNewTexts(entries: TranscriptEntry[]): string[] {
+      const sent = app.sendblue.sent;
+      const newTexts = sent.slice(sentWatermark).map((s) => s.content);
+      sentWatermark = sent.length;
+      for (const text of newTexts) {
+        entries.push({ time: formatLocalTime(clock.now(), timeZone), from: "zoh", text });
+        unreadTexts.push(text);
+      }
+      return newTexts;
+    }
+
+    /** Check and reset exchange rate limit. */
+    function checkExchangeRate(): boolean {
+      const now = clock.now().getTime();
+      if (now - exchangeHourStart > 3_600_000) {
+        exchangeHourStart = now;
+        exchangeCount = 0;
+      }
+      if (exchangeCount >= MAX_EXCHANGES_PER_HOUR) {
+        simLogger.logApp("warn", clock.now().toISOString(), `Exchange rate cap hit: ${MAX_EXCHANGES_PER_HOUR} sends/hour`);
+        return false;
+      }
+      return true;
+    }
 
     // ---- Day loop ----
     for (let day = 1; day <= endDay; day++) {
@@ -174,67 +253,44 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
       const dayDate = addDays(simStartDate, day - 1);
       const nextDayDate = addDays(simStartDate, day);
-      const dayStartTime = zonedDate(dayDate, "00:00", timeZone);
-      // The day runs through the NEXT day's 3am nightly pass
       const dayEndTime = zonedDate(nextDayDate, "03:10", timeZone);
       const entries: TranscriptEntry[] = [];
+      const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone }).format(clock.now());
+      const todayStr = `${dayDate} (${weekday})`;
 
-      log(opts, `\n=== Day ${day} (${dayDate}) ===`);
+      log(opts, `\n=== Day ${day} (${dayDate}, ${weekday}) ===`);
 
       // On day 1: run the onboarding call
       if (day === 1) {
-        entries.push({
-          time: formatLocalTime(clock.now(), timeZone),
-          from: "system",
-          text: "Onboarding call begins",
-        });
+        entries.push({ time: formatLocalTime(clock.now(), timeZone), from: "system", text: "Onboarding call begins" });
 
         setPurpose("call_notes");
         const { notes, textsAfter } = await simulateCall(app, opts.callTranscript, opts.callBox as Parameters<typeof simulateCall>[2]);
         clearPurpose();
 
-        entries.push({
-          time: formatLocalTime(clock.now(), timeZone),
-          from: "system",
-          text: `Call notes written (${notes.length} chars). ${textsAfter.length} text(s) sent after confirm.`,
-        });
+        callNotes = opts.callTranscript; // Give persona the TRANSCRIPT, not ZOH's notes.
 
+        entries.push({ time: formatLocalTime(clock.now(), timeZone), from: "system", text: `Call notes written (${notes.length} chars). ${textsAfter.length} text(s) sent after confirm.` });
         for (const text of textsAfter) {
-          entries.push({
-            time: formatLocalTime(clock.now(), timeZone),
-            from: "zoh",
-            text,
-          });
+          entries.push({ time: formatLocalTime(clock.now(), timeZone), from: "zoh", text });
+          unreadTexts.push(text);
         }
-        // Sync the watermark past the call's texts so the event loop doesn't re-report them
-        _sentWatermark = app.sendblue.sent.length;
+        sentWatermark = app.sendblue.sent.length;
 
         // Let the persona respond to the after-call text
-        clock.advance(5 * 60_000); // 5 min later
-        const reply = await askPersona(personaModel, persona, {
-          day,
-          localTime: formatLocalTime(clock.now(), timeZone),
-          recentReplies: textsAfter,
-          conversationSoFar: textsAfter.map((t) => `ZOH: ${t}`).join("\n"),
-          arcToday: persona.arc.find((a) => a.day === day)?.description ?? "",
-        });
-        for (const action of reply) {
-          const result = await executeAction(action, app, entries, timeZone, day);
-          if (result === "silent") break;
-        }
+        clock.advance(5 * 60_000);
+        await askAndAct(personaModel, persona, app, entries, timeZone, day, todayStr, dayHistories, journalEntries, callNotes, unreadTexts, simLogger, leakChecker, allLeakHits, opts);
       }
 
       // ---- Event loop for the rest of the day ----
       let silentUntil: Date | undefined;
+      let lastCheckInWindow: CheckInWindow = "none";
+      let replyDelayUntil: Date | undefined; // when the persona will check their phone
 
-      // Advance in 10-minute steps from current clock to end of day (through 3am next day)
       while (clock.now() < dayEndTime && totalCost < budget) {
-        // Calculate next 10-minute boundary
         const nowMs = clock.now().getTime();
-        // #465: Math.ceil returns the same time when already on a mark; always advance.
-        const next10min = new Date((Math.floor(nowMs / TICK_STEP_MS) + 1) * TICK_STEP_MS);
-        const target = new Date(Math.min(next10min.getTime(), dayEndTime.getTime()));
-
+        const next1min = new Date((Math.floor(nowMs / TICK_STEP_MS) + 1) * TICK_STEP_MS);
+        const target = new Date(Math.min(next1min.getTime(), dayEndTime.getTime()));
         if (target.getTime() <= nowMs) break;
 
         // Check if we cross 3am
@@ -243,78 +299,74 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         const afterHour = localHour(clock.now(), timeZone);
         const crossed3am =
           (beforeHour < NIGHTLY_HOUR && afterHour >= NIGHTLY_HOUR) ||
-          (beforeHour > afterHour && afterHour >= NIGHTLY_HOUR); // midnight wrap
+          (beforeHour > afterHour && afterHour >= NIGHTLY_HOUR);
 
         // Tick keeper if we crossed 3am
         if (crossed3am && app.keeper) {
           log(opts, `  3am: running nightly pass`);
-          entries.push({
-            time: formatLocalTime(clock.now(), timeZone),
-            from: "system",
-            text: "Nightly memory + planning pass",
-          });
+          entries.push({ time: formatLocalTime(clock.now(), timeZone), from: "system", text: "Nightly memory + planning pass" });
           setPurpose("memory_writer");
           await app.keeper.tick(clock.now());
           clearPurpose();
-          // Log nightly state
           await logDbState(app, simLogger, clock, "nightly_run", `Day ${day} nightly pass`);
         }
 
-        // Tick dispatcher + wait for any planner work it enqueued
+        // Tick dispatcher
         setPurpose("scheduled_text");
         await app.dispatcher.tick(clock.now());
         await app.dispatcher.waitForPlanner();
         clearPurpose();
 
-        // Check for new ZOH texts
-        const newTexts = getNewTexts(app, entries);
-        for (const text of newTexts) {
-          entries.push({
-            time: formatLocalTime(clock.now(), timeZone),
-            from: "zoh",
-            text,
-          });
-        }
+        // Collect new ZOH texts → entries + unreadTexts (persona hasn't seen them yet)
+        collectNewTexts(entries);
 
         // If the persona is silent, check if it's time to wake up
-        if (silentUntil && clock.now() < silentUntil) continue;
-        silentUntil = undefined;
-
-        // Skip if no new texts and we're not at a natural persona check-in time
-        // The persona checks in when: new ZOH texts arrive, or at arc-driven moments
-        if (newTexts.length === 0 && !isPersonaCheckIn(clock.now(), timeZone, day, persona.arc)) {
+        if (silentUntil && clock.now() < silentUntil) {
+          // Texts arriving while silent stay unread.
           continue;
         }
+        silentUntil = undefined;
 
-        // Ask the persona what to do
-        const conversationToday = entries
-          .filter((e) => e.from === "persona" || e.from === "zoh")
-          .map((e) => `${e.from === "persona" ? persona.name : "ZOH"}: ${e.text}`)
-          .join("\n");
+        // Determine if we should ask the persona
+        const hour = localHour(clock.now(), timeZone);
+        const minute = localMinute(clock.now(), timeZone);
+        const window = currentWindow(hour, minute);
+        let shouldAsk = false;
 
-        const actions = await askPersona(personaModel, persona, {
-          day,
-          localTime: formatLocalTime(clock.now(), timeZone),
-          recentReplies: newTexts,
-          conversationSoFar: conversationToday,
-          arcToday: persona.arc.find((a) => a.day === day)?.description ?? "",
-        });
+        if (unreadTexts.length > 0 && (!replyDelayUntil || clock.now() >= replyDelayUntil)) {
+          // Unread texts and reply delay has passed
+          shouldAsk = true;
+        } else if (window !== "none" && window !== lastCheckInWindow) {
+          // New check-in window (ask at most once per window)
+          shouldAsk = true;
+          lastCheckInWindow = window;
+        }
 
-        for (const action of actions) {
-          const result = await executeAction(action, app, entries, timeZone, day);
-          if (result === "silent") {
-            // Parse the until time
-            if (action.untilHhmm) {
-              silentUntil = zonedDate(dayDate, action.untilHhmm, timeZone);
-              if (silentUntil <= clock.now()) {
-                // Next day — just skip to end of this day
-                silentUntil = dayEndTime;
-              }
-            } else {
-              silentUntil = dayEndTime;
+        if (!shouldAsk) continue;
+        if (!checkExchangeRate()) continue;
+
+        // Ask the persona and execute their actions
+        const result = await askAndAct(personaModel, persona, app, entries, timeZone, day, todayStr, dayHistories, journalEntries, callNotes, unreadTexts, simLogger, leakChecker, allLeakHits, opts);
+
+        if (result.silent) {
+          if (result.silentUntil) {
+            silentUntil = zonedDate(dayDate, result.silentUntil, timeZone);
+            if (silentUntil <= clock.now()) {
+              // Invalid time — wait until next check-in window
+              silentUntil = undefined;
+              lastCheckInWindow = "none"; // reset so next window triggers
             }
-            break;
+          } else {
+            // No valid time — wait until next check-in window
+            lastCheckInWindow = "none";
           }
+        }
+
+        // Set reply delay from the persona's last action
+        if (result.checkPhoneInMinutes !== undefined && result.checkPhoneInMinutes > 0) {
+          replyDelayUntil = new Date(clock.now().getTime() + result.checkPhoneInMinutes * 60_000);
+        } else {
+          replyDelayUntil = undefined;
         }
 
         // After persona action, tick dispatcher once more for immediate reactions
@@ -322,83 +374,56 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         await app.dispatcher.tick(clock.now());
         await app.dispatcher.waitForPlanner();
         clearPurpose();
-        const moreTexts = getNewTexts(app, entries);
-        for (const text of moreTexts) {
-          entries.push({
-            time: formatLocalTime(clock.now(), timeZone),
-            from: "zoh",
-            text,
-          });
-        }
+        collectNewTexts(entries);
 
-        // Update cost
         totalCost = meter.dollars;
       }
 
-      // #465: the day must reach the nightly pass (3am next day). If it didn't, the loop
-      // broke early (the tick bug or a budget stop), and the checks would be misleading.
+      // Day must reach 3am
       const finalHour = localHour(clock.now(), timeZone);
       if (finalHour < NIGHTLY_HOUR && totalCost < budget) {
         throw new Error(`Day ${day} ended at ${formatLocalTime(clock.now(), timeZone)} without reaching ${NIGHTLY_HOUR}:00. The event loop broke early.`);
       }
 
-      // End-of-day database snapshot
+      // End-of-day: snapshot, schedule log, checks
       await logDbState(app, simLogger, clock, "day_snapshot", `Day ${day} end-of-day snapshot`);
-
-      // Log schedule entries for this day
       await logScheduleEntries(app, simLogger, clock);
 
-      // End of day checks with the right expectations for this day
       const expect = opts.dayExpectations?.find((e) => e.day === day) ?? (day === 1 ? ONBOARDING_DAY : { day });
       const checks = await runDayChecks(app, expect);
       totalCost = meter.dollars;
 
-      daySummaries.push({
-        day,
-        date: dayDate,
-        entries,
-        checks,
-        costSoFar: totalCost,
-      });
-
+      daySummaries.push({ day, date: dayDate, entries, checks, costSoFar: totalCost });
       daysCompleted = day;
 
-      // Print day summary
+      // Accumulate day history for persona memory
+      const dayConvo = entries
+        .filter((e) => e.from === "persona" || e.from === "zoh")
+        .map((e) => `${e.from === "persona" ? persona.name : "ZOH"}: ${e.text}`)
+        .join("\n");
+      if (dayConvo) {
+        dayHistories.push(`--- Day ${day} (${dayDate}, ${weekday}) ---\n${dayConvo}`);
+      }
+
       const passed = checks.filter((c) => c.passed).length;
       const failed = checks.filter((c) => !c.passed).length;
-      log(
-        opts,
-        `  Day ${day} done: ${entries.filter((e) => e.from === "persona").length} persona texts, ` +
-          `${entries.filter((e) => e.from === "zoh").length} ZOH texts, ` +
-          `checks: ${passed}/${passed + failed} passed, cost: $${totalCost.toFixed(4)}`,
-      );
+      log(opts, `  Day ${day} done: ${entries.filter((e) => e.from === "persona").length} persona texts, ${entries.filter((e) => e.from === "zoh").length} ZOH texts, checks: ${passed}/${passed + failed} passed, cost: $${totalCost.toFixed(4)}`);
     }
 
-    // Snapshot DB state before closing (the full picture for the runner's report)
+    // Final snapshot and transcript
     const finalSnapshot = await snapshotDb(app);
-
-    // Write the transcript
     const transcriptPath = writeTranscript(persona.name.toLowerCase(), daySummaries, totalCost);
     log(opts, `\nTranscript written to: ${transcriptPath}`);
     log(opts, `Total cost: $${totalCost.toFixed(4)}`);
 
     await app.close();
 
-    // ---- Generate full-log reports ----
+    // Generate full-log reports
     try {
-      // cost.md
-      const costReport = generateCostReport(simLogger.outputDir);
-      simLogger.writeFile("cost.md", costReport);
-
-      // Verify totals
+      simLogger.writeFile("cost.md", generateCostReport(simLogger.outputDir));
       const mismatch = verifyCostTotals(simLogger.outputDir);
       if (mismatch) log(opts, `  WARNING: ${mismatch}`);
-
-      // index.html
-      const indexHtml = generateIndexHtml(simLogger.outputDir, persona.name);
-      simLogger.writeFile("index.html", indexHtml);
-
-      // Zip
+      simLogger.writeFile("index.html", generateIndexHtml(simLogger.outputDir, persona.name));
       const zipPath = simLogger.zip();
       log(opts, `Log directory: ${simLogger.outputDir}`);
       log(opts, `Log zip: ${zipPath}`);
@@ -406,18 +431,16 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       log(opts, `  WARNING: Failed to generate log reports: ${err instanceof Error ? err.message : err}`);
     }
 
-    // Fail if stopped early or hit budget
-    if (stoppedEarly) {
-      throw new Error(`Simulation stopped early: budget reached after ${daysCompleted} of ${endDay} days ($${totalCost.toFixed(2)} >= $${budget})`);
+    // Report leak hits
+    if (allLeakHits.length > 0) {
+      log(opts, `\n  LEAK HITS: ${allLeakHits.length} found`);
+      for (const hit of allLeakHits.slice(0, 10)) log(opts, `    ${hit.kind}: ${hit.detail}`);
     }
-    if (daysCompleted < endDay) {
-      throw new Error(`Simulation incomplete: only ${daysCompleted} of ${endDay} days completed`);
-    }
-    // Fail if any day has zero checks (something is misconfigured)
+
+    if (stoppedEarly) throw new Error(`Simulation stopped early: budget reached after ${daysCompleted} of ${endDay} days`);
+    if (daysCompleted < endDay) throw new Error(`Simulation incomplete: only ${daysCompleted} of ${endDay} days completed`);
     for (const ds of daySummaries) {
-      if (ds.checks.length === 0) {
-        throw new Error(`Day ${ds.day} produced zero checks — expectations are misconfigured`);
-      }
+      if (ds.checks.length === 0) throw new Error(`Day ${ds.day} produced zero checks`);
     }
 
     return {
@@ -428,277 +451,254 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       finalSnapshot,
       logDir: simLogger.outputDir,
       logZip: `${simLogger.outputDir}.zip`,
+      leakHits: allLeakHits,
     };
   } finally {
     restoreFetch();
+    shiftHandle.restore();
     clearSimMedia();
   }
 }
 
-// ---- Helpers ----
+// ---- Ask persona and execute ----
 
-async function askPersona(
-  model: Persona,
-  profile: PersonaProfile,
-  turn: PersonaTurn,
-): Promise<PersonaAction[]> {
-  setPurpose("simulated_person");
-  try {
-    return await model.decide(turn);
-  } finally {
-    clearPurpose();
-  }
+interface AskResult {
+  silent: boolean;
+  silentUntil?: string;
+  checkPhoneInMinutes?: number;
 }
 
-/** Execute a persona action through the real pipeline. Returns "silent" if stay_silent. */
-async function executeAction(
+/**
+ * Ask the persona what to do, execute their actions, and return the result.
+ * Clears unreadTexts after showing them. Handles bursts.
+ */
+async function askAndAct(
+  model: Persona,
+  profile: PersonaProfile,
+  app: EvalApp,
+  entries: TranscriptEntry[],
+  timeZone: string,
+  day: number,
+  todayStr: string,
+  dayHistories: string[],
+  journalEntries: string[],
+  callTranscript: string,
+  unreadTexts: string[],
+  logger: SimLogger,
+  leakChecker: ReturnType<typeof createLeakChecker>,
+  leakHits: LeakHit[],
+  opts: SimOptions,
+): Promise<AskResult> {
+  const conversationToday = entries
+    .filter((e) => e.from === "persona" || e.from === "zoh")
+    .map((e) => `${e.from === "persona" ? profile.name : "ZOH"}: ${e.text}`)
+    .join("\n");
+
+  const turn: PersonaTurn = {
+    day,
+    localTime: formatLocalTime(app.clock.now(), timeZone),
+    today: todayStr,
+    recentReplies: [...unreadTexts],
+    conversationSoFar: conversationToday,
+    conversationHistory: dayHistories.join("\n\n"),
+    callTranscript,
+    journal: journalEntries.join("\n"),
+    arcToday: profile.arc.find((a) => a.day === day)?.description ?? "",
+  };
+
+  // Clear unread — the persona has now "seen" them.
+  unreadTexts.length = 0;
+
+  setPurpose("simulated_person");
+  const actions = await model.decide(turn);
+  clearPurpose();
+
+  let checkPhoneInMinutes: number | undefined;
+  let silent = false;
+  let silentUntil: string | undefined;
+
+  // Separate consecutive send actions (burst) from other actions.
+  const sendBurst: PersonaAction[] = [];
+  const otherActions: PersonaAction[] = [];
+  let inBurst = true;
+  for (const action of actions) {
+    if (inBurst && (action.kind === "send_text" || action.kind === "send_photo" || action.kind === "send_voice_note")) {
+      sendBurst.push(action);
+    } else {
+      inBurst = false;
+      otherActions.push(action);
+    }
+  }
+
+  // Execute burst: post all texts seconds apart, then wait for ZOH.
+  if (sendBurst.length > 0) {
+    await executeBurst(sendBurst, app, entries, timeZone, day, logger, leakChecker, leakHits);
+    checkPhoneInMinutes = sendBurst.at(-1)?.checkPhoneInMinutes;
+  }
+
+  // Execute remaining actions (log_truth, stay_silent, etc.)
+  for (const action of otherActions) {
+    if (action.kind === "stay_silent") {
+      entries.push({ time: formatLocalTime(app.clock.now(), timeZone), from: "system", text: `${action.details ?? "Silent"}${action.untilHhmm ? ` until ${action.untilHhmm}` : ""}` });
+      silent = true;
+      silentUntil = action.untilHhmm;
+    } else if (action.kind === "log_truth") {
+      const jLine = `[${action.date}] ${action.didIt ? "DID IT" : "MISSED"}: ${action.details ?? ""}`;
+      entries.push({ time: formatLocalTime(app.clock.now(), timeZone), from: "journal", text: jLine });
+      journalEntries.push(jLine);
+      leakChecker.addJournalSentence(action.details ?? "");
+    } else if (action.kind === "send_text" || action.kind === "send_photo" || action.kind === "send_voice_note") {
+      // Straggler sends after a non-send action — execute individually.
+      await executeSingle(action, app, entries, timeZone, day, logger, leakChecker, leakHits);
+      checkPhoneInMinutes = action.checkPhoneInMinutes;
+    }
+  }
+
+  // Track person-sent texts for leak checker exclusion
+  for (const a of [...sendBurst, ...otherActions]) {
+    if (a.kind === "send_text" && a.text) leakChecker.addPersonText(a.text);
+  }
+
+  return { silent, silentUntil, checkPhoneInMinutes };
+}
+
+/** Execute a burst of consecutive sends, seconds apart, using textZohBurst. */
+async function executeBurst(
+  actions: PersonaAction[],
+  app: EvalApp,
+  entries: TranscriptEntry[],
+  timeZone: string,
+  day: number,
+  logger: SimLogger,
+  _leakChecker: ReturnType<typeof createLeakChecker>,
+  _leakHits: LeakHit[],
+): Promise<void> {
+  for (const action of actions) {
+    const text = action.kind === "send_text" ? (action.text ?? "")
+      : action.kind === "send_voice_note" ? `[voice note: ${action.transcript ?? ""}]`
+      : `[photo: ${action.description ?? ""}] ${action.text ?? ""}`.trim();
+
+    entries.push({ time: formatLocalTime(app.clock.now(), timeZone), from: "persona", text });
+
+    // For photos, generate and register the image
+    if (action.kind === "send_photo") {
+      const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
+      const mediaUrl = `https://eval.media/photo/sim-${Date.now()}.png`;
+      registerSimMedia(mediaUrl, imgBuf, "image/png");
+    }
+  }
+
+  // Post all texts through the pipeline, seconds apart.
+  const texts = actions.map((a) => {
+    if (a.kind === "send_text") return { text: a.text ?? "" };
+    if (a.kind === "send_voice_note") {
+      const transcript = a.transcript ?? "";
+      return { text: "", mediaUrl: `https://eval.media/voice/${Buffer.from(transcript).toString("base64url")}.caf` };
+    }
+    // Photo
+    return { text: a.text ?? "", mediaUrl: `https://eval.media/photo/sim-${Date.now()}.png` };
+  });
+
+  const handle = `sim-d${day}-${Date.now()}`;
+  setPurpose("reply");
+  if (texts.length === 1) {
+    await textZoh(app, texts[0]!.text, handle, texts[0]!.mediaUrl);
+  } else {
+    await textZohBurst(app, texts, handle);
+  }
+  await app.built.queue.idle();
+  clearPurpose();
+  app.clock.advance(2_000);
+
+  // Collect ZOH's replies → unread list (handled by caller's collectNewTexts next tick)
+  // But we do collect here for the entries transcript.
+  const sent = app.sendblue.sent;
+  // Note: we don't add to unreadTexts here — the main loop's collectNewTexts handles that.
+  // The sentWatermark is managed by the closure in runSimulation.
+}
+
+/** Execute a single send action (non-burst). */
+async function executeSingle(
   action: PersonaAction,
   app: EvalApp,
   entries: TranscriptEntry[],
   timeZone: string,
   day: number,
-): Promise<"sent" | "silent" | "logged"> {
-  switch (action.kind) {
-    case "send_text": {
-      const text = action.text ?? "";
-      entries.push({
-        time: formatLocalTime(app.clock.now(), timeZone),
-        from: "persona",
-        text,
-      });
-      const handle = `sim-d${day}-${Date.now()}`;
-      setPurpose("reply");
-      await textZoh(app, text, handle);
-      await app.built.queue.idle();
-      clearPurpose();
-      app.clock.advance(2_000);
-      // Collect any immediate replies
-      const newTexts = getNewTexts(app, entries);
-      for (const t of newTexts) {
-        entries.push({
-          time: formatLocalTime(app.clock.now(), timeZone),
-          from: "zoh",
-          text: t,
-        });
-      }
-      return "sent";
-    }
+  _logger: SimLogger,
+  _leakChecker: ReturnType<typeof createLeakChecker>,
+  _leakHits: LeakHit[],
+): Promise<void> {
+  const text = action.kind === "send_text" ? (action.text ?? "")
+    : action.kind === "send_voice_note" ? ""
+    : (action.text ?? "");
+  const displayText = action.kind === "send_voice_note" ? `[voice note: ${action.transcript ?? ""}]`
+    : action.kind === "send_photo" ? `[photo: ${action.description ?? ""}] ${action.text ?? ""}`.trim()
+    : text;
 
-    case "send_photo": {
-      const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
-      // Register in the sim media store so the pipeline can fetch it (images are PNG from sharp)
-      const mediaUrl = `https://eval.media/photo/sim-${Date.now()}.png`;
-      registerSimMedia(mediaUrl, imgBuf, "image/png");
+  entries.push({ time: formatLocalTime(app.clock.now(), timeZone), from: "persona", text: displayText });
 
-      const caption = action.text ?? "";
-      entries.push({
-        time: formatLocalTime(app.clock.now(), timeZone),
-        from: "persona",
-        text: `[photo: ${action.description}] ${caption}`.trim(),
-        imageData: imgBuf.toString("base64"),
-      });
-
-      const handle = `sim-photo-d${day}-${Date.now()}`;
-      setPurpose("reply");
-      await textZoh(app, caption, handle, mediaUrl);
-      await app.built.queue.idle();
-      clearPurpose();
-      app.clock.advance(2_000);
-
-      const newTexts = getNewTexts(app, entries);
-      for (const t of newTexts) {
-        entries.push({
-          time: formatLocalTime(app.clock.now(), timeZone),
-          from: "zoh",
-          text: t,
-        });
-      }
-      return "sent";
-    }
-
-    case "send_voice_note": {
-      const transcript = action.transcript ?? "";
-      entries.push({
-        time: formatLocalTime(app.clock.now(), timeZone),
-        from: "persona",
-        text: `[voice note: ${transcript}]`,
-      });
-      // The eval transcriber reads the audio bytes as the transcript (the URL encodes the transcript as base64url)
-      const mediaUrl = `https://eval.media/voice/${Buffer.from(transcript).toString("base64url")}.caf`;
-      const handle = `sim-voice-d${day}-${Date.now()}`;
-      setPurpose("reply");
-      await textZoh(app, "", handle, mediaUrl);
-      await app.built.queue.idle();
-      clearPurpose();
-      app.clock.advance(2_000);
-
-      const newTexts = getNewTexts(app, entries);
-      for (const t of newTexts) {
-        entries.push({
-          time: formatLocalTime(app.clock.now(), timeZone),
-          from: "zoh",
-          text: t,
-        });
-      }
-      return "sent";
-    }
-
-    case "stay_silent": {
-      entries.push({
-        time: formatLocalTime(app.clock.now(), timeZone),
-        from: "system",
-        text: `${action.details ?? "Silent"}${action.untilHhmm ? ` until ${action.untilHhmm}` : ""}`,
-      });
-      return "silent";
-    }
-
-    case "log_truth": {
-      entries.push({
-        time: formatLocalTime(app.clock.now(), timeZone),
-        from: "journal",
-        text: `[${action.date}] ${action.didIt ? "DID IT" : "MISSED"}: ${action.details ?? ""}`,
-      });
-      return "logged";
-    }
-
-    default:
-      return "logged";
+  let mediaUrl = "";
+  if (action.kind === "send_photo") {
+    const imgBuf = await generateImage(action.imageKind ?? "valid_proof", action.description ?? "");
+    mediaUrl = `https://eval.media/photo/sim-${Date.now()}.png`;
+    registerSimMedia(mediaUrl, imgBuf, "image/png");
+  } else if (action.kind === "send_voice_note") {
+    const transcript = action.transcript ?? "";
+    mediaUrl = `https://eval.media/voice/${Buffer.from(transcript).toString("base64url")}.caf`;
   }
+
+  const handle = `sim-d${day}-${Date.now()}`;
+  setPurpose("reply");
+  await textZoh(app, text, handle, mediaUrl);
+  await app.built.queue.idle();
+  clearPurpose();
+  app.clock.advance(2_000);
 }
 
 // ---- State and schedule logging helpers ----
 
-/** Snapshot the full database state and log all rows as a state record. */
-async function logDbState(
-  app: EvalApp,
-  logger: SimLogger,
-  clock: EvalClock,
-  event: StateRecord["event"],
-  detail: string,
-): Promise<void> {
+async function logDbState(app: EvalApp, logger: SimLogger, clock: SimClock, event: StateRecord["event"], detail: string): Promise<void> {
   try {
     const state = await readSavedState(app.client, app.phone);
     const changes: TableChange[] = [];
     for (const [table, rows] of Object.entries(state)) {
       for (const row of rows as Record<string, unknown>[]) {
-        changes.push({
-          table,
-          action: "insert", // snapshot: all rows present
-          rowId: row.id ? String(row.id).slice(0, 36) : undefined,
-          after: row,
-        });
+        changes.push({ table, action: "insert", rowId: row.id ? String(row.id).slice(0, 36) : undefined, after: row });
       }
     }
-    logger.logState({
-      simTime: clock.now().toISOString(),
-      realTime: new Date().toISOString(),
-      event,
-      eventDetail: detail,
-      changes,
-    });
-  } catch {
-    // Non-fatal: don't let logging break the sim
-  }
+    logger.logState({ simTime: clock.now().toISOString(), realTime: new RealDate().toISOString(), event, eventDetail: detail, changes });
+  } catch { /* non-fatal */ }
 }
 
-/** Log all schedule entries for the current tester. */
-async function logScheduleEntries(app: EvalApp, logger: SimLogger, clock: EvalClock): Promise<void> {
+async function logScheduleEntries(app: EvalApp, logger: SimLogger, clock: SimClock): Promise<void> {
   try {
     const tester = await app.db.select().from(schema.testers).where(eq(schema.testers.phone, app.phone));
     if (!tester[0]) return;
-    const entries = await app.db.select().from(schema.scheduleEntries).where(eq(schema.scheduleEntries.testerId, tester[0].id));
-    for (const entry of entries) {
+    const sEntries = await app.db.select().from(schema.scheduleEntries).where(eq(schema.scheduleEntries.testerId, tester[0].id));
+    for (const entry of sEntries) {
       logger.logSchedule({
-        simTime: clock.now().toISOString(),
-        realTime: new Date().toISOString(),
-        entryId: entry.id,
-        purpose: entry.purpose,
-        why: entry.why ?? "",
-        createdBy: entry.createdBy,
-        dueAt: entry.dueAt.toISOString(),
-        tooLateAt: entry.tooLateAt?.toISOString(),
+        simTime: clock.now().toISOString(), realTime: new RealDate().toISOString(),
+        entryId: entry.id, purpose: entry.purpose, why: entry.why ?? "", createdBy: entry.createdBy,
+        dueAt: entry.dueAt.toISOString(), tooLateAt: entry.tooLateAt?.toISOString(),
         outcome: entry.status as "sent" | "blocked" | "moved" | "cancelled" | "missed" | "pending",
         outcomeReason: entry.outcome ?? undefined,
       });
     }
-  } catch {
-    // Non-fatal
-  }
+  } catch { /* non-fatal */ }
 }
 
-// ---- Text tracking ----
-
-/**
- * Get new ZOH texts since the last check. Uses a watermark (index into sendblue.sent)
- * to avoid deduplication issues with identical text content.
- */
-let _sentWatermark = 0;
-function getNewTexts(app: EvalApp, _entries: TranscriptEntry[]): string[] {
-  const sent = app.sendblue.sent;
-  const newTexts = sent.slice(_sentWatermark).map((s) => s.content);
-  _sentWatermark = sent.length;
-  return newTexts;
-}
-
-/** Reset the watermark at the start of each simulation run. */
-function resetWatermark(): void {
-  _sentWatermark = 0;
-}
-
-/**
- * Natural check-in times for the persona. The persona "checks their phone" at certain times
- * rather than every 10 minutes.
- */
-function isPersonaCheckIn(
-  now: Date,
-  timeZone: string,
-  _day: number,
-  _arc: { day: number; description: string }[],
-): boolean {
-  const hour = localHour(now, timeZone);
-  const minute = localMinute(now, timeZone);
-
-  // Morning check (7:30-8am)
-  if (hour === 7 && minute >= 30) return true;
-  if (hour === 8 && minute <= 10) return true;
-
-  // Lunch check (12-12:30)
-  if (hour === 12 && minute <= 30) return true;
-
-  // After work (5:30-6pm)
-  if (hour === 17 && minute >= 30) return true;
-  if (hour === 18 && minute <= 10) return true;
-
-  // Evening (8-8:30pm)
-  if (hour === 20 && minute <= 30) return true;
-
-  // Before bed (10-10:30pm)
-  if (hour === 22 && minute <= 30) return true;
-
-  return false;
-}
+// ---- Utility helpers ----
 
 function localHour(at: Date, timeZone: string): number {
-  return Number(
-    new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hourCycle: "h23" }).format(at),
-  );
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hourCycle: "h23" }).format(at));
 }
 
 function localMinute(at: Date, timeZone: string): number {
-  return Number(
-    new Intl.DateTimeFormat("en-US", { timeZone, minute: "numeric" }).format(at),
-  );
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone, minute: "numeric" }).format(at));
 }
 
 function formatLocalTime(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  })
-    .format(at)
-    .toLowerCase();
+  return new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(at).toLowerCase();
 }
 
 function addDays(dateStr: string, n: number): string {
