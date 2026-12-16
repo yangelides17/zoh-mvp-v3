@@ -6,7 +6,7 @@ import { z } from "zod";
 const CHECKER_EXTENDED_MAX_TOKENS = 2048;
 import type { Db } from "../db/client.js";
 import { clearCoaching, markOverridden } from "../coaching/coaching.js";
-import { memoryEntries, memoryEntryAccountability, memoryForgotten, messages, type Message, type Tester } from "../db/schema.js";
+import { memoryEntries, memoryEntryAccountability, memoryForgotten, messages, scheduleEntries, schedulePointers, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
@@ -772,6 +772,10 @@ ${memTree}`;
       const { ref, status, quoted_words } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      // #465 N30: milestones have their own tool (close_milestone, #474); close_item can't close them.
+      if (entry.type === "milestone") {
+        return { ok: false, error: "Milestones can only be closed with close_milestone (which requires a log as proof)." };
+      }
       // #465: commitments and rhythms need the person's own words (quoted_words verified by findQuotedYes)
       if (entry.type === "commitment" || entry.type === "rhythm") {
         if (!quoted_words) return { ok: false, error: `Closing a ${entry.type} requires quoted_words: the person's own words saying it's done or they want to stop.` };
@@ -801,15 +805,29 @@ ${memTree}`;
       const { findQuotedYes } = await import("../planning/verify.js");
       const quoteCheck = await findQuotedYes(db, tester, quoted_words, at);
       if (!quoteCheck.ok) return { ok: false, error: quoteCheck.error };
-      await updatePage(db, goalPage, { status }, at);
-      // #465 item 3: close_goal cascades to its open commitments, each of which cascades to its dependents
-      const goalEntries = await getEntries(db, goalPage.id);
-      for (const e of goalEntries) {
-        if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
-          await closeEntry(db, e, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook, { allowAccountability: true });
-          await dropCommitmentDependents(db, e.id, at);
+      // #465 F18: wrap the whole cascade in one transaction
+      await db.transaction(async (tx) => {
+        const txDb = tx as unknown as Db;
+        await updatePage(txDb, goalPage, { status }, at);
+        // #465 item 3: close_goal cascades to its open commitments, each of which cascades to its dependents
+        const goalEntries = await getEntries(txDb, goalPage.id);
+        for (const e of goalEntries) {
+          if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
+            await closeEntry(txDb, e, status, at, { timeZone: tester.timeZone }, undefined, { allowAccountability: true });
+            await dropCommitmentDependents(txDb, e.id, at);
+          }
         }
-      }
+        // #465 F18: cancel pending schedule entries pointing at the goal page
+        const goalRef = goalPage.id.slice(0, 8);
+        const goalPointers = await txDb.select({ entryId: schedulePointers.entryId })
+          .from(schedulePointers)
+          .where(and(eq(schedulePointers.kind, "memory_page"), eq(schedulePointers.ref, goalRef)));
+        for (const p of goalPointers) {
+          await txDb.update(scheduleEntries)
+            .set({ status: "cancelled", outcome: "goal closed", updatedAt: at })
+            .where(and(eq(scheduleEntries.id, p.entryId), eq(scheduleEntries.status, "pending")));
+        }
+      });
       return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 

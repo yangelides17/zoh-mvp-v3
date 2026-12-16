@@ -247,13 +247,13 @@ export const WRITER_TOOLS: Anthropic.Tool[] = [
   { name: "open_pages", description: "Read pages in full (p: refs). Must open a page before writing to it.", input_schema: obj({ pages: { type: "array", items: str("p: ref") } }, ["pages"]) },
   {
     name: "add_entry",
-    description: "Add an entry to an opened page. type: fact/note/unsure/todo/event/followup/result/decision/milestone. Dated types (todo/event/followup/result/decision/milestone) need a 'when' date (YYYY-MM-DD). result: a score, count, or completion (optional value/out_of/unit, e.g. 68 out of 100 unit '%'). decision: a choice they made. milestone: a finish line to track (open → done/dropped). source: m: ref for stated entries, dr: ref for inferred insights from a design run. origin: 'inferred' only for insights from design runs (default stated).",
+    description: "Add an entry to an opened page. type: fact/note/unsure/todo/event/followup/result/decision/milestone. Dated types (todo/event/followup/result/decision/milestone) need a 'when' date (YYYY-MM-DD). result: a score, count, or completion (optional value/out_of/unit, e.g. 68 out of 100 unit '%'). decision: a choice they made. milestone: a finish line to track (open → done/dropped). source: m: ref or f: ref.",
     input_schema: obj({
       page: str("p: ref"), type: { type: "string", enum: ["fact", "note", "unsure", "todo", "event", "followup", "result", "decision", "milestone"] },
       text: str(), detail: str("Optional longer note"), when: str("YYYY-MM-DD, required for dated types"),
       as_of: str("Date the fact was true as of"), people: { type: "array", items: str("p: ref of a person page") },
-      source: str("m: ref or dr: ref"),
-      origin: { type: "string", enum: ["stated", "inferred"], description: "Default stated; inferred only for insights from design runs" },
+      source: str("m: ref or f: ref"),
+      origin: { type: "string", enum: ["stated", "inferred"], description: "Default stated" },
       value: { type: "number", description: "result only: the number (68 for 68%)" },
       out_of: { type: "number", description: "result only: out of (100 for 68/100)" },
       unit: { type: "string", description: "result only: unit (%, questions, pages)" },
@@ -310,7 +310,7 @@ export interface Atom {
   index: number;
   disposition: "new" | "partial" | "update" | "held" | "skipped";
   text: string;
-  source: string;        // m: ref, dr: ref, or f: ref
+  source: string;        // m: ref or f: ref
   targetPage?: string;   // for new: p: ref or page name
   existingRef?: string;  // for partial/update/held: e: ref
   citedText?: string;    // for partial/update/held: the existing entry's text
@@ -341,8 +341,6 @@ interface WriterDayContext {
   accountedItems: Set<number>;
   /** #421: atom indices that were dismissed (subset of accountedItems). */
   dismissedItems: Set<number>;
-  /** #410: design run IDs available as inferred sources (dr: refs). */
-  designRunIds: Set<string>;
   /** #422: file IDs available on this day (for file pointer validation). Maps file ID → message ID or call ID. */
   fileIndex: Map<string, { messageId?: string; callId?: string }>;
   /** Media-only message IDs: messages with a file AND content null/empty/≤30 chars. */
@@ -378,14 +376,7 @@ async function validateSource(ctx: WriterDayContext, sourceRef: string, origin?:
     if (fileCall && ctx.callId && fileCall === ctx.callId) return { ok: true, callId: fileCall };
     return { ok: false, error: `${sourceRef} is not from today's messages or this call.` };
   }
-  // #410: design run refs for inferred entries
-  if (origin === "inferred" && sourceRef.trim().toLowerCase().startsWith("dr:")) {
-    const prefix = sourceRef.trim().toLowerCase().replace(/^dr:/, "");
-    for (const id of ctx.designRunIds) {
-      if (id.startsWith(prefix)) return { ok: true, designRunId: id };
-    }
-    return { ok: false, error: `${sourceRef} is not a design run from today.` };
-  }
+  // #465 X8: dr: refs removed. Design-run sources are no longer accepted.
   const prefix = sourceRef.trim().toLowerCase().replace(/^m:/, "");
   // Check if any day message ID starts with this prefix
   for (const id of ctx.dayMessageIds) {
@@ -1023,8 +1014,7 @@ write_daily_summary exactly once (required). Describe the person's day only: wha
 
 // ─── Context building ───────────────────────────────────────────────────
 
-/** #410: ref for a design run (dr:shortId). */
-export const designRunRef = (id: string) => `dr:${id.slice(0, REF_LENGTH)}`;
+// #465 X8: design-run ref helper removed.
 
 interface WriterContextOpts {
   atoms?: Atom[];
@@ -1061,8 +1051,7 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
 
   // #410: design runs and planner briefs from today, so the writer can file durable insights
   if (opts.designRuns?.length) {
-    const lines = opts.designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`);
-    sections.push(`STEP DESIGNS TODAY (cite as dr: ref for inferred entries)\n${lines.join("\n")}`);
+    // #465 X8: design run sections removed; the writer no longer accepts dr: refs.
   }
   if (opts.plannerBrief) {
     sections.push(`PLANNER BRIEF\n${opts.plannerBrief}`);
@@ -1094,7 +1083,7 @@ export const COMPARE_PROMPT = `You atomise one day of texts and compare each ato
 
 STEP 1 — ATOMISE. Find every self-contained fact, result, decision, milestone, preference, person detail, or plan item. Split compound statements. Merge restatements from the same input. A within-night correction → one atom with the final value.
 
-Sources: m: refs (messages), dr: refs (design runs), f: refs (file chunks). ZOH's texts are context, not sources.
+Sources: m: refs (messages), f: refs (file chunks). ZOH's texts are context, not sources.
 
 Kind rules (carry forward from the extraction prompt):
 - Scores and counts are measured or scored things only (a test percentage, questions done out of a total, a timed run). A completion without a score ("finished the first book", "done with week 1") is a completion or milestone, not a score.
@@ -1121,7 +1110,7 @@ Examples across varied goals:
 STEP 3 — Return a JSON array of objects. Each object has:
   disposition: "new" | "partial" | "update" | "held" | "skipped"
   text: the atom text (for "skipped": "not noteworthy")
-  source: the m:/dr:/f: ref
+  source: the m:/f: ref
   targetPage: (for "new" only, after confirming no existing entry matches) p: ref or page name. Place on the most specific page: root for cross-life, area for cross-goal, goal for this-goal, subpage for material/results at ~15+ entries.
   existingRef: (for "partial"/"update"/"held") e: ref
   citedText: (for "partial"/"update"/"held") the existing entry's text
@@ -1141,9 +1130,7 @@ export async function runCompareStep(
   currentEntries: string,
 ): Promise<Atom[]> {
   const extra: string[] = [];
-  if (designRuns.length > 0) {
-    extra.push(`STEP DESIGNS TODAY:\n${designRuns.map((d) => `${designRunRef(d.id)} [${d.purpose}] step: ${d.step} — why: ${d.why}`).join("\n")}\nAlso extract durable insights from the designer's reasoning. Use the dr: ref as source.`);
-  }
+  // #465 X8: design run context removed; the writer no longer accepts dr: refs.
   if (fileChunkTexts?.length) {
     extra.push(`NEW FILE CHUNKS TODAY:\n${fileChunkTexts.map((c) => `${c.ref} [${c.heading}]: ${c.text.slice(0, 300)}`).join("\n")}\nFor files, extract structure (sections, counts), not every line.`);
   }
@@ -1347,7 +1334,7 @@ async function callContext(db: Db, checker: ClaudeModel, tester: Tester, callId:
   return {
     db, tester, date: localDate(at, tester.timeZone), at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: new Set(), checker, forgetTopics: await getForgetTopics(db, tester.id), callId,
-    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), designRunIds: new Set(), fileIndex,
+    atoms: [], accountedItems: new Set(), dismissedItems: new Set(), fileIndex,
     mediaOnlyMessageIds: new Set(), todayFileRefs: new Set(),
   };
 }
@@ -1471,7 +1458,6 @@ export async function writeDay(
 
   // #445: steps are designed by the planning pass and filed as entries, so there are no design runs to file from.
   const designRuns: { id: string; purpose: string; step: string; why: string }[] = [];
-  const designRunIds = new Set<string>();
 
   const [briefRow] = await db.select().from(plannerBriefs)
     .where(eq(plannerBriefs.testerId, tester.id))
@@ -1577,7 +1563,7 @@ export async function writeDay(
   const ctx: WriterDayContext = {
     db, tester, date, at, openedPages: new Set(), createdPages: new Set(),
     wroteDaily: false, dayMessageIds: inboundMsgIds, checker, forgetTopics,
-    atoms, accountedItems: preAccounted, dismissedItems: new Set(), designRunIds, fileIndex,
+    atoms, accountedItems: preAccounted, dismissedItems: new Set(), fileIndex,
     mediaOnlyMessageIds, todayFileRefs,
   };
 
@@ -1793,7 +1779,8 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
   if (page.about) lines.push(`About: ${page.about}`);
 
   const entries = await getEntries(db, page.id);
-  const current = entries.filter((e) => e.status === "current" || e.status === "open");
+  // #465 F19: show paused entries alongside open/current, marked as paused.
+  const current = entries.filter((e) => e.status === "current" || e.status === "open" || e.status === "paused");
   const history = entries.filter((e) => e.status === "expired" || e.status === "done" || e.status === "dropped");
 
   // #422 fix: batch-load sources for all current entries (one query)
@@ -1803,7 +1790,8 @@ export async function renderPageForCoach(db: Db, tester: Tester, page: MemoryPag
     const ppl = people.length > 0 ? ` [people: ${people.map((p) => pageRef(p.id)).join(", ")}]` : "";
     const when = e.when ? ` (${e.when})` : "";
     const asOf = e.asOf && !e.text.includes(e.asOf) ? ` (as of ${e.asOf})` : "";
-    lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${ppl}`);
+    const paused = e.status === "paused" ? " [paused]" : "";
+    lines.push(`- ${entryRef(e.id)} [${e.type}] ${e.text}${when}${asOf}${paused}${ppl}`);
     if (e.detail) lines.push(`  Detail: ${e.detail}`);
     // #422: show file pointers from batch-loaded sources
     for (const s of coachSourcesMap.get(e.id) ?? []) {

@@ -3573,6 +3573,13 @@
       "change": "new"
     },
     {
+      "text": "Milestones can only be closed with close_milestone (which requires a log as proof).",
+      "file": "src/memory/coach-tools.ts",
+      "where": "runMemoryTool > error",
+      "kind": "tool error",
+      "change": "new"
+    },
+    {
       "text": "Closing a ${entry.type} requires quoted_words: the person's own words saying it's done or they want to stop.",
       "file": "src/memory/coach-tools.ts",
       "where": "runMemoryTool > error",
@@ -3612,6 +3619,13 @@
       "file": "src/memory/coach-tools.ts",
       "where": "runMemoryTool > error",
       "kind": "tool error",
+      "change": "new"
+    },
+    {
+      "text": "goal closed",
+      "file": "src/memory/coach-tools.ts",
+      "where": "runMemoryTool > outcome",
+      "kind": "tool result",
       "change": "new"
     },
     {

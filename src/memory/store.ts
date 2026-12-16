@@ -882,17 +882,6 @@ export async function getLinks(db: Db, pageId: string): Promise<MemoryLink[]> {
     .where(sql`${memoryLinks.fromPageId} = ${pageId} or ${memoryLinks.toPageId} = ${pageId}`);
 }
 
-/** #302: all links across all of a tester's pages. */
-export async function getAllLinks(db: Db, testerId: string): Promise<MemoryLink[]> {
-  const pages = await getPages(db, testerId);
-  if (pages.length === 0) return [];
-  const ids = pages.map((p) => p.id);
-  return db
-    .select()
-    .from(memoryLinks)
-    .where(sql`${memoryLinks.fromPageId} = ANY(${ids}) or ${memoryLinks.toPageId} = ANY(${ids})`);
-}
-
 // ─── Daily summaries ────────────────────────────────────────────────────
 
 export async function writeDaily(
@@ -1314,7 +1303,7 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
 
   // Keep ancestor pages of goal pages (so the tree stays connected)
   const allPages = await db
-    .select({ id: memoryPages.id, parentId: memoryPages.parentId })
+    .select({ id: memoryPages.id, parentId: memoryPages.parentId, tier: memoryPages.tier })
     .from(memoryPages)
     .where(eq(memoryPages.testerId, testerId));
   const pageMap = new Map(allPages.map((p) => [p.id, p.parentId]));
@@ -1384,10 +1373,7 @@ export async function deleteMemoryKeepAccountability(db: Db, testerId: string): 
   // Delete leaf-first to respect parent FK. Sort by tier descending.
   const pagesToCheck = allPages
     .filter((p) => !keepPageIds.has(p.id))
-    .sort((a, b) => {
-      // We don't have tier here, so just delete non-kept pages with no entries
-      return 0;
-    });
+    .sort((a, b) => b.tier - a.tier);
 
   for (const p of pagesToCheck) {
     if (!pagesWithEntries.has(p.id)) {
