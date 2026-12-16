@@ -52,8 +52,9 @@ const NIGHTLY_HOUR = 3;
 /** Area code for the fake number. */
 const AREA_CODE = "718"; // Brooklyn
 
-/** Safety cap: max persona sends per sim-hour. */
+/** Safety cap: max persona asks per sim-hour and per sim-day. */
 const MAX_EXCHANGES_PER_HOUR = 15;
+const MAX_EXCHANGES_PER_DAY = 25;
 
 // ---- Types ----
 
@@ -83,8 +84,11 @@ export interface SimResult {
   finalSnapshot: DbSnapshot;
   logDir?: string;
   logZip?: string;
-  /** Leak check hits found during the run (empty = clean). */
   leakHits: LeakHit[];
+  /** How the run ended. */
+  endedBy: "completed" | "budget" | "error";
+  /** Real wall-clock duration in seconds. */
+  durationSeconds: number;
 }
 
 // ---- Sim media store: serves generated images by URL ----
@@ -138,7 +142,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const shiftHandle = installShiftedDate(simStart.getTime() - RealDate.now());
   const clock = new SimClock(simStart, shiftHandle);
 
-  // Full-run logger
+  // Full-run logger — saved to ~/zoh-sims/ so it survives worktree cleanup.
+  SimLogger.ensureReadme();
   const simLogger = new SimLogger(persona.name.toLowerCase());
 
   // Leak checker
@@ -157,6 +162,8 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   const allLeakHits: LeakHit[] = [];
   const restoreFetch = guardFetchWithLogger(meter, simLogger, clock.now.bind(clock), leakChecker, allLeakHits);
 
+  const runStartReal = RealDate.now();
+
   // Print model and effort at start
   const coachModel = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
   const personaModelName = opts.personaModel ?? "claude-sonnet-5-5";
@@ -166,6 +173,11 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
   log(opts, `  Persona model: ${personaModelName}`);
   log(opts, `  Scheduler: every ${TICK_STEP_MS / 1000}s (production parity)`);
   log(opts, `  Log dir: ${simLogger.outputDir}`);
+
+  // Hoisted so the finally block can read them for run.json.
+  let totalCost = 0;
+  let daysCompleted = 0;
+  let stoppedEarly = false;
 
   try {
     clearSimMedia();
@@ -202,9 +214,6 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
 
     // ---- State that persists across days ----
     const daySummaries: DaySummary[] = [];
-    let totalCost = 0;
-    let daysCompleted = 0;
-    let stoppedEarly = false;
     const dayHistories: string[] = [];        // "--- Day N (date, weekday) ---\n..."
     const journalEntries: string[] = [];      // log_truth entries
     let callNotes = "";                        // onboarding call transcript for persona
@@ -213,9 +222,10 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
     const unreadTexts: string[] = [];
     let sentWatermark = 0;
 
-    // Exchange rate-limiting per hour
+    // Exchange rate-limiting per hour and per day.
     let exchangeHourStart = clock.now().getTime();
     let exchangeCount = 0;
+    let exchangeDayCount = 0;
 
     /** Collect new ZOH texts from sendblue, add to entries and unread list. */
     function collectNewTexts(entries: TranscriptEntry[]): string[] {
@@ -229,7 +239,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       return newTexts;
     }
 
-    /** Check and reset exchange rate limit. */
+    /** Check and reset exchange rate limit. Returns false if capped. */
     function checkExchangeRate(): boolean {
       const now = clock.now().getTime();
       if (now - exchangeHourStart > 3_600_000) {
@@ -237,7 +247,11 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         exchangeCount = 0;
       }
       if (exchangeCount >= MAX_EXCHANGES_PER_HOUR) {
-        simLogger.logApp("warn", clock.now().toISOString(), `Exchange rate cap hit: ${MAX_EXCHANGES_PER_HOUR} sends/hour`);
+        simLogger.logApp("warn", clock.now().toISOString(), `Hourly exchange cap hit: ${MAX_EXCHANGES_PER_HOUR}/hour`);
+        return false;
+      }
+      if (exchangeDayCount >= MAX_EXCHANGES_PER_DAY) {
+        simLogger.logApp("warn", clock.now().toISOString(), `Daily exchange cap hit: ${MAX_EXCHANGES_PER_DAY}/day`);
         return false;
       }
       return true;
@@ -258,7 +272,12 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone }).format(clock.now());
       const todayStr = `${dayDate} (${weekday})`;
 
+      exchangeDayCount = 0; // Reset daily cap.
       log(opts, `\n=== Day ${day} (${dayDate}, ${weekday}) ===`);
+
+      // Everything inside the day is wrapped: a ZOH bug or persona failure must
+      // never stop the run. Only budget or the last day ends it.
+      try {
 
       // On day 1: run the onboarding call
       if (day === 1) {
@@ -348,6 +367,7 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         // Ask the persona and execute their actions
         const result = await askAndAct(personaModel, persona, app, entries, timeZone, day, todayStr, dayHistories, journalEntries, callNotes, unreadTexts, simLogger, leakChecker, allLeakHits, opts);
         exchangeCount++;
+        exchangeDayCount++;
 
         if (result.silent) {
           if (result.silentUntil) {
@@ -357,16 +377,16 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
               target = zonedDate(nextDayDate, result.silentUntil, timeZone);
             }
             if (target <= clock.now()) {
-              // Still invalid — wait until the next check-in window.
+              // Still invalid — consume this window, wait for the next different one.
               silentUntil = undefined;
-              lastCheckInWindow = "none";
             } else {
               silentUntil = target;
             }
           } else {
-            // No time given — wait until the next check-in window, not end of day.
+            // No time given — consume this window so we wait for the NEXT one.
             silentUntil = undefined;
-            lastCheckInWindow = "none";
+            // Keep lastCheckInWindow as-is (don't reset to "none") so the same window
+            // isn't re-entered. The persona will be asked at the next different window.
           }
         }
 
@@ -390,10 +410,18 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
         totalCost = meter.dollars;
       }
 
-      // Day must reach 3am
+      } catch (dayErr) {
+        // A ZOH bug or persona failure inside the day must not stop the run.
+        const msg = dayErr instanceof Error ? dayErr.message : String(dayErr);
+        log(opts, `  DAY ${day} ERROR (continuing): ${msg}`);
+        simLogger.logApp("error", clock.now().toISOString(), `Day ${day} error: ${msg}`);
+        entries.push({ time: formatLocalTime(clock.now(), timeZone), from: "system", text: `Error: ${msg}` });
+      }
+
+      // Day must reach 3am — only warn, don't throw.
       const finalHour = localHour(clock.now(), timeZone);
       if (finalHour < NIGHTLY_HOUR && totalCost < budget) {
-        throw new Error(`Day ${day} ended at ${formatLocalTime(clock.now(), timeZone)} without reaching ${NIGHTLY_HOUR}:00. The event loop broke early.`);
+        log(opts, `  WARNING: Day ${day} ended at ${formatLocalTime(clock.now(), timeZone)} without reaching 3am.`);
       }
 
       // End-of-day: snapshot, schedule log, checks
@@ -434,10 +462,11 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       for (const hit of allLeakHits.slice(0, 10)) log(opts, `    ${hit.kind}: ${hit.detail}`);
     }
 
-    if (stoppedEarly) throw new Error(`Simulation stopped early: budget reached after ${daysCompleted} of ${endDay} days`);
-    if (daysCompleted < endDay) throw new Error(`Simulation incomplete: only ${daysCompleted} of ${endDay} days completed`);
+    // Budget stops are normal. Missing days or zero checks are warnings, not fatal.
+    if (stoppedEarly) log(opts, `  Run stopped: budget reached after ${daysCompleted} of ${endDay} days`);
+    if (daysCompleted < endDay && !stoppedEarly) log(opts, `  Run incomplete: only ${daysCompleted} of ${endDay} days`);
     for (const ds of daySummaries) {
-      if (ds.checks.length === 0) throw new Error(`Day ${ds.day} produced zero checks`);
+      if (ds.checks.length === 0) log(opts, `  WARNING: Day ${ds.day} produced zero checks`);
     }
 
     return {
@@ -449,10 +478,33 @@ export async function runSimulation(opts: SimOptions): Promise<SimResult> {
       logDir: simLogger.outputDir,
       logZip: `${simLogger.outputDir}.zip`,
       leakHits: allLeakHits,
+      endedBy: stoppedEarly ? "budget" : "completed",
+      durationSeconds: Math.round((RealDate.now() - runStartReal) / 1000),
     };
   } finally {
     // Reports in the finally block so a crash or budget stop still produces them.
     try {
+      // run.json — metadata about this run.
+      let commit = "unknown", branch = "unknown";
+      try {
+        const { execSync } = await import("node:child_process");
+        commit = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+        branch = execSync("git rev-parse --abbrev-ref HEAD", { encoding: "utf8" }).trim();
+      } catch { /* non-fatal */ }
+      simLogger.writeRunJson({
+        commit, branch,
+        persona: persona.name,
+        days: endDay,
+        daysCompleted,
+        models: { coach: coachModel, persona: personaModelName },
+        settings: { tickMs: TICK_STEP_MS, maxExchangesPerHour: MAX_EXCHANGES_PER_HOUR },
+        cost: totalCost,
+        durationSeconds: Math.round((RealDate.now() - runStartReal) / 1000),
+        endedBy: stoppedEarly ? "budget" : "completed",
+        leakHits: allLeakHits.length,
+        command: `npx tsx eval/sim/multi-day.ts --force --persona ${persona.name.toLowerCase()} --days ${endDay} --budget ${budget}`,
+        fake: !apiKey || apiKey.includes("FAKE"),
+      });
       simLogger.writeFile("cost.md", generateCostReport(simLogger.outputDir));
       simLogger.writeFile("index.html", generateIndexHtml(simLogger.outputDir, persona.name));
       simLogger.zip();

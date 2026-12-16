@@ -228,34 +228,36 @@ ${turn.conversationSoFar || "(nothing yet today)"}
 
 What do you do right now? Use the tools to act. You can call multiple tools (e.g. send two texts in a row, or send a text then log_truth). If this isn't a good time to respond, use stay_silent.`;
 
-      let response = await client.messages.create({
-        model,
-        max_tokens: MAX_TOKENS,
-        system: systemPrompt(profile),
-        tools: PERSONA_TOOLS,
-        messages: [{ role: "user", content: userMessage }],
-      });
-
-      totalUsage.input += response.usage.input_tokens;
-      totalUsage.output += response.usage.output_tokens;
-
-      // Retry once if cut off at max_tokens.
-      if (response.stop_reason === "max_tokens") {
-        console.error(`[persona] Response cut off (max_tokens=${MAX_TOKENS}). Retrying once.`);
-        const retry = await client.messages.create({
-          model,
-          max_tokens: MAX_TOKENS,
-          system: systemPrompt(profile),
-          tools: PERSONA_TOOLS,
-          messages: [{ role: "user", content: userMessage }],
-        });
-        totalUsage.input += retry.usage.input_tokens;
-        totalUsage.output += retry.usage.output_tokens;
-        if (retry.stop_reason === "max_tokens") {
-          console.error(`[persona] Response cut off twice. Treating as silence.`);
-          return [{ kind: "stay_silent", details: "Response cut off (max_tokens)" }];
+      // Retry up to 3 times on failure (network, API error, cut-off).
+      // A failed persona call must never end the whole run.
+      let response: Anthropic.Message | undefined;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const r = await client.messages.create({
+            model,
+            max_tokens: MAX_TOKENS,
+            system: systemPrompt(profile),
+            tools: PERSONA_TOOLS,
+            messages: [{ role: "user", content: userMessage }],
+          });
+          totalUsage.input += r.usage.input_tokens;
+          totalUsage.output += r.usage.output_tokens;
+          if (r.stop_reason === "max_tokens" && attempt < 3) {
+            console.error(`[persona] Response cut off (attempt ${attempt}/${3}). Retrying.`);
+            continue;
+          }
+          response = r;
+          break;
+        } catch (err) {
+          console.error(`[persona] API call failed (attempt ${attempt}/3): ${err instanceof Error ? err.message : err}`);
+          if (attempt === 3) {
+            console.error(`[persona] All 3 attempts failed. Treating as silence.`);
+            return [{ kind: "stay_silent", details: `API error after 3 attempts: ${err instanceof Error ? err.message : err}` }];
+          }
         }
-        response = retry;
+      }
+      if (!response) {
+        return [{ kind: "stay_silent", details: "No response after retries" }];
       }
 
       const actions: PersonaAction[] = [];

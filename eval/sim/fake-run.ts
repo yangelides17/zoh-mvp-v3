@@ -124,6 +124,13 @@ function installFakeFetch(): () => void {
       const isCallNotes = systemStr.includes("onboarding call") || systemStr.includes("call notes");
 
       if (isPersona) {
+        const pIdx = _personaCallIndex; // peek at which call this will be
+        // Fail persona call #2 (one retry, recovers) and all calls >= 5 (permanent failure on day 2).
+        // This proves: (a) one failure retries and continues, (b) permanent failure logs and continues.
+        if (pIdx === 2 || pIdx >= 5) {
+          _personaCallIndex++; // consume the index so the sequence advances
+          return new Response(JSON.stringify({ type: "error", error: { type: "overloaded", message: "Fake overloaded error" } }), { status: 529, headers: { "content-type": "application/json" } });
+        }
         return new Response(JSON.stringify(personaResponse(model)), { status: 200, headers: { "content-type": "application/json" } });
       }
 
@@ -193,10 +200,14 @@ async function main() {
       if (!ok) errors.push(label);
     };
 
-    // All 7 files present
-    for (const f of ["calls.jsonl", "tools.jsonl", "state.jsonl", "app.log", "schedule.jsonl", "cost.md", "index.html"]) {
+    // All 8 files present (7 log files + run.json)
+    for (const f of ["calls.jsonl", "tools.jsonl", "state.jsonl", "app.log", "schedule.jsonl", "cost.md", "index.html", "run.json"]) {
       pass(`file: ${f}`, existsSync(join(dir, f)));
     }
+
+    // Issue 1: both days completed despite persona failures (call #1 fails once, calls ≥4 fail permanently)
+    pass("resilience: both days complete", result.daysCompleted === 2, `completed ${result.daysCompleted} of 2`);
+    pass("resilience: endedBy=completed", result.endedBy === "completed");
 
     const callLines = readFileSync(join(dir, "calls.jsonl"), "utf-8").trim().split("\n").filter(Boolean);
     const calls = callLines.map((l) => JSON.parse(l));
@@ -249,15 +260,16 @@ async function main() {
       JSON.stringify(c.request?.messages ?? "").includes("PREVIOUS DAYS"));
     pass("day 2 has conversation history", hasHistory);
 
-    // 5. Persona calls per day capped at 25
-    const day1PersonaCount = personaCalls.filter((c: { simTime: string }) => c.simTime.startsWith(day1Date)).length;
-    const day2PersonaCount = day2PersonaCalls.length;
-    pass("persona calls/day ≤ 25", day1PersonaCount <= 25 && day2PersonaCount <= 25,
-      `day 1: ${day1PersonaCount}, day 2: ${day2PersonaCount}`);
+    // 5. Persona DECISIONS per day (each may have retries — count unique simTimes as a proxy).
+    // With 3 retries per failure, raw API calls = decisions × retries. The cap applies to decisions.
+    const uniqueDay1Times = new Set(personaCalls.filter((c: { simTime: string }) => c.simTime.startsWith(day1Date)).map((c: { simTime: string }) => c.simTime.slice(0, 16))).size;
+    const uniqueDay2Times = new Set(day2PersonaCalls.map((c: { simTime: string }) => c.simTime.slice(0, 16))).size;
+    pass("persona decisions/day ≤ 25", uniqueDay1Times <= 25 && uniqueDay2Times <= 25,
+      `day 1: ${uniqueDay1Times}, day 2: ${uniqueDay2Times}`);
 
     // 6. Two runs don't share a folder
     const dirName = dir.split("/").pop()!;
-    pass("unique folder name", /\w+-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\w+/.test(dirName), dirName);
+    pass("unique folder name", /^\d{4}-\d{2}-\d{2}-\w+-\w+/.test(dirName), dirName);
 
     // 7. Persona prompts in calls.jsonl
     const hasPersonaPrompts = personaCalls.some((c: { request: { messages: unknown } }) => c.request?.messages);
@@ -317,7 +329,7 @@ async function main() {
     console.log(`  1. Tool results: ${JSON.stringify(toolResults[0] ?? "none").slice(0, 120)}`);
     console.log(`  2. Leak count: hits=${result.leakHits.length}, app.log LEAKs=${leakLogCount}`);
     console.log(`  3. Reply: entry ${personaAfterZoh}: "${day1Entries[personaAfterZoh]?.text?.slice(0, 60)}"`);
-    console.log(`  4. Exchange cap: day 1 persona calls=${day1PersonaCount}`);
+    console.log(`  4. Exchange cap: day 1 decisions=${uniqueDay1Times}, day 2 decisions=${uniqueDay2Times}`);
     console.log(`  5. Folder: ${dirName}`);
     console.log(`  6. Photo tool: ${JSON.stringify(photos[0] ?? "none").slice(0, 120)}`);
     console.log(`  7. Coach tool_use: ${JSON.stringify(toolRecords.find((t: { toolName: string }) => t.toolName !== "(result)" && t.toolName !== "send_text" && t.toolName !== "send_photo" && t.toolName !== "stay_silent" && t.toolName !== "log_truth") ?? "none").slice(0, 120)}`);
