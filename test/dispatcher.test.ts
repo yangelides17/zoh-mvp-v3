@@ -6,7 +6,7 @@ import {
   consoleMessages, messages, plans, scheduleEntries, scheduleEvents,
   testerGoals, testers, type ScheduleEntry, type Tester,
 } from "../src/db/schema.js";
-import { addEntry, allRules, type AddEntryInput } from "../src/schedule/store.js";
+import { addEntry, activeRules, type AddEntryInput } from "../src/schedule/store.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
 import { createCoach } from "../src/coach/coach.js";
 import { recapGiven, recordRecapInConversation } from "../src/coach/week.js";
@@ -18,8 +18,6 @@ import {
   STALE_CLAIM_MS,
   MAX_WAKEUP_ATTEMPTS,
   MID_CONVERSATION_MS,
-  WENT_QUIET_FLAG,
-  checkWentQuiet,
   type DispatcherDeps,
   type WakeUpFn,
 } from "../src/schedule/dispatcher.js";
@@ -449,47 +447,7 @@ describe("dispatcher", () => {
   });
 });
 
-// ---- Went-quiet pause ----
-
-describe("went-quiet pause", () => {
-  it("fires after 3 days of silence while texts were sent", async () => {
-    // Last inbound 4 days ago.
-    const fourDaysAgo = new Date(baseNow.getTime() - 4 * 24 * 60 * 60_000);
-    await db.delete(messages).where(eq(messages.contactNumber, tester.phone));
-    await db.insert(messages).values({
-      direction: "inbound", contactNumber: tester.phone,
-      content: "hi", createdAt: fourDaysAgo, sentAt: fourDaysAgo,
-    });
-    // Some texts sent during the silence.
-    await db.insert(scheduleEntries).values({
-      testerId: tester.id,
-      dueAt: new Date(baseNow.getTime() - 2 * 24 * 60 * 60_000),
-      tooLateAt: new Date(baseNow.getTime() - 24 * 60 * 60_000),
-      purpose: "kickoff", why: "test", createdBy: "planner",
-      status: "sent", updatedAt: new Date(baseNow.getTime() - 2 * 24 * 60 * 60_000),
-      createdAt: new Date(baseNow.getTime() - 2 * 24 * 60 * 60_000),
-    });
-
-    const result = await checkWentQuiet(db, tester, baseNow, log);
-    expect(result).toBe(true);
-
-    // Tester should be paused.
-    const [updated] = await db.select().from(testers).where(eq(testers.id, tester.id));
-    expect(updated!.autoTextsPausedAt).toBeTruthy();
-  });
-
-  it("does not fire when no texts were sent during silence", async () => {
-    const fourDaysAgo = new Date(baseNow.getTime() - 4 * 24 * 60 * 60_000);
-    await db.delete(messages).where(eq(messages.contactNumber, tester.phone));
-    await db.insert(messages).values({
-      direction: "inbound", contactNumber: tester.phone,
-      content: "hi", createdAt: fourDaysAgo, sentAt: fourDaysAgo,
-    });
-    // No sent entries.
-    const result = await checkWentQuiet(db, tester, baseNow, log);
-    expect(result).toBe(false);
-  });
-});
+// #465 X1 (DEC-37): checkWentQuiet deleted. The only silence stop is "three unanswered texts".
 
 // ---- Guardrails restored from nudges.test.ts ----
 
@@ -839,7 +797,7 @@ describe("#305 leftovers", () => {
   const SUNDAY = new Date("2026-12-06T23:00:00Z"); // 6 pm ET
   const lookbackRule = async () => {
     await copyRulesForTester(db, tester.id);
-    return (await allRules(db, tester.id)).find((r) => r.title === "week_lookback")!;
+    return (await activeRules(db, tester.id)).find((r: { title: string }) => r.title === "week_lookback")!;
   };
   const writes = (text: string): Replier => ({ reply: async () => "reply", check: async () => {}, startText: async () => text });
 

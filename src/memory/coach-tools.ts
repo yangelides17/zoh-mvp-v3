@@ -932,7 +932,8 @@ async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date, 
   for (const l of linked) {
     await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, l.id));
   }
-  // End rhythms that serve only this commitment (not shared with another open commitment)
+  // End rhythms whose served commitments are all ended (none open or paused).
+  // A rhythm shared between two commitments stays open until both are closed.
   const rhythms = await db
     .select({ id: memoryEntries.id, serves: memoryEntryAccountability.servesCommitments })
     .from(memoryEntries)
@@ -943,9 +944,17 @@ async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date, 
     ));
   for (const r of rhythms) {
     const serves = r.serves as string[] | null;
-    if (serves && serves.length === 1 && serves[0] === commitmentId) {
+    if (!serves?.includes(commitmentId)) continue;
+    // Check whether any served commitment is still open or paused.
+    const liveCount = serves.length
+      ? (await db
+          .select({ id: memoryEntries.id })
+          .from(memoryEntries)
+          .where(and(inArray(memoryEntries.id, serves), inArray(memoryEntries.status, ["open", "paused"])))
+        ).length
+      : 0;
+    if (liveCount === 0) {
       await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, r.id));
-      // #465 F18.1: cancel pending schedule entries pointing at the dropped rhythm
       if (testerId) {
         await cancelPendingEntriesForRef(db, testerId, r.id.slice(0, 8), "memory_entry", "rhythm dropped", at);
       }

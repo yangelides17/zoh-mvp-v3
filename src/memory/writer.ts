@@ -52,8 +52,6 @@ import {
 
 /** Claude calls per day written. */
 export const WRITER_MAX_ROUNDS = 12;
-/** Output budget per call. */
-export const WRITER_MAX_TOKENS = 8000;
 
 // ─── Sensitive check ────────────────────────────────────────────────────
 

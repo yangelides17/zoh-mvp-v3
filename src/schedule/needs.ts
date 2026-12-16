@@ -42,10 +42,6 @@ export interface StepTime {
  * #465 F16 (DEC-35): `weeklyPeriodDates` lists all dates inside a weekly step's period.
  * A day inside a weekly period is its own kind: no rest-day text and no required kickoff.
  */
-export interface StepScheduleResult {
-  steps: Record<string, StepTime[]>;
-  weeklyPeriodDates: Set<string>;
-}
 export type StepSchedule = Record<string, StepTime[]>;
 
 /** Load step schedule from rhythm_needs for a set of dates. */

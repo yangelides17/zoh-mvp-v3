@@ -24,7 +24,7 @@ import { messageRef } from "../src/memory/helpers.js";
 import { createPage, ensureRequiredPages } from "../src/memory/store.js";
 import { writeBrief } from "../src/schedule/brief.js";
 import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
-import { allRules, changeEntry } from "../src/schedule/store.js";
+import { activeRules, changeEntry } from "../src/schedule/store.js";
 import { zonedTime } from "../src/time.js";
 import { FakeClaudeModel, ME, inboundEvent, makeApp, makeDb, postWebhook, seedCommitment, seedMissedStep, seedStep, type TestApp } from "./helpers.js";
 
@@ -117,7 +117,7 @@ describe("planned texts on the sheet (#311)", () => {
 
   it("lists pending texts for the next week by day, time and label, never the planner's words", async () => {
     await copyRulesForTester(db, tester.id);
-    const kickoff = (await allRules(db, tester.id)).find((r) => r.title === "kickoff")!;
+    const kickoff = (await activeRules(db, tester.id)).find((r) => r.title === "kickoff")!;
     await entry({ ruleId: kickoff.id, purpose: "Kickoff: remind them of the 12 pages and the train" });
     await entry({ createdBy: "founder", purpose: "Founder asked ZOH to text about: the marathon", dueAt: at("2026-12-05", "11:00"), tooLateAt: at("2026-12-05", "14:00") });
     await entry({ purpose: "Check in about the book club: ask if Marco came", dueAt: at("2026-12-06", "18:00"), tooLateAt: at("2026-12-06", "21:00") });

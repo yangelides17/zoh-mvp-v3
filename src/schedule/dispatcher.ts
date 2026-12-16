@@ -53,12 +53,8 @@ export const WAKE_TOGETHER_MS = 30 * 60_000;
 export const MAX_WAKEUP_ATTEMPTS = 3;
 /** After 2+ steps missed in a row, at most 1 planned entry per local day. */
 export const SLIP_LADDER_MISSES = 2;
-/** Consecutive days with no inbound text while texts were sent → went-quiet pause. */
-export const WENT_QUIET_DAYS = 3;
 /** #334: how long after review_queued_at the dispatcher waits before running the planner. */
 export const REVIEW_DELAY_MS = 2 * 60_000;
-
-export const WENT_QUIET_FLAG = "went_quiet";
 
 /** Max automatic planning runs per person per day (review + needs). Nightly and founder requests don't count. */
 export const MAX_AUTO_RUNS_PER_DAY = 6;
@@ -869,47 +865,6 @@ async function isSlipCapped(db: Db, tester: Tester, date: string, now: Date): Pr
       ),
     );
   return (sentToday?.n ?? 0) >= 1;
-}
-
-// ---- Went-quiet pause ----
-
-/**
- * Moved from dueNudge's slip-ladder logic to the day-keeper's bookkeep.
- * This is called by the day-keeper extension (not directly by the dispatcher).
- */
-export async function checkWentQuiet(db: Db, tester: Tester, now: Date, log: Logger): Promise<boolean> {
-  if (tester.stoppedAt || tester.autoTextsPausedAt) return false;
-
-  const lastIn = await lastInboundAt(db, tester);
-  if (!lastIn) return false;
-
-  const daysSilent = Math.floor((now.getTime() - lastIn.getTime()) / (24 * 60 * 60_000));
-  if (daysSilent < WENT_QUIET_DAYS) return false;
-
-  // Were texts of ZOH's own sent during the silence? (#435: the founders' aren't what the pause is for.)
-  const [sentDuring] = await db
-    .select({ n: count() })
-    .from(scheduleEntries)
-    .where(
-      and(
-        eq(scheduleEntries.testerId, tester.id),
-        eq(scheduleEntries.status, "sent"),
-        ne(scheduleEntries.createdBy, "founder"),
-        gte(scheduleEntries.updatedAt, lastIn),
-      ),
-    );
-  if ((sentDuring?.n ?? 0) === 0) return false;
-
-  await updateTester(db, tester.id, { autoTextsPausedAt: now });
-  await saveFlag(
-    db,
-    tester.id,
-    WENT_QUIET_FLAG,
-    `No reply since ${serviceDate(lastIn, tester)} (phase ${tester.phase}); ZOH's own texts paused on ${serviceDate(now, tester)}`,
-    onTesterClock(tester, now),
-  );
-  log.info({ contact: maskNumber(tester.phone) }, "Tester went quiet; ZOH's own texts paused");
-  return true;
 }
 
 // ---- #465 N1: onboarding follow-up cap (DEC-30) ----

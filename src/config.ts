@@ -119,8 +119,6 @@ const envSchema = z.object({
 
 });
 
-export type Env = z.infer<typeof envSchema>;
-
 export interface Config {
   /** Staging and production (#82). */
   appEnv: AppEnv;

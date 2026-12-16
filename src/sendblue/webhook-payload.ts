@@ -26,8 +26,6 @@ export const sendblueMessageEvent = z.looseObject({
   group_id: z.string().nullish(),
 });
 
-export type SendblueMessageEvent = z.infer<typeof sendblueMessageEvent>;
-
 /**
  * Sendblue typing-indicator webhook body (#16): the tester started or stopped typing (iMessage only).
  * https://docs.sendblue.com/api-v2/typing-indicators/
@@ -42,4 +40,3 @@ export const sendblueTypingEvent = z.looseObject({
   timestamp: z.string().nullish(),
 });
 
-export type SendblueTypingEvent = z.infer<typeof sendblueTypingEvent>;
