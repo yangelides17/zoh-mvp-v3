@@ -67,14 +67,6 @@ export async function markOverridden(db: Db, tester: Pick<Tester, "id" | "name">
   return line;
 }
 
-/** Their "no emojis" kept on the tester (the copy onboarding and planning read) goes with its memory fact. */
-export async function dropStyleNote(db: Db, tester: Tester, text: string): Promise<Tester> {
-  const notes = tester.styleNotes.split(";").map((n) => n.trim()).filter(Boolean);
-  const kept = notes.filter((n) => n.toLowerCase() !== text.trim().toLowerCase());
-  if (kept.length === notes.length) return tester;
-  return updateTester(db, tester.id, { styleNotes: kept.join("; ") });
-}
-
 /**
  * A founder removes one of their style requests (a stated preference): expired in memory and
  * removed from the tester's styleNotes copy. Its source message is marked forgotten so the nightly

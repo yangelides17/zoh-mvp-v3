@@ -405,11 +405,3 @@ export function localDate(now: Date, timeZone: string, addDays = 0): string {
   date.setUTCDate(date.getUTCDate() + addDays);
   return date.toISOString().slice(0, 10);
 }
-
-/** "every day", or "Mon, Wed, Fri" in week order. */
-export function describeDays(days: readonly Weekday[]): string {
-  if (days.length === WEEKDAYS.length) return "every day";
-  return WEEKDAYS.filter((d) => days.includes(d))
-    .map((d) => d[0]!.toUpperCase() + d.slice(1))
-    .join(", ");
-}

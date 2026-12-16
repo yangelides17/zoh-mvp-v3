@@ -215,10 +215,7 @@ describe("what happens on the way", () => {
     // The log line is the last send.
     const log = sendsSince(before).at(-1)!;
     expect(log).toContain("⏩");
-    // The went_quiet flag: checkWentQuiet runs in the day-keeper extension. The day-keeper
-    // in the jump calls tickTester, but checkWentQuiet is not yet wired into it. The
-    // dispatcher's unanswered cap (3 texts) achieves the same silence behavior.
-    // For now, verify entries were blocked after the cap.
+    // #465 X1 (DEC-37): checkWentQuiet deleted; the unanswered cap (3 texts) is the only silence stop.
     const blocked = await t.db.select().from(scheduleEntries).where(and(eq(scheduleEntries.testerId, dev.id), eq(scheduleEntries.status, "missed")));
     expect(blocked.length).toBeGreaterThan(0);
   });

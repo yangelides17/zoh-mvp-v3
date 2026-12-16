@@ -26,8 +26,6 @@ import { mediaLabel, messageRef, messageTime } from "./helpers.js";
 export const MEMORY_RUN_AT = "03:00";
 /** On a tester's first run, how far back it reads (texts from before memory existed). */
 export const BACKFILL_DAYS = 14;
-/** Claude calls per day written; the last one can't use tools. */
-export const KEEPER_MAX_ROUNDS = 10;
 /** Output budget per call: a daily doc plus a round of tool calls, thinking included. */
 export const KEEPER_MAX_TOKENS = 8000;
 /** Wait after a failed day before trying that tester again. */

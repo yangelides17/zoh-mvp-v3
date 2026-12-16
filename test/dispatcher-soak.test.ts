@@ -18,7 +18,6 @@ import {
   createDispatcher,
   MAX_WAKEUP_ATTEMPTS,
   STALE_CLAIM_MS,
-  WENT_QUIET_DAYS,
   type DispatcherDeps,
   type WakeUpFn,
 } from "../src/schedule/dispatcher.js";
