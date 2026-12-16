@@ -155,6 +155,8 @@ async function formatGoalFull(db: Db, gv: GoalPageView, date: string, timeZone: 
   if (gv.summaryLines.progress) lines.push(`Progress: ${gv.summaryLines.progress}`);
 
   for (const cv of gv.commitments) {
+    // N27/DEC-20: show route_version so the milestone tools can pass it back
+    const rv = cv.detail.routeVersion ?? 0;
     // #465 N24 (DEC-38): per-commitment streak on its own line.
     let streakNote = "";
     if (cv.entry.status === "open") {
@@ -166,7 +168,7 @@ async function formatGoalFull(db: Db, gv: GoalPageView, date: string, timeZone: 
         streakNote = ` · ${parts.join(", ")}`;
       }
     }
-    lines.push(`\n**${cv.label}** [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status}${streakNote}`);
+    lines.push(`\n**${cv.label}** [${entryRef(cv.entry.id)}]: ${cv.entry.text} — ${cv.entry.status} (route_version: ${rv})${streakNote}`);
     // #445: a migrated commitment with no yes on record; change_commitment's new version carries the fresh one.
     if (cv.detail.needsConfirmation && live(cv.entry)) lines.push("  ⚠ No quoted yes: get a fresh agreement and use change_commitment.");
     if (cv.routeAtRisk) {
@@ -182,7 +184,7 @@ async function formatGoalFull(db: Db, gv: GoalPageView, date: string, timeZone: 
         const measure = ms.detail.measureType
           ? ` [${ms.detail.measureType}: ${ms.detail.measureAmount ?? "?"} ${ms.detail.measureLabel ?? ""}]`
           : "";
-        lines.push(`    ${ms.label}: ${ms.entry.text}${datePart}${measure}${status}${current}`);
+        lines.push(`    ${ms.label} [${entryRef(ms.entry.id)}]: ${ms.entry.text}${datePart}${measure}${status}${current}`);
       }
     }
   }

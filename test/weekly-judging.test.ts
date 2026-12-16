@@ -778,7 +778,7 @@ describe("F26: a temporary rhythm's last day counts in full", () => {
     const temp = await replaceEntry(db, committed.rhythm, {
       pageId: goalPage.id, testerId: tester.id, type: "rhythm",
       text: "Run 2x this week (lighter)", sourceMessageId: committed.yes.id,
-    }, NOW_MONDAY);
+    }, NOW_MONDAY, undefined, undefined, { allowAccountability: true });
     await addAccountabilityDetail(db, temp.id, tester.id, {
       servesCommitments: [committed.commitment.id],
       untilDate: "2026-12-15",
@@ -883,5 +883,47 @@ describe("F11: pausing a commitment freezes its steps, judging, and streak", () 
     const [r2Status] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, stepR2.id));
     expect(r1Status!.status).toBe("dropped");
     expect(r2Status!.status).toBe("open");
+  });
+});
+
+// ─── Merge test: accountability block shows route_version, streak and milestone refs ────
+
+describe("accountabilityBlock shows route_version, streak, and milestone refs", () => {
+  it("a commitment with milestones and a 2-day streak shows all three", async () => {
+    const { accountabilityBlock } = await import("../src/coach/accountability-context.js");
+    const { insertMilestone } = await import("../src/memory/milestone-tools.js");
+
+    // Set route_version on the commitment
+    await db.update(memoryEntryAccountability)
+      .set({ routeVersion: 1 })
+      .where(eq(memoryEntryAccountability.entryId, committed.commitment.id));
+
+    // Add a milestone
+    await insertMilestone(db, {
+      commitmentId: committed.commitment.id, goalPageId: goalPage.id, testerId: tester.id,
+      afterLabel: null, beforeLabel: null, text: "Finish chapter 1", seenVersion: 1,
+    });
+
+    // 2 kept daily steps → streak 2
+    for (const d of ["2026-12-10", "2026-12-11"]) {
+      const step = await seedStep(db, tester, committed, d);
+      const log = await addEntry(db, {
+        pageId: goalPage.id, testerId: tester.id, type: "log",
+        text: "Read pages", when: d, sourceMessageId: committed.yes.id,
+      }, NOW_MONDAY);
+      await addAccountabilityDetail(db, log.id, tester.id, { stepId: step.id });
+      await writeJudgment(db, {
+        stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
+        verdict: "kept", verdictReason: "Done", verdictLogIds: [log.id],
+        judgedBy: "planning_pass",
+      }, NOW_MONDAY);
+    }
+
+    const block = await accountabilityBlock(db, tester, NOW_MONDAY);
+    // Should show route_version, streak, and milestone ref (e:xxxxxxxx)
+    expect(block).toMatch(/route_version: \d+/);
+    expect(block).toMatch(/streak 2/);
+    // Milestone line should have an e: ref
+    expect(block).toMatch(/M1 \[e:[0-9a-f]{8}\]/);
   });
 });

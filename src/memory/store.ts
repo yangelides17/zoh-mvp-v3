@@ -452,14 +452,19 @@ export async function getEntrySourcesBatch(db: Db, entryIds: string[]): Promise<
   return map;
 }
 
-/** Correct an entry in place (the entry was wrong, e.g. "Anna not Ana"). No history kept. */
+/** Correct an entry in place (the entry was wrong, e.g. "Anna not Ana"). No history kept.
+ *  #465 G9: accountability kinds are refused unless `allowAccountability`. */
 export async function correctEntry(
   db: Db,
   entry: MemoryEntry,
   patch: { text?: string; detail?: string; when?: string; asOf?: string; people?: string[] },
   at: Date,
   changelog?: ChangelogCtx,
+  opts?: { allowAccountability?: boolean },
 ): Promise<MemoryEntry> {
+  if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType) && !opts?.allowAccountability) {
+    throw new Error(`Cannot correct an accountability entry (${entry.type}) through a generic tool.`);
+  }
   const updates: Record<string, unknown> = { updatedAt: at };
   if (patch.text !== undefined) updates.text = patch.text;
   if (patch.detail !== undefined) updates.detail = patch.detail;
@@ -492,7 +497,8 @@ export interface ScheduleHook {
 
 /** Replace an entry (the world changed). New entry with replaces_id; old one becomes history.
  *  Commitments and rhythms use "expired" (a version change, not an ending — scoped rules stay).
- *  Other open types use "dropped". Knowledge types use "expired". */
+ *  Other open types use "dropped". Knowledge types use "expired".
+ *  #465 G9: accountability kinds are refused unless `allowAccountability`. */
 export async function replaceEntry(
   db: Db,
   oldEntry: MemoryEntry,
@@ -500,7 +506,11 @@ export async function replaceEntry(
   at: Date,
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
+  opts?: { allowAccountability?: boolean },
 ): Promise<MemoryEntry> {
+  if (ACCOUNTABILITY_ENTRY_TYPES.has(oldEntry.type as MemoryEntryType) && !opts?.allowAccountability) {
+    throw new Error(`Cannot replace an accountability entry (${oldEntry.type}) through a generic tool.`);
+  }
   // #443: commitment and rhythm version changes use "expired" (history, not an ending).
   // A real end (done/dropped/forgotten) goes through closeEntry, which stops scoped rules.
   const VERSION_CHANGE_TYPES = new Set(["commitment", "rhythm"]);
@@ -575,7 +585,9 @@ async function migrateReferences(db: Db, oldEntry: MemoryEntry, newEntry: Memory
 }
 
 
-/** Close a dated entry (todo/event/followup): done or dropped. */
+/** Close a dated entry (todo/event/followup): done or dropped.
+ *  #465 G9: accountability kinds (commitment, rhythm, step, log, judgment) are refused
+ *  unless the caller passes `allowAccountability: true`. */
 export async function closeEntry(
   db: Db,
   entry: MemoryEntry,
@@ -583,10 +595,15 @@ export async function closeEntry(
   at: Date,
   changelog?: ChangelogCtx,
   scheduleHook?: ScheduleHook,
+  opts?: { allowAccountability?: boolean },
 ): Promise<StoreResult<MemoryEntry>> {
   // #420: step status is derived from its judgment — refuse direct close
   if (entry.type === "step") {
     return { ok: false, error: "Step status is derived from its judgment. Use a judgment entry to change it." };
+  }
+  // #465 G9: accountability kinds need their own tools; generic callers can't close them.
+  if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType) && !opts?.allowAccountability) {
+    return { ok: false, error: `Cannot close an accountability entry (${entry.type}) through a generic tool.` };
   }
   // #420: accountability kinds with open/done/dropped status can also be closed
   const closableTypes = ["todo", "event", "followup", "milestone", "commitment", "rhythm", "log"];
@@ -1294,7 +1311,7 @@ export async function writeJudgment(
         type: "judgment",
         text: `${opts.verdict}: ${opts.verdictReason}`,
         sourceMessageId: opts.sourceMessageId,
-      }, at, changelog);
+      }, at, changelog, undefined, { allowAccountability: true });
       await addAccountabilityDetail(tx, judgmentEntry.id, opts.testerId, detailFields);
     } else {
       judgmentEntry = await addEntry(tx, {

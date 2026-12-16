@@ -81,7 +81,7 @@ const me = async () => (await getTester(t.db, (await t.db.select().from(testers)
 const state = async (now: Date, lastTesterText = "") => loadCoachState(t.db, await me(), { now, isFirstText: false, lastTesterText });
 const block = async (now: Date) => buildStateBlock(await state(now));
 const tool = async (name: string, input: unknown, now: Date, lastTesterText = "") =>
-  runTool(t.db, await state(now, lastTesterText), name, input, now);
+  runTool(t.db, await state(now, lastTesterText), name, input, now, { checker: new FakeClaudeModel("SAFE") });
 const notes = async () => (await t.db.select().from(memoryEntries).where(eq(memoryEntries.type, "note"))).filter((e) => e.status === "current").map((e) => e.text);
 
 /** Monday's step, kept: their screenshot at 7:30 pm, logged against the step and judged by ZOH, through its own tools. */
@@ -163,7 +163,7 @@ describe("#211: reflect before the next step", () => {
   async function coachAt(now: Date): Promise<FakeClaudeModel> {
     await t.close();
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model }), now: () => now });
+    t = await makeApp({ replier: createCoach({ db: (await makeDb()).db, model, checker: new FakeClaudeModel("SAFE") }), now: () => now });
     return model;
   }
   async function text(content: string) {
@@ -175,7 +175,7 @@ describe("#211: reflect before the next step", () => {
   // never the web or a video, and never in the first-step text, which goes out as agreed.
   it("a text ZOH starts can search memory, through the reply's handler; the first-step text can't", async () => {
     const model = new FakeClaudeModel();
-    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), voice: "v" });
     const tester = await setup();
     model.script({ tools: [{ name: "search_memory", input: { query: "hill" } }] }, "Morning Sam! Easy on the hill today.");
     expect(await coach.startText!({ tester, turns: [], now: at(TUE, "08:00"), moment: "kickoff" })).toBe("Morning Sam! Easy on the hill today.");
@@ -194,7 +194,7 @@ describe("#211: reflect before the next step", () => {
 
   it("#308: the 6 pm Sunday recap text thinks at high effort, a kickoff at medium, and each call is reported", async () => {
     const model = new FakeClaudeModel();
-    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), voice: "v" });
     const tester = await setup();
     const calls: string[] = [];
     const onCall = (c: { effort: string; stopReason: string | null }) => calls.push(`${c.effort}:${c.stopReason}`);

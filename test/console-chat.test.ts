@@ -45,7 +45,7 @@ beforeEach(async () => {
     now: () => now,
     consoleCoach: { answer: (id, at) => coach!.answer(id, at) },
   });
-  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT" });
+  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE PAGE TEXT", checker: new FakeClaudeModel("SAFE") });
   scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, wakeUp: echoWakeUp, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {
@@ -358,14 +358,14 @@ describe("console coach capabilities", () => {
     const page = await t.app.inject({ method: "GET", url: `/console/testers/${tester.id}`, headers: { cookie: cookieFor("Yanni") } });
     expect(page.body).toContain("ZOH is thinking");
     model.script("She didn't miss Tuesday.");
-    expect(await createConsoleCoach({ db: t.db, model, voice: "v" }).answer(tester.id, new Date(now.getTime() + 2000))).toMatchObject({ author: COACH_AUTHOR, body: "She didn't miss Tuesday." });
+    expect(await createConsoleCoach({ db: t.db, model, voice: "v", checker: new FakeClaudeModel("SAFE") }).answer(tester.id, new Date(now.getTime() + 2000))).toMatchObject({ author: COACH_AUTHOR, body: "She didn't miss Tuesday." });
   });
 
   it("reads the voice, not the texting coach's rule sections (#196)", async () => {
     const tester = await seed();
     await addThreadLine(t.db, { testerId: tester.id, kind: "founder", author: "Yanni", body: "how's she doing?", at: now });
     model.script("Doing well.");
-    await createConsoleCoach({ db: t.db, model }).answer(tester.id, new Date(now.getTime() + 1000));
+    await createConsoleCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") }).answer(tester.id, new Date(now.getTime() + 1000));
     const system = model.requests.at(-1)!.system[0]!.text;
     expect(system).toContain(`VOICE PAGE (how you text testers)\n${splitVoicePage(loadVoiceDoc()).voice}`);
     expect(system).not.toContain("<!-- rules:");
@@ -374,7 +374,7 @@ describe("console coach capabilities", () => {
   it("answers nothing when the latest founder line already has an answer", async () => {
     const tester = await seed();
     await chat(tester, "hi");
-    const coach = createConsoleCoach({ db: t.db, model, voice: "v" });
+    const coach = createConsoleCoach({ db: t.db, model, voice: "v", checker: new FakeClaudeModel("SAFE") });
     expect(await coach.answer(tester.id, now)).toBeUndefined();
     expect(model.requests).toHaveLength(1);
   });

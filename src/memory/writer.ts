@@ -1,9 +1,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq, inArray, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
-import { KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryPage, type Message, type Tester } from "../db/schema.js";
+import { ACCOUNTABILITY_ENTRY_TYPES, KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryEntryType, type MemoryPage, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { weekdayOf } from "../time.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
@@ -22,6 +22,7 @@ import {
   createPage,
   ensureRequiredPages,
   findEntry,
+  findMessage,
   findPage,
   getGoalTitle,
   getChildren,
@@ -574,6 +575,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.correct_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #465 G9: accountability kinds need their own tools
+      if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType)) return { ok: false, error: `Cannot correct an accountability entry (${entry.type}) through a generic tool.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       // #443: tiered sensitive check on correct — same tiers as add_entry and replace_entry
       const newText = input.text ?? entry.text;
@@ -597,6 +600,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.replace_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #465 G9: accountability kinds need their own tools
+      if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType)) return { ok: false, error: `Cannot replace an accountability entry (${entry.type}) through a generic tool.` };
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const src = await validateSource(ctx, input.source);
       if (!src.ok) return { ok: false, error: src.error };
@@ -654,6 +659,8 @@ export async function runWriterTool(ctx: WriterDayContext, name: string, rawInpu
       const input = parsed.data as z.infer<typeof schemas.close_entry>;
       const entry = await findEntry(ctx.db, ctx.tester.id, input.entry);
       if (!entry) return { ok: false, error: `No entry ${input.entry} for this tester.` };
+      // #465 G9: accountability kinds need their own tools
+      if (ACCOUNTABILITY_ENTRY_TYPES.has(entry.type as MemoryEntryType)) return { ok: false, error: `Cannot close an accountability entry (${entry.type}) through a generic tool.` };
       // #420 fix: read-before-write enforcement
       if (!isWritable(ctx, entry.pageId)) return { ok: false, error: `The page for ${input.entry} hasn't been opened this pass.` };
       const result = await closeEntry(ctx.db, entry, input.status, ctx.at, { timeZone: ctx.tester.timeZone });
@@ -1451,6 +1458,8 @@ export async function writeDay(
   date: string,
   at: Date,
   log?: Logger,
+  /** #465 F27: atoms unfiled from the previous night, to include in tonight's pass. */
+  previousUnfiled?: unknown[],
 ): Promise<boolean> {
   const texts = await textsOn(db, tester, date);
   if (!texts.some((m) => m.direction === "inbound")) return false;
@@ -1498,6 +1507,35 @@ export async function writeDay(
     } catch (retryErr) {
       log?.error({ contact: maskNumber(tester.phone), date, err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Compare step failed after retry");
       throw new Error("Compare step failed after retry");
+    }
+  }
+
+  // #465 F27: add previous unfiled atoms to tonight's list so the writer sees and files them
+  if (previousUnfiled?.length) {
+    const maxIdx = atoms.length > 0 ? Math.max(...atoms.map(a => a.index)) : 0;
+    const startIndex = maxIdx + 1;
+    for (let i = 0; i < previousUnfiled.length; i++) {
+      const prev = previousUnfiled[i] as Partial<Atom>;
+      atoms.push({
+        index: startIndex + i,
+        disposition: prev.disposition ?? "new",
+        text: prev.text ?? "",
+        source: prev.source ?? "unfiled",
+        targetPage: prev.targetPage,
+        existingRef: prev.existingRef,
+        citedText: prev.citedText,
+        note: `(carried from previous night) ${prev.note ?? ""}`.trim(),
+      });
+    }
+    log?.info({ contact: maskNumber(tester.phone), date, carried: previousUnfiled.length }, "Added previous unfiled atoms to tonight's list");
+    // #465 F27: add carried atoms' source message IDs to the day set so validateSource accepts them
+    for (let i = 0; i < previousUnfiled.length; i++) {
+      const prev = previousUnfiled[i] as Partial<Atom>;
+      const src = prev.source?.trim();
+      if (src && src.startsWith("m:")) {
+        const msg = await findMessage(db, tester, src);
+        if (msg && msg.direction === "inbound") inboundMsgIds.add(msg.id);
+      }
     }
   }
 
@@ -1566,6 +1604,8 @@ export async function writeDay(
   }
 
   // #421: store atoms and counts in the daily row's metadata
+  // #465 F27: also store unfiled atoms so the next night can pick them up
+  const unfiledAtoms = ctx.atoms.filter(a => !ctx.accountedItems.has(a.index) && !ctx.dismissedItems.has(a.index));
   if (ctx.atoms.length > 0) {
     const atomRecords = ctx.atoms.map((a) => ({
       index: a.index, disposition: a.disposition, text: a.text, source: a.source,
@@ -1582,6 +1622,12 @@ export async function writeDay(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- metadata is a flexible jsonb column
     const nightMeta: any = { atoms: atomRecords, counts };
     if (unjudgedFiles.length > 0) nightMeta.unjudgedFiles = unjudgedFiles;
+    if (unfiledAtoms.length > 0) {
+      nightMeta.unfiled_atoms = unfiledAtoms.map((a) => ({
+        index: a.index, disposition: a.disposition, text: a.text, source: a.source,
+        targetPage: a.targetPage, existingRef: a.existingRef, citedText: a.citedText, note: a.note,
+      }));
+    }
     await db.update(memoryDaily)
       .set({ metadata: nightMeta })
       .where(and(eq(memoryDaily.testerId, tester.id), eq(memoryDaily.date, date)));
@@ -1596,7 +1642,83 @@ export async function writeDay(
       held: ctx.atoms.filter((a) => a.disposition === "held").length }, "compare.counts");
   }
 
+  // #465 F27: a run with unfiled facts is not complete — alert and carry them forward
+  if (unfiledAtoms.length > 0) {
+    log?.warn({ contact: maskNumber(tester.phone), date, unfiled: unfiledAtoms.length }, "Memory pass finished with unfiled atoms");
+    return false;
+  }
+
   return true;
+}
+
+/**
+ * #465 F27: store unfiled atoms from a writeDay run into personNoteRuns.unfiledAtoms
+ * so the next night's pass can include them. Creates the row if none exists for this date.
+ * If atoms were already unfiled from a previous night (second failure), raises a founder alert.
+ */
+export async function storeUnfiledAtoms(db: Db, testerId: string, date: string, at: Date): Promise<void> {
+  const { personNoteRuns, consoleMessages } = await import("../db/schema.js");
+  // Read unfiled atoms from the daily metadata
+  const [daily] = await db.select().from(memoryDaily)
+    .where(and(eq(memoryDaily.testerId, testerId), eq(memoryDaily.date, date)));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const meta = daily?.metadata as any;
+  if (!meta?.unfiled_atoms?.length) return;
+
+  // Check if there's already a row with unfiled atoms (second failure → alert)
+  const [existing] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)))
+    .limit(1);
+  if (existing) {
+    // Second failure: raise a founder alert
+    await db.insert(consoleMessages).values({
+      testerId,
+      kind: "alert",
+      topic: "unfiled_atoms",
+      body: `Memory atoms unfiled for two nights (${(meta.unfiled_atoms as unknown[]).length} atoms on ${date}). The writer couldn't file them; a manual check may be needed.`,
+      author: "system",
+      createdAt: at,
+    });
+  }
+
+  // Find or create a personNoteRuns row for this date
+  let [run] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), eq(personNoteRuns.date, date)))
+    .orderBy(desc(personNoteRuns.startedAt))
+    .limit(1);
+  if (!run) {
+    [run] = await db.insert(personNoteRuns)
+      .values({ testerId, date, startedAt: at, status: "succeeded" })
+      .returning();
+  }
+  await db.update(personNoteRuns)
+    .set({ unfiledAtoms: meta.unfiled_atoms })
+    .where(eq(personNoteRuns.id, run!.id));
+}
+
+/**
+ * #465 F27: load unfiled atoms from personNoteRuns for this tester.
+ * Returns the atom objects or []. Does NOT clear them yet — the caller
+ * clears them only after writeDay has filed them (via clearUnfiledAtoms).
+ */
+export async function loadUnfiledAtoms(db: Db, testerId: string): Promise<unknown[]> {
+  const { personNoteRuns } = await import("../db/schema.js");
+  const [run] = await db.select().from(personNoteRuns)
+    .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)))
+    .orderBy(desc(personNoteRuns.startedAt))
+    .limit(1);
+  if (!run?.unfiledAtoms) return [];
+  return Array.isArray(run.unfiledAtoms) ? run.unfiledAtoms : [];
+}
+
+/**
+ * #465 F27: clear unfiled atoms after they've been filed successfully.
+ */
+export async function clearUnfiledAtoms(db: Db, testerId: string): Promise<void> {
+  const { personNoteRuns } = await import("../db/schema.js");
+  await db.update(personNoteRuns)
+    .set({ unfiledAtoms: null })
+    .where(and(eq(personNoteRuns.testerId, testerId), isNotNull(personNoteRuns.unfiledAtoms)));
 }
 
 // ─── Render for snapshots ────────────────────────────────────────────

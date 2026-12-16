@@ -65,7 +65,7 @@ const sent = () => t.sendblue.sends.map((s) => s.content);
 beforeEach(async () => {
   const { db } = await makeDb();
   model = new FakeClaudeModel();
-  t = await makeApp({ replier: createCoach({ db, model }) });
+  t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
   // #282: these tests are about text onboarding, which new numbers no longer start in.
   await onTextOnboarding(db, ME, WESTERN, DEV);
 });
@@ -290,7 +290,7 @@ describe("skipping a kickoff (#42)", () => {
   it("SKIP skips only when it was offered; otherwise it's held, never sent (#109)", async () => {
     await text(ME, "Start");
     const me = await tester();
-    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), voice: "v" });
     const ask = { tester: me, turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" as const };
 
     // Without mayskip, SKIP is always a decline (held).
@@ -360,7 +360,7 @@ describe("a tool's name written as text (#108)", () => {
 
   it("a text ZOH starts never carries one either", async () => {
     await text(ME, "Start");
-    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), voice: "v" });
     model.script("add_log\nHey! Ten pages at 7 tonight.");
     expect(await coach.startText!({ tester: await tester(), turns: [], now: new Date("2026-11-02T14:00:00Z"), moment: "kickoff" })).toBe("Hey! Ten pages at 7 tonight.");
   });
@@ -376,7 +376,7 @@ describe("a text ZOH starts that it declines (#109)", () => {
 
   it("every text it starts may answer SKIP, and any decline is held, never sent", async () => {
     await text(ME, "Start");
-    const coach = createCoach({ db: t.db, model, voice: "v" });
+    const coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE"), voice: "v" });
     const ask = { tester: await tester(), turns: [], now: new Date("2026-11-02T23:00:00Z"), moment: "followup" as const };
     for (const leaked of LEAKED) {
       model.script(leaked);

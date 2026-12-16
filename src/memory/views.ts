@@ -351,9 +351,21 @@ export async function checkStallSignal(
     .orderBy(desc(memoryEntries.when))
     .limit(1);
 
-  // #465 N6: use the person's local date, not UTC, for the fallback.
-  const lastProgressDate = lastLog?.when ?? localDate(current.entry.createdAt, timeZone);
-  const days = daysBetween(lastProgressDate, asOfDate);
+  // F24: when there's no log, count stall from when this milestone became current,
+  // not from when it was created. It became current when the previous one was closed.
+  let becameCurrentDate: string;
+  if (lastLog?.when) {
+    becameCurrentDate = lastLog.when;
+  } else {
+    // Find the most recently closed milestone before this one (its closedOn is when this one became current)
+    const allMilestones = await getMilestonesForCommitment(db, commitmentId);
+    const closedBefore = allMilestones
+      .filter((m) => m.entry.status === "done" && m.detail.closedOn)
+      .sort((a, b) => (b.detail.closedOn ?? "").localeCompare(a.detail.closedOn ?? ""));
+    becameCurrentDate = closedBefore[0]?.detail.closedOn
+      ?? localDate(current.entry.createdAt, timeZone);
+  }
+  const days = daysBetween(becameCurrentDate, asOfDate);
 
   if (days >= 14) {
     return { commitmentId, milestoneId: current.entry.id, daysSinceProgress: days };
@@ -632,13 +644,17 @@ export async function goalPageView(
     if (!detail) continue;
     const milestones = await getMilestonesForCommitment(db, ce.id);
     const currentMs = milestones.find((m) => m.entry.status === "open") ?? null;
+    // F23: read the stored route-at-risk flag
+    const routeAtRisk = detail.riskSince && detail.riskReason
+      ? { since: detail.riskSince, reason: detail.riskReason }
+      : null;
     commitments.push({
       entry: ce,
       detail,
       label: `C${i + 1}`,
       milestones,
       currentMilestone: currentMs,
-      routeAtRisk: null, // Set by the planning pass in layer 2
+      routeAtRisk,
     });
   }
 

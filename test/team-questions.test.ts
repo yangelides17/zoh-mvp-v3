@@ -38,7 +38,7 @@ beforeEach(async () => {
     now: () => now,
     consoleCoach: { answer: (id, when) => coach!.answer(id, when) },
   });
-  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE" });
+  coach = createConsoleCoach({ db: t.db, model, voice: "VOICE", checker: new FakeClaudeModel("SAFE") });
   scheduler = createDispatcher({ db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: [ME, DEV], lineNumber: LINE, dayKeeper: createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME, DEV] }) });
 });
 afterEach(async () => {

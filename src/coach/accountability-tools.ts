@@ -219,7 +219,7 @@ export async function changeCommitment(
     const entry = await replaceEntry(tx, oldEntry, {
       pageId: oldEntry.pageId, testerId: tester.id, type: "commitment",
       text: input.text, sourceMessageId: yesCheck.messageId,
-    }, now, undefined, scheduleHook);
+    }, now, undefined, scheduleHook, { allowAccountability: true });
     await addAccountabilityDetail(tx, entry.id, tester.id, {
       quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
       routeVersion: oldDetail?.routeVersion ?? 0,
@@ -327,7 +327,7 @@ export async function changeRhythm(
     const entry = await replaceEntry(tx, oldEntry, {
       pageId: oldEntry.pageId, testerId: tester.id, type: "rhythm",
       text: input.text, sourceMessageId: yesCheck.messageId,
-    }, now, undefined, scheduleHook);
+    }, now, undefined, scheduleHook, { allowAccountability: true });
     await addAccountabilityDetail(tx, entry.id, tester.id, {
       servesCommitments: commitmentIds,
       quotedYes: input.quoted_yes, quoteMessageId: yesCheck.messageId,
@@ -576,7 +576,7 @@ export async function addLog(
 // ─── judge_step ───────────────────────────────────────────────────────
 
 export async function judgeStep(
-  db: Db, tester: Tester, checker: ClaudeModel | undefined, input: {
+  db: Db, tester: Tester, checker: ClaudeModel, input: {
     step: string; verdict: string; reason: string; log_ids?: string[];
     rhythm_quote?: string; constraint_break_notes?: string; source_message?: string;
     /** #465 N25 (DEC-8): required for missed. */
@@ -590,11 +590,9 @@ export async function judgeStep(
   if (!step) return { ok: false, error: "Step entry not found" };
 
   // Tier 2 narrower check on the reason
-  if (checker) {
-    const forgetTopics = await getForgetTopics(db, tester.id);
-    const rejection = await accountabilitySensitiveCheck(checker, input.reason, forgetTopics);
-    if (rejection) return { ok: false, error: `Blocked by accountability check: ${rejection}` };
-  }
+  const forgetTopics = await getForgetTopics(db, tester.id);
+  const rejection = await accountabilitySensitiveCheck(checker, input.reason, forgetTopics);
+  if (rejection) return { ok: false, error: `Blocked by accountability check: ${rejection}` };
 
   const logIds: string[] = [];
   for (const ref of input.log_ids ?? []) {
@@ -708,7 +706,7 @@ export async function endForgottenCommitmentsAndRhythms(
       const [entry] = await db.select().from(memoryEntries).where(eqOp(memoryEntries.id, entryId)).limit(1);
       if (entry) {
         const { closeEntry } = await import("../memory/store.js");
-        await closeEntry(db, entry, "dropped", now);
+        await closeEntry(db, entry, "dropped", now, undefined, undefined, { allowAccountability: true });
       }
       await db.update(memoryEntryAccountability).set({ endedReason: "forgotten" }).where(eqOp(memoryEntryAccountability.entryId, entryId));
 

@@ -227,7 +227,7 @@ describe("4 · every accountability tool refusal starts with NOT SAVED", () => {
     });
     const result = await runTool(db, state(tester), "make_commitment", {
       goal_page_id: "p:nonexistent", text: "Read", quoted_yes: "yes",
-    }, baseNow, {}) as ToolResult;
+    }, baseNow, { checker: new FakeClaudeModel("SAFE") }) as ToolResult;
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/^NOT SAVED/);
   });
@@ -241,7 +241,7 @@ describe("4 · every accountability tool refusal starts with NOT SAVED", () => {
     });
     const result = await runTool(db, state(tester), "add_log", {
       step: "e:nonexistent",
-    }, baseNow, {}) as ToolResult;
+    }, baseNow, { checker: new FakeClaudeModel("SAFE") }) as ToolResult;
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/^NOT SAVED/);
   });
@@ -254,7 +254,7 @@ describe("4 · every accountability tool refusal starts with NOT SAVED", () => {
     });
     const result = await runTool(db, state(tester), "pause_accountability", {
       target: "e:nonexistent",
-    }, baseNow, {}) as ToolResult;
+    }, baseNow, { checker: new FakeClaudeModel("SAFE") }) as ToolResult;
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/^NOT SAVED/);
   });

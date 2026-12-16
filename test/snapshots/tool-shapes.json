@@ -526,6 +526,140 @@
     }
   },
   {
+    "name": "set_route",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "type": "string"
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "seen_version": {
+          "type": "integer"
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "measure_type": {
+                "type": "string",
+                "enum": [
+                  "total",
+                  "threshold"
+                ]
+              },
+              "measure_label": {
+                "type": "string"
+              },
+              "measure_amount": {
+                "type": "number"
+              },
+              "measure_direction": {
+                "type": "string",
+                "enum": [
+                  "higher",
+                  "lower"
+                ]
+              },
+              "by": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "is_final": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          }
+        }
+      },
+      "required": [
+        "commitment_id",
+        "quoted_yes",
+        "seen_version",
+        "milestones"
+      ]
+    }
+  },
+  {
+    "name": "close_milestone",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "type": "string"
+        },
+        "milestone_label": {
+          "type": "string"
+        },
+        "log_entry_id": {
+          "type": "string"
+        },
+        "seen_version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "commitment_id",
+        "milestone_label",
+        "log_entry_id",
+        "seen_version"
+      ]
+    }
+  },
+  {
+    "name": "drop_milestone",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "type": "string"
+        },
+        "milestone_label": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
+        "seen_version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "commitment_id",
+        "milestone_label",
+        "reason",
+        "quoted_yes",
+        "seen_version"
+      ]
+    }
+  },
+  {
     "name": "save_preference",
     "input_schema": {
       "type": "object",
@@ -624,6 +758,9 @@
         },
         "everything": {
           "type": "boolean"
+        },
+        "confirmed_with": {
+          "type": "string"
         }
       }
     }
@@ -674,6 +811,9 @@
             "done",
             "dropped"
           ]
+        },
+        "quoted_words": {
+          "type": "string"
         }
       },
       "required": [
@@ -697,14 +837,14 @@
             "dropped"
           ]
         },
-        "source_message": {
+        "quoted_words": {
           "type": "string"
         }
       },
       "required": [
         "page",
         "status",
-        "source_message"
+        "quoted_words"
       ]
     }
   },

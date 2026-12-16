@@ -11,7 +11,7 @@ import { consoleMessages, messages, plans, testers, type Tester } from "../src/d
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import { zonedTime } from "../src/time.js";
 import { getTester, resetTester } from "../src/testers/testers.js";
-import { ME, makeApp, type TestApp } from "./helpers.js";
+import { FakeClaudeModel, ME, makeApp, type TestApp } from "./helpers.js";
 
 // #158: the Coaching card: the team's lasting guidance, their own style requests, what ZOH learned, with a history.
 
@@ -91,7 +91,7 @@ async function said(tester: Tester, content: string, when: Date) {
 }
 async function savePreference(tester: Tester, preference: string, extra: Record<string, unknown> = {}) {
   const m = await said(tester, preference, now);
-  const result = await runMemoryTool(t.db, await fresh(tester), "save_preference", { preference, ...extra }, { at: now, budget: budget(), sourceMessageId: m.id });
+  const result = await runMemoryTool(t.db, await fresh(tester), "save_preference", { preference, ...extra }, { at: now, budget: budget(), sourceMessageId: m.id, checker: new FakeClaudeModel("SAFE") });
   expect(result.ok).toBe(true);
 }
 describe("team guidance on the Coaching card", () => {
@@ -213,7 +213,7 @@ describe("clearing", () => {
     const tester = await seed();
     await addGuidance(t.db, tester, "Her dad's sick, go easy on misses", "Yanni", now);
     await savePreference(tester, "no emojis");
-    const result = await runMemoryTool(t.db, await fresh(tester), "forget", { everything: true }, { at: now, budget: budget() });
+    const result = await runMemoryTool(t.db, await fresh(tester), "forget", { everything: true }, { at: now, budget: budget(), checker: new FakeClaudeModel("SAFE") });
     expect(result.ok).toBe(true);
     expect(await listGuidance(t.db, tester.id)).toEqual([]);
     expect((await fresh(tester)).styleNotes).toBe("");

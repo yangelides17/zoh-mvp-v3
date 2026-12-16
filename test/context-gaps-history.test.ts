@@ -25,7 +25,7 @@ it("the recent texts can't be read: the system-down reply and a failure alert, w
   let coach: Replier | undefined;
   const replier: Replier = { reply: (r) => coach!.reply(r), check: () => coach!.check(), startText: (r) => coach!.startText!(r) };
   t = await makeApp({ replier, allowGaps: true });
-  coach = createCoach({ db: t.db, model });
+  coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") });
   const started = new Date(Date.now() - 86_400_000);
   await t.db.insert(testers).values({ phone: ME, name: "Sam", phase: "active", goalSlug: "reading", timeZone: "America/New_York", timeZoneStatus: "confirmed", consentAt: started, contextStartedAt: started });
 

@@ -29,8 +29,17 @@ import { computeRouteFacts, type RouteFacts } from "./risk.js";
 function formatRouteFacts(f: RouteFacts): string | null {
   const parts: string[] = [];
   if (f.daysLeft != null) parts.push(`${f.daysLeft} days left`);
-  if (f.amountDone != null && f.amountTarget != null) {
-    parts.push(`${f.amountDone} of ${f.amountTarget} ${f.amountLabel ?? ""} done (${f.amountTarget - f.amountDone} left)`);
+  if (f.amountTarget != null) {
+    const label = f.amountLabel ?? "";
+    if (f.amountDone == null) {
+      parts.push(`target: ${f.amountTarget} ${label} (nothing logged yet)`);
+    } else if (f.measureDirection === "lower") {
+      // Lower-is-better: best 27, target 25 → "best 27 of ≤25 min"
+      const met = f.amountDone <= f.amountTarget;
+      parts.push(`best ${f.amountDone} ${label}${met ? " ✓" : ` (target: ≤${f.amountTarget})`}`);
+    } else {
+      parts.push(`${f.amountDone} of ${f.amountTarget} ${label} done (${f.amountTarget - f.amountDone} left)`);
+    }
   }
   if (f.recentPace7d != null) parts.push(`pace last 7 days: ${f.recentPace7d} ${f.amountLabel ?? ""}`);
   return parts.length > 0 ? parts.join(" · ") : null;
@@ -264,6 +273,7 @@ export async function buildPlanningPortrait(
   const { activeRules } = await import("../schedule/store.js");
   const allRules = await activeRules(db, tester.id);
   const msRules = allRules.filter((r) => (r as { windowType?: string }).windowType === "relative_milestone");
+  // F22: include rule_id so the planner can pass it to add_wakeup
   const dueRules: string[] = [];
   for (const rule of msRules) {
     const scope = (rule as { scope?: string }).scope;
@@ -271,11 +281,11 @@ export async function buildPlanningPortrait(
     if (!scope || offset == null) continue;
     if (await milestoneRuleFiresOn(db, scope, offset, date)) {
       const fireDate = await resolveMilestoneRuleDate(db, scope, offset);
-      dueRules.push(`"${rule.title}": ${rule.guidance} (fires today, milestone date ${fireDate ?? "?"})`);
+      dueRules.push(`[rule_id ${rule.id}] "${rule.title}": ${rule.guidance} (fires today, milestone date ${fireDate ?? "?"})`);
     }
   }
   if (dueRules.length > 0) {
-    sections.push("\n## Milestone rules due today\nMeet each with an add_wakeup carrying its rule_id.");
+    sections.push("\n## Milestone rules due today\nMeet each with an add_wakeup carrying its rule_id and need_date (today's date).");
     for (const r of dueRules) sections.push(`- ${r}`);
   }
 

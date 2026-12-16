@@ -69,8 +69,8 @@ export interface MemoryKeeperDeps {
   log: Logger;
   /** Without a model the pass never runs (and never marks a day done). */
   model?: ClaudeModel;
-  /** Haiku model for the sensitive check. Without it the pass doesn't run. */
-  checker?: ClaudeModel;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: ClaudeModel;
   /** Only these testers get memory (ALLOWED_NUMBERS). */
   allowedNumbers: string[];
   /** Staging and production (#82): only numbers this app owns. Production-only when missing. */
@@ -166,10 +166,24 @@ export function createMemoryKeeper(deps: MemoryKeeperDeps): MemoryKeeper {
     const written: string[] = [];
     if (!deps.model || !deps.checker) return written;
     const ctx = { contact: maskNumber(tester.phone) };
+    // #465 F27: load unfiled atoms from the previous night's run to include in tonight's pass
+    const { loadUnfiledAtoms, clearUnfiledAtoms, storeUnfiledAtoms } = await import("./writer.js");
+    const prevUnfiled = await loadUnfiledAtoms(deps.db, tester.id);
+    if (prevUnfiled.length > 0) {
+      deps.log.info({ ...ctx, unfiled: prevUnfiled.length }, "Loaded unfiled atoms from previous night; passing to writer");
+    }
     let failed = false;
     for (const date of daysDue(tester, now)) {
       try {
-        await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log);
+        const complete = await writeDay(deps.db, deps.model, deps.checker, tester, date, now, deps.log, prevUnfiled);
+        if (complete && prevUnfiled.length > 0) {
+          // All atoms filed (including previous unfiled): clear them
+          await clearUnfiledAtoms(deps.db, tester.id);
+        }
+        if (!complete) {
+          await storeUnfiledAtoms(deps.db, tester.id, date, now);
+          deps.log.warn({ contact: maskNumber(tester.phone), date }, "Memory pass had unfiled atoms; stored for next night");
+        }
         await updateTester(deps.db, tester.id, { memoryThrough: date });
         tester.memoryThrough = date;
         written.push(date);

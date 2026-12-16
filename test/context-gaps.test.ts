@@ -75,7 +75,7 @@ describe("a reply with a piece of context broken (#344)", () => {
     let coach: Replier | undefined;
     const replier: Replier = { reply: (r) => coach!.reply(r), check: () => coach!.check(), startText: (r) => coach!.startText!(r) };
     t = await makeApp({ replier, allowGaps: true, now: () => NOW });
-    coach = createCoach({ db: t.db, model });
+    coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") });
     tester = await activeTester(t.db);
   });
   afterEach(async () => {
@@ -183,7 +183,7 @@ describe("a reply with a piece of context broken (#344)", () => {
     let coach: Replier | undefined;
     const replier: Replier = { reply: (r) => coach!.reply(r), check: () => coach!.check(), startText: (r) => coach!.startText!(r) };
     t = await makeApp({ replier, now: () => NOW });
-    coach = createCoach({ db: t.db, model });
+    coach = createCoach({ db: t.db, model, checker: new FakeClaudeModel("SAFE") });
     await activeTester(t.db);
     await breakTable(t.db, "person_notes");
     await text();
@@ -251,7 +251,7 @@ describe("a text ZOH starts, with a piece of context broken (#344)", () => {
     } as unknown as SendblueClient;
     const d = createDispatcher({
       db, log, sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, now: () => at, allowGaps: true,
-      wakeUp: wakeUp ?? createWakeUpFn({ db, log, replier: createCoach({ db, model }) }),
+      wakeUp: wakeUp ?? createWakeUpFn({ db, log, replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) }),
     });
     await d.tickTester(tester, at);
   }

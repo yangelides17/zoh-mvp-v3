@@ -1,33 +1,32 @@
 /**
- * G6 multi-day script: a 7-day simulation covering a night (nightly pass),
- * a weekly step, a forget request, and a miss.
+ * G6 multi-day script: runs a persona's full arc through the real ZOH pipeline
+ * on a local PGlite database with real Claude models.
  *
- * Usage: npx tsx eval/sim/multi-day.ts --force [--budget <n>] [--model <m>]
+ * Usage: npx tsx eval/sim/multi-day.ts --force [--persona <name>] [--budget <n>] [--model <m>]
  *
  * Refuses to run without --force. The onboarding-day failures (no commitment
- * created) block everything downstream, and the checks below have known gaps.
+ * created) block everything downstream.
  *
- * ## Known gaps — fix before running
+ * Personas: emma (default), mika, jules, ravi, noor, drew.
+ * Run `--persona list` to see all available personas and their summaries.
  *
- * 1. minStepsToday checks `when` against the day's date, but weekly steps are
- *    dated by their week, not the individual day. It needs `planned_day` from
- *    the rhythm_needs table once that column exists.
- * 2. photoReceived counts inbound media from every day, not just that day.
- *    It needs a date-scoped query on messages.sentAt.
- * 3. The missed verdict (day 5) isn't tied to day 4's step. And stepId on
- *    judgments reads memoryEntryAccountability.stepId, which is the step
- *    field on rhythms/steps — judgments use a separate judgmentStepId column.
- * 4. No check for a weekly step (period = "week"). Day 7 should assert one.
+ * ## Former known gaps (fixed)
+ *
+ * 1. minStepsToday now checks both `when` and `plannedDay` (from
+ *    memoryEntryAccountability, not rhythm_needs) so weekly steps match.
+ * 2. photoReceived is scoped to `photoDate` per day, not every day.
+ * 3. Judgments now use `judgmentStepId` (not `stepId`, which is for logs),
+ *    and `verdictForStepDate` ties the verdict to the right step.
+ * 4. `hasWeeklyStep` asserts a step with period = "week" on day 7.
  */
 
 import { parseArgs } from "node:util";
 import { loadEvalEnv, missingKeyMessage } from "../cli.js";
 import { runSimulation, type SimResult } from "./engine.js";
-import { EMMA_MULTI_DAY, type DbSnapshot } from "./checks.js";
-import { EMMA_PROFILE, EMMA_STYLE, EMMA_ARC, EMMA_CALL_TRANSCRIPT, EMMA_BOX } from "./emma.js";
+import { ALL_SCRIPTS, findScript, type PersonaScript } from "./scripts/index.js";
 import type { SimOptions } from "./engine.js";
 
-const BUDGET = 15; // 7 days is expensive
+const DEFAULT_BUDGET = 15;
 
 async function main() {
   const parsed = parseArgs({
@@ -35,25 +34,45 @@ async function main() {
     options: {
       budget: { type: "string" },
       model: { type: "string" },
+      persona: { type: "string" },
       force: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
 
   if (parsed.values.help) {
-    console.log("Usage: npx tsx eval/sim/multi-day.ts --force [--budget <n>] [--model <m>]");
-    console.log("  Runs a 7-day simulation covering night, weekly step, forget, miss.");
-    console.log("  --force is required (see known gaps at the top of this file).");
+    console.log("Usage: npx tsx eval/sim/multi-day.ts --force [--persona <name>] [--budget <n>] [--model <m>]");
+    console.log("  Runs a persona's multi-day simulation through the real ZOH pipeline.");
+    console.log("  --force is required (onboarding bugs block downstream checks).");
+    console.log(`\nPersonas (default: emma):`);
+    for (const s of ALL_SCRIPTS) {
+      console.log(`  ${s.name.padEnd(8)} ${s.days}d  ${s.summary}`);
+    }
+    process.exit(0);
+  }
+
+  // List mode
+  if (parsed.values.persona === "list") {
+    console.log("Available personas:\n");
+    for (const s of ALL_SCRIPTS) {
+      console.log(`  ${s.name.padEnd(8)} ${s.days} days  ${s.summary}`);
+    }
     process.exit(0);
   }
 
   if (!parsed.values.force) {
-    console.error("Refused: the multi-day checks have known gaps (see the top of eval/sim/multi-day.ts).");
-    console.error("Pass --force to run anyway.");
+    console.error("Refused: pass --force to run (onboarding bugs block downstream checks).");
     process.exit(1);
   }
 
-  const budget = Number(parsed.values.budget ?? BUDGET);
+  const personaName = parsed.values.persona ?? "emma";
+  const script = findScript(personaName);
+  if (!script) {
+    console.error(`Unknown persona "${personaName}". Available: ${ALL_SCRIPTS.map((s) => s.name.toLowerCase()).join(", ")}`);
+    process.exit(1);
+  }
+
+  const budget = Number(parsed.values.budget ?? DEFAULT_BUDGET);
 
   loadEvalEnv(process.cwd() + "/");
   const missing = missingKeyMessage(process.env);
@@ -62,18 +81,20 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`G6 multi-day: 7-day simulation, budget $${budget}`);
-  console.log("Arc: onboarding → night → gym(+ex mention) → miss → recover → rest → weekly+forget\n");
+  console.log(`G6 multi-day: ${script.name}, ${script.days}-day simulation, budget $${budget}`);
+  console.log(`  ${script.summary}\n`);
 
   const opts: SimOptions = {
-    persona: { name: "Emma", profile: EMMA_PROFILE, style: EMMA_STYLE, arc: EMMA_ARC },
-    callTranscript: EMMA_CALL_TRANSCRIPT,
-    callBox: EMMA_BOX,
-    days: 7,
+    persona: script.persona,
+    callTranscript: script.callTranscript,
+    callBox: script.callBox,
+    days: script.days,
     budget,
     personaModel: parsed.values.model,
     verbose: true,
-    dayExpectations: EMMA_MULTI_DAY,
+    dayExpectations: script.dayExpectations,
+    startDate: script.startDate,
+    areaCode: script.areaCode,
   };
 
   let result: SimResult | undefined;
@@ -88,7 +109,7 @@ async function main() {
 
   // ---- Report ----
   console.log(`\n${"=".repeat(60)}`);
-  console.log("G6 MULTI-DAY REPORT");
+  console.log(`G6 MULTI-DAY REPORT: ${script.name}`);
   console.log(`${"=".repeat(60)}\n`);
 
   if (error) {
@@ -121,7 +142,6 @@ async function main() {
       console.log(`  Background errors: ${s.backgroundErrors.join("; ")}`);
     }
 
-    // Tool calls
     if (s.toolCalls.length > 0) {
       console.log(`  Tool calls (${s.toolCalls.length}):`);
       for (const tc of s.toolCalls) {
@@ -130,7 +150,6 @@ async function main() {
       }
     }
 
-    // Per-day check summaries
     console.log("\nPer-day checks:");
     for (const day of result.daySummaries) {
       const passed = day.checks.filter((c) => c.passed).length;

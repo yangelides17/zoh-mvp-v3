@@ -7,7 +7,7 @@ import { runMemoryTool } from "../src/memory/coach-tools.js";
 import { messageRef } from "../src/memory/helpers.js";
 import { serviceDate } from "../src/time.js";
 import { createGeminiWatcher, VideoWatchError, videoSeconds } from "../src/video/gemini.js";
-import { FakeWatcher, inboundEvent, makeApp, postWebhook, type TestApp, seedCommitment, seedStep } from "./helpers.js";
+import { FakeClaudeModel, FakeWatcher, inboundEvent, makeApp, postWebhook, type TestApp, seedCommitment, seedStep } from "./helpers.js";
 
 const CLIP = "https://cdn.sendblue.test/v/squat.mov";
 const videoFetcher = async () => ({ bytes: new Uint8Array([0, 0, 0, 7]), contentType: "video/quicktime" });
@@ -94,7 +94,7 @@ describe("#163: Gemini watches videos", () => {
     const tester = (await t.db.select().from(testers))[0]!;
     const [video] = await t.db.select().from(messages).where(eq(messages.mediaUrl, CLIP));
     watcher.account = "Knees track over toes on all three; slight cave on the last (0:52).";
-    const ctx = { at: new Date(), budget: { lookups: 0, searches: 0 }, media: t.media, watcher };
+    const ctx = { at: new Date(), budget: { lookups: 0, searches: 0 }, media: t.media, watcher, checker: new FakeClaudeModel("SAFE") };
     const result = await runMemoryTool(t.db, tester, "open_file", { ref: messageRef(video!.id), question: "did the knees cave?" }, ctx);
     expect(watcher.requests.at(-1)).toMatchObject({ question: "did the knees cave?", video: new Uint8Array([0, 0, 0, 7]) });
     expect(result).toMatchObject({ ok: true, message: expect.stringContaining("slight cave on the last") });

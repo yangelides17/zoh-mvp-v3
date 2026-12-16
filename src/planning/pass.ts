@@ -289,7 +289,7 @@ async function revertExpiredTemporaryRhythms(
       const newEntry = await replaceEntry(db, entry, {
         pageId: entry.pageId, testerId: tester.id, type: "rhythm",
         text: previousText,
-      }, now);
+      }, now, undefined, undefined, { allowAccountability: true });
       await addAccountabilityDetail(db, newEntry.id, tester.id, {
         servesCommitments: previousServes ?? detail.servesCommitments,
       });

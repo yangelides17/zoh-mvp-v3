@@ -1,12 +1,12 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 /** #465 N5: forget-identification and summary rewrites need room beyond the checker's default 256. */
 const CHECKER_EXTENDED_MAX_TOKENS = 2048;
 import type { Db } from "../db/client.js";
 import { clearCoaching, markOverridden } from "../coaching/coaching.js";
-import { memoryEntries, memoryForgotten, type Message, type Tester } from "../db/schema.js";
+import { memoryEntries, memoryEntryAccountability, memoryForgotten, messages, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { readDocument } from "../media/documents.js";
 import { prepareImageForClaude } from "../media/images.js";
@@ -39,6 +39,33 @@ import {
 // sensitiveCheck imported lazily to avoid circular imports through keeper.ts → coach.ts
 const loadSensitiveCheck = () => import("./writer.js").then((m) => m.sensitiveCheck);
 
+/** Check whether a message's timings contain a forget tool call whose error/result mentions "would end". */
+function checkForgetToolCalls(timings: Record<string, unknown> | null): boolean {
+  return extractForgetRefusal(timings) !== null;
+}
+
+/**
+ * Extract e: refs from a forget tool call's "would end" refusal stored in a message's timings.
+ * Returns the array of e: refs if found, or null if no matching refusal exists.
+ * The refusal format puts [e:abcd1234] tags first so they survive the 500-char truncation.
+ */
+function extractForgetRefusal(timings: Record<string, unknown> | null): string[] | null {
+  const raw = timings?.tool_calls;
+  if (!raw) return null;
+  try {
+    const calls = JSON.parse(String(raw)) as { name: string; error?: string; result?: string }[];
+    for (const c of calls) {
+      if (c.name !== "forget") continue;
+      const text = c.error ?? c.result ?? "";
+      if (!text.includes("would end")) continue;
+      // Extract [e:xxxxxxxx] refs from the refusal text
+      const refs = [...text.matchAll(/\[e:([a-f0-9]{8})\]/g)].map(m => `e:${m[1]}`);
+      return refs;
+    }
+    return null;
+  } catch { return null; }
+}
+
 /**
  * The coach's memory tools (spec: GitHub issue "Coach memory"): saving a stated preference the
  * moment it's said, forgetting, and looking things up. Lookups are capped per reply in code.
@@ -63,11 +90,14 @@ const schemas = {
       // #250 decision 8: no length limit can make forget fail; a long topic is trimmed, not rejected.
       note: z.string().trim().min(1).optional(),
       everything: z.boolean().optional(),
+      // #465: when forgetting would end a commitment/rhythm, the coach confirms with the person
+      // first, then passes their confirming words here. Code verifies via findQuotedYes.
+      confirmed_with: z.string().trim().min(1).optional(),
     })
     .strict(),
   add_item: z.object({ type: z.enum(["todo", "followup"]), text: text(300), date: text(10), page: text(40).optional(), commitment: text(40).optional() }).strict(),
-  close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]) }).strict(),
-  close_goal: z.object({ page: text(40), status: z.enum(["done", "dropped"]), source_message: text(40) }).strict(),
+  close_item: z.object({ ref: text(40), status: z.enum(["done", "dropped"]), quoted_words: text(500).optional() }).strict(),
+  close_goal: z.object({ page: text(40), status: z.enum(["done", "dropped"]), quoted_words: text(500) }).strict(),
   // #410: read-only query tools
   open_items: z.object({}).strict(),
   results: z.object({ goal: text(40) }).strict(),
@@ -124,13 +154,16 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   {
     name: "forget",
     description:
-      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". Confirm in one line and never bring it up again.",
+      "They asked you to forget something. facts: the e: refs to remove. pages: p: refs of a person or subject page to remove whole (\"forget my dog\"). note: a few neutral words naming it (\"his job\", \"his ex\"), always: later replies and the overnight pass see it was forgotten on purpose and never file it again. everything: true only for \"forget everything\". When this would end a commitment or rhythm, the tool returns ok:false with what would end; ask the person first, because ending what they agreed to needs their word, then call again with confirmed_with set to their confirming words. Confirm in one line and never bring it up again.",
     input_schema: {
       type: "object",
       properties: {
         facts: { type: "array", items: { type: "string" } },
         pages: { type: "array", items: { type: "string" } },
-        note: { type: "string" }, everything: { type: "boolean" } },
+        note: { type: "string" },
+        everything: { type: "boolean" },
+        confirmed_with: { type: "string", description: "The person's words confirming the forget, because code verifies they said it after ZOH asked about ending a commitment or rhythm." },
+      },
     },
   },
   {
@@ -151,20 +184,20 @@ export const MEMORY_TOOL_DEFINITIONS: Anthropic.Tool[] = [
   },
   {
     name: "close_item",
-    description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'.",
+    description: "Close an open item (todo or followup) when it's done or no longer relevant, or a commitment or rhythm that is reached or dropped. ref: the e: ref of the entry. status: 'done' or 'dropped'. For commitments and rhythms, quoted_words is required: quote the person's own words saying it's done or they want to stop, because ending what they agreed to needs their word.",
     input_schema: {
       type: "object",
-      properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] } },
+      properties: { ref: { type: "string" }, status: { type: "string", enum: ["done", "dropped"] }, quoted_words: { type: "string", description: "The person's own words saying it's done or they want to stop, because code verifies the quote appears in a recent message from them." } },
       required: ["ref", "status"],
     },
   },
   {
     name: "close_goal",
-    description: "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop. Needs their message saying so. The goal leaves the coach's daily view and gets a nightly closing review.",
+    description: "Close a goal page as done or dropped, only after the person confirms the goal is finished or they want to stop, because closing a goal they haven't confirmed loses their trust. Quote their words in quoted_words. The goal leaves the coach's daily view and gets a nightly closing review.",
     input_schema: {
       type: "object",
-      properties: { page: { type: "string", description: "p: ref of the goal page" }, status: { type: "string", enum: ["done", "dropped"] }, source_message: { type: "string", description: "m: ref of the person's message confirming it" } },
-      required: ["page", "status", "source_message"],
+      properties: { page: { type: "string", description: "p: ref of the goal page" }, status: { type: "string", enum: ["done", "dropped"] }, quoted_words: { type: "string", description: "The person's own words confirming the goal is done or they want to stop, because code verifies the quote appears in a recent message from them." } },
+      required: ["page", "status", "quoted_words"],
     },
   },
   {
@@ -219,7 +252,7 @@ export async function runMemoryTool(
   tester: Tester,
   name: string,
   rawInput: unknown,
-  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker?: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
+  ctx: { at: Date; budget: LookupBudget; sourceMessageId?: string; media?: MediaStore; watcher?: VideoWatcher; checker: import("../claude/replier.js").ClaudeModel; replan?: (tester: Tester, now: Date) => void; scheduleHook?: import("./store.js").ScheduleHook },
 ): Promise<MemoryToolResult> {
   if (!(name in schemas)) return { ok: false, error: `Unknown tool "${name}"` };
   const parsed = schemas[name as MemoryToolName].safeParse(rawInput ?? {});
@@ -252,32 +285,35 @@ export async function runMemoryTool(
         sourceMessageId: sourceId, learnedOn: localDate(at, tester.timeZone),
       };
       if (rejection) {
+        // #465 N2: report what actually happened instead of a false "Preference saved"
         const { classifyPreference } = await import("./writer.js");
-        const classification = ctx.checker ? await classifyPreference(ctx.checker, preference) : null;
+        const classification = await classifyPreference(ctx.checker, preference);
         if (classification) {
           await addEntry(db, { ...entryData, text: classification.neutral }, at, { timeZone: tester.timeZone });
           await addForgetTopic(db, tester.id, classification.topic, at);
+          return { ok: true, message: `Sensitive content adjusted: saved a neutral version ("${classification.neutral}") and noted the topic to avoid.`, tester, memoryChanged: true };
         }
-      } else {
-        // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
-        // stays un-forgotten). Extra replaced entries are expired directly.
-        const replaced: string[] = [];
-        let firstOld: import("../db/schema.js").MemoryEntry | undefined;
-        for (const ref of replaces ?? []) {
-          const entry = await findEntry(db, tester.id, ref);
-          if (entry) {
-            if (!firstOld) { firstOld = entry; }
-            else {
-              await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
-            }
-            replaced.push(entry.text);
+        // Classification failed too: nothing saved
+        return { ok: false, error: `NOT SAVED: the preference contained sensitive content (${rejection}).` };
+      }
+      // #410: use replaceEntry for the first replaced entry (expires it, sets replacesId, source text
+      // stays un-forgotten). Extra replaced entries are expired directly.
+      const replaced: string[] = [];
+      let firstOld: import("../db/schema.js").MemoryEntry | undefined;
+      for (const ref of replaces ?? []) {
+        const entry = await findEntry(db, tester.id, ref);
+        if (entry) {
+          if (!firstOld) { firstOld = entry; }
+          else {
+            await db.update(memoryEntries).set({ status: "expired", updatedAt: at }).where(eq(memoryEntries.id, entry.id));
           }
+          replaced.push(entry.text);
         }
-        if (firstOld) {
-          await replaceEntry(db, firstOld, { ...entryData, text: preference }, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
-        } else {
-          await addEntry(db, { ...entryData, text: preference }, at, { timeZone: tester.timeZone });
-        }
+      }
+      if (firstOld) {
+        await replaceEntry(db, firstOld, { ...entryData, text: preference }, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
+      } else {
+        await addEntry(db, { ...entryData, text: preference }, at, { timeZone: tester.timeZone });
       }
       // #410: styleNotes no longer written. Coaching entries are the single source for stated preferences.
       const extra = clashed.length ? ` Follow it over the team's guidance: ${clashed.join("; ")}.` : "";
@@ -320,7 +356,7 @@ export async function runMemoryTool(
     }
 
     case "forget": {
-      const { facts, pages, note, everything } = parsed.data as z.infer<typeof schemas.forget>;
+      const { facts, pages, note, everything, confirmed_with } = parsed.data as z.infer<typeof schemas.forget>;
       // #250 decision 8: trim a long topic, never reject it.
       const trimmedNote = note ? note.slice(0, 500) : undefined;
 
@@ -331,6 +367,17 @@ export async function runMemoryTool(
         await deleteFiles(db, tester.id);
         await clearForgetTopics(db, tester.id);
         await db.delete(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
+        // #465 N13: clear old plan tables too (DEC-28, DEC-29)
+        const { planInputs, testerGoals, maintenanceCheckins, stepDays, takeaways, pauses, plans, stepDesigns } = await import("../db/schema.js");
+        await db.delete(planInputs).where(eq(planInputs.testerId, tester.id));
+        await db.delete(testerGoals).where(eq(testerGoals.testerId, tester.id));
+        await db.delete(maintenanceCheckins).where(eq(maintenanceCheckins.testerId, tester.id));
+        await db.delete(stepDays).where(eq(stepDays.testerId, tester.id));
+        await db.delete(takeaways).where(eq(takeaways.testerId, tester.id));
+        // pauses is live (an active break stops texts): keep the break, clear only the reason text
+        await db.update(pauses).set({ reason: null }).where(eq(pauses.testerId, tester.id));
+        await db.delete(stepDesigns).where(eq(stepDesigns.testerId, tester.id));
+        await db.delete(plans).where(eq(plans.testerId, tester.id));
         // #410: styleNotes no longer written (Coaching entries are the single source).
         const updated = await updateTester(db, tester.id, { memorySince: at });
         await clearCoaching(db, tester.id, "they asked ZOH to forget everything", at);
@@ -347,6 +394,8 @@ export async function runMemoryTool(
       const forgottenPageIds: string[] = [];
       const forgottenEntryIds: string[] = [];
       let cascade: import("./forget-cascade.js").ForgetCascade = { commitmentIds: [], milestoneIds: [] };
+      // #465 N3: track failed summary rewrites so the return message can report partial success
+      const failedRewrites: string[] = [];
 
       {
         const {
@@ -376,17 +425,26 @@ export async function runMemoryTool(
           forgottenMsgIds.push(...(await collectEntryMessageIds(db, entry.id)));
           directEntries.push({ id: entry.id, text: entry.text });
         }
-        // 1b. Collect from direct page refs
+        // 1b. Collect from direct page refs (and their children, #465 F29)
+        const { getChildren: getChildPages } = await import("./store.js");
         for (const ref of pages ?? []) {
           const page = await findPage(db, tester.id, ref);
           if (!page) continue;
-          forgottenPageIds.push(page.id);
-          const entries = await getEntries(db, page.id);
-          forgottenEntryIds.push(...entries.map((e) => e.id));
-          for (const e of entries) {
-            if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
+          // Collect the page and all descendant pages
+          const queue = [page];
+          while (queue.length > 0) {
+            const p = queue.pop()!;
+            if (forgottenPageIds.includes(p.id)) continue;
+            forgottenPageIds.push(p.id);
+            const entries = await getEntries(db, p.id);
+            forgottenEntryIds.push(...entries.map((e) => e.id));
+            for (const e of entries) {
+              if (e.sourceMessageId) forgottenMsgIds.push(e.sourceMessageId);
+            }
+            directPages.push({ page: p, entries });
+            const children = await getChildPages(db, p.id);
+            queue.push(...children);
           }
-          directPages.push({ page, entries });
         }
 
         // 2. Model-based identification (non-destructive: only identifies what to delete)
@@ -414,7 +472,9 @@ ${memTree}`;
             if (response.stopReason === "max_tokens") {
               if (attempt === 1) {
                 console.error("Forget identification cut off after retry", { testerId: tester.id, topic: topicText });
-                return { ok: false, error: "Could not identify what to forget — please try again." };
+                if (!directEntries.length && !directPages.length) {
+                  return { ok: false, error: "Could not identify what to forget — please try again." };
+                }
               }
               continue;
             }
@@ -426,7 +486,10 @@ ${memTree}`;
             } catch {
               if (attempt === 1) {
                 console.error("Forget identification failed after retry", { testerId: tester.id, topic: topicText });
-                return { ok: false, error: "Could not identify what to forget — please try again." };
+                // #465 F3: if there are direct refs, proceed with those; only fail if note-only
+                if (!directEntries.length && !directPages.length) {
+                  return { ok: false, error: "Could not identify what to forget — please try again." };
+                }
               }
             }
           }
@@ -453,12 +516,90 @@ ${memTree}`;
         }
 
         // ── Phase 2: Accountability (before any destruction) ──────────
-        // #443: end commitments/rhythms whose quoted-yes message will be forgotten.
-        // If this fails, nothing is forgotten and the coach is told — never a partial forget.
-        if (forgottenMsgIds.length) {
-          const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
-          const ended = await endForgottenCommitmentsAndRhythms(db, tester.id, forgottenMsgIds, at);
-          if (ended.length) removed.push(`ended commitments/rhythms: ${ended.join(", ")}`);
+        // #465 F12 (DEC-18): if the forget would end a commitment or rhythm,
+        // stop and ask the person first. Don't delete anything yet.
+        {
+          const { getAccountabilityDetail } = await import("./store.js");
+          const wouldEnd: { entryId: string; text: string; type: string }[] = [];
+          // Deduplicate: facts and identifier may both find the same entry
+          const uniqueEntryIds = [...new Set(forgottenEntryIds)];
+          for (const eid of uniqueEntryIds) {
+            const detail = await getAccountabilityDetail(db, eid);
+            if (!detail?.quoteMessageId) continue;
+            // This entry is a commitment or rhythm with a quoted yes — forgetting it would end it
+            const [entry] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, eid));
+            if (entry && (entry.status === "open" || entry.status === "paused")) {
+              wouldEnd.push({ entryId: eid, text: entry.text, type: entry.type });
+            }
+          }
+          if (wouldEnd.length > 0) {
+            // #465 item 2: include e: refs FIRST in the refusal text so they survive the 500-char
+            // truncation of tool_calls. On the second call, we extract these refs from the previous
+            // refusal and compare them to verify "the yes was about the same thing".
+            const refTags = wouldEnd.map(w => `[${entryRef(w.entryId)}]`).join(" ");
+            const list = wouldEnd.map(w => `${w.type}: "${w.text}"`).join("; ");
+            const refusalMsg = (n: number) => `${refTags} This would end ${n === 1 ? "a" : n} commitment${n > 1 ? "s" : ""} or rhythm${n > 1 ? "s" : ""}: ${list}. Confirm with them before proceeding.`;
+            // #465 F12: if the coach provides confirmed_with (the person's words), verify and proceed
+            if (confirmed_with) {
+              // "ZOH asked first" check: the most recent outbound message must have a forget
+              // tool call whose result mentions "would end", proving ZOH asked before confirming.
+              // Tool calls are stored on the INBOUND message that triggered the reply (via onToolCall
+              // in inbound.ts), not on the outbound. The outbound's inReplyTo points to that inbound.
+              // For texts ZOH starts (wakeup.ts), tool_calls are on the outbound itself.
+              const { desc: descOp } = await import("drizzle-orm");
+              const [lastOut] = await db.select().from(messages)
+                .where(and(eq(messages.contactNumber, tester.phone), eq(messages.direction, "outbound")))
+                .orderBy(descOp(messages.createdAt)).limit(1);
+              let zohAsked = false;
+              let previousRefusalRefs: string[] = [];
+              if (lastOut) {
+                // Check the outbound's own timings (for texts ZOH starts, where wakeup.ts saves them on the outbound)
+                const outCheck = extractForgetRefusal(lastOut.timings);
+                if (outCheck) { zohAsked = true; previousRefusalRefs = outCheck; }
+                // Also check the inbound it replied to (normal replies save tool_calls there)
+                if (!zohAsked && lastOut.inReplyTo) {
+                  const [inboundMsg] = await db.select().from(messages).where(eq(messages.id, lastOut.inReplyTo)).limit(1);
+                  if (inboundMsg) {
+                    const inCheck = extractForgetRefusal(inboundMsg.timings);
+                    if (inCheck) { zohAsked = true; previousRefusalRefs = inCheck; }
+                  }
+                }
+              }
+              if (!zohAsked) {
+                return { ok: false, error: "ZOH must ask about ending a commitment before you can confirm." };
+              }
+              // #465 item 2: everything this call would end must be something ZOH's earlier
+              // refusal named. A subset is fine (asked about commitment + rhythm, ending only
+              // the commitment). Anything not named gets a fresh refusal.
+              const prevSet = new Set(previousRefusalRefs);
+              const currentRefs = wouldEnd.map(w => entryRef(w.entryId));
+              const allNamed = currentRefs.every(r => prevSet.has(r));
+              if (!allNamed) {
+                // Some of what would end wasn't in the earlier refusal — ask again
+                return { ok: false, error: refusalMsg(wouldEnd.length) };
+              }
+              const { findQuotedYes } = await import("../planning/verify.js");
+              const confirmCheck = await findQuotedYes(db, tester, confirmed_with, at);
+              if (confirmCheck.ok) {
+                // Confirmed: end the commitments/rhythms and continue the forget
+                const { endForgottenCommitmentsAndRhythms } = await import("../coach/accountability-tools.js");
+                // Collect the quote message IDs for the entries that would end
+                const quoteMessageIds: string[] = [];
+                for (const w of wouldEnd) {
+                  const detail = await getAccountabilityDetail(db, w.entryId);
+                  if (detail?.quoteMessageId) quoteMessageIds.push(detail.quoteMessageId);
+                }
+                await endForgottenCommitmentsAndRhythms(db, tester.id, quoteMessageIds, at);
+                // Continue with the rest of the forget flow (don't return)
+              } else {
+                // Confirmation words not found in recent messages
+                return { ok: false, error: refusalMsg(wouldEnd.length) };
+              }
+            } else {
+              // No confirmation: return what would end, so the coach can ask the person
+              return { ok: false, error: refusalMsg(wouldEnd.length) };
+            }
+          }
         }
 
         // #444: what leans on the entries about to go, read while they still exist.
@@ -514,8 +655,8 @@ ${memTree}`;
               tools: [], toolChoice: "none",
               maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
-            // #465 N5: a max_tokens stop means the rewrite was cut off — keep the original.
-            if (rwResp.stopReason === "max_tokens") continue;
+            // #465 N5+N3: a max_tokens stop means the rewrite was cut off — keep the original, record the failure.
+            if (rwResp.stopReason === "max_tokens") { failedRewrites.push(dateStr); continue; }
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
             const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker!, rewritten, fTopics);
@@ -536,8 +677,8 @@ ${memTree}`;
               tools: [], toolChoice: "none",
               maxTokens: CHECKER_EXTENDED_MAX_TOKENS,
             });
-            // #465 N5: a max_tokens stop means the rewrite was cut off — keep the original.
-            if (rwResp.stopReason === "max_tokens") continue;
+            // #465 N3: a max_tokens stop means the rewrite was cut off — record the failure.
+            if (rwResp.stopReason === "max_tokens") { failedRewrites.push(daily.date); continue; }
             const rewritten = rwResp.content.find((b) => b.type === "text")?.text?.trim() ?? "No notable events.";
             const fTopics = await getForgetTopics(db, tester.id);
             const rejection = await doSensitiveCheck(ctx.checker, rewritten, fTopics);
@@ -581,7 +722,15 @@ ${memTree}`;
       ctx.replan?.(tester, at);
 
       const forgetNote = trimmedNote ?? (pageTitles.length ? pageTitles.join("; ") : undefined);
-      return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.`, tester, memoryChanged: true };
+      // #465 F3: when nothing was actually found or removed, say so instead of a false "Forgotten"
+      if (removed.length === 0 && !forgottenMsgIds.length && !forgottenPageIds.length && !forgottenEntryIds.length && failedRewrites.length === 0) {
+        return { ok: true, message: `Nothing found to forget${forgetNote ? ` about "${forgetNote}"` : ""}. It may not be in memory, or try different wording.`, tester };
+      }
+      // #465 N3: when daily summary rewrites failed, report not fully forgotten
+      const partial = failedRewrites.length > 0
+        ? ` Not fully forgotten: daily summaries on ${failedRewrites.join(", ")} still mention it. The topic is noted so it won't appear in new entries.`
+        : "";
+      return { ok: true, message: `Forgotten${removed.length ? `: ${removed.join("; ")}` : ""}${forgetNote ? ` (won't keep: ${forgetNote})` : ""}.${partial}`, tester, memoryChanged: true };
     }
 
     case "add_item": {
@@ -620,24 +769,47 @@ ${memTree}`;
     }
 
     case "close_item": {
-      const { ref, status } = parsed.data as z.infer<typeof schemas.close_item>;
+      const { ref, status, quoted_words } = parsed.data as z.infer<typeof schemas.close_item>;
       const entry = await findEntry(db, tester.id, ref);
       if (!entry) return { ok: false, error: `No entry ${ref} for this tester.` };
+      // #465: commitments and rhythms need the person's own words (quoted_words verified by findQuotedYes)
+      if (entry.type === "commitment" || entry.type === "rhythm") {
+        if (!quoted_words) return { ok: false, error: `Closing a ${entry.type} requires quoted_words: the person's own words saying it's done or they want to stop.` };
+        const { findQuotedYes } = await import("../planning/verify.js");
+        const quoteCheck = await findQuotedYes(db, tester, quoted_words, at);
+        if (!quoteCheck.ok) return { ok: false, error: quoteCheck.error };
+        const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook, { allowAccountability: true });
+        if (!result.ok) return { ok: false, error: result.error };
+        // #465 item 4: ending a commitment also drops its open steps and rhythms
+        if (entry.type === "commitment") {
+          await dropCommitmentDependents(db, entry.id, at);
+        }
+        return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
+      }
       const result = await closeEntry(db, entry, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
     }
 
     case "close_goal": {
-      const { page: ref, status, source_message } = parsed.data as z.infer<typeof schemas.close_goal>;
+      const { page: ref, status, quoted_words } = parsed.data as z.infer<typeof schemas.close_goal>;
       const goalPage = await findPage(db, tester.id, ref);
       if (!goalPage) return { ok: false, error: `No page ${ref} for this tester.` };
       if (goalPage.kind !== "goal") return { ok: false, error: "Only goal pages can be closed this way." };
       if (goalPage.status !== "active") return { ok: false, error: `Goal is already ${goalPage.status}.` };
-      const msg = await findMessage(db, tester, source_message);
-      if (!msg) return { ok: false, error: `Message not found: ${source_message}` };
-      if (msg.direction !== "inbound") return { ok: false, error: "That message is from ZOH, not from them." };
+      // #465: verify the person's words via findQuotedYes (word-boundary matched in recent inbound)
+      const { findQuotedYes } = await import("../planning/verify.js");
+      const quoteCheck = await findQuotedYes(db, tester, quoted_words, at);
+      if (!quoteCheck.ok) return { ok: false, error: quoteCheck.error };
       await updatePage(db, goalPage, { status }, at);
+      // #465 item 3: close_goal cascades to its open commitments, each of which cascades to its dependents
+      const goalEntries = await getEntries(db, goalPage.id);
+      for (const e of goalEntries) {
+        if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
+          await closeEntry(db, e, status, at, { timeZone: tester.timeZone }, ctx.scheduleHook, { allowAccountability: true });
+          await dropCommitmentDependents(db, e.id, at);
+        }
+      }
       return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 
@@ -717,6 +889,40 @@ ${memTree}`;
         return `${loc}${head}${c.text}`;
       });
       return { ok: true, message: `${row.kind} "${row.name ?? row.summary ?? "file"}":\n${lines.join("\n\n")}`, tester };
+    }
+  }
+}
+
+/**
+ * #465 item 4: when a commitment is ended through close_item, drop its open steps
+ * and end rhythms that serve only this commitment. closeEntry already stops scoped
+ * rules and cancels pending wake-ups for the commitment.
+ */
+async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date): Promise<void> {
+  const linked = await db
+    .select({ id: memoryEntries.id, type: memoryEntries.type, status: memoryEntries.status })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntryAccountability.commitmentId, commitmentId),
+      eq(memoryEntries.status, "open"),
+    ));
+  for (const l of linked) {
+    await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, l.id));
+  }
+  // End rhythms that serve only this commitment
+  const rhythms = await db
+    .select({ id: memoryEntries.id, serves: memoryEntryAccountability.servesCommitments })
+    .from(memoryEntries)
+    .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+    .where(and(
+      eq(memoryEntries.type, "rhythm"),
+      eq(memoryEntries.status, "open"),
+    ));
+  for (const r of rhythms) {
+    const serves = r.serves as string[] | null;
+    if (serves && serves.length === 1 && serves[0] === commitmentId) {
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, r.id));
     }
   }
 }
