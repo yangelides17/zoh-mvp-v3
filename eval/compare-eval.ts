@@ -243,7 +243,7 @@ async function runCase(model: ClaudeModel, c: Case): Promise<{ pass: boolean; de
   const details: string[] = [];
   let atoms: Atom[];
   try {
-    atoms = await runCompareStep(model, c.transcript, [], undefined, c.currentEntries);
+    atoms = await runCompareStep(model, c.transcript, undefined, c.currentEntries);
   } catch (err) {
     return { pass: false, details: [`CRASH: ${err instanceof Error ? err.message : String(err)}`] };
   }

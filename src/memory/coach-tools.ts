@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 /** #465 N5: forget-identification and summary rewrites need room beyond the checker's default 256. */
@@ -786,7 +786,7 @@ ${memTree}`;
         if (!result.ok) return { ok: false, error: result.error };
         // #465 item 4: ending a commitment also drops its open steps and rhythms
         if (entry.type === "commitment") {
-          await dropCommitmentDependents(db, entry.id, at);
+          await dropCommitmentDependents(db, entry.id, at, tester.id);
         }
         return { ok: true, message: `Closed ${entryRef(entry.id)}: ${status}.`, tester, memoryChanged: true };
       }
@@ -813,21 +813,23 @@ ${memTree}`;
         const goalEntries = await getEntries(txDb, goalPage.id);
         for (const e of goalEntries) {
           if (e.type === "commitment" && (e.status === "open" || e.status === "paused")) {
-            await closeEntry(txDb, e, status, at, { timeZone: tester.timeZone }, undefined, { allowAccountability: true });
-            await dropCommitmentDependents(txDb, e.id, at);
+            // #465 F18.4: throw on closeEntry failure so the transaction rolls back
+            const result = await closeEntry(txDb, e, status, at, { timeZone: tester.timeZone }, undefined, { allowAccountability: true });
+            if (!result.ok) throw new Error(result.error);
+            await dropCommitmentDependents(txDb, e.id, at, tester.id);
           }
         }
-        // #465 F18: cancel pending schedule entries pointing at the goal page
-        const goalRef = goalPage.id.slice(0, 8);
-        const goalPointers = await txDb.select({ entryId: schedulePointers.entryId })
-          .from(schedulePointers)
-          .where(and(eq(schedulePointers.kind, "memory_page"), eq(schedulePointers.ref, goalRef)));
-        for (const p of goalPointers) {
-          await txDb.update(scheduleEntries)
-            .set({ status: "cancelled", outcome: "goal closed", updatedAt: at })
-            .where(and(eq(scheduleEntries.id, p.entryId), eq(scheduleEntries.status, "pending")));
+        // #465 F18.1: cancel pending schedule entries pointing at rhythms on this goal page
+        const rhythmEntries = goalEntries.filter(e => e.type === "rhythm");
+        for (const r of rhythmEntries) {
+          await cancelPendingEntriesForRef(txDb, tester.id, r.id.slice(0, 8), "memory_entry", "goal closed", at);
         }
+        // #465 F18: cancel pending schedule entries pointing at the goal page
+        // #465 F18.4: filter by tester ID to avoid cancelling another person's entries
+        await cancelPendingEntriesForRef(txDb, tester.id, goalPage.id.slice(0, 8), "memory_page", "goal closed", at);
       });
+      // #465 F18.2: call onAccountabilityChange AFTER the transaction succeeds
+      await ctx.scheduleHook?.onAccountabilityChange?.(db, tester.id, at);
       return { ok: true, message: `Goal "${goalPage.title}" is now ${status}. The nightly pass will review it once.`, tester, memoryChanged: true };
     }
 
@@ -912,36 +914,64 @@ ${memTree}`;
 }
 
 /**
- * #465 item 4: when a commitment is ended through close_item, drop its open steps
+ * #465 item 4: when a commitment is ended through close_item, drop its open/paused steps
  * and end rhythms that serve only this commitment. closeEntry already stops scoped
  * rules and cancels pending wake-ups for the commitment.
+ * #465 F18.1: also cancels pending schedule entries pointing at dropped rhythms.
+ * #465 F18.3: includes paused entries, not just open.
  */
-async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date): Promise<void> {
+async function dropCommitmentDependents(db: Db, commitmentId: string, at: Date, testerId?: string): Promise<void> {
   const linked = await db
     .select({ id: memoryEntries.id, type: memoryEntries.type, status: memoryEntries.status })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(and(
       eq(memoryEntryAccountability.commitmentId, commitmentId),
-      eq(memoryEntries.status, "open"),
+      inArray(memoryEntries.status, ["open", "paused"]),
     ));
   for (const l of linked) {
     await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, l.id));
   }
-  // End rhythms that serve only this commitment
+  // End rhythms that serve only this commitment (not shared with another open commitment)
   const rhythms = await db
     .select({ id: memoryEntries.id, serves: memoryEntryAccountability.servesCommitments })
     .from(memoryEntries)
     .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
     .where(and(
       eq(memoryEntries.type, "rhythm"),
-      eq(memoryEntries.status, "open"),
+      inArray(memoryEntries.status, ["open", "paused"]),
     ));
   for (const r of rhythms) {
     const serves = r.serves as string[] | null;
     if (serves && serves.length === 1 && serves[0] === commitmentId) {
       await db.update(memoryEntries).set({ status: "dropped", updatedAt: at }).where(eq(memoryEntries.id, r.id));
+      // #465 F18.1: cancel pending schedule entries pointing at the dropped rhythm
+      if (testerId) {
+        await cancelPendingEntriesForRef(db, testerId, r.id.slice(0, 8), "memory_entry", "rhythm dropped", at);
+      }
     }
+  }
+}
+
+/**
+ * #465 F18.1 + F18.4: cancel pending schedule entries whose pointer matches a ref,
+ * filtered by tester ID on the schedule_entries table to avoid cross-tester collisions.
+ */
+async function cancelPendingEntriesForRef(
+  db: Db, testerId: string, ref: string,
+  kind: "memory_entry" | "memory_page", outcome: string, at: Date,
+): Promise<void> {
+  const pointers = await db.select({ entryId: schedulePointers.entryId })
+    .from(schedulePointers)
+    .where(and(eq(schedulePointers.kind, kind), eq(schedulePointers.ref, ref)));
+  for (const p of pointers) {
+    await db.update(scheduleEntries)
+      .set({ status: "cancelled", outcome, updatedAt: at })
+      .where(and(
+        eq(scheduleEntries.id, p.entryId),
+        eq(scheduleEntries.testerId, testerId),
+        eq(scheduleEntries.status, "pending"),
+      ));
   }
 }
 

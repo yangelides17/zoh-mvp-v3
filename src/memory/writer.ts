@@ -1018,7 +1018,6 @@ write_daily_summary exactly once (required). Describe the person's day only: wha
 
 interface WriterContextOpts {
   atoms?: Atom[];
-  designRuns?: { id: string; purpose: string; step: string; why: string }[];
   plannerBrief?: string;
 }
 
@@ -1049,10 +1048,7 @@ async function writerContextBlock(db: Db, tester: Tester, date: string, opts: Wr
     dailies.length > 0 ? `LAST ${dailies.length} DAILY SUMMARIES\n${dailyLines.join("\n")}` : "",
   ];
 
-  // #410: design runs and planner briefs from today, so the writer can file durable insights
-  if (opts.designRuns?.length) {
-    // #465 X8: design run sections removed; the writer no longer accepts dr: refs.
-  }
+  // #410: planner briefs from today, so the writer can file durable insights
   if (opts.plannerBrief) {
     sections.push(`PLANNER BRIEF\n${opts.plannerBrief}`);
   }
@@ -1125,12 +1121,10 @@ Output the JSON array only, no other text. If nothing to extract, return [].`;
 export async function runCompareStep(
   model: ClaudeModel,
   transcript: string,
-  designRuns: { id: string; purpose: string; step: string; why: string }[],
   fileChunkTexts: { ref: string; heading: string; text: string }[] | undefined,
   currentEntries: string,
 ): Promise<Atom[]> {
   const extra: string[] = [];
-  // #465 X8: design run context removed; the writer no longer accepts dr: refs.
   if (fileChunkTexts?.length) {
     extra.push(`NEW FILE CHUNKS TODAY:\n${fileChunkTexts.map((c) => `${c.ref} [${c.heading}]: ${c.text.slice(0, 300)}`).join("\n")}\nFor files, extract structure (sections, counts), not every line.`);
   }
@@ -1356,11 +1350,11 @@ export async function fileCall(
   const currentEntries = await buildCompareInput(db, tester, [], { extraText: callText });
   let atoms: Atom[] = [];
   try {
-    atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
+    atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, undefined, currentEntries);
   } catch (firstErr) {
     log?.error({ contact: maskNumber(tester.phone), err: firstErr instanceof Error ? firstErr.message : String(firstErr) }, "Call compare step failed; retrying");
     try {
-      atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, [], undefined, currentEntries);
+      atoms = await runCompareStep(writerModel, transcript + `\n\nTHE APPROVED CARD\n${call.card}`, undefined, currentEntries);
     } catch (retryErr) {
       log?.error({ contact: maskNumber(tester.phone), err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Call compare step failed after retry; proceeding without atoms");
     }
@@ -1456,9 +1450,6 @@ export async function writeDay(
   // Collect inbound message IDs for source validation
   const inboundMsgIds = new Set(texts.filter((m) => m.direction === "inbound").map((m) => m.id));
 
-  // #445: steps are designed by the planning pass and filed as entries, so there are no design runs to file from.
-  const designRuns: { id: string; purpose: string; step: string; why: string }[] = [];
-
   const [briefRow] = await db.select().from(plannerBriefs)
     .where(eq(plannerBriefs.testerId, tester.id))
     .orderBy(desc(plannerBriefs.at)).limit(1);
@@ -1485,11 +1476,11 @@ export async function writeDay(
 
   let atoms: Atom[] = [];
   try {
-    atoms = await runCompareStep(writerModel, transcript, designRuns, fileChunkTexts, currentEntries);
+    atoms = await runCompareStep(writerModel, transcript, fileChunkTexts, currentEntries);
   } catch (err) {
     // Retry once on parse failure or cutoff
     try {
-      atoms = await runCompareStep(writerModel, transcript, designRuns, fileChunkTexts, currentEntries);
+      atoms = await runCompareStep(writerModel, transcript, fileChunkTexts, currentEntries);
     } catch (retryErr) {
       log?.error({ contact: maskNumber(tester.phone), date, err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, "Compare step failed after retry");
       throw new Error("Compare step failed after retry");
@@ -1567,7 +1558,7 @@ export async function writeDay(
     mediaOnlyMessageIds, todayFileRefs,
   };
 
-  const contextOpts: WriterContextOpts = { atoms, designRuns, plannerBrief: briefForDay };
+  const contextOpts: WriterContextOpts = { atoms, plannerBrief: briefForDay };
   const system: Anthropic.TextBlockParam[] = [
     { type: "text", text: WRITER_INSTRUCTIONS, cache_control: { type: "ephemeral" } },
     { type: "text", text: await writerContextBlock(db, tester, date, contextOpts) },

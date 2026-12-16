@@ -4,18 +4,19 @@
  * Tests written first (failing), then each fix applied.
  */
 import { readFileSync } from "node:fs";
-import { describe, it, expect, beforeEach } from "vitest";
-import { eq, and, inArray } from "drizzle-orm";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { makeDb, seedCommitment, seedStep, FakeClaudeModel } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
-  memoryEntries, memoryEntryAccountability, memoryPages,
+  memoryEntries, memoryPages,
   messages, plans, scheduleEntries, schedulePointers,
   testers, type Tester,
 } from "../src/db/schema.js";
-import { addEntry, closeEntry, createPage, getEntries, deleteMemoryKeepAccountability } from "../src/memory/store.js";
+import { addEntry, addAccountabilityDetail, createPage, deleteMemoryKeepAccountability } from "../src/memory/store.js";
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import { renderPageForCoach } from "../src/memory/writer.js";
+import type { ScheduleHook } from "../src/memory/store.js";
 
 let db: Db;
 let tester: Tester;
@@ -99,6 +100,161 @@ describe("F18 · close_goal transaction and schedule cancellation", () => {
     const [pe] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, schedEntry!.id));
     expect(pe!.status).toBe("cancelled");
   });
+
+  // ── F18.1: cancel rhythm texts too ──
+
+  it("closing a goal cancels pending schedule entries pointing at rhythms on the goal page", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    // Create a pending schedule entry that points at the rhythm (memory_entry pointer)
+    const dueAt = new Date("2026-12-02T14:00:00Z");
+    const tooLateAt = new Date("2026-12-02T16:00:00Z");
+    const [rhythmSchedEntry] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt, tooLateAt, purpose: "Rhythm reminder", why: "test",
+      createdBy: "planner", status: "pending", createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    await db.insert(schedulePointers).values({
+      entryId: rhythmSchedEntry!.id, kind: "memory_entry", ref: committed.rhythm.id.slice(0, 8),
+    });
+
+    // The person says "I'm done with reading"
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I'm done with reading", createdAt: new Date("2026-12-01T14:00:00Z"),
+    });
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "close_goal", {
+      page: `p:${committed.goal.id.slice(0, 8)}`,
+      status: "done",
+      quoted_words: "I'm done with reading",
+    }, { at: new Date("2026-12-01T14:01:00Z"), budget, checker });
+
+    expect(result.ok).toBe(true);
+
+    // The rhythm's pending schedule entry must be cancelled
+    const [pe] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, rhythmSchedEntry!.id));
+    expect(pe!.status).toBe("cancelled");
+  });
+
+  // ── F18.2: onAccountabilityChange called after transaction ──
+
+  it("calls scheduleHook.onAccountabilityChange after the transaction", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I'm done with reading", createdAt: new Date("2026-12-01T14:00:00Z"),
+    });
+
+    const onAccountabilityChange = vi.fn(async () => {});
+    const scheduleHook: ScheduleHook = { onAccountabilityChange };
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const at = new Date("2026-12-01T14:01:00Z");
+    const result = await runMemoryTool(db, tester, "close_goal", {
+      page: `p:${committed.goal.id.slice(0, 8)}`,
+      status: "done",
+      quoted_words: "I'm done with reading",
+    }, { at, budget, checker, scheduleHook });
+
+    expect(result.ok).toBe(true);
+    expect(onAccountabilityChange).toHaveBeenCalledOnce();
+    expect(onAccountabilityChange).toHaveBeenCalledWith(db, tester.id, at);
+  });
+
+  // ── F18.3: dropCommitmentDependents drops paused entries ──
+
+  it("closing a commitment drops its paused rhythms too", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    // Pause the rhythm
+    await db.update(memoryEntries)
+      .set({ status: "paused", updatedAt: baseNow })
+      .where(eq(memoryEntries.id, committed.rhythm.id));
+
+    // Close the commitment via close_goal
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I'm done with reading", createdAt: new Date("2026-12-01T14:00:00Z"),
+    });
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "close_goal", {
+      page: `p:${committed.goal.id.slice(0, 8)}`,
+      status: "done",
+      quoted_words: "I'm done with reading",
+    }, { at: new Date("2026-12-01T14:01:00Z"), budget, checker });
+
+    expect(result.ok).toBe(true);
+
+    // The paused rhythm must be dropped
+    const [rhythm] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, committed.rhythm.id));
+    expect(rhythm!.status).toBe("dropped");
+  });
+
+  // ── F18.4: throw on closeEntry failure, filter by tester ID ──
+
+  it("close_goal cancels schedule entries only for this tester, not others with the same ref prefix", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+
+    // Create a second tester (no goalSlug to avoid FK issues)
+    const [tester2] = await db.insert(testers).values({
+      phone: "+19085550200",
+      name: "Bob",
+      timeZone: "America/New_York",
+      timeZoneStatus: "confirmed",
+      phase: "active",
+      consentAt: new Date("2026-11-01T12:00:00Z"),
+      contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+    }).returning();
+
+    const goalRef = committed.goal.id.slice(0, 8);
+
+    // Create pending entries for both testers with the same ref
+    const dueAt = new Date("2026-12-02T14:00:00Z");
+    const tooLateAt = new Date("2026-12-02T16:00:00Z");
+    const [t1Entry] = await db.insert(scheduleEntries).values({
+      testerId: tester.id, dueAt, tooLateAt, purpose: "Check-in", why: "test",
+      createdBy: "planner", status: "pending", createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    await db.insert(schedulePointers).values({
+      entryId: t1Entry!.id, kind: "memory_page", ref: goalRef,
+    });
+    const [t2Entry] = await db.insert(scheduleEntries).values({
+      testerId: tester2!.id, dueAt, tooLateAt, purpose: "Check-in", why: "test",
+      createdBy: "planner", status: "pending", createdAt: baseNow, updatedAt: baseNow,
+    }).returning();
+    await db.insert(schedulePointers).values({
+      entryId: t2Entry!.id, kind: "memory_page", ref: goalRef,
+    });
+
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100",
+      content: "I'm done with reading", createdAt: new Date("2026-12-01T14:00:00Z"),
+    });
+
+    const checker = new FakeClaudeModel("SAFE");
+    const budget: LookupBudget = { lookups: 0, searches: 0 };
+    const result = await runMemoryTool(db, tester, "close_goal", {
+      page: `p:${goalRef}`,
+      status: "done",
+      quoted_words: "I'm done with reading",
+    }, { at: new Date("2026-12-01T14:01:00Z"), budget, checker });
+
+    expect(result.ok).toBe(true);
+
+    // Tester 1's entry is cancelled
+    const [pe1] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, t1Entry!.id));
+    expect(pe1!.status).toBe("cancelled");
+
+    // Tester 2's entry is NOT cancelled
+    const [pe2] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.id, t2Entry!.id));
+    expect(pe2!.status).toBe("pending");
+  });
 });
 
 // ── F19: paused entries show on pages the coach opens ──
@@ -142,38 +298,84 @@ describe("N30 · close_item refuses milestones", () => {
   });
 });
 
-// ── X8: dr: refs are banned from the writer's prompt ──
+// ── X8: designRuns parameter removed from writer ──
 
-describe("X8 · no dr: refs in writer prompts", () => {
-  it("writer.ts contains no 'dr: ref' text", () => {
-    const writerSource = readFileSync("src/memory/writer.ts", "utf8");
-    expect(writerSource.match(/\bdr: ref\b/)).toBeNull();
+describe("X8 · designRuns cleanup", () => {
+  it("runCompareStep does not accept a designRuns parameter", async () => {
+    const { runCompareStep } = await import("../src/memory/writer.js");
+    // After cleanup, runCompareStep takes 4 params (model, transcript, fileChunkTexts, currentEntries)
+    // Before cleanup it took 5 (model, transcript, designRuns, fileChunkTexts, currentEntries)
+    expect(runCompareStep.length).toBe(4);
   });
 
-  it("writer.ts contains no 'dr:' ref handling", () => {
+  it("WriterContextOpts has no designRuns field", () => {
     const writerSource = readFileSync("src/memory/writer.ts", "utf8");
-    // No designRunRef function or dr: source validation
-    expect(writerSource).not.toContain("designRunRef");
-    expect(writerSource).not.toContain("designRunIds");
+    // The interface should not contain designRuns
+    const ifaceStart = writerSource.indexOf("interface WriterContextOpts");
+    const ifaceEnd = writerSource.indexOf("}", ifaceStart);
+    const ifaceBody = writerSource.slice(ifaceStart, ifaceEnd);
+    expect(ifaceBody).not.toContain("designRuns");
   });
 });
 
-// ── X9: deleteMemoryKeepAccountability deletes children before parents ──
+// ── X9: deleteMemoryKeepAccountability keeps commitments, drops empty pages ──
 
-describe("X9 · rebuild page delete sorts children first", () => {
-  it("the page-delete sort uses tier (not a constant 0)", () => {
-    // The bug: sort((a, b) => { return 0; }) — always returns 0, so the sort is a no-op.
-    // The fix: sort by tier descending (higher tier = children first).
-    // This test reads the source to verify the sort is not a constant 0.
-    const source = readFileSync("src/memory/store.ts", "utf8");
-    // The pagesToCheck sort must use tier, not return 0
-    const leafFirst = source.indexOf("Delete leaf-first");
-    expect(leafFirst).toBeGreaterThan(0);
-    const sortIdx = source.indexOf(".sort(", leafFirst);
-    expect(sortIdx).toBeGreaterThan(leafFirst);
-    const nearby = source.slice(sortIdx, sortIdx + 80);
-    expect(nearby).toContain("tier");
-    expect(nearby).not.toContain("return 0");
+describe("X9 · deleteMemoryKeepAccountability functional test", () => {
+  it("keeps commitment page and to-do, deletes empty area and empty project", async () => {
+    // Create the tree: root → area → goal (with commitment + to-do) + empty project
+    const { ensureRequiredPages } = await import("../src/memory/store.js");
+    const { root } = await ensureRequiredPages(db, tester, baseNow);
+
+    // Area page with a goal that has accountability entries
+    const areaResult = await createPage(db, tester.id, { kind: "area", title: "Life", parentId: root.id }, baseNow);
+    if (!areaResult.ok) throw new Error(areaResult.error);
+    const area = areaResult.value;
+
+    const goalResult = await createPage(db, tester.id, { kind: "goal", title: "Read more", parentId: area.id }, baseNow);
+    if (!goalResult.ok) throw new Error(goalResult.error);
+    const goal = goalResult.value;
+
+    const [sourceMsg] = await db.select().from(messages).where(eq(messages.contactNumber, tester.phone)).limit(1);
+    const commitment = await addEntry(db, { pageId: goal.id, testerId: tester.id, type: "commitment", text: "Read 10 pages daily", sourceMessageId: sourceMsg!.id }, baseNow);
+    await addAccountabilityDetail(db, commitment.id, tester.id, { quotedYes: "I will", quoteMessageId: sourceMsg!.id, routeVersion: 0 });
+
+    const todo = await addEntry(db, { pageId: goal.id, testerId: tester.id, type: "todo", text: "Buy the book", when: "2026-12-05", sourceMessageId: sourceMsg!.id }, baseNow);
+    await addAccountabilityDetail(db, todo.id, tester.id, { commitmentId: commitment.id });
+
+    // Empty area with an empty goal page inside it (no entries in either)
+    const emptyAreaResult = await createPage(db, tester.id, { kind: "area", title: "Empty Area", parentId: root.id }, baseNow);
+    if (!emptyAreaResult.ok) throw new Error(emptyAreaResult.error);
+    const emptyArea = emptyAreaResult.value;
+
+    const emptyGoalResult = await createPage(db, tester.id, { kind: "goal", title: "Empty Goal", parentId: emptyArea.id }, baseNow);
+    if (!emptyGoalResult.ok) throw new Error(emptyGoalResult.error);
+    const emptyGoal = emptyGoalResult.value;
+
+    // Also an empty project (tier 1, no children) to test a pure leaf deletion
+    const emptyProjectResult = await createPage(db, tester.id, { kind: "project", title: "Empty Project", parentId: root.id }, baseNow);
+    if (!emptyProjectResult.ok) throw new Error(emptyProjectResult.error);
+    const emptyProject = emptyProjectResult.value;
+
+    // Run deleteMemoryKeepAccountability
+    await deleteMemoryKeepAccountability(db, tester.id);
+
+    // The commitment page and its to-do survive
+    const [commitmentRow] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, commitment.id));
+    expect(commitmentRow).toBeDefined();
+    const [todoRow] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, todo.id));
+    expect(todoRow).toBeDefined();
+    const [goalRow] = await db.select().from(memoryPages).where(eq(memoryPages.id, goal.id));
+    expect(goalRow).toBeDefined();
+
+    // The empty project is deleted (pure leaf, no entries)
+    const [emptyProjectRow] = await db.select().from(memoryPages).where(eq(memoryPages.id, emptyProject.id));
+    expect(emptyProjectRow).toBeUndefined();
+
+    // The empty area is deleted once its child (empty goal) was deleted first
+    const [emptyGoalRow] = await db.select().from(memoryPages).where(eq(memoryPages.id, emptyGoal.id));
+    expect(emptyGoalRow).toBeUndefined();
+    const [emptyAreaRow] = await db.select().from(memoryPages).where(eq(memoryPages.id, emptyArea.id));
+    expect(emptyAreaRow).toBeUndefined();
   });
 });
 

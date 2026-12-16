@@ -3630,9 +3630,16 @@
     {
       "text": "goal closed",
       "file": "src/memory/coach-tools.ts",
-      "where": "runMemoryTool > outcome",
+      "where": "runMemoryTool",
       "kind": "tool result",
-      "change": "new"
+      "change": "moved from src/memory/coach-tools.ts (runMemoryTool > outcome)"
+    },
+    {
+      "text": "goal closed",
+      "file": "src/memory/coach-tools.ts",
+      "where": "runMemoryTool",
+      "kind": "tool result",
+      "change": "moved from src/memory/coach-tools.ts (runMemoryTool > outcome)"
     },
     {
       "text": "Goal \"${goalPage.title}\" is now ${status}. The nightly pass will review it once.",
@@ -3771,6 +3778,13 @@
       "text": "${row.kind} \"${row.name ?? row.summary ?? \"file\"}\":",
       "file": "src/memory/coach-tools.ts",
       "where": "runMemoryTool > message",
+      "kind": "tool result",
+      "change": "new"
+    },
+    {
+      "text": "rhythm dropped",
+      "file": "src/memory/coach-tools.ts",
+      "where": "dropCommitmentDependents",
       "kind": "tool result",
       "change": "new"
     },
