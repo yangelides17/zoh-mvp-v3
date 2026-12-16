@@ -25,6 +25,7 @@ export interface RouteFacts {
   amountDone: number | null;
   amountTarget: number | null;
   amountLabel: string | null;
+  measureDirection: string | null;
   daysLeft: number | null;
   recentPace7d: number | null;
 }
@@ -44,7 +45,7 @@ export async function computeRouteFacts(
       if (c.entry.status !== "open") continue;
       const ms = await getCurrentMilestone(db, c.entry.id);
       if (!ms) {
-        facts.push({ commitmentId: c.entry.id, milestoneText: null, amountDone: null, amountTarget: null, amountLabel: null, daysLeft: null, recentPace7d: null });
+        facts.push({ commitmentId: c.entry.id, milestoneText: null, amountDone: null, amountTarget: null, amountLabel: null, measureDirection: null, daysLeft: null, recentPace7d: null });
         continue;
       }
 
@@ -74,11 +75,12 @@ export async function computeRouteFacts(
 
         if (isThreshold) {
           // F25: threshold — use the best value (best = closest to target direction)
+          // null when nothing is logged yet (not 0, which would look finished for lower-is-better)
           const values = logs.map((l) => parseFloat(l.val ?? "0"));
           if (values.length > 0) {
             amountDone = lowerIsBetter ? Math.min(...values) : Math.max(...values);
           } else {
-            amountDone = 0;
+            amountDone = null;
           }
         } else {
           // total — sum all logs
@@ -93,7 +95,7 @@ export async function computeRouteFacts(
           const recentValues = recentLogs.map((l) => parseFloat(l.val ?? "0"));
           recentPace7d = recentValues.length > 0
             ? (lowerIsBetter ? Math.min(...recentValues) : Math.max(...recentValues))
-            : 0;
+            : null;
         } else {
           recentPace7d = recentLogs.reduce((s, l) => s + parseFloat(l.val ?? "0"), 0);
         }
@@ -109,7 +111,7 @@ export async function computeRouteFacts(
       facts.push({
         commitmentId: c.entry.id,
         milestoneText: ms.entry.text,
-        amountDone, amountTarget, amountLabel, daysLeft, recentPace7d,
+        amountDone, amountTarget, amountLabel, measureDirection: ms.detail.measureDirection ?? null, daysLeft, recentPace7d,
       });
     }
   }

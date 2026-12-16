@@ -633,6 +633,12 @@
         "reason": {
           "type": "string"
         },
+        "quoted_yes": {
+          "type": "string"
+        },
+        "source_message": {
+          "type": "string"
+        },
         "seen_version": {
           "type": "integer"
         }
@@ -641,6 +647,7 @@
         "commitment_id",
         "milestone_label",
         "reason",
+        "quoted_yes",
         "seen_version"
       ]
     }

@@ -149,7 +149,7 @@ function formatGoalFull(gv: GoalPageView, date: string): string {
         const measure = ms.detail.measureType
           ? ` [${ms.detail.measureType}: ${ms.detail.measureAmount ?? "?"} ${ms.detail.measureLabel ?? ""}]`
           : "";
-        lines.push(`    ${ms.label}: ${ms.entry.text}${datePart}${measure}${status}${current}`);
+        lines.push(`    ${ms.label} [${entryRef(ms.entry.id)}]: ${ms.entry.text}${datePart}${measure}${status}${current}`);
       }
     }
   }

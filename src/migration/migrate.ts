@@ -528,9 +528,12 @@ async function migratePlans(
 
   // Milestone from plan.destination
   if (firstPlan.destination) {
+    // Use the current route version so this works even if the commitment already has milestones
+    const { getRouteVersion: grv } = await import("../memory/milestone-tools.js");
+    const currentVersion = await grv(db, commitmentEntry.id);
     const msResult = await insertMilestone(db, {
       commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id,
-      afterLabel: null, beforeLabel: null, text: firstPlan.destination, seenVersion: 0,
+      afterLabel: null, beforeLabel: null, text: firstPlan.destination, seenVersion: currentVersion,
     });
     if (msResult.ok) result.milestones++;
   }

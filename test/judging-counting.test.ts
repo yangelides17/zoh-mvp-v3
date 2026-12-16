@@ -436,7 +436,7 @@ describe("case 10: forgetting", () => {
     const c = await commit();
     await insertMilestone(db, { commitmentId: c.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "Section 2", seenVersion: 0 });
     const reached = await log("Finished module 9, that's section 2", { milestoneId: (await getMilestonesForCommitment(db, c.id))[0]!.entry.id });
-    const closed = await closeMilestone(db, { commitmentId: c.id, milestoneLabel: "M1", logEntryId: reached.id, seenVersion: 1 });
+    const closed = await closeMilestone(db, { commitmentId: c.id, milestoneLabel: "M1", logEntryId: reached.id, seenVersion: 1, now: new Date("2026-12-15T15:00:00Z"), timeZone: "America/New_York" });
     expect(closed.ok).toBe(true);
     expect((await getMilestonesForCommitment(db, c.id))[0]!.entry.status).toBe("done");
 

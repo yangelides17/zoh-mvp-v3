@@ -348,7 +348,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const found = scan();
   if (process.argv.includes("--write")) {
     const inv = rebuild(found, readOrNone());
-    writeFileSync(INVENTORY_PATH, `${JSON.stringify(inv, null, 1)}\n`);
+    writeFileSync(INVENTORY_PATH, `${JSON.stringify(inv, null, 2)}\n`);
     const counts: Record<string, number> = {};
     for (const e of inv.entries) counts[e.kind] = (counts[e.kind] ?? 0) + 1;
     console.log(`${inv.entries.length} lines written to docs/prompt-inventory.json`, counts);

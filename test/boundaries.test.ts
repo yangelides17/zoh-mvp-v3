@@ -336,12 +336,11 @@ describe("G12 · stall counts from when the milestone became current (F24, PR7)"
     });
 
     // Close M1 by directly marking it done with closedOn = "2026-12-01"
-    // (closeMilestone uses new Date() internally, so we set it directly for boundary control)
     const milestones = await getMilestonesForCommitment(db, cid);
     const m1Id = milestones[0]!.entry.id;
     await db.update(memoryEntries).set({ status: "done", updatedAt: baseNow }).where(eq(memoryEntries.id, m1Id));
     const { updateAccountabilityDetail } = await import("../src/memory/store.js");
-    await updateAccountabilityDetail(db, m1Id, { closedOn: "2026-12-01", orderKey: null });
+    await updateAccountabilityDetail(db, m1Id, { closedOn: "2026-12-01" });
 
     // M2 is now current; check stall signal — should NOT be stalled (became current today)
     const { checkStallSignal } = await import("../src/memory/views.js");
@@ -487,5 +486,298 @@ describe("F22 · milestone rules in planner needs (PR7)", () => {
     // The portrait should include the milestone rule with its id
     expect(result.text).toContain("rule_id");
     expect(result.text).toContain("Milestone rules due today");
+  });
+});
+
+// ── Issue 1: labels don't shift on close/drop ─────────────────────────
+
+describe("labels stay stable after close (issue 1, PR7)", () => {
+  it("closing M1 keeps M2 and M3 labels unchanged", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 0,
+      milestones: [
+        { text: "ch1" }, { text: "ch2" }, { text: "ch3" },
+      ],
+    });
+    const before = await getMilestonesForCommitment(db, cid);
+    expect(before.map((m) => `${m.label}:${m.entry.text}`)).toEqual(["M1:ch1", "M2:ch2", "M3:ch3"]);
+
+    // Create a log linked to M1 and close it
+    const log = await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "log",
+      text: "done ch1", when: "2026-12-01", sourceMessageId: committed.yes.id,
+    }, baseNow);
+    await addAccountabilityDetail(db, log.id, tester.id, { logMilestoneId: before[0]!.entry.id, commitmentId: cid });
+    const closeResult = await closeMilestone(db, {
+      commitmentId: cid, milestoneLabel: "M1", logEntryId: log.id,
+      seenVersion: 1, now: baseNow, timeZone: "America/New_York",
+    });
+    expect(closeResult.ok).toBe(true);
+
+    // After closing M1, labels should still be M1(done):ch1, M2:ch2, M3:ch3
+    const after = await getMilestonesForCommitment(db, cid);
+    expect(after.map((m) => `${m.label}:${m.entry.text}:${m.entry.status}`))
+      .toEqual(["M1:ch1:done", "M2:ch2:open", "M3:ch3:open"]);
+  });
+});
+
+// ── Issue 2: close_milestone validates the log ────────────────────────
+
+describe("close_milestone log validation (issue 2, PR7)", () => {
+  it("rejects a log that belongs to a different milestone", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 0, milestones: [{ text: "ch1" }, { text: "ch2" }],
+    });
+    const ms = await getMilestonesForCommitment(db, cid);
+
+    // Log linked to M2
+    const log = await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "log",
+      text: "walked", when: "2026-12-01", sourceMessageId: committed.yes.id,
+    }, baseNow);
+    await addAccountabilityDetail(db, log.id, tester.id, { logMilestoneId: ms[1]!.entry.id, commitmentId: cid });
+
+    // Try to close M1 with M2's log → refused
+    const result = await closeMilestone(db, {
+      commitmentId: cid, milestoneLabel: "M1", logEntryId: log.id,
+      seenVersion: 1, now: baseNow, timeZone: "America/New_York",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("not linked to this milestone");
+  });
+
+  it("one log can't close two milestones", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 0, milestones: [{ text: "ch1" }, { text: "ch2" }],
+    });
+    const ms = await getMilestonesForCommitment(db, cid);
+
+    const log = await addEntry(db, {
+      pageId: committed.goal.id, testerId: tester.id, type: "log",
+      text: "did ch1", when: "2026-12-01", sourceMessageId: committed.yes.id,
+    }, baseNow);
+    await addAccountabilityDetail(db, log.id, tester.id, { logMilestoneId: ms[0]!.entry.id, commitmentId: cid });
+
+    // Close M1 → ok
+    const r1 = await closeMilestone(db, {
+      commitmentId: cid, milestoneLabel: "M1", logEntryId: log.id,
+      seenVersion: 1, now: baseNow, timeZone: "America/New_York",
+    });
+    expect(r1.ok).toBe(true);
+
+    // Try to close M2 with the same log (re-linked via update) → refused
+    const { updateAccountabilityDetail: uad } = await import("../src/memory/store.js");
+    await uad(db, log.id, { logMilestoneId: ms[1]!.entry.id });
+    const r2 = await closeMilestone(db, {
+      commitmentId: cid, milestoneLabel: "M2", logEntryId: log.id,
+      seenVersion: r1.ok ? r1.newVersion! : 2, now: baseNow, timeZone: "America/New_York",
+    });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error).toContain("already closed another");
+  });
+});
+
+// ── Issue 3: milestone e: refs in data block ──────────────────────────
+
+describe("milestone e: refs visible in accountability block (issue 3, PR7)", () => {
+  it("each milestone line shows its e: ref", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: committed.commitment.id, goalPageId: committed.goal.id,
+      seenVersion: 0, milestones: [{ text: "Alpha" }, { text: "Beta" }],
+    });
+    const block = await accountabilityBlock(db, tester, baseNow);
+    // Each milestone line should have [e:xxxxxxxx]
+    expect(block).toMatch(/M1 \[e:[a-f0-9]{8}\]: Alpha/);
+    expect(block).toMatch(/M2 \[e:[a-f0-9]{8}\]: Beta/);
+  });
+});
+
+// ── Issue 5: refused call doesn't bump route_version ──────────────────
+
+describe("refusal changes nothing (issue 5, PR7)", () => {
+  it("a refused closeMilestone leaves route_version unchanged", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    const cid = committed.commitment.id;
+    await setRoute(db, {
+      testerId: tester.id, commitmentId: cid, goalPageId: committed.goal.id,
+      seenVersion: 0, milestones: [{ text: "ch1" }],
+    });
+
+    const { getRouteVersion } = await import("../src/memory/milestone-tools.js");
+    const vBefore = await getRouteVersion(db, cid);
+
+    // Try to close with a non-existent log → refused
+    const result = await closeMilestone(db, {
+      commitmentId: cid, milestoneLabel: "M1", logEntryId: "00000000-0000-0000-0000-000000000000",
+      seenVersion: vBefore, now: baseNow, timeZone: "America/New_York",
+    });
+    expect(result.ok).toBe(false);
+
+    // Version should not have changed
+    const vAfter = await getRouteVersion(db, cid);
+    expect(vAfter).toBe(vBefore);
+  });
+});
+
+// ── Issue 6: set_route input validation ───────────────────────────────
+
+describe("set_route validates inputs (issue 6, PR7)", () => {
+  it("rejects an invalid date format", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "yes let's go", createdAt: baseNow,
+    });
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone,
+      content: "proposal", createdAt: new Date(baseNow.getTime() - 1000),
+      sentAt: new Date(baseNow.getTime() - 1000),
+    });
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+    const result = await runTool(db, state, "set_route", {
+      commitment_id: committed.commitment.id.slice(0, 8),
+      quoted_yes: "yes let's go",
+      seen_version: 0,
+      milestones: [{ text: "Bad date", by: "next week" }],
+    }, baseNow);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("YYYY-MM-DD");
+  });
+
+  it("rejects a closed commitment", async () => {
+    const committed = await seedCommitment(db, tester, baseNow);
+    await db.update(memoryEntries).set({ status: "done" }).where(eq(memoryEntries.id, committed.commitment.id));
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "yes", createdAt: baseNow,
+    });
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone,
+      content: "q", createdAt: new Date(baseNow.getTime() - 1000),
+      sentAt: new Date(baseNow.getTime() - 1000),
+    });
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+    const result = await runTool(db, state, "set_route", {
+      commitment_id: committed.commitment.id.slice(0, 8),
+      quoted_yes: "yes",
+      seen_version: 0,
+      milestones: [{ text: "M1" }],
+    }, baseNow);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("not open");
+  });
+});
+
+// ── Issue 8: lower-is-better with no logs ─────────────────────────────
+
+describe("F25 no-logs shows null, not 0 (issue 8, PR7)", () => {
+  it("no logs: amountDone is null, not 0", async () => {
+    const committed = await seedCommitment(db, tester2, baseNow);
+    const cid = committed.commitment.id;
+    await insertMilestone(db, {
+      testerId: tester2.id, commitmentId: cid, text: "5K under 25",
+      afterLabel: null, beforeLabel: null, goalPageId: committed.goal.id,
+      measure: { type: "threshold", label: "min", amount: 25, direction: "lower" },
+      date: { by: "2027-03-01" }, seenVersion: 0,
+    });
+    const { computeRouteFacts } = await import("../src/planning/risk.js");
+    const facts = await computeRouteFacts(db, tester2.id, "2026-12-01");
+    expect(facts[0]!.amountDone).toBeNull();
+  });
+});
+
+// ── Full lifecycle: set → log → close M1 → close M2 ──────────────────
+
+describe("full milestone lifecycle through runTool (PR7)", () => {
+  it("set route, log, close M1, close M2 — labels stable throughout", async () => {
+    // Setup: inbound yes message
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: tester.phone,
+      content: "here's the plan", createdAt: new Date(baseNow.getTime() - 2000),
+      sentAt: new Date(baseNow.getTime() - 2000),
+    });
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: tester.phone,
+      content: "sounds good, let's do two chapters", createdAt: new Date(baseNow.getTime() - 1000),
+    });
+    const committed = await seedCommitment(db, tester, new Date(baseNow.getTime() - 60000));
+    const state = { tester, today: "2026-12-01", committed: true } as CoachState;
+    const cRef = committed.commitment.id.slice(0, 8);
+
+    // Step 1: set route with 2 milestones
+    const r1 = await runTool(db, state, "set_route", {
+      commitment_id: cRef, quoted_yes: "let's do two chapters",
+      seen_version: 0,
+      milestones: [
+        { text: "Read ch1", by: "2027-01-15" },
+        { text: "Read ch2", by: "2027-02-15" },
+      ],
+    }, baseNow);
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    expect(r1.message).toContain("route_version:");
+    const v1 = parseInt(r1.message.match(/route_version: (\d+)/)![1]!);
+
+    // Read the data block to get the milestone e: refs
+    const block1 = await accountabilityBlock(db, tester, baseNow);
+    const m1Ref = block1.match(/M1 \[e:([a-f0-9]{8})\]/)![1]!;
+    const m2Ref = block1.match(/M2 \[e:([a-f0-9]{8})\]/)![1]!;
+
+    // Step 2: log progress toward M1 via add_log
+    const logResult = await runTool(db, state, "add_log", {
+      milestone: m1Ref,
+      amount_value: "1",
+      amount_label: "chapters",
+    }, baseNow);
+    expect(logResult.ok).toBe(true);
+
+    // Extract the log's e: ref from the result
+    const logRef = (logResult as { ok: true; message: string }).message.match(/e:([a-f0-9]{8})/)![1]!;
+
+    // Step 3: close M1
+    const r3 = await runTool(db, state, "close_milestone", {
+      commitment_id: cRef, milestone_label: "M1",
+      log_entry_id: logRef, seen_version: v1,
+    }, baseNow);
+    expect(r3.ok).toBe(true);
+    if (!r3.ok) return;
+    expect(r3.message).toContain("route_version:");
+    const v2 = parseInt(r3.message.match(/route_version: (\d+)/)![1]!);
+    expect(v2).toBe(v1 + 1);
+
+    // After closing M1, labels should still be M1(done) and M2(open)
+    const block2 = await accountabilityBlock(db, tester, baseNow);
+    expect(block2).toMatch(/M1.*ch1.*done/);
+    expect(block2).toMatch(/M2.*ch2.*← current/);
+
+    // Step 4: log toward M2
+    const log2 = await runTool(db, state, "add_log", {
+      milestone: m2Ref,
+      amount_value: "1",
+      amount_label: "chapters",
+    }, baseNow);
+    expect(log2.ok).toBe(true);
+    const logRef2 = (log2 as { ok: true; message: string }).message.match(/e:([a-f0-9]{8})/)![1]!;
+
+    // Step 5: close M2 with the new version
+    const r5 = await runTool(db, state, "close_milestone", {
+      commitment_id: cRef, milestone_label: "M2",
+      log_entry_id: logRef2, seen_version: v2,
+    }, baseNow);
+    expect(r5.ok).toBe(true);
+
+    // Both done, labels unchanged
+    const after = await getMilestonesForCommitment(db, committed.commitment.id);
+    expect(after.map((m) => `${m.label}:${m.entry.status}`)).toEqual(["M1:done", "M2:done"]);
   });
 });

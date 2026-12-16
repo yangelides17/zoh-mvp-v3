@@ -30,6 +30,7 @@ export interface MilestoneOrderResult {
   ok: true;
   milestones: MilestoneView[];
   newMilestone?: MilestoneView;
+  newVersion?: number;
 }
 
 export interface MilestoneError {
@@ -118,7 +119,7 @@ export async function getCommitmentsForGoal(
 }
 
 /** Get the route version for a commitment. */
-async function getRouteVersion(db: Db, commitmentId: string): Promise<number> {
+export async function getRouteVersion(db: Db, commitmentId: string): Promise<number> {
   const [row] = await db
     .select({ routeVersion: memoryEntryAccountability.routeVersion })
     .from(memoryEntryAccountability)
@@ -128,37 +129,34 @@ async function getRouteVersion(db: Db, commitmentId: string): Promise<number> {
 }
 
 /**
- * Atomically increment route_version iff it still equals seenVersion.
- * Uses UPDATE … WHERE route_version = seenVersion RETURNING so the check
- * and the increment are a single statement — no TOCTOU race.
- * Returns null on success (version bumped), or a MilestoneError with the
- * current order when the version has moved on.
+ * Check that route_version still equals seenVersion (no concurrent change).
+ * Does NOT bump the version — the caller bumps after all validation passes
+ * so a refusal changes nothing.
  */
-async function guardRouteVersion(
+async function checkRouteVersion(
   db: Db,
   commitmentId: string,
   seenVersion: number,
 ): Promise<MilestoneError | null> {
-  const [bumped] = await db
-    .update(memoryEntryAccountability)
-    .set({ routeVersion: sql<number>`route_version + 1` })
-    .where(
-      and(
-        eq(memoryEntryAccountability.entryId, commitmentId),
-        eq(memoryEntryAccountability.routeVersion, seenVersion),
-      ),
-    )
-    .returning({ routeVersion: memoryEntryAccountability.routeVersion });
-
-  if (bumped) return null;
-
   const current = await getRouteVersion(db, commitmentId);
+  if (current === seenVersion) return null;
+
   const milestones = await getMilestonesForCommitment(db, commitmentId);
   return {
     ok: false,
     error: `Route changed since you last read it (seen version ${seenVersion}, current ${current}). Here is the current order.`,
     currentOrder: milestones,
   };
+}
+
+/** Bump route_version after a successful mutation. Returns the new version. */
+async function bumpRouteVersion(db: Db, commitmentId: string): Promise<number> {
+  const [row] = await db
+    .update(memoryEntryAccountability)
+    .set({ routeVersion: sql<number>`route_version + 1` })
+    .where(eq(memoryEntryAccountability.entryId, commitmentId))
+    .returning({ routeVersion: memoryEntryAccountability.routeVersion });
+  return row?.routeVersion ?? 0;
 }
 
 // ─── Milestone tools ────────────────────────────────────────────────────
@@ -183,7 +181,7 @@ export async function insertMilestone(
   },
 ): Promise<MilestoneResult> {
   const txResult: MilestoneResult = await db.transaction(async (tx) => {
-    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    const versionErr = await checkRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
     const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
@@ -272,10 +270,11 @@ export async function insertMilestone(
     // Rebalance if needed
     if (needsRebalance(newKey)) await rebalance(tx, opts.commitmentId);
 
-    // Return fresh order
+    // Bump version only after all validation passed
+    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
     const freshMilestones = await getMilestonesForCommitment(tx, opts.commitmentId);
     const newMs = freshMilestones.find((m) => m.entry.id === entry.id);
-    return { ok: true as const, milestones: freshMilestones, newMilestone: newMs };
+    return { ok: true as const, milestones: freshMilestones, newMilestone: newMs, newVersion };
   });
   if (txResult.ok) {
     // #442: create pre-milestone rules when a commitment gets its first milestone
@@ -303,7 +302,7 @@ export async function moveMilestone(
   },
 ): Promise<MilestoneResult> {
   return db.transaction(async (tx) => {
-    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    const versionErr = await checkRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
     const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
@@ -334,7 +333,8 @@ export async function moveMilestone(
     await updateAccountabilityDetail(tx, target.entry.id, { orderKey: newKey });
     if (needsRebalance(newKey)) await rebalance(tx, opts.commitmentId);
 
-    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
   });
 }
 
@@ -351,7 +351,7 @@ export async function replaceMilestone(
   },
 ): Promise<MilestoneResult> {
   return db.transaction(async (tx) => {
-    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    const versionErr = await checkRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
     const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
@@ -389,7 +389,8 @@ export async function replaceMilestone(
       await updateAccountabilityDetail(tx, target.entry.id, detailPatch);
     }
 
-    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
+    return { ok: true, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
   });
 }
 
@@ -401,11 +402,13 @@ export async function closeMilestone(
     milestoneLabel: string;
     logEntryId: string;
     seenVersion: number;
+    now: Date;
+    timeZone: string;
     scheduleHook?: ScheduleHook;
   },
 ): Promise<MilestoneResult> {
   const txResult: MilestoneResult = await db.transaction(async (tx) => {
-    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    const versionErr = await checkRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
     const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
@@ -416,25 +419,68 @@ export async function closeMilestone(
       return { ok: false, error: `Milestone ${opts.milestoneLabel} is already ${target.entry.status}.`, currentOrder: milestones };
     }
 
-    const now = new Date();
-    const today = now.toISOString().slice(0, 10); // utc-ok: #465 milestone date PR7
+    // Validate the log: must exist, be a log, belong to this commitment, be linked to this milestone
+    const [logRow] = await tx
+      .select({ type: memoryEntries.type, detail: memoryEntryAccountability })
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(eq(memoryEntries.id, opts.logEntryId))
+      .limit(1);
+    if (!logRow || logRow.type !== "log") return { ok: false, error: "The cited entry is not a log.", currentOrder: milestones };
+    if (logRow.detail.logMilestoneId !== target.entry.id) return { ok: false, error: "That log is not linked to this milestone.", currentOrder: milestones };
+    // One log can't close two milestones
+    const [alreadyUsed] = await tx
+      .select({ id: memoryEntryAccountability.entryId })
+      .from(memoryEntryAccountability)
+      .where(and(eq(memoryEntryAccountability.closedByLogId, opts.logEntryId)))
+      .limit(1);
+    if (alreadyUsed) return { ok: false, error: "That log already closed another milestone.", currentOrder: milestones };
+    // If the milestone has a measure, check the target is met
+    if (target.detail.measureType && target.detail.measureAmount) {
+      const targetAmount = parseFloat(target.detail.measureAmount);
+      const lowerIsBetter = target.detail.measureDirection === "lower";
+      // Gather all logs for this milestone with this label
+      const logs = await tx
+        .select({ val: memoryEntryAccountability.amountValue })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(
+          eq(memoryEntries.type, "log"),
+          eq(memoryEntryAccountability.logMilestoneId, target.entry.id),
+          eq(memoryEntryAccountability.amountLabel, target.detail.measureLabel!),
+        ));
+      const values = logs.map((l) => parseFloat(l.val ?? "0"));
+      if (values.length === 0) return { ok: false, error: "No measured progress logged yet.", currentOrder: milestones };
+      if (target.detail.measureType === "threshold") {
+        const best = lowerIsBetter ? Math.min(...values) : Math.max(...values);
+        const met = lowerIsBetter ? best <= targetAmount : best >= targetAmount;
+        if (!met) return { ok: false, error: `Target not met: best is ${best}, need ${lowerIsBetter ? "≤" : "≥"} ${targetAmount}.`, currentOrder: milestones };
+      } else {
+        const total = values.reduce((a, b) => a + b, 0);
+        if (total < targetAmount) return { ok: false, error: `Target not met: ${total} of ${targetAmount}.`, currentOrder: milestones };
+      }
+    }
+
+    // Issue 7: use the passed-in now and their time zone, not server UTC
+    const { localDate: ld } = await import("../coach/state.js");
+    const today = ld(opts.now, opts.timeZone);
 
     await tx
       .update(memoryEntries)
-      .set({ status: "done", updatedAt: now })
+      .set({ status: "done", updatedAt: opts.now })
       .where(eq(memoryEntries.id, target.entry.id));
 
     await updateAccountabilityDetail(tx, target.entry.id, {
       closedByLogId: opts.logEntryId,
       closedOn: today,
-      orderKey: null, // free the unique slot
     });
 
-    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
   });
   if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
     const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
-    if (detail) await opts.scheduleHook.onAccountabilityChange(db, detail.testerId, new Date());
+    if (detail) await opts.scheduleHook.onAccountabilityChange(db, detail.testerId, opts.now);
   }
   return txResult;
 }
@@ -451,7 +497,7 @@ export async function dropMilestone(
   },
 ): Promise<MilestoneResult> {
   const txResult: MilestoneResult = await db.transaction(async (tx) => {
-    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    const versionErr = await checkRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
     const milestones = await getMilestonesForCommitment(tx, opts.commitmentId);
@@ -469,10 +515,10 @@ export async function dropMilestone(
 
     await updateAccountabilityDetail(tx, target.entry.id, {
       dropReason: opts.reason,
-      orderKey: null, // free the unique slot
     });
 
-    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
   });
   if (txResult.ok && opts.scheduleHook?.onAccountabilityChange) {
     const [detail] = await db.select({ testerId: memoryEntryAccountability.testerId }).from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.commitmentId)).limit(1);
@@ -514,7 +560,7 @@ export async function setRoute(
   const hadMilestonesBefore = (await getMilestonesForCommitment(db, opts.commitmentId)).length > 0;
 
   const txResult: MilestoneResult = await db.transaction(async (tx) => {
-    const versionErr = await guardRouteVersion(tx, opts.commitmentId, opts.seenVersion);
+    const versionErr = await checkRouteVersion(tx, opts.commitmentId, opts.seenVersion);
     if (versionErr) return versionErr;
 
     const existing = await getMilestonesForCommitment(tx, opts.commitmentId);
@@ -539,7 +585,17 @@ export async function setRoute(
       }
     }
 
-    // Drop milestones no longer in the route (clear orderKey to free the unique slot)
+    // Refuse if the caller tries to reference or reorder a done/dropped milestone
+    for (const m of opts.milestones) {
+      if (m.label) {
+        const ex = existingMap.get(m.label)!;
+        if (ex.entry.status !== "open") {
+          return { ok: false, error: `${m.label} is ${ex.entry.status} and can't be changed.`, currentOrder: existing };
+        }
+      }
+    }
+
+    // Drop open milestones no longer in the route
     const keptLabels = new Set(labels);
     for (const m of existing) {
       if (!keptLabels.has(m.label) && m.entry.status === "open") {
@@ -547,25 +603,45 @@ export async function setRoute(
           .update(memoryEntries)
           .set({ status: "dropped", updatedAt: new Date() })
           .where(eq(memoryEntries.id, m.entry.id));
-        await updateAccountabilityDetail(tx, m.entry.id, { dropReason: "replaced by set_route", orderKey: null });
+        await updateAccountabilityDetail(tx, m.entry.id, { dropReason: "replaced by set_route" });
       }
     }
 
-    // Move kept milestones to temporary negative keys to avoid unique-constraint
-    // collisions when reassigning positions (e.g. M3 key "3" → new position "2").
+    // Build the final order: done/dropped milestones keep their positions,
+    // new and kept-open milestones fill the remaining slots.
+    // Collect done/dropped positions first (they're immovable).
+    const doneSlots = new Map<number, MilestoneView>(); // position → milestone
     for (const m of existing) {
-      if (keptLabels.has(m.label)) {
+      if (m.entry.status !== "open") {
+        const pos = parseFloat(m.detail.orderKey ?? "0");
+        doneSlots.set(pos, m);
+      }
+    }
+
+    // Move kept-open milestones to temporary negative keys to avoid collisions
+    for (const m of existing) {
+      if (keptLabels.has(m.label) && m.entry.status === "open") {
+        await updateAccountabilityDetail(tx, m.entry.id, { orderKey: `-${m.detail.orderKey}` });
+      }
+    }
+    // Also move dropped-by-set_route milestones to negative keys
+    for (const m of existing) {
+      if (!keptLabels.has(m.label) && m.entry.status === "open") {
+        // These were just set to "dropped" above but still have their old key
         await updateAccountabilityDetail(tx, m.entry.id, { orderKey: `-${m.detail.orderKey}` });
       }
     }
 
-    // Create or update each milestone in order
+    // Assign positions: skip slots occupied by done/dropped milestones
+    let slot = 1;
     for (let i = 0; i < opts.milestones.length; i++) {
+      // Skip past any done/dropped milestone positions
+      while (doneSlots.has(slot)) slot++;
       const spec = opts.milestones[i]!;
-      const orderKey = String(i + 1);
+      const orderKey = String(slot);
+      slot++;
 
       if (spec.label) {
-        // Update existing milestone
         const ex = existingMap.get(spec.label)!;
         const entryPatch: { text?: string; when?: string | null; updatedAt: Date } = { updatedAt: new Date() };
         if (spec.text !== ex.entry.text) entryPatch.text = spec.text;
@@ -587,7 +663,6 @@ export async function setRoute(
         detailPatch.isFinal = spec.isFinal ?? null;
         await updateAccountabilityDetail(tx, ex.entry.id, detailPatch);
       } else {
-        // Create new milestone
         const entry = await addEntry(tx, {
           pageId: opts.goalPageId,
           testerId: opts.testerId,
@@ -612,7 +687,8 @@ export async function setRoute(
       }
     }
 
-    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId) };
+    const newVersion = await bumpRouteVersion(tx, opts.commitmentId);
+    return { ok: true as const, milestones: await getMilestonesForCommitment(tx, opts.commitmentId), newVersion };
   });
 
   if (txResult.ok) {

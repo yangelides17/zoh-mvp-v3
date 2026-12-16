@@ -29,8 +29,17 @@ import { computeRouteFacts, type RouteFacts } from "./risk.js";
 function formatRouteFacts(f: RouteFacts): string | null {
   const parts: string[] = [];
   if (f.daysLeft != null) parts.push(`${f.daysLeft} days left`);
-  if (f.amountDone != null && f.amountTarget != null) {
-    parts.push(`${f.amountDone} of ${f.amountTarget} ${f.amountLabel ?? ""} done (${f.amountTarget - f.amountDone} left)`);
+  if (f.amountTarget != null) {
+    const label = f.amountLabel ?? "";
+    if (f.amountDone == null) {
+      parts.push(`target: ${f.amountTarget} ${label} (nothing logged yet)`);
+    } else if (f.measureDirection === "lower") {
+      // Lower-is-better: best 27, target 25 → "best 27 of ≤25 min"
+      const met = f.amountDone <= f.amountTarget;
+      parts.push(`best ${f.amountDone} ${label}${met ? " ✓" : ` (target: ≤${f.amountTarget})`}`);
+    } else {
+      parts.push(`${f.amountDone} of ${f.amountTarget} ${label} done (${f.amountTarget - f.amountDone} left)`);
+    }
   }
   if (f.recentPace7d != null) parts.push(`pace last 7 days: ${f.recentPace7d} ${f.amountLabel ?? ""}`);
   return parts.length > 0 ? parts.join(" · ") : null;
