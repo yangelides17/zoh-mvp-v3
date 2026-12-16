@@ -366,7 +366,61 @@ export async function pauseEntry(
   if (!["commitment", "rhythm"].includes(entry.type)) return { ok: false, error: "Only commitments and rhythms can be paused" };
   if (entry.status !== "open") return { ok: false, error: `Entry is ${entry.status}, not open` };
 
+  // #465 F11: pausing stops steps, texts, needs, and judging.
+  // Commitment: drop all its open steps and cancel all its pending texts.
+  // Rhythm: only drop steps whose rhythm_version_id is this rhythm (not another rhythm's steps
+  // on the same commitment), and only cancel texts linked to those steps.
   await db.update(memoryEntries).set({ status: "paused", updatedAt: now }).where(eq(memoryEntries.id, targetId));
+
+  const { scheduleEntries: se, schedulePointers: sp } = await import("../db/schema.js");
+  const { cancelEntry } = await import("../schedule/store.js");
+
+  if (entry.type === "commitment") {
+    // Drop all open steps for this commitment
+    const stepsToClose = await db.select({ id: memoryEntries.id })
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(and(
+        eq(memoryEntries.testerId, tester.id),
+        eq(memoryEntries.type, "step"),
+        eq(memoryEntries.status, "open"),
+        eq(memoryEntryAccountability.commitmentId, targetId),
+      ));
+    for (const s of stepsToClose) {
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, s.id));
+    }
+    // Cancel pending texts linked to this commitment
+    const prefix = targetId.slice(0, 8);
+    const linked = await db.select({ id: se.id }).from(se)
+      .innerJoin(sp, eq(se.id, sp.entryId))
+      .where(and(eq(se.testerId, tester.id), eq(se.status, "pending"), eq(sp.kind, "memory_entry"), eq(sp.ref, prefix)));
+    for (const e of linked) {
+      await cancelEntry(db, e.id, `paused: ${input.reason ?? "commitment paused"}`, "system", now);
+    }
+  } else {
+    // Rhythm: only drop steps whose rhythm_version_id is this rhythm
+    const stepsToClose = await db.select({ id: memoryEntries.id })
+      .from(memoryEntries)
+      .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+      .where(and(
+        eq(memoryEntries.testerId, tester.id),
+        eq(memoryEntries.type, "step"),
+        eq(memoryEntries.status, "open"),
+        eq(memoryEntryAccountability.rhythmVersionId, targetId),
+      ));
+    for (const s of stepsToClose) {
+      // Cancel pending texts linked to this step
+      const stepPrefix = s.id.slice(0, 8);
+      const stepLinked = await db.select({ id: se.id }).from(se)
+        .innerJoin(sp, eq(se.id, sp.entryId))
+        .where(and(eq(se.testerId, tester.id), eq(se.status, "pending"), eq(sp.kind, "memory_entry"), eq(sp.ref, stepPrefix)));
+      for (const e of stepLinked) {
+        await cancelEntry(db, e.id, `paused: ${input.reason ?? "rhythm paused"}`, "system", now);
+      }
+      await db.update(memoryEntries).set({ status: "dropped", updatedAt: now }).where(eq(memoryEntries.id, s.id));
+    }
+  }
+
   return { ok: true, message: `Paused: ${entryRef(targetId)}${input.reason ? ` — ${input.reason}` : ""}` };
 }
 
@@ -525,6 +579,8 @@ export async function judgeStep(
   db: Db, tester: Tester, checker: ClaudeModel, input: {
     step: string; verdict: string; reason: string; log_ids?: string[];
     rhythm_quote?: string; constraint_break_notes?: string; source_message?: string;
+    /** #465 N25 (DEC-8): required for missed. */
+    missed_basis?: string;
   }, now: Date,
 ): Promise<ToolResult> {
   const stepId = await resolveEntryRef(db, tester.id, input.step);
@@ -566,6 +622,12 @@ export async function judgeStep(
       constraintBreakNotes: input.constraint_break_notes,
       sourceMessageId: resolvedSourceMsg,
       judgedBy: "coach",
+      // #465 N25: pass missed basis and evidence from the coach's judge_step
+      missedBasis: input.verdict === "missed" ? (input.missed_basis as "said_no" | "no_word" | undefined) : undefined,
+      // #465 N25: judgeEvidence stores what code showed, not the model's narrative.
+      judgeEvidence: input.verdict === "missed"
+        ? `Logs: ${logIds.length > 0 ? logIds.map((id) => id.slice(0, 8)).join(", ") : "none"}. Source: ${resolvedSourceMsg?.slice(0, 8) ?? "none"}.`
+        : undefined,
     }, now);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

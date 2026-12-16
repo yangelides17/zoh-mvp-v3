@@ -252,7 +252,7 @@ describe("case 1: route and rhythm", () => {
     const c = await commit();
     const s = await step(YESTERDAY, c, { rhythm: await rhythm(c) });
 
-    const night = await planningPass({ step_id: entryRef(s.id), verdict: "missed", reason: "No reply and no log by the end of the day" });
+    const night = await planningPass({ step_id: entryRef(s.id), verdict: "missed", reason: "No reply and no log by the end of the day", missed_basis: "no_word" });
     expect(night.judge.stepsJudged).toBe(1);
     expect((await currentJudgment(s))!.verdict).toBe("missed");
 
@@ -292,8 +292,8 @@ describe("case 1: route and rhythm", () => {
     const monday = await step(YESTERDAY, c, { rhythm: r, milestoneId: section2 });
     const today = await step(TODAY, c, { rhythm: r, milestoneId: section2 });
     await planningPass([
-      { step_id: entryRef(sunday.id), verdict: "missed", reason: "No log" },
-      { step_id: entryRef(monday.id), verdict: "missed", reason: "No log" },
+      { step_id: entryRef(sunday.id), verdict: "missed", reason: "No log", missed_basis: "no_word" },
+      { step_id: entryRef(monday.id), verdict: "missed", reason: "No log", missed_basis: "no_word" },
     ]);
 
     const planned = await log("Module 4 done", { step: today, amount: ["1", "modules"] });
@@ -496,12 +496,12 @@ describe("case 11: three days of silence", () => {
       [
         { step_id: entryRef(days[0]!.id), verdict: "excused", reason: "They were probably busy" },
         { step_id: entryRef(days[1]!.id), verdict: "kept", reason: "Assume they did it" },
-        { step_id: entryRef(days[2]!.id), verdict: "missed", reason: "No reply within the period" },
+        { step_id: entryRef(days[2]!.id), verdict: "missed", reason: "No reply within the period", missed_basis: "no_word" },
       ],
       // The two refusals come back to the judge, which judges them again.
       [
-        { step_id: entryRef(days[0]!.id), verdict: "missed", reason: "No reply within the period" },
-        { step_id: entryRef(days[1]!.id), verdict: "missed", reason: "No reply within the period" },
+        { step_id: entryRef(days[0]!.id), verdict: "missed", reason: "No reply within the period", missed_basis: "no_word" },
+        { step_id: entryRef(days[1]!.id), verdict: "missed", reason: "No reply within the period", missed_basis: "no_word" },
       ],
     );
 

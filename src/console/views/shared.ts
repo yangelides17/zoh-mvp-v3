@@ -1,7 +1,6 @@
 import type { ConsoleMessage, Goal, Message, Suggestion } from "../../db/schema.js";
 import { SUGGESTION_KINDS } from "../../db/schema.js";
 import { mediaKind } from "../../media/storage.js";
-import type { StreakRun } from "../../tracker/streak.js";
 import type { CardText, GoalView } from "../data.js";
 import { decided } from "../suggestions.js";
 
@@ -63,10 +62,6 @@ export function ago(at: Date, now: Date): string {
 export function initials(name: string | null | undefined): string {
   const parts = (name ?? "").trim().split(/\s+/).filter(Boolean);
   return (parts.length ? parts.slice(0, 2).map((p) => [...p][0]!.toUpperCase()).join("") : "?") || "?";
-}
-
-export function streakText(run: StreakRun | undefined): string {
-  return run ? `${run.length} (since ${run.from})` : "0";
 }
 
 export function hitRateText(v: GoalView): string {

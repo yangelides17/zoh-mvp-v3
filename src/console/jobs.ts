@@ -190,7 +190,18 @@ export async function weekNumbers(db: Db, tester: Tester, sunday: string): Promi
   const to = addDays(sunday, -1);
   const judged = await judgedSteps(db, tester.id, from, to);
   const pages = await getActiveGoalPages(db, tester.id, to, 10);
-  const streaks = await Promise.all(pages.map(async (p) => (await computeStreak(db, p.id, to, tester.timeZone))?.length ?? 0));
+  // #465 N24 (DEC-38): streak is per commitment, not per goal. Find the max across all open commitments.
+  const allStreaks: number[] = [];
+  for (const p of pages) {
+    const { goalPageView: gpv } = await import("../memory/views.js");
+    const gv = await gpv(db, p.id, "coach", to, tester.timeZone);
+    for (const cv of gv.commitments) {
+      if (cv.entry.status !== "open") continue;
+      const s = await computeStreak(db, p.id, to, tester.timeZone, cv.entry.id);
+      allStreaks.push(s?.length ?? 0);
+    }
+  }
+  const streaks = allStreaks;
   const lessons = await db
     .select({ text: memoryEntries.text })
     .from(memoryEntries)

@@ -11,7 +11,7 @@
  * --goal-page <last4>:<goalSlug>=p:xxx: resolve an ambiguous goal page match.
  */
 
-import { and, eq, like, sql } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import { createDb } from "../db/client.js";
 import { plans, testers, testerGoals, type Tester } from "../db/schema.js";
 import { maskNumber } from "../pipeline/inbound.js";
@@ -65,7 +65,7 @@ try {
     const withGoals = await db.selectDistinct({ testerId: testerGoals.testerId }).from(testerGoals);
     const ids = [...new Set([...withPlans.map((r) => r.testerId), ...withGoals.map((r) => r.testerId)])];
     testersToMigrate = ids.length > 0
-      ? await db.select().from(testers).where(sql`${testers.id} = ANY(${ids})`)
+      ? await db.select().from(testers).where(inArray(testers.id, ids))
       : [];
   } else {
     const found = await db.select().from(testers).where(like(testers.phone, `%${digits}`));

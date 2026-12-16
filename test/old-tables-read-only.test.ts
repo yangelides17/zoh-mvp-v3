@@ -60,13 +60,7 @@ const READ = new RegExp(`\\.from\\((${OLD_TABLES.join("|")})\\)`);
 
 /** Files that still read old tables during the transition. Each entry is work owed. */
 const READS_STILL_TO_REMOVE: Record<string, number> = {
-  // N14 (not done): these move to commitments, steps, logs and verdicts
-  "src/console/metrics.ts": 6,
-  "src/console/data.ts": 5,
-  "src/console/artifacts-view.ts": 1,
-  "src/console/coaching-card.ts": 1,
-  "src/console/chat.ts": 1,
-  "src/testers/goals.ts": 3,
+  // #465 N14: all console reads moved to accountability tables.
 };
 
 /** Files exempt from the read ban: infrastructure and files that only delete. */

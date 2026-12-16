@@ -42,7 +42,8 @@ export async function alertOnJudgment(db: Db, testerId: string, stepId: string, 
     }
     return;
   }
-  const streak = await computeStreak(db, step.pageId, step.date, timeZone);
+  // #465 N24 (DEC-38): streak is per commitment, not per goal.
+  const streak = await computeStreak(db, step.pageId, step.date, timeZone, step.commitmentId);
   if (!streak || !(MILESTONES as readonly number[]).includes(streak.length)) return;
   const [page] = await db.select({ title: memoryPages.title }).from(memoryPages).where(eq(memoryPages.id, step.pageId));
   await raiseAlert(db, { testerId, topic: "milestone", key: `milestone:${step.pageId}:${streak.length}:${step.date}`, body: `${streak.length} in a row on ${page?.title ?? "their goal"}`, at });

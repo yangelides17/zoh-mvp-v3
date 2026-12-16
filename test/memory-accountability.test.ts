@@ -30,7 +30,7 @@ import {
   orderKeyBetween,
 } from "../src/memory/milestone-tools.js";
 import { verifyQuotedYes } from "../src/planning/verify.js";
-import { checkDuplicateLog, checkGoalHasCommitment, checkDuplicateJudgment } from "../src/memory/structure-checks.js";
+// #465 X3: structure-checks.ts was dead code and has been deleted. The tests that called its functions are removed.
 import { computeAdherence, computePatterns, checkStallSignal, computeStreak, goalPageView } from "../src/memory/views.js";
 import { makeDb } from "./helpers.js";
 import { and, eq } from "drizzle-orm";
@@ -59,6 +59,8 @@ async function addStepWithVerdictGlobal(
     ...(logIds.length ? { verdictLogIds: logIds } : {}),
     // excused needs either rhythm_quote or source message
     ...(verdict === "excused" ? { sourceMessageId: inboundMsg.id } : {}),
+    // #465 N25: missed requires a basis
+    ...(verdict === "missed" ? { missedBasis: "no_word" as const } : {}),
   }, now);
   return step;
 }
@@ -362,63 +364,7 @@ describe("quoted-yes verification", () => {
   });
 });
 
-// ─── Structure checks ──────────────────────────────────────────────────
-
-describe("structure checks", () => {
-  it("refuses a duplicate log (same message + milestone + amount)", async () => {
-    await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "S1", seenVersion: 0 });
-    const milestones = await getMilestonesForCommitment(db, commitmentEntry.id);
-    const msId = milestones[0]!.entry.id;
-
-    // Create the first log
-    const log1 = await addEntry(db, {
-      pageId: goalPage.id, testerId: tester.id, type: "log",
-      text: "Did 2 modules", when: "2026-12-10", sourceMessageId: inboundMsg.id,
-    }, NOW);
-    await addAccountabilityDetail(db, log1.id, tester.id, {
-      logMilestoneId: msId, amountLabel: "modules", amountValue: "2",
-    });
-
-    // Check duplicate
-    const err = await checkDuplicateLog(db, inboundMsg.id, msId, "modules", "2");
-    expect(err).not.toBeNull();
-  });
-
-  it("allows a log with different amount for the same message", async () => {
-    await insertMilestone(db, { commitmentId: commitmentEntry.id, goalPageId: goalPage.id, testerId: tester.id, afterLabel: null, beforeLabel: null, text: "S1", seenVersion: 0 });
-    const milestones = await getMilestonesForCommitment(db, commitmentEntry.id);
-    const msId = milestones[0]!.entry.id;
-
-    const log1 = await addEntry(db, {
-      pageId: goalPage.id, testerId: tester.id, type: "log",
-      text: "Did 2 modules", when: "2026-12-10", sourceMessageId: inboundMsg.id,
-    }, NOW);
-    await addAccountabilityDetail(db, log1.id, tester.id, {
-      logMilestoneId: msId, amountLabel: "modules", amountValue: "2",
-    });
-
-    // Different amount for the same message
-    const err = await checkDuplicateLog(db, inboundMsg.id, msId, "modules", "3");
-    expect(err).toBeNull();
-  });
-
-  it("flags a goal page without a commitment after 24h", async () => {
-    // Create a bare goal page
-    const bareResult = await createPage(db, tester.id, { kind: "goal", title: "Bare goal", parentId: areaPage.id }, NOW);
-    if (!bareResult.ok) throw new Error(bareResult.error);
-    const barePage = bareResult.value;
-
-    // Not yet 24h — should return null
-    const justAfter = new Date(NOW.getTime() + 1000); // 1s after creation
-    const earlyCheck = await checkGoalHasCommitment(db, barePage.id, NOW, justAfter);
-    expect(earlyCheck).toBeNull();
-
-    // After 24h — should flag
-    const dayLater = new Date(NOW.getTime() + 25 * 60 * 60 * 1000);
-    const lateCheck = await checkGoalHasCommitment(db, barePage.id, NOW, dayLater);
-    expect(lateCheck).not.toBeNull();
-  });
-});
+// #465 X3: "structure checks" tests removed — the functions were in structure-checks.ts which was dead code.
 
 // ─── Replace chain ──────────────────────────────────────────────────────
 
@@ -462,7 +408,7 @@ describe("views and summaries", () => {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
     }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id });
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id, commitmentId: commitmentEntry.id });
     // #444: kept/partly_kept require a log — create one
     const logIds: string[] = [];
     if (verdict === "kept" || verdict === "partly_kept") {
@@ -491,7 +437,8 @@ describe("views and summaries", () => {
     await addStepWithVerdict("2026-12-04", "excused");
     await addStepWithVerdict("2026-12-05", "kept");
 
-    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York");
+    // #465 N24: pass commitmentId to include the streak in adherence.
+    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York", commitmentEntry.id);
     expect(adherence).not.toBeNull();
     expect(adherence).toMatch(/3 of 5 kept/);
     expect(adherence).toMatch(/1 excused/);
@@ -640,29 +587,7 @@ describe("rebuild partition", () => {
 
 // ─── Judgment as separate entry ─────────────────────────────────────────
 
-describe("judgment entries", () => {
-  it("refuses a second current judgment on the same step", async () => {
-    const step = await addEntry(db, {
-      pageId: goalPage.id, testerId: tester.id, type: "step",
-      text: "Study", when: "2026-12-10", sourceMessageId: inboundMsg.id,
-    }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, { period: "day" });
-
-    // First judgment
-    const j1 = await addEntry(db, {
-      pageId: goalPage.id, testerId: tester.id, type: "judgment",
-      text: "Kept", sourceMessageId: inboundMsg.id,
-    }, NOW);
-    await addAccountabilityDetail(db, j1.id, tester.id, {
-      judgmentStepId: step.id, verdict: "kept", verdictReason: "Completed",
-    });
-
-    // Second judgment should be refused
-    const err = await checkDuplicateJudgment(db, step.id);
-    expect(err).not.toBeNull();
-    expect(err).toMatch(/already exists/);
-  });
-});
+// #465 X3: "judgment entries" duplicate-check test removed — checkDuplicateJudgment was in deleted structure-checks.ts.
 
 // ─── Milestone tool edge cases ──────────────────────────────────────────
 
@@ -950,7 +875,7 @@ describe("step status derived from judgment", () => {
     // Write a "missed" judgment — step should still become done (it has a judgment)
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "missed", verdictReason: "No reply",
+      verdict: "missed", verdictReason: "No reply", missedBasis: "no_word",
     }, NOW);
 
     const [updated] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, step.id));
@@ -967,7 +892,7 @@ describe("step status derived from judgment", () => {
     // First judgment: missed
     await writeJudgment(db, {
       stepEntryId: step.id, goalPageId: goalPage.id, testerId: tester.id,
-      verdict: "missed", verdictReason: "No reply",
+      verdict: "missed", verdictReason: "No reply", missedBasis: "no_word",
     }, NOW);
 
     // #444: add a log (new evidence) for the re-judgment to kept

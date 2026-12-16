@@ -1104,6 +1104,10 @@ export async function writeJudgment(
     constraintBreakNotes?: string;
     sourceMessageId?: string;
     judgedBy?: "coach" | "planning_pass";
+    /** #465 N25 (DEC-8): how the missed verdict was reached. */
+    missedBasis?: "said_no" | "no_word";
+    /** #465 N25 (DEC-9): what code showed the judge. */
+    judgeEvidence?: string;
   },
   at: Date,
   changelog?: ChangelogCtx,
@@ -1115,6 +1119,17 @@ export async function writeJudgment(
   // 1. kept/partly_kept require at least one log
   if ((verdict === "kept" || verdict === "partly_kept") && (!opts.verdictLogIds || opts.verdictLogIds.length === 0)) {
     throw new Error(`${verdict} requires at least one log (verdictLogIds)`);
+  }
+
+  // #465 N25: missed requires a basis (said_no or no_word), never assumed.
+  if (verdict === "missed" && !opts.missedBasis) {
+    throw new Error("missed requires missed_basis ('said_no' or 'no_word')");
+  }
+  // #465 N25: said_no must cite at least one log or source message as evidence.
+  if (verdict === "missed" && opts.missedBasis === "said_no") {
+    if ((!opts.verdictLogIds || opts.verdictLogIds.length === 0) && !opts.sourceMessageId) {
+      throw new Error("said_no requires at least one log or source_message citing where they said it");
+    }
   }
 
   const [stepRow] = await db
@@ -1143,6 +1158,22 @@ export async function writeJudgment(
       const withinPeriod = !!periodStart && !!periodEnd && !!log.when && log.when >= periodStart && log.when <= periodEnd;
       if (!linkedToStep && !withinPeriod) {
         throw new Error(`Log ${logId} is not linked to this step and not within its period`);
+      }
+
+      // #465 N19 (DEC-2): a log used to prove one step can't prove another.
+      // Re-judging the same step with the same log is fine.
+      const [usedByOther] = await db.select({ stepId: memoryEntryAccountability.judgmentStepId })
+        .from(memoryEntries)
+        .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+        .where(and(
+          eq(memoryEntries.type, "judgment"),
+          eq(memoryEntries.status, "current"),
+          sql`${logId} = ANY(${memoryEntryAccountability.verdictLogIds})`,
+          sql`${memoryEntryAccountability.judgmentStepId} != ${opts.stepEntryId}`,
+        ))
+        .limit(1);
+      if (usedByOther) {
+        throw new Error(`Log ${logId} is already used to prove step ${usedByOther.stepId?.slice(0, 8)} — one log proves one step only`);
       }
     }
   }
@@ -1183,6 +1214,46 @@ export async function writeJudgment(
     }
   }
 
+  // #465 N25 (DEC-3): refuse "missed" when an unused log fits this commitment's period,
+  // unless the judge cites the log as saying the person didn't do it (basis = said_no).
+  if (verdict === "missed" && opts.missedBasis !== "said_no") {
+    const commitmentId = stepRow
+      ? (await db.select({ commitmentId: memoryEntryAccountability.commitmentId })
+          .from(memoryEntryAccountability).where(eq(memoryEntryAccountability.entryId, opts.stepEntryId)).limit(1))[0]?.commitmentId
+      : null;
+    if (commitmentId) {
+      const periodStart = stepRow?.when;
+      const periodEnd = periodStart && stepRow?.period === "week" ? addDays(periodStart, 6) : periodStart;
+      if (periodStart && periodEnd) {
+        // Find logs for this commitment within the period that aren't used by another step's current judgment
+        const candidateLogs = await db.select({ id: memoryEntries.id })
+          .from(memoryEntries)
+          .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+          .where(and(
+            eq(memoryEntries.type, "log"),
+            eq(memoryEntries.testerId, opts.testerId),
+            sql`(${memoryEntryAccountability.commitmentId} = ${commitmentId} OR ${memoryEntryAccountability.stepId} = ${opts.stepEntryId})`,
+            sql`${memoryEntries.when} >= ${periodStart}`,
+            sql`${memoryEntries.when} <= ${periodEnd}`,
+          ));
+        for (const cl of candidateLogs) {
+          const [usedByOther] = await db.select({ id: memoryEntries.id })
+            .from(memoryEntries)
+            .innerJoin(memoryEntryAccountability, eq(memoryEntries.id, memoryEntryAccountability.entryId))
+            .where(and(
+              eq(memoryEntries.type, "judgment"),
+              eq(memoryEntries.status, "current"),
+              sql`${cl.id} = ANY(${memoryEntryAccountability.verdictLogIds})`,
+            ))
+            .limit(1);
+          if (!usedByOther) {
+            throw new Error(`Missed refused: an unused log (${cl.id.slice(0, 8)}) fits this commitment's period — judge it or cite it as saying they didn't do it (missed_basis: said_no)`);
+          }
+        }
+      }
+    }
+  }
+
   return db.transaction(async (tx) => {
     // Check if there's an existing current judgment to replace
     const [existingJudgment] = await tx
@@ -1217,6 +1288,8 @@ export async function writeJudgment(
       rhythmQuote: opts.rhythmQuote ?? null,
       constraintBreakNotes: opts.constraintBreakNotes ?? null,
       judgedBy: opts.judgedBy ?? null,
+      missedBasis: opts.missedBasis ?? null,
+      judgeEvidence: opts.judgeEvidence ?? null,
     };
 
     let judgmentEntry: MemoryEntry;

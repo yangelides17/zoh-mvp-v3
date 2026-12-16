@@ -128,22 +128,22 @@ describe("two steps on one day", () => {
 });
 
 describe("a week-period step", () => {
-  it("makes every day of its period a step day — no rest-day text; the kickoff anchors as for a no-time step", async () => {
+  it("makes every day of its period a step day — no rest-day text; kickoff is optional inside a weekly period (DEC-35)", async () => {
     // Week step starting Monday Dec 14 covers Mon–Sun. Tuesday (DAY = Dec 15) is inside it.
     await seedWeekStep(db, tester, committed, "2026-12-14", [], "Run 3 times this week");
 
-    // Tuesday is a step day (no rest-day text), and the kickoff fires with a wake→day_end window.
+    // Tuesday is inside the weekly period — no rest-day text. Kickoff fires but is optional.
     const needs = await ruleNeeds(db, tester, [DAY], at("09:05"));
     const titles = needs.map((n) => n.ruleTitle);
     expect(titles).toContain("kickoff");
     expect(titles).not.toContain("rest_day");
 
-    // The kickoff has no expected time, so it anchors to wake→day_end.
+    // #465 F16 (DEC-35): inside a weekly period, the kickoff is optional, not required.
     const kickoff = needs.find((n) => n.ruleTitle === "kickoff")!;
-    expect(kickoff.required).toBe(true);
+    expect(kickoff.required).toBe(false);
     expect(kickoff.aroundStep).toBeUndefined();
 
-    // Sunday Dec 20 is also inside the week: still a step day.
+    // Sunday Dec 20 is also inside the week: still not a rest day, kickoff optional.
     const sunday = await ruleNeeds(db, tester, ["2026-12-20"], at("09:05"));
     expect(sunday.map((n) => n.ruleTitle)).toContain("kickoff");
     expect(sunday.map((n) => n.ruleTitle)).not.toContain("rest_day");

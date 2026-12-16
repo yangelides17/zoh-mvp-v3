@@ -1783,12 +1783,11 @@
       "rule": false
     },
     {
-      "text": "Judge a step: kept, partly_kept, missed, or excused. Kept and partly_kept need a log, and excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message), because a verdict has to rest on what they agreed or sent.",
+      "text": "Judge a step: kept, partly_kept, missed, or excused. Kept and partly_kept need a log, and excused needs the rhythm's exception text (rhythm_quote) or a message from the person (source_message), because a verdict has to rest on what they agreed or sent. Missed needs missed_basis: 'said_no' (cite the log or message) or 'no_word'.",
       "file": "src/coach/tools.ts",
       "where": "TOOL_DEFINITIONS > judge_step > description",
       "kind": "tool description",
-      "change": "new",
-      "reason": "because a verdict has to rest on what they agreed or sent"
+      "reason": "a verdict has to rest on what they agreed or sent"
     },
     {
       "text": "e: ref",
@@ -1812,6 +1811,13 @@
       "where": "TOOL_DEFINITIONS > judge_step > description",
       "kind": "tool description",
       "change": "new",
+      "rule": false
+    },
+    {
+      "text": "For missed: 'said_no' (they reported not doing it — cite log_ids or source_message) or 'no_word' (no report)",
+      "file": "src/coach/tools.ts",
+      "where": "TOOL_DEFINITIONS > judge_step > description",
+      "kind": "tool description",
       "rule": false
     },
     {

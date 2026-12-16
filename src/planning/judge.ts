@@ -27,13 +27,15 @@ import type { Logger } from "../pipeline/inbound.js";
 /** Max rounds for the judge call. */
 const JUDGE_MAX_ROUNDS = 3;
 
-/** Find open steps whose period has ended (day < today, or week < this Monday). */
+/** Find open steps whose period has ended (day < today, or week's Sunday < today).
+ *  #465 F6: a weekly step is judged only after its week ends on Sunday, not from Tuesday. */
 export async function findEndedSteps(
   db: Db,
   testerId: string,
   asOfDate: string,
 ): Promise<{ entry: typeof memoryEntries.$inferSelect; detail: typeof memoryEntryAccountability.$inferSelect }[]> {
-  // Steps whose period date is strictly before today (daily) or before this week's Monday (weekly)
+  // Daily: when < today. Weekly: when + 6 (Sunday) < today (i.e. Monday or later).
+  // #465: outer parens so the OR doesn't escape the AND.
   const rows = await db
     .select({ entry: memoryEntries, detail: memoryEntryAccountability })
     .from(memoryEntries)
@@ -43,8 +45,14 @@ export async function findEndedSteps(
         eq(memoryEntries.testerId, testerId),
         eq(memoryEntries.type, "step"),
         eq(memoryEntries.status, "open"),
-        // Period date is in the past
-        sql`${memoryEntries.when} < ${asOfDate}`,
+        sql`((${memoryEntryAccountability.period} = 'day' AND ${memoryEntries.when} < ${asOfDate})
+          OR (${memoryEntryAccountability.period} = 'week' AND ${memoryEntries.when}::date + 6 < ${asOfDate}::date))`,
+        // #465 F11: skip steps whose commitment is paused — judging freezes while paused.
+        sql`NOT EXISTS (
+          SELECT 1 FROM memory_entries c
+          WHERE c.id = ${memoryEntryAccountability.commitmentId}
+            AND c.status = 'paused'
+        )`,
       ),
     )
     .orderBy(asc(memoryEntries.when));
@@ -83,9 +91,9 @@ async function messagesInPeriod(
   fromDate: string,
   toDate: string,
 ): Promise<string[]> {
-  // utc-ok: #465 F6 — judged in server time instead of person's (fix in PR5)
-  const from = new Date(`${fromDate}T00:00:00`);
-  const to = new Date(`${toDate}T23:59:59`);
+  // #465 F6: use the person's time zone so a late-evening message on Sunday counts.
+  const from = zonedTime(fromDate, "00:00", tester.timeZone);
+  const to = zonedTime(toDate, "23:59", tester.timeZone);
   const { whatTheySaid } = await import("./verify.js");
   const rows = await db
     .select({ id: messages.id, content: messages.content, transcript: messages.transcript })
@@ -125,6 +133,7 @@ function buildJudgePrompt(
     "- rhythm_quote: the rhythm's own words the verdict relies on, copied exactly, so the verdict can be checked against what they agreed",
     "- source_message: for excused without a rhythm exception, the m: ref of the message where they said why",
     "- constraint_break_notes: if kept but a constraint was broken, note it",
+    "- missed_basis: for missed only — 'said_no' when they reported not doing it, 'no_word' when they said nothing. If a log exists but says they didn't do it, cite it and use 'said_no'. If an unused log fits and doesn't say they didn't do it, the step can't be missed — use the log",
     "",
     "Steps to judge:",
     "",
