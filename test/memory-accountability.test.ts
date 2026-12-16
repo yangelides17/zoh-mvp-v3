@@ -462,7 +462,7 @@ describe("views and summaries", () => {
       pageId: goalPage.id, testerId: tester.id, type: "step",
       text: `Step on ${when}`, when, sourceMessageId: inboundMsg.id,
     }, NOW);
-    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id });
+    await addAccountabilityDetail(db, step.id, tester.id, { period: "day", rhythmVersionId: rhythmEntry.id, commitmentId: commitmentEntry.id });
     // #444: kept/partly_kept require a log — create one
     const logIds: string[] = [];
     if (verdict === "kept" || verdict === "partly_kept") {
@@ -491,7 +491,8 @@ describe("views and summaries", () => {
     await addStepWithVerdict("2026-12-04", "excused");
     await addStepWithVerdict("2026-12-05", "kept");
 
-    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York");
+    // #465 N24: pass commitmentId to include the streak in adherence.
+    const adherence = await computeAdherence(db, goalPage.id, "2026-12-10", "America/New_York", commitmentEntry.id);
     expect(adherence).not.toBeNull();
     expect(adherence).toMatch(/3 of 5 kept/);
     expect(adherence).toMatch(/1 excused/);
