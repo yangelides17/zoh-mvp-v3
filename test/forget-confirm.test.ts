@@ -196,3 +196,38 @@ describe("item 3: close_goal closes its commitments and their steps", () => {
     expect(sAfter!.status).toBe("dropped");
   });
 });
+
+describe("forget confirmation: subset matching", () => {
+  it("ZOH asked about commitment + rhythm; ending only the commitment is allowed", async () => {
+    const { db } = await makeDb();
+    const model = new FakeClaudeModel();
+    const checker = new FakeClaudeModel("SAFE");
+
+    t = await makeApp({ replier: createCoach({ db, model, checker }) });
+    await onTextOnboarding(db, ME, WESTERN);
+    const tester = await getTester(db);
+    const committed = await seedCommitment(db, tester, new Date());
+    const commitRef = entryRef(committed.commitment.id);
+    const rhythmRef = entryRef(committed.rhythm.id);
+
+    // Text 1: person asks to forget. Model calls forget for commitment AND rhythm.
+    // Gets "would end" refusal. Model asks the person.
+    // Text 2: person says "yes end it". Model calls forget for ONLY the commitment (a subset).
+    model.script(
+      { tools: [{ name: "forget", input: { note: "stop the reading", facts: [commitRef, rhythmRef] } }] },
+      "That would end your commitment and rhythm. Go ahead?",
+      { tools: [{ name: "forget", input: { note: "stop the reading", facts: [commitRef], confirmed_with: "yes end it" } }] },
+      "Done.",
+    );
+
+    await text("forget about the reading thing");
+    // Both should still be open after the first text
+    const [c1] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, committed.commitment.id));
+    expect(c1!.status).toBe("open");
+
+    await text("yes end it");
+    // The commitment should be ended (subset of what was named)
+    const [c2] = await db.select().from(memoryEntries).where(eq(memoryEntries.id, committed.commitment.id));
+    expect(!c2 || c2.status !== "open").toBe(true);
+  });
+});

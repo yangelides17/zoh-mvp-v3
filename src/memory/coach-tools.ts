@@ -568,13 +568,14 @@ ${memTree}`;
               if (!zohAsked) {
                 return { ok: false, error: "ZOH must ask about ending a commitment before you can confirm." };
               }
-              // #465 item 2: the yes must be for the same thing. Compare the e: refs from the
-              // previous refusal against the e: refs of what THIS call would end.
-              const currentRefs = wouldEnd.map(w => entryRef(w.entryId)).sort();
-              const prevSorted = previousRefusalRefs.sort();
-              const sameRefs = currentRefs.length === prevSorted.length && currentRefs.every((r, i) => r === prevSorted[i]);
-              if (!sameRefs) {
-                // The confirmation was about different commitments; return a fresh refusal
+              // #465 item 2: everything this call would end must be something ZOH's earlier
+              // refusal named. A subset is fine (asked about commitment + rhythm, ending only
+              // the commitment). Anything not named gets a fresh refusal.
+              const prevSet = new Set(previousRefusalRefs);
+              const currentRefs = wouldEnd.map(w => entryRef(w.entryId));
+              const allNamed = currentRefs.every(r => prevSet.has(r));
+              if (!allNamed) {
+                // Some of what would end wasn't in the earlier refusal — ask again
                 return { ok: false, error: refusalMsg(wouldEnd.length) };
               }
               const { findQuotedYes } = await import("../planning/verify.js");
