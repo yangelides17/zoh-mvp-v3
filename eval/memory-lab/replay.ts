@@ -45,8 +45,8 @@ export interface ReplayOptions {
   /** Memory version: uses the real writeDay; uses the nightly writer. */
   /** Keeper model (the one that writes memory). */
   keeperModel: ClaudeModel;
-  /** #250: checker model (Haiku, for the sensitive check). */
-  checkerModel?: ClaudeModel;
+  /** #250: checker model (Haiku, for the sensitive check). Required since #465. */
+  checkerModel: ClaudeModel;
   /** Grader model (scores checkpoints). */
   graderModel: ClaudeModel;
   /** Model name for cost estimation (e.g. "claude-haiku-5-5"). */

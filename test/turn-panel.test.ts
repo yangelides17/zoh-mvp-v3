@@ -38,7 +38,7 @@ describe("turn ID and tool calls", () => {
     const model = new FakeClaudeModel();
     // Script: one tool call (save_name), then text
     model.script({ tools: [{ name: "save_name", input: { name: "Alex" } }] });
-    t = await makeApp({ replier: createCoach({ db, model }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
     await onTextOnboarding(db, ME, WESTERN);
 
     await text("My name is Alex");
@@ -75,7 +75,7 @@ describe("turn panel", () => {
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "save_name", input: { name: "Alex" } }] });
-    t = await makeApp({ replier: createCoach({ db, model }) });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }) });
     await onTextOnboarding(db, ME, WESTERN);
 
     await text("My name is Alex");
@@ -106,7 +106,7 @@ describe("structured logs", () => {
     });
     const { db } = await makeDb();
     const model = new FakeClaudeModel();
-    t = await makeApp({ replier: createCoach({ db, model }), logger: { level: "info", stream } });
+    t = await makeApp({ replier: createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }), logger: { level: "info", stream } });
     await onTextOnboarding(db, ME, WESTERN);
 
     await text("Hey there");

@@ -27,7 +27,7 @@ const noop = () => {};
 const log: Logger = { info: noop, warn: noop, error: noop, debug: noop } as unknown as Logger;
 
 async function tick(at = now): Promise<void> {
-  const coach = createCoach({ db, model });
+  const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
   const sendblue = {
     sendMessage: async (m: { content: string }) => {
       sent.push(m.content);

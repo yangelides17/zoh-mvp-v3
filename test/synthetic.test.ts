@@ -33,7 +33,7 @@ import {
   parseFixture,
   type Fixture,
 } from "../src/synthetic/loader.js";
-import { FakeReplier, FakeSendblue, makeDb, ME } from "./helpers.js";
+import { FakeClaudeModel, FakeReplier, FakeSendblue, makeDb, ME } from "./helpers.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -523,6 +523,7 @@ describe("memory keeper skip", () => {
     const keeper = createMemoryKeeper({
       db,
       log: silent,
+      checker: new FakeClaudeModel("SAFE"),
       allowedNumbers: [ME, SAM_PHONE],
       now: () => at("2026-11-10", "04:00"),
     });

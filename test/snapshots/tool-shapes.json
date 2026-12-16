@@ -751,6 +751,9 @@
         },
         "everything": {
           "type": "boolean"
+        },
+        "confirmed_with": {
+          "type": "string"
         }
       }
     }
@@ -801,6 +804,9 @@
             "done",
             "dropped"
           ]
+        },
+        "quoted_words": {
+          "type": "string"
         }
       },
       "required": [
@@ -824,14 +830,14 @@
             "dropped"
           ]
         },
-        "source_message": {
+        "quoted_words": {
           "type": "string"
         }
       },
       "required": [
         "page",
         "status",
-        "source_message"
+        "quoted_words"
       ]
     }
   },

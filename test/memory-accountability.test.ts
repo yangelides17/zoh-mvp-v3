@@ -434,13 +434,13 @@ describe("replace chain", () => {
     const v2 = await replaceEntry(db, v1, {
       pageId: goalPage.id, testerId: tester.id, type: "commitment",
       text: "V2", sourceMessageId: inboundMsg.id,
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
 
     // V3 replaces V2
     const v3 = await replaceEntry(db, v2, {
       pageId: goalPage.id, testerId: tester.id, type: "commitment",
       text: "V3", sourceMessageId: inboundMsg.id,
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
 
     // Resolve from V1 → should get V3
     const resolved = await resolveToCurrentVersion(db, v1.id);
@@ -779,7 +779,7 @@ describe("replace chain on milestones", () => {
     const v2 = await replaceEntry(db, v1Entry[0]!, {
       pageId: goalPage.id, testerId: tester.id, type: "milestone",
       text: "V2", sourceMessageId: inboundMsg.id,
-    }, NOW);
+    }, NOW, undefined, undefined, { allowAccountability: true });
 
     // Resolve from V1 → should get V2
     const resolved = await resolveToCurrentVersion(db, v1Id);

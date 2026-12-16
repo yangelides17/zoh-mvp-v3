@@ -72,7 +72,7 @@ describe("1 · after-call text does not offer make_commitment", () => {
     });
     const model = new FakeClaudeModel();
     model.script({ tools: [{ name: "send_this_text", input: { text: "Welcome!" } }] });
-    const coach = createCoach({ db, model });
+    const coach = createCoach({ db, model, checker: new FakeClaudeModel("SAFE") });
     await coach.startText!({
       tester: t, turns: [], now: baseNow, moment: "after_call",
       goal: "First text after the onboarding call",

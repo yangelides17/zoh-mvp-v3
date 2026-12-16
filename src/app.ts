@@ -26,6 +26,8 @@ export interface AppDeps {
   ruleSeedError?: string;
   /** #282: the onboarding call's recording reader and first-step text. */
   onboarding?: OnboardingDeps;
+  /** #465 G8: Haiku model for sensitive checks — required. */
+  checker: import("./claude/replier.js").ClaudeModel;
   version?: string;
   logger?: FastifyServerOptions["logger"];
 }
@@ -70,7 +72,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   app.get("/", async () => ({ name: "zoh-mvp-v3", ok: true }));
   await app.register(healthRoutes, health);
   await app.register(webhookRoutes, { webhookSecret: deps.webhookSecret, pipeline, queue, jumper: deps.jumper?.(app.log) });
-  await app.register(consoleRoutes, { names: [], ...deps.console, allowedNumbers: pipeline.allowedNumbers, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, runPlanner: deps.runPlanner, ruleSeedError: deps.ruleSeedError, onboarding: deps.onboarding, lines: pipeline.lines, now: pipeline.now });
+  await app.register(consoleRoutes, { names: [], ...deps.console, allowedNumbers: pipeline.allowedNumbers, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, runPlanner: deps.runPlanner, ruleSeedError: deps.ruleSeedError, onboarding: deps.onboarding, lines: pipeline.lines, now: pipeline.now, checker: deps.checker });
 
   return { app, queue, resume: () => resumeUnanswered(pipeline, queue) };
 }

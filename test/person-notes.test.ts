@@ -253,7 +253,7 @@ describe("the nightly person notes (#311 PR B)", () => {
     await saveCardEdit(db, tester, edit, "Yanni", at(THU, "11:00"));
 
     const model = new FakeClaudeModel("Hey Sam!");
-    await createCoach({ db, model }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: at(THU, "12:00") });
+    await createCoach({ db, model, checker: new FakeClaudeModel("SAFE") }).reply({ tester, turns: [{ role: "user", text: "hey" }], now: at(THU, "12:00") });
     expect(model.memoryOf()).toContain(edit);
 
     const friday = new FakeClaudeModel().script(saves());
@@ -289,6 +289,7 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
       at: at(THU, "12:00"),
       budget: { lookups: 0, searches: 0 },
       replan: () => void currentNotes(db, tester.id).then((n) => (atReplan = `${n.card!.text}\n${n.priorities!.text}`)),
+      checker: new FakeClaudeModel("SAFE"),
     });
     expect(result.ok).toBe(true);
     await new Promise((r) => setTimeout(r, 0));
@@ -329,7 +330,7 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
 
   it("'forget everything' and a reset delete both notes; after a reset the writer reads nothing from before it", async () => {
     await night(new FakeClaudeModel().script(saves()), new WordChecker(), at(THU, "03:05"));
-    await runMemoryTool(db, tester, "forget", { everything: true }, { at: at(THU, "12:00"), budget: { lookups: 0, searches: 0 } });
+    await runMemoryTool(db, tester, "forget", { everything: true }, { at: at(THU, "12:00"), budget: { lookups: 0, searches: 0 }, checker: new FakeClaudeModel("SAFE") });
     expect(await db.select().from(personNotes)).toHaveLength(0);
 
     await fresh();

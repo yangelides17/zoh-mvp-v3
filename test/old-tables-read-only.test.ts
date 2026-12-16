@@ -18,6 +18,8 @@ const DELETES_THAT_STAY: Record<string, string[]> = {
   "src/testers/testers.ts": ["planInputs", "testerGoals", "maintenanceCheckins", "stepDays", "takeaways", "plans", "stepDesigns"],
   // Any forget clears the old step-design log, which quotes their texts.
   "src/schedule/hooks.ts": ["stepDesigns"],
+  // #465 N13: forget everything clears old tables (pauses stays: only its reason text is cleared).
+  "src/memory/coach-tools.ts": ["planInputs", "testerGoals", "maintenanceCheckins", "stepDays", "takeaways", "plans", "stepDesigns"],
 };
 
 /** Still to remove in 5b (each line here is work owed, and comes off as it's done). */
@@ -49,5 +51,41 @@ describe("the old plan tables are read-only (#445)", () => {
   it("the writes still owed are exactly the ones listed, so the list can only shrink", () => {
     const owed = Object.fromEntries(Object.keys(STILL_TO_REMOVE).map((file) => [file, found.filter((w) => w.file === file).length]));
     expect(owed).toEqual(STILL_TO_REMOVE);
+  });
+});
+
+// ── #465 N14: ban reads of old tables outside migration, checkpoints and planning ──
+
+const READ = new RegExp(`\\.from\\((${OLD_TABLES.join("|")})\\)`);
+
+/** Files that still read old tables during the transition. Each entry is work owed. */
+const READS_STILL_TO_REMOVE: Record<string, number> = {
+  // N14 (not done): these move to commitments, steps, logs and verdicts
+  "src/console/metrics.ts": 6,
+  "src/console/data.ts": 5,
+  "src/console/artifacts-view.ts": 1,
+  "src/console/coaching-card.ts": 1,
+  "src/console/chat.ts": 1,
+  "src/testers/goals.ts": 3,
+};
+
+/** Files exempt from the read ban: infrastructure and files that only delete. */
+const READ_EXEMPT = [
+  ...EXEMPT, "src/db/", "src/testers/testers.ts", "src/memory/coach-tools.ts",
+  "src/wiring.ts", "src/onboarding/", "src/synthetic/",
+];
+
+describe("old plan table reads are listed and can only shrink (#465 N14)", () => {
+  const readHits = sources("src")
+    .filter((file) => !READ_EXEMPT.some((dir) => file.startsWith(dir)))
+    .flatMap((file) => {
+      const content = readFileSync(file, "utf8");
+      const count = (content.match(new RegExp(READ.source, "g")) ?? []).length;
+      return count > 0 ? [{ file, count }] : [];
+    });
+
+  it("the reads still owed are exactly the ones listed, so the list can only shrink", () => {
+    const actual = Object.fromEntries(readHits.map((h) => [h.file, h.count]));
+    expect(actual).toEqual(READS_STILL_TO_REMOVE);
   });
 });

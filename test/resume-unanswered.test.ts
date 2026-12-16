@@ -12,7 +12,7 @@ import type { ReplyInput } from "../src/claude/replier.js";
 import { insertInboundOnce } from "../src/db/messages.js";
 import { consoleMessages, messages } from "../src/db/schema.js";
 import type { PipelineDeps } from "../src/pipeline/inbound.js";
-import { DEV, FakeMedia, FakeReplier, FakeSendblue, FakeTranscriber, ME, SECRET, WESTERN, fakeFetchMedia, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
+import { DEV, FakeClaudeModel, FakeMedia, FakeReplier, FakeSendblue, FakeTranscriber, ME, SECRET, WESTERN, fakeFetchMedia, inboundEvent, makeApp, postWebhook, type TestApp } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MINUTES = 60_000;
@@ -40,6 +40,7 @@ async function restarted(old: TestApp, overrides: Partial<PipelineDeps> & { afte
       ...pipeline,
     },
     webhookSecret: SECRET,
+    checker: new FakeClaudeModel("SAFE"),
     missingSettings: () => [],
   });
   return { ...built, db: old.db, sendblue, replier, transcriber, media: new FakeMedia(), close: () => built.app.close() } as TestApp;
