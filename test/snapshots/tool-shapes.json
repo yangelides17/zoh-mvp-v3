@@ -481,6 +481,13 @@
         },
         "source_message": {
           "type": "string"
+        },
+        "missed_basis": {
+          "type": "string",
+          "enum": [
+            "said_no",
+            "no_word"
+          ]
         }
       },
       "required": [
