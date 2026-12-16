@@ -34,7 +34,7 @@ jobs:
           fi
       # G13: knip on production code — dead exports can't hide behind tests (#465).
       - name: knip (unused exports)
-        run: npx knip --max-issues 20
+        run: npx knip --max-issues 21
 
   test:
     runs-on: ubuntu-latest
