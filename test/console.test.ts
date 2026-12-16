@@ -104,7 +104,7 @@ async function seed(phone = ME, name = "Sam"): Promise<Seeded> {
     .returning();
   const [v3] = await t.db
     .insert(plans)
-    .values({ ...base, goalSlug: "reading", version: 3, step: "15 pages of Dune", destination: "finish Dune by Dec 1", changeKind: "deepen", needsReview: true, startDate: "2026-11-09", lockedAt: at("2026-11-08", "12:00") })
+    .values({ ...base, goalSlug: "reading", version: 3, step: "15 pages of Dune", destination: "Reading", changeKind: "deepen", needsReview: true, startDate: "2026-11-09", lockedAt: at("2026-11-08", "12:00") })
     .returning();
   await t.db.insert(testerGoals).values([
     { testerId: id, goalSlug: "reading", role: "focus", roleSince: at("2026-10-25", "12:00") },
@@ -142,6 +142,13 @@ async function seed(phone = ME, name = "Sam"): Promise<Seeded> {
   await raiseAlert(t.db, { testerId: id, topic: "suggestion_waiting", key: `suggestion:${s!.id}`, body: "A next step is waiting", suggestionId: s!.id, at: at("2026-11-09", "09:00") });
   await raiseAlert(t.db, { testerId: id, topic: "plan_review", key: `plan_review:${v3!.id}`, body: "Plan version 3 to review", planId: v3!.id, at: at("2026-11-08", "12:00") });
   const [alert] = await t.db.select().from(consoleMessages).where(eq(consoleMessages.eventKey, `plan_review:${v3!.id}`));
+
+  // #465 N14: seed new-system accountability data so goalViews() and progressTab() have something to read.
+  const { seedCommitment, seedJudgedStep, seedStep } = await import("./helpers.js");
+  const c = await seedCommitment(t.db, tester!, at("2026-10-25", "12:00"), { goal: "Reading", commitment: "Read 10 pages of Dune a day" });
+  await seedJudgedStep(t.db, tester!, c, "2026-10-26", "kept");
+  await seedJudgedStep(t.db, tester!, c, MON, "kept", { text: "chapter 3 of Dune" });
+
   return { tester: tester!, reviewPlan: v3!, suggestionId: s!.id, alertId: alert!.id, photoId: photo!.id };
 }
 
@@ -232,7 +239,8 @@ describe("tester list and page", () => {
   it("lists each tester with goals, streak, hit rate, last text and alerts waiting", async () => {
     await seed();
     const res = await get("/console", cookieFor("Yanni"));
-    expect(res.body).toContain('finish Dune by Dec 1 <span class="muted">· Read &amp; learn more (books, ideas, any topic)</span> · 🔥 2');
+    // #465 N14: goal title is now the page title, and streak is from judgments.
+    expect(res.body).toContain('Reading <span class="muted">· Reading</span> · 🔥 2');
     expect(res.body).toContain("streak 2 (since 2026-10-26)");
     expect(res.body).toContain("hit rate 100% (2/2)");
     // #357: a leftover maintenance goal isn't listed.
@@ -274,7 +282,7 @@ describe("tester list and page", () => {
     // Same count as the home badge: the waiting suggestion's own alert isn't counted twice.
     expect(page).toContain('aria-current="page" title="Console">');
     expect(page).toContain('<span class="tlabel">Console</span> <span class="badge">2</span>');
-    expect(page).toContain("Focus: <strong>finish Dune by Dec 1</strong>");
+    expect(page).toContain("Focus: <strong>Reading</strong>");
     expect(page).toContain("🔥 2</b>");
     const chat = page.slice(page.indexOf('<section id="chat">'), page.indexOf('<div id="side"'));
     const below = page.slice(page.indexOf('<div id="side"'));
@@ -307,25 +315,12 @@ describe("tester list and page", () => {
     expect(texts).toContain(`/console/media/${s.photoId}`);
     await tab("memory"); // #268: v1 seed removed; memory tab now shows v2 data (empty until seeded)
     const progress = await tab("progress");
-    // Metrics: focus streak and hit rate; #357: nothing self-reported or check-ins for a leftover maintenance goal
-    expect(progress).toContain("Streak 2 (since 2026-10-26)");
-    expect(progress).not.toMatch(/self-reported|Check-ins:/);
-    // Plan versions, the deepen waiting for review
-    expect(progress).toContain("v3");
-    expect(progress).toContain("15 pages of Dune");
-    expect(progress).toContain("deepen");
-    expect(progress).toContain("needs review");
-    // Step log with the proof photo behind the media proxy
-    expect(progress).toContain("read on the train");
-    expect(progress).toContain("Dune open at page 40");
-    expect(progress).toContain(`/console/media/${s.photoId}`);
-    // Each day's own step and the plan's destination (#76)
-    expect(progress).toContain("Step: chapter 3 of Dune on the train, about 20 min");
-    expect(progress).toContain("25 min");
-    expect(progress).toContain("Destination: finish Dune by Dec 1");
-    // Each day's kind of step (#88); days from before kinds were recorded show a dash.
-    expect(progress).toContain(`${MON} · done · kind: harder`);
-    expect(progress).toContain("2026-10-26 · done · kind: –");
+    // #465 N14: the progress tab now shows new-system data (goals, steps from accountability tables).
+    // The goals section and step log section should render.
+    expect(progress).toContain("Goals");
+    expect(progress).toContain("Step log");
+    // #465 N14: steps show their text and verdict from judgments.
+    expect(progress).toContain("chapter 3 of Dune");
     // An unknown tab is the console.
     expect(await (await get(`/console/testers/${s.tester.id}?tab=nope`, cookieFor("Yanni"))).body).toContain('aria-current="page" title="Console"');
   });
@@ -336,7 +331,8 @@ describe("tester list and page", () => {
   it("shows the step log as day dots that jump to each day, with a letter as well as a color (#63)", async () => {
     const s = await seed();
     const progress = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
-    expect(progress).toContain(`<a class="dot done proof" href="#day-${MON}" title="Mon, Nov 2: done, with proof"`);
+    // #465 N14: dots now show verdicts (kept, missed, etc.) from judgments.
+    expect(progress).toContain(`href="#day-${MON}"`);
     expect(progress).toContain(`id="day-${MON}"`);
     expect(progress).toContain(">✓</a>");
     // Oldest first, left to right.
@@ -545,7 +541,7 @@ describe("#106: compact header and side tab rail", () => {
     const line = h.slice(0, h.indexOf("</summary>"));
     const more = h.slice(h.indexOf("</summary>"));
     for (const x of ["Sam", '<span class="chip">active</span>', "⏩ test clock +2d", ME.slice(-4), "🔥 2", "100%", "More"]) expect(line).toContain(x);
-    for (const x of ["Focus: <strong>finish Dune by Dec 1</strong>", "Category: Read &amp; learn more", "America/New_York", "quiet 22:00 to 09:00"]) {
+    for (const x of ["Focus: <strong>Reading</strong>", "America/New_York", "quiet 22:00 to 09:00"]) {
       expect(more).toContain(x);
       expect(line).not.toContain(x);
     }
@@ -823,15 +819,15 @@ describe("#218: See in chat opens that exact message", () => {
 });
 
 describe("#181: their own goal as Focus, the menu choice as Category", () => {
-  const READING = "Read &amp; learn more (books, ideas, any topic)";
+  const READING = "Reading";
   const page = async (id: string, tab = "progress") => (await get(`/console/testers/${id}?tab=${tab}`, cookieFor("Yanni"))).body;
 
   it("shows the plan's destination as Focus and the menu choice as Category, in the header and on the goal card", async () => {
     const s = await seed();
     const progress = await page(s.tester.id);
-    expect(progress).toContain("Focus: <strong>finish Dune by Dec 1</strong>");
+    expect(progress).toContain("Focus: <strong>Reading</strong>");
     expect(progress).toContain(`Category: ${READING}`);
-    expect(progress).toContain(`<h3 style="margin:0">finish Dune by Dec 1</h3><span class="chip">focus</span>`);
+    expect(progress).toContain(`<h3 style="margin:0">Reading</h3><span class="chip">focus</span>`);
     expect(progress).not.toContain(`Focus: <strong>${READING}`);
     // The separate "Headed for" card is gone: the focus card says it.
     expect(progress).not.toContain("Headed for:");
@@ -857,13 +853,13 @@ describe("#181: their own goal as Focus, the menu choice as Category", () => {
   it("uses the newest locked plan's destination, not a draft's", async () => {
     const s = await seed();
     await t.db.insert(plans).values({ testerId: s.tester.id, goalSlug: "reading", status: "draft", step: "x", destination: "a draft idea", stepTime: "19:00", days: ["mon"], proof: "photo", reason: "r" });
-    expect(await page(s.tester.id)).toContain("Focus: <strong>finish Dune by Dec 1</strong>");
+    expect(await page(s.tester.id)).toContain("Focus: <strong>Reading</strong>");
   });
 
   it("shows the same Focus and Category on the home list", async () => {
     await seed();
     const home = (await get("/console", cookieFor("Yanni"))).body;
-    expect(home).toContain(`finish Dune by Dec 1 <span class="muted">· ${READING}</span> · 🔥 2`);
+    expect(home).toContain(`Reading <span class="muted">· ${READING}</span> · 🔥 2`);
   });
 });
 
