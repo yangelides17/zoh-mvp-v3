@@ -618,7 +618,10 @@ export async function judgeStep(
       judgedBy: "coach",
       // #465 N25: pass missed basis and evidence from the coach's judge_step
       missedBasis: input.verdict === "missed" ? (input.missed_basis as "said_no" | "no_word" | undefined) : undefined,
-      judgeEvidence: input.verdict === "missed" ? input.reason : undefined,
+      // #465 N25: judgeEvidence stores what code showed, not the model's narrative.
+      judgeEvidence: input.verdict === "missed"
+        ? `Logs: ${logIds.length > 0 ? logIds.map((id) => id.slice(0, 8)).join(", ") : "none"}. Source: ${resolvedSourceMsg?.slice(0, 8) ?? "none"}.`
+        : undefined,
     }, now);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
