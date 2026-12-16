@@ -53,6 +53,7 @@ export const JUDGE_TOOLS: Anthropic.Tool[] = [
       rhythm_quote: str("The exact words of the rhythm the verdict relies on, copied from its text"),
       source_message: str("The m: ref of the person's message the verdict relies on (for excused)"),
       constraint_break_notes: str("If kept but a constraint was broken, note it here"),
+      missed_basis: str("For missed only: 'said_no' (they reported not doing it) or 'no_word' (no report at all)"),
     }, ["step_id", "verdict", "reason"]),
   },
 ];
@@ -71,6 +72,7 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
       milestone_id: str("The milestone this step advances (optional)"),
       todo_id: str("The to-do this step fulfils (optional)"),
       expected_work_times: { type: "array", items: str(), description: "Expected work times for this rhythm on this day, e.g. [\"09:00\", \"13:00\"]. Read from the rhythm text." },
+      planned_day: str("For weekly steps: the local date (YYYY-MM-DD) this step's texts come due on. Each weekly step gets a different day."),
     }, ["commitment_id", "goal_page_id", "text", "period", "period_date", "rhythm_version_id"]),
   },
   {
@@ -166,10 +168,11 @@ export const DESIGNER_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "replace_step",
-    description: "Replace an open step with a new one. Only when the step has no log, no verdict, and its period hasn't ended. The old step closes with no verdict.",
+    description: "Replace an open step with a new one, or move its planned day. Only when the step has no log, no verdict, and its period hasn't ended. The old step closes with no verdict.",
     input_schema: obj({
       old_step_id: str("The step entry ref to replace (e:xxxxxxxx)"),
       text: str("The new step's action text"),
+      planned_day: str("For weekly steps: move to this day (YYYY-MM-DD, within the week)"),
       reason: str("Why the step is being replaced"),
     }, ["old_step_id", "text", "reason"]),
   },
@@ -276,6 +279,11 @@ export async function executeJudgeTool(
       constraintBreakNotes: input.constraint_break_notes,
       sourceMessageId: sourceMessage?.id,
       judgedBy: "planning_pass",
+      missedBasis: input.verdict === "missed" ? input.missed_basis : undefined,
+      // #465 N25: judgeEvidence holds what code showed the judge, not the judge's narrative.
+      judgeEvidence: input.verdict === "missed"
+        ? `Logs: ${logIds.length > 0 ? logIds.map((id) => id.slice(0, 8)).join(", ") : "none"}. Source: ${sourceMessage?.id?.slice(0, 8) ?? "none"}.`
+        : undefined,
     }, now);
     // #445: the founders hear of a streak milestone or a second miss in a row.
     await alertOnJudgment(db, tester.id, stepId, tester.timeZone, now);
@@ -305,9 +313,17 @@ export async function executeDesignerTool(
 
       const commitmentId = await resolveEntryRef(db, tester.id, input.commitment_id);
       if (!commitmentId) return `Commitment not found: ${input.commitment_id}`;
+      // #465 F11: refuse steps for paused commitments.
+      const [cStatus] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, commitmentId)).limit(1);
+      if (cStatus?.status === "paused") return `Commitment is paused: ${input.commitment_id}`;
       const goalPageId = await resolvePageRef(db, tester.id, input.goal_page_id);
       if (!goalPageId) return `Goal page not found: ${input.goal_page_id}`;
       const rhythmVersionId = await resolveEntryRef(db, tester.id, input.rhythm_version_id);
+      // #465 F11: also refuse steps for paused rhythms.
+      if (rhythmVersionId) {
+        const [rStatus] = await db.select({ status: memoryEntries.status }).from(memoryEntries).where(eq(memoryEntries.id, rhythmVersionId)).limit(1);
+        if (rStatus?.status === "paused") return `Rhythm is paused: ${input.rhythm_version_id}`;
+      }
       const milestoneId = input.milestone_id ? await resolveEntryRef(db, tester.id, input.milestone_id) : undefined;
       const todoId = input.todo_id ? await resolveEntryRef(db, tester.id, input.todo_id) : undefined;
 
@@ -333,6 +349,16 @@ export async function executeDesignerTool(
         return [`Step already exists: ${entryRef(existing.id)} for ${input.period_date} (same step text + commitment + period)`, ...calls].join("\n");
       }
 
+      // #465 N20: weekly steps must have a planned_day within their week.
+      if (input.period === "week") {
+        if (!input.planned_day) return "Failed: weekly steps need a planned_day (the local date this step's texts come due on).";
+        const { addDays: ad } = await import("../time.js");
+        const sunday = ad(input.period_date, 6);
+        if (input.planned_day < input.period_date || input.planned_day > sunday) {
+          return `Failed: planned_day ${input.planned_day} is outside the week ${input.period_date} to ${sunday}.`;
+        }
+      }
+
       // Fix 4: step + detail + rhythm_need in one transaction
       const entry = await db.transaction(async (tx) => {
         const e = await addEntry(tx, {
@@ -348,6 +374,8 @@ export async function executeDesignerTool(
           rhythmVersionId: rhythmVersionId ?? undefined,
           milestoneId: milestoneId ?? undefined,
           todoId: todoId ?? undefined,
+          // #465 N20: the planned day within a weekly period
+          plannedDay: input.planned_day ?? undefined,
         });
 
         // Upsert the rhythm_need for this step (the model provides expected_work_times)
@@ -608,6 +636,14 @@ export async function executeDesignerTool(
         const rejection = await accountabilitySensitiveCheck(ctx.checker, input.text, forgetTopics);
         if (rejection) return `Blocked by accountability check: ${rejection}`;
       }
+      // #465 N20: validate planned_day within the week if provided on a weekly step.
+      if (input.planned_day && detail.period === "week" && oldStep.when) {
+        const { addDays: ad2 } = await import("../time.js");
+        const sunday = ad2(oldStep.when, 6);
+        if (input.planned_day < oldStep.when || input.planned_day > sunday) {
+          return `Failed: planned_day ${input.planned_day} is outside the week ${oldStep.when} to ${sunday}.`;
+        }
+      }
       // All checks passed — do everything in one transaction.
       const { schedulePointers: spTable, scheduleEntries: se } = await import("../db/schema.js");
       const { upsertRhythmNeed } = await import("./needs.js");
@@ -625,7 +661,7 @@ export async function executeDesignerTool(
           rhythmVersionId: detail.rhythmVersionId ?? undefined,
           milestoneId: detail.milestoneId ?? undefined,
           todoId: detail.todoId ?? undefined,
-          plannedDay: detail.plannedDay ?? undefined,
+          plannedDay: input.planned_day ?? detail.plannedDay ?? undefined,
         });
         // Carry over rhythm need + expected times
         if (detail.rhythmVersionId && oldStep.when) {

@@ -38,7 +38,7 @@ describe("founder alerts from judgments", () => {
   });
   const missed = async (date: string) => {
     const step = await seedStep(db, tester, c, date);
-    expect(await tool("judge_step", { step: entryRef(step.id), verdict: "missed", reason: "No word from them that day" }, at(addDays(date, 1), "09:00"))).toMatchObject({ ok: true });
+    expect(await tool("judge_step", { step: entryRef(step.id), verdict: "missed", reason: "No word from them that day", missed_basis: "no_word" }, at(addDays(date, 1), "09:00"))).toMatchObject({ ok: true });
   };
 
   it("a second step missed in a row on a commitment raises one alert; the first and the third raise none", async () => {
