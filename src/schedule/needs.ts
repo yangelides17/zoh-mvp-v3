@@ -192,7 +192,7 @@ export function needsForDays(
         if (isRestRule) continue; // no rest-day text inside a weekly period
       }
       if (!ruleMatchesDay(rule, steps, date)) continue;
-      const effectiveRequired = weeklyPeriod.has(date) ? false : rule.required;
+      const effectiveRequired = weeklyOnly(date) ? false : rule.required;
       const win = rule.window as { from: string; to: string };
       const fromIsStep = STEP_KEYWORD.test(win.from);
       const toIsStep = STEP_KEYWORD.test(win.to);
