@@ -212,8 +212,9 @@ export async function testerMetrics(db: Db, tester: Tester, now: Date): Promise<
     out.engagement = engagement(texts, tester.timeZone, start, today, paused);
   }
   out.verified = await verified(db, tester, today);
-  out.reflections = await reflections(db, tester, today, monday);
-  out.reflectionsSince = out.reflections.overall ? undefined : undefined; // Set below if we have reflections
+  const reflResult = await reflections(db, tester, today, monday);
+  out.reflections = reflResult.reflections;
+  out.reflectionsSince = reflResult.since;
   // Lessons: notes with TAKEAWAY_HEAD
   const lessons = await db
     .select({ text: memoryEntries.text, when: memoryEntries.when })
@@ -255,9 +256,9 @@ async function verified(db: Db, tester: Tester, today: string): Promise<TesterMe
     )) : [];
   const provenStepIds = new Set(logsWithProof.map((l) => l.stepId));
   const proven = judged.filter((j) => j.stepId && provenStepIds.has(j.stepId));
-  if (!proven.length) return undefined;
-
+  // Someone with kept steps but no proof sees 0, not a dash.
   const dates = proven.map((p) => p.stepWhen).filter((d): d is string => !!d);
+  if (!dates.length) return { thisWeek: 0, total: 0, perWeek: 0 };
   const earliest = dates.sort()[0]!;
   const monday = weekStart(today);
   const weeks = Math.max(1, (daysBetween(earliest, today) + 1) / 7);
@@ -266,9 +267,10 @@ async function verified(db: Db, tester: Tester, today: string): Promise<TesterMe
 
 /**
  * #465 N14: reflections — of steps judged kept or partly_kept, the share that have a reflection note.
- * save_reflection writes the note with reflectionHead(date, stepRef).
+ * save_reflection writes the note with reflectionHead(date, stepRef), so we match by step ref
+ * to distinguish two steps on the same day.
  */
-async function reflections(db: Db, tester: Tester, today: string, monday: string): Promise<TesterMetrics["reflections"]> {
+async function reflections(db: Db, tester: Tester, today: string, monday: string): Promise<{ reflections: TesterMetrics["reflections"]; since?: string }> {
   const judged = await db
     .select({
       stepId: memoryEntryAccountability.judgmentStepId,
@@ -281,35 +283,46 @@ async function reflections(db: Db, tester: Tester, today: string, monday: string
       eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "judgment"), eq(memoryEntries.status, "current"),
       inArray(memoryEntryAccountability.verdict, ["kept", "partly_kept"]),
     ));
-  if (!judged.length) return {};
+  if (!judged.length) return { reflections: {} };
 
-  // Check which of these have a reflection note on their goal page.
+  // Reflection notes keyed by page + their content (which includes the date and step ref).
   const reflectionNotes = await db
     .select({ text: memoryEntries.text, pageId: memoryEntries.pageId })
     .from(memoryEntries)
     .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "note"), eq(memoryEntries.status, "current"), like(memoryEntries.text, "Reflection on %")));
-  const reflectionPages = new Map<string, Set<string>>();
+  // Build a set of "pageId:stepRef" keys from reflections that include a step ref,
+  // and a fallback set of "pageId:date" for reflections without one.
+  const reflectionByRef = new Set<string>();
+  const reflectionByDate = new Set<string>();
   for (const n of reflectionNotes) {
-    // Extract the date from "Reflection on YYYY-MM-DD..."
-    const match = n.text.match(/Reflection on (\d{4}-\d{2}-\d{2})/);
-    if (match) {
-      const set = reflectionPages.get(n.pageId) ?? new Set();
-      set.add(match[1]!);
-      reflectionPages.set(n.pageId, set);
+    const refMatch = n.text.match(/Reflection on (\d{4}-\d{2}-\d{2}) \((e:[0-9a-f]+)\)/);
+    if (refMatch) {
+      reflectionByRef.add(`${n.pageId}:${refMatch[2]}`);
+    } else {
+      const dateMatch = n.text.match(/Reflection on (\d{4}-\d{2}-\d{2})/);
+      if (dateMatch) reflectionByDate.add(`${n.pageId}:${dateMatch[1]}`);
     }
   }
 
-  const hasReflection = (j: { stepWhen: string | null; goalPageId: string }) =>
-    j.stepWhen && reflectionPages.get(j.goalPageId)?.has(j.stepWhen);
+  const hasReflection = (j: { stepId: string | null; stepWhen: string | null; goalPageId: string }): boolean => {
+    if (!j.stepId) return false;
+    const ref = `e:${j.stepId.slice(0, 8)}`;
+    if (reflectionByRef.has(`${j.goalPageId}:${ref}`)) return true;
+    // Fallback: match by date only when no step-specific note exists.
+    return j.stepWhen ? reflectionByDate.has(`${j.goalPageId}:${j.stepWhen}`) : false;
+  };
+
+  const withRefl = judged.filter(hasReflection);
+  const sinceDate = withRefl.map((j) => j.stepWhen).filter((d): d is string => !!d).sort()[0];
 
   const thisWeekJudged = judged.filter((j) => (j.stepWhen ?? "") >= monday);
   const overall: Share | undefined = judged.length
-    ? { of: judged.length, with: judged.filter(hasReflection).length }
+    ? { of: judged.length, with: withRefl.length }
     : undefined;
   const thisWeek: Share | undefined = thisWeekJudged.length
     ? { of: thisWeekJudged.length, with: thisWeekJudged.filter(hasReflection).length }
     : undefined;
-  return { thisWeek, overall };
+  return { reflections: { thisWeek, overall }, since: sinceDate };
 }
 
 /** #465 N14: addedGoal from active goal pages (the only progression metric that remains). */

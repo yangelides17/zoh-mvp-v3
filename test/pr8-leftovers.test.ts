@@ -3,13 +3,14 @@
  * F33 (Related lookup for planned texts), F32 (proof saved with log shows on status sheet).
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { makeDb, seedCommitment, seedStep, seedJudgedStep } from "./helpers.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryEntries,
   memoryEntrySources,
   memoryPages,
+  messages as msgsTable,
   plans,
   scheduleEntries,
   schedulePointers,
@@ -208,5 +209,92 @@ describe("F32: proof file saved with a log appears on the coach's status sheet",
     await seedStep(db, other, co, "2026-12-01");
     const otherSteps = await loadDaySteps(db, other.id, "2026-12-01", weekStart("2026-12-01"));
     for (const s of otherSteps) for (const l of s.logs) expect(l.proofFile).toBeUndefined();
+  });
+});
+
+// ---- N14 HTML integration: load the real route and check the HTML ----
+
+import { makeApp, type TestApp } from "./helpers.js";
+import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
+
+describe("N14: the console pages render from new accountability data", () => {
+  let t: TestApp;
+  const SECRET = "pr8-test";
+  const TZ = "America/New_York";
+  const now = new Date("2026-12-01T17:00:00Z"); // noon ET
+
+  beforeEach(async () => {
+    t = await makeApp({ console: { password: "pw", sessionSecret: SECRET, names: ["Yanni"] }, now: () => now });
+  });
+
+  const cookie = () => `${SESSION_COOKIE}=${encodeURIComponent(encodeSession(newSession(now, "Yanni"), SECRET))}`;
+  const get = (url: string) => t.app.inject({ method: "GET", url, headers: { cookie: cookie() } });
+
+  async function seedTester(phone: string, name: string) {
+    const [row] = await t.db.insert(testers).values({
+      phone, name, phase: "active" as any, timeZone: TZ, timeZoneStatus: "confirmed",
+      consentAt: new Date("2026-11-01T12:00:00Z"), contextStartedAt: new Date("2026-11-01T12:00:00Z"),
+    }).returning();
+    return row!;
+  }
+
+  it("the coaching card shows a commitment WITH its rhythm", async () => {
+    const tester = await seedTester("+19085550401", "CardTest");
+    const c = await seedCommitment(t.db, tester, now, { commitment: "Read 10 pages daily", rhythm: "Every night at 7 pm; a photo as proof" });
+    const res = await get(`/console/testers/${tester.id}?tab=progress`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain("Read 10 pages daily");
+    expect(res.body).toContain("Every night at 7 pm; a photo as proof");
+    expect(res.body).toContain("Commitments");
+  });
+
+  it("the progress tab shows a step's verdict, log and proof photo", async () => {
+    const tester = await seedTester("+19085550402", "StepTest");
+    const c = await seedCommitment(t.db, tester, now);
+    await seedJudgedStep(t.db, tester, c, "2026-12-01", "kept", { text: "Read chapter 3", log: "Did it, 10 pages" });
+
+    const res = await get(`/console/testers/${tester.id}?tab=progress`);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain("Read chapter 3");
+    expect(res.body).toContain("kept");
+    expect(res.body).toContain("Did it, 10 pages");
+  });
+
+  it("two active goals both show as active, not dropped", async () => {
+    const tester = await seedTester("+19085550403", "TwoGoals");
+    await seedCommitment(t.db, tester, now, { goal: "Reading" });
+    // Create a second goal page under a new area.
+    const { createPage, addEntry: addE, addAccountabilityDetail: addAD } = await import("../src/memory/store.js");
+    const [root] = await t.db.select().from(memoryPages).where(and(eq(memoryPages.testerId, tester.id), eq(memoryPages.kind, "root")));
+    const area2 = await createPage(t.db, tester.id, { kind: "area", title: "Fitness", parentId: root!.id }, now);
+    if (!area2.ok) throw new Error(area2.error);
+    const goal2 = await createPage(t.db, tester.id, { kind: "goal", title: "Exercise", parentId: area2.value.id }, now);
+    if (!goal2.ok) throw new Error(goal2.error);
+    const [msg] = await t.db.insert(msgsTable).values({ direction: "inbound", contactNumber: tester.phone, content: "yes", createdAt: now }).returning();
+    const c2 = await addE(t.db, { pageId: goal2.value.id, testerId: tester.id, type: "commitment", text: "30 push-ups a day", sourceMessageId: msg!.id }, now);
+    await addAD(t.db, c2.id, tester.id, { quotedYes: "yes", quoteMessageId: msg!.id, routeVersion: 0 });
+
+    const res = await get(`/console/testers/${tester.id}?tab=progress`);
+    expect(res.statusCode).toBe(200);
+    // Both goals should appear; the second should not be "dropped".
+    expect(res.body).toContain("Reading");
+    expect(res.body).toContain("Exercise");
+    // Both should show on the goal cards. The first active is "focus", the second is "active".
+    const goalsSection = res.body.slice(res.body.indexOf('id="goals"'), res.body.indexOf('id="learnings"'));
+    expect(goalsSection).toContain("Reading");
+    expect(goalsSection).toContain("Exercise");
+    const chips = goalsSection.match(/<span class="chip">(focus|active|dropped)<\/span>/g) ?? [];
+    expect(chips.filter((c: string) => c.includes("focus"))).toHaveLength(1);
+    expect(chips.filter((c: string) => c.includes("active"))).toHaveLength(1);
+    expect(chips.filter((c: string) => c.includes("dropped"))).toHaveLength(0);
+  });
+
+  it("a person with no commitments sees empty sections, not an error", async () => {
+    const tester = await seedTester("+19085550404", "NoPlan");
+    const progress = await get(`/console/testers/${tester.id}?tab=progress`);
+    expect(progress.statusCode).toBe(200);
+    expect(progress.body).toContain("No goals yet.");
+    expect(progress.body).toContain("No lessons yet.");
+    expect(progress.body).toContain("No steps yet.");
   });
 });

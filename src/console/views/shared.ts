@@ -66,7 +66,8 @@ export function initials(name: string | null | undefined): string {
 }
 
 export function streakText(run: StreakRun | undefined): string {
-  return run ? `${run.length} (since ${run.from})` : "0";
+  if (!run) return "0";
+  return run.from ? `${run.length} (since ${run.from})` : `${run.length}`;
 }
 
 export function hitRateText(v: GoalView): string {

@@ -118,6 +118,3 @@ export function progressTabHtml(goals: GoalView[], tab: ProgressTab, testerId: s
 <h2 id="steps">Step log</h2>${tab.steps.length ? `${dotStrip(tab.steps, tab)}<details><summary class="muted">Every step (${tab.steps.length})</summary>${dayRows}</details>` : `<p class="empty">No steps yet.</p>`}
 <h2 id="suggestions">Past next steps</h2>${decided.map((s) => suggestionCard(s, testerId, titles)).join("") || `<p class="empty">None decided yet.</p>`}`;
 }
-
-/** Kept for compatibility: a placeholder for stepLogSections consumers. */
-export const stepLogSections = (): string => "";

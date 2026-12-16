@@ -342,7 +342,8 @@ describe("forgetting and resetting the person notes (#311 PR B)", () => {
     await db.update(testers).set({ isTestUser: true }).where(eq(testers.id, tester.id));
     tester = await resetTester(db, await fresh(), at("2026-12-04", "09:00"));
     expect(await db.select().from(personNotes)).toHaveLength(0);
-    expect(await db.select().from(memoryEntries).where(eq(memoryEntries.text, "OLD LIFE: hates mornings"))).toHaveLength(1);
+    // #465 X11: a reset now deletes all memory, so the old entry is gone too.
+    expect(await db.select().from(memoryEntries).where(eq(memoryEntries.text, "OLD LIFE: hates mornings"))).toHaveLength(0);
     const material = await notesMaterial(db, tester, at("2026-12-05", "03:05"), { rebuild: false });
     expect(material).not.toContain("OLD LIFE");
     expect(material).not.toContain("done, 10 pages");

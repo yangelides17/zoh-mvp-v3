@@ -187,8 +187,6 @@ describe("Metrics page", () => {
     expect(m.streak).toEqual(focus!.current);
   });
 
-  // #465 N14: deepened/upgraded dropped from progression; addedGoal uses goal pages now.
-  it.skip("shows progression with dates, and a goal switch isn't progress (rewrite for new tables)", async () => {});
 
   it("counts only understood learnings (applied lesson notes), this week and in all", async () => {
     const sam = await seedSam();
@@ -236,8 +234,6 @@ describe("Metrics page", () => {
     expect((await testerMetrics(t.db, fresh, now)).reflections).toEqual({});
   });
 
-  // #465 N14: harder steps dropped from progression.
-  it.skip("progressed lists harder steps (dropped — harder field removed)", async () => {});
 
   it("averages understood learnings and reflection rate across testers with something to count (#88)", () => {
     const row = (understood: number | undefined, reflections: { of: number; with: number } | undefined) =>

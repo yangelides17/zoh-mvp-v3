@@ -1,6 +1,6 @@
 import type { AppEnv } from "../testers/env.js";
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { settled, toClaudeMessages, type ClaudeModel, type Turn } from "../claude/replier.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
@@ -557,18 +557,19 @@ export const CAPABILITIES: Record<string, Capability> = {
       const t = ctx.tester;
       stopped(t, "a plan change can't reach them");
       // #465 N14: require an open commitment instead of a locked plan.
-      const [commitment] = await ctx.db
+      const openCommitments = await ctx.db
         .select({ id: memoryEntries.id, text: memoryEntries.text })
         .from(memoryEntries)
-        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")))
-        .limit(1);
-      if (t.phase !== "active" || !commitment) throw new CapabilityError("They have no open commitment: there's nothing to change. Tell the founders.");
-      // Show the current rhythm as "now".
+        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
+      if (t.phase !== "active" || !openCommitments.length) throw new CapabilityError("They have no open commitment: there's nothing to change. Tell the founders.");
+      if (openCommitments.length > 1) throw new CapabilityError(`They have ${openCommitments.length} open commitments: ${openCommitments.map((c) => `"${c.text}"`).join(", ")}. Name the one you want to change.`);
+      const commitment = openCommitments[0]!;
+      // Show the current rhythm as "now". Rhythms have status "open" and link through servesCommitments.
       const [rhythm] = await ctx.db
         .select({ text: memoryEntries.text })
         .from(memoryEntries)
         .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
-        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "current"), eq(memoryEntryAccountability.commitmentId, commitment.id)))
+        .where(and(eq(memoryEntries.testerId, t.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "open"), sql`${commitment.id} = ANY(${memoryEntryAccountability.servesCommitments})`))
         .limit(1);
       const changes: PlanChanges = {
         ...(p.time !== undefined ? { stepTime: p.time } : {}),

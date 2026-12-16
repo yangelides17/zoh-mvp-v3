@@ -36,8 +36,8 @@ import { listSuggestions } from "./suggestions.js";
 /** What the founder console reads (spec: GitHub issue "Founder console", "What we experience" 2 and 3; per tab since #63). */
 
 export interface GoalView {
-  /** The goal page from the new accountability system. `role` is derived: "focus" for the first active page, "dropped" for non-active ones. */
-  goal: { id: string; role: "focus" | "dropped" };
+  /** The goal page from the new accountability system. "focus" for the first active page, "active" for the rest, "dropped" for non-active ones. */
+  goal: { id: string; role: "focus" | "active" | "dropped" };
   /** #465 N14: the goal page's title — their own wording. */
   focus: string;
   /** The goal page's title (same as focus in the new system). */
@@ -67,12 +67,11 @@ export async function goalTitles(db: Db): Promise<Map<string, Goal>> {
 export async function goalViews(db: Db, tester: Tester, now: Date): Promise<GoalView[]> {
   const today = localDate(now, tester.timeZone);
   const pages = await loadGoalPages(db, tester.id);
-  const active = pages.filter((p) => p.status === "active");
   const views: GoalView[] = [];
   let focusAssigned = false;
   for (const page of pages) {
     const isActive = page.status === "active";
-    const role = isActive && !focusAssigned ? "focus" as const : "dropped" as const;
+    const role: GoalView["goal"]["role"] = isActive && !focusAssigned ? "focus" : isActive ? "active" : "dropped";
     if (isActive && !focusAssigned) focusAssigned = true;
     const m = await goalMetrics(db, page.id, today, tester.timeZone);
     views.push({ goal: { id: page.id, role }, focus: page.title, category: page.title, current: m.current, past: m.past, hitRate: m.hitRate });

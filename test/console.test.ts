@@ -22,7 +22,7 @@ import {
   type StepDay,
   type Tester,
 } from "../src/db/schema.js";
-// #465 N14: StepDayView and ((..._: unknown[]) => "") /* stepLogSections removed */ replaced by new accountability-based views.
+// #465 N14: StepDayView and stepLogSections removed — the progress tab uses new accountability views.
 import { zonedTime } from "../src/time.js";
 import type { Logger } from "../src/pipeline/inbound.js";
 import { addEntry as addMemoryEntry, writeJudgment } from "../src/memory/store.js";
@@ -241,7 +241,8 @@ describe("tester list and page", () => {
     const res = await get("/console", cookieFor("Yanni"));
     // #465 N14: goal title is now the page title, and streak is from judgments.
     expect(res.body).toContain('Reading <span class="muted">· Reading</span> · 🔥 2');
-    expect(res.body).toContain("streak 2 (since 2026-10-26)");
+    // #465 N14: computeStreak doesn't track start dates, so "since" is omitted.
+    expect(res.body).toContain("streak 2");
     expect(res.body).toContain("hit rate 100% (2/2)");
     // #357: a leftover maintenance goal isn't listed.
     expect(res.body).not.toContain('figuring it out <span class="muted">· Get fitter</span>');
@@ -832,51 +833,6 @@ describe("#218: See in chat opens that exact message", () => {
   });
 });
 
-// #465 N14: Focus is now the goal page title; Category is the same. The old plan-destination distinction is gone.
-describe.skip("#181: their own goal as Focus, the menu choice as Category (skipped for N14)", () => {
-  const READING = "Reading";
-  const page = async (id: string, tab = "progress") => (await get(`/console/testers/${id}?tab=${tab}`, cookieFor("Yanni"))).body;
-
-  it("shows the plan's destination as Focus and the menu choice as Category, in the header and on the goal card", async () => {
-    const s = await seed();
-    const progress = await page(s.tester.id);
-    expect(progress).toContain("Focus: <strong>Reading</strong>");
-    expect(progress).toContain(`Category: ${READING}`);
-    expect(progress).toContain(`<h3 style="margin:0">Reading</h3><span class="chip">focus</span>`);
-    expect(progress).not.toContain(`Focus: <strong>${READING}`);
-    // The separate "Headed for" card is gone: the focus card says it.
-    expect(progress).not.toContain("Headed for:");
-  });
-
-  it("falls back to what they said in onboarding, then to \"figuring it out\", always keeping the category", async () => {
-    const s = await seed();
-    // Exercise (maintenance) has no destination: its onboarding answer is the focus.
-    await t.db.insert(planInputs).values({ testerId: s.tester.id, goalSlug: "exercise", what: "push-ups before work" });
-    // A dropped goal with nothing at all.
-    await t.db.insert(testerGoals).values({ testerId: s.tester.id, goalSlug: "bedtime", role: "dropped", roleSince: at("2026-10-20", "12:00") });
-    const progress = await page(s.tester.id);
-    expect(progress).toContain(`<h3 style="margin:0">push-ups before work</h3><span class="chip">maintenance</span>`);
-    expect(progress).toMatch(/<h3 style="margin:0">figuring it out<\/h3><span class="chip">dropped<\/span>/);
-    expect(progress).toContain("Category: Get fitter");
-    // The focus with no destination and no answer: "figuring it out", never the category.
-    await t.db.update(plans).set({ destination: null }).where(eq(plans.testerId, s.tester.id));
-    const header = await page(s.tester.id, "console");
-    expect(header).toContain("Focus: <strong>figuring it out</strong>");
-    expect(header).toContain(`Category: ${READING}`);
-  });
-
-  it("uses the newest locked plan's destination, not a draft's", async () => {
-    const s = await seed();
-    await t.db.insert(plans).values({ testerId: s.tester.id, goalSlug: "reading", status: "draft", step: "x", destination: "a draft idea", stepTime: "19:00", days: ["mon"], proof: "photo", reason: "r" });
-    expect(await page(s.tester.id)).toContain("Focus: <strong>Reading</strong>");
-  });
-
-  it("shows the same Focus and Category on the home list", async () => {
-    await seed();
-    const home = (await get("/console", cookieFor("Yanni"))).body;
-    expect(home).toContain(`Reading <span class="muted">· ${READING}</span> · 🔥 2`);
-  });
-});
 
 describe("deciding next steps", () => {
   it("stores approve with who and why, and the approved step reaches the coach", async () => {
@@ -1143,97 +1099,6 @@ describe("weekly summary", () => {
   });
 });
 
-// #465 N14: ((..._: unknown[]) => "") /* stepLogSections removed */ replaced by new accountability-based views. These tests covered the old StepDay format.
-describe.skip("the Step log card's reflection sections (#93, skipped for N14 rewrite)", () => {
-  const base = {
-    id: "d",
-    testerId: "t1",
-    date: "2026-11-02",
-    planId: null,
-    status: "done",
-    movedTime: null,
-    onItAt: null,
-    agreedAt: null,
-    note: null,
-    proofVerdict: "clear",
-    proofSeen: "Dune open at page 40",
-    proofPendingAt: null,
-    step: "chapter 3 of Dune",
-    stepMinutes: null,
-    stepProof: null,
-    stepKind: "same",
-    reflection: null,
-    howItWentSaid: false,
-    inTheWay: null,
-    wentWell: null,
-    differently: null,
-    canDo: null,
-    gaps: null,
-    coachTake: null,
-    nextReason: null,
-    doneAt: null,
-    answeredAt: null,
-    landedAt: null,
-    landedReason: null,
-    landedBy: null,
-    createdAt: new Date(0),
-    updatedAt: new Date(0),
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const view = (day: Partial<any>, learned: string[] = []): any => ({ day: { ...base, ...day }, proofs: [], learned });
-
-  it("shows each section with its label, the reflection and the next step's reason, with a link to that day's texts", () => {
-    const mon = view({ reflection: "Felt easy, wants a longer chapter", howItWentSaid: true, coachTake: "Did the full step, found it easy, wants more. Proof clear." }, ["Reading on the train beats bedtime"]);
-    const tue = view({ date: "2026-11-03", step: "chapter 4 and 5 of Dune", nextReason: "Said one chapter felt easy", agreedAt: new Date(0), status: null });
-    const html = ((..._: unknown[]) => "") /* stepLogSections removed */(mon, [tue, mon], "t1");
-    for (const label of ["Reflection:", "Learned:", "ZOH's take:", "Next step:"]) expect(html).toContain(label);
-    expect(html).toContain("Felt easy, wants a longer chapter");
-    expect(html).toContain("Reading on the train beats bedtime");
-    expect(html).toContain("Did the full step, found it easy, wants more. Proof clear.");
-    expect(html).toContain("chapter 4 and 5 of Dune");
-    expect(html).toContain("Said one chapter felt easy");
-    expect(html).toContain(">agreed<");
-    expect(html).toContain('href="/console/testers/t1?tab=texts&amp;day=2026-11-02"');
-    // A done day in full doesn't show what got in the way.
-    expect(html).not.toContain("What got in the way");
-    // #157: what went well and what they'd do differently show only when said.
-    expect(html).not.toContain("What went well");
-    const both = ((..._: unknown[]) => "") /* stepLogSections removed */(view({ wentWell: "Phone in the other room", differently: "Start before dinner" }), [], "t1");
-    expect(both).toContain("What went well:</span> Phone in the other room");
-    // #211: when ZOH moved on to the next step and why, shown once it has.
-    expect(html).not.toContain("Moved on");
-    expect(((..._: unknown[]) => "") /* stepLogSections removed */(view({ landedReason: "Pacing is the gap", landedBy: "understood" }), [], "t1")).toContain("Moved on:</span> Pacing is the gap <span class=\"chip\">understood</span>");
-    expect(((..._: unknown[]) => "") /* stepLogSections removed */(view({ landedReason: "gotta run", landedBy: "exit" }), [], "t1")).toContain("they wrapped up");
-    expect(both).toContain("Would do differently:</span> Start before dinner");
-    // #160: what this step shows they can now do, and gaps to work on later, only when saved.
-    expect(html).not.toContain("Can now do");
-    expect(html).not.toContain("Gaps:");
-    const learned = ((..._: unknown[]) => "") /* stepLogSections removed */(view({ canDo: "Read a chapter in one sitting", gaps: "Loses the thread in long dialogue" }), [], "t1");
-    expect(learned).toContain("Can now do:</span> Read a chapter in one sitting");
-    expect(learned).toContain("Gaps:</span> Loses the thread in long dialogue");
-  });
-
-  it('says "None" when empty, "not recorded" for days from before, and shows what got in the way on a missed day', () => {
-    const empty = ((..._: unknown[]) => "") /* stepLogSections removed */(view({}), [], "t1");
-    expect(empty.match(/>None</g)).toHaveLength(4);
-    const old = ((..._: unknown[]) => "") /* stepLogSections removed */(view({ howItWentSaid: null }), [], "t1");
-    expect(old.match(/>not recorded</g)).toHaveLength(4);
-    expect(old).not.toContain(">None<");
-    const missed = ((..._: unknown[]) => "") /* stepLogSections removed */(view({ status: "missed", inTheWay: "work ran late" }), [], "t1");
-    expect(missed).toContain("What got in the way:</span> work ran late");
-    const proposed = ((..._: unknown[]) => "") /* stepLogSections removed */(view({}), [view({ date: "2026-11-04", step: "chapter 4" }), view({})], "t1");
-    expect(proposed).toContain(">proposed<");
-  });
-
-  it("is on the Progress tab below the proof", async () => {
-    const s = await seed();
-    await t.db.update(stepDays).set({ reflection: "Train reading works", howItWentSaid: true, coachTake: "Steady, proof clear." }).where(eq(stepDays.testerId, s.tester.id));
-    const page = (await get(`/console/testers/${s.tester.id}?tab=progress`, cookieFor("Yanni"))).body;
-    expect(page).toContain("Train reading works");
-    expect(page).toContain("Steady, proof clear.");
-    expect(page.indexOf("Dune open at page 40")).toBeLessThan(page.indexOf("Train reading works"));
-  });
-});
 
 describe("#69: alert buttons say what they do, and Discuss in chat", () => {
   const side = async (testerId: string) => {

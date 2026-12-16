@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { listGuidance } from "../coaching/guidance.js";
 import { coachingHistory } from "../coaching/history.js";
 import type { Db } from "../db/client.js";
@@ -41,11 +41,12 @@ export async function coachingCard(db: Db, tester: Tester, now: Date): Promise<C
     .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "commitment"), eq(memoryEntries.status, "open")));
   const commitments: CommitmentSummary[] = [];
   for (const c of openCommitments) {
+    // Rhythms have status "open" and link through servesCommitments (a text[] that includes the commitment id).
     const rhythms = await db
       .select({ text: memoryEntries.text })
       .from(memoryEntries)
       .innerJoin(memoryEntryAccountability, eq(memoryEntryAccountability.entryId, memoryEntries.id))
-      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "current"), eq(memoryEntryAccountability.commitmentId, c.id)));
+      .where(and(eq(memoryEntries.testerId, tester.id), eq(memoryEntries.type, "rhythm"), eq(memoryEntries.status, "open"), sql`${c.id} = ANY(${memoryEntryAccountability.servesCommitments})`));
     commitments.push({ text: c.text, rhythms: rhythms.map((r) => r.text) });
   }
 
