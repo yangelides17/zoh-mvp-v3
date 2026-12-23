@@ -117,6 +117,9 @@ const envSchema = z.object({
   /** Comma-separated names to pick from, once per device. */
   CONSOLE_NAMES: withDefault("Yanni,Stamati"),
 
+  /** #489: the staging-only read-only x-ray endpoint stays off unless both are set (and APP_ENV is staging). */
+  XRAY_KEY: optionalString,
+  XRAY_DB_PASSWORD: optionalString,
 });
 
 export interface Config {
@@ -168,6 +171,8 @@ export interface Config {
     transcribeModel: string;
   };
   console: ConsoleConfig;
+  /** #489: bearer key and the `zoh_xray` database password. */
+  xray: { key?: string; dbPassword?: string };
 }
 
 export interface ConsoleConfig {
@@ -232,6 +237,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         .map((n) => n.trim())
         .filter(Boolean),
     },
+    xray: { key: e.XRAY_KEY, dbPassword: e.XRAY_DB_PASSWORD },
   };
 }
 

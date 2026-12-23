@@ -8,6 +8,8 @@ import { safeError } from "./errors.js";
 import { consoleRoutes, type OnboardingDeps } from "./routes/console.js";
 import { healthRoutes, type HealthRouteOptions } from "./routes/health.js";
 import { webhookRoutes } from "./routes/webhook.js";
+import { xrayRoutes } from "./routes/xray.js";
+import type { XrayDeps } from "./xray/xray.js";
 import type { Jumper } from "./testers/jump.js";
 
 export interface AppDeps {
@@ -28,6 +30,8 @@ export interface AppDeps {
   onboarding?: OnboardingDeps;
   /** #465 G8: Haiku model for sensitive checks — required. */
   checker: import("./claude/replier.js").ClaudeModel;
+  /** #489: the read-only x-ray endpoint; without it the path does not exist. */
+  xray?: XrayDeps;
   version?: string;
   logger?: FastifyServerOptions["logger"];
 }
@@ -73,6 +77,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   await app.register(healthRoutes, health);
   await app.register(webhookRoutes, { webhookSecret: deps.webhookSecret, pipeline, queue, jumper: deps.jumper?.(app.log) });
   await app.register(consoleRoutes, { names: [], ...deps.console, allowedNumbers: pipeline.allowedNumbers, routing: routingOf(pipeline), build: pipeline.build, db: pipeline.db, media: pipeline.media, sendblue: pipeline.sendblue, chat: deps.consoleCoach, queue, runPlanner: deps.runPlanner, ruleSeedError: deps.ruleSeedError, onboarding: deps.onboarding, lines: pipeline.lines, now: pipeline.now, checker: deps.checker });
+  if (deps.xray) await app.register(xrayRoutes, deps.xray);
 
   return { app, queue, resume: () => resumeUnanswered(pipeline, queue) };
 }

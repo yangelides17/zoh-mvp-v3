@@ -613,6 +613,8 @@ export async function makeApp(
     logger?: AppDeps["logger"];
     /** #282: the onboarding call's recording reader and first-step text. */
     onboarding?: AppDeps["onboarding"];
+    /** #489: the read-only x-ray endpoint. */
+    xray?: AppDeps["xray"];
   } = {},
 ): Promise<TestApp> {
   const { db } = await makeDb();
@@ -620,7 +622,7 @@ export async function makeApp(
   const replier = new FakeReplier();
   const media = new FakeMedia();
   const transcriber = new FakeTranscriber();
-  const { webhookSecret, console: consoleConfig, consoleCoach, jumps, logger, onboarding, ...pipelineOverrides } = overrides;
+  const { webhookSecret, console: consoleConfig, consoleCoach, jumps, logger, onboarding, xray, ...pipelineOverrides } = overrides;
   const built = await buildApp({
     pipeline: {
       db,
@@ -640,6 +642,7 @@ export async function makeApp(
     consoleCoach,
     checker: new FakeClaudeModel("SAFE"),
     ...(onboarding ? { onboarding } : {}),
+    ...(xray ? { xray } : {}),
     missingSettings: () => [],
     ...(logger ? { logger } : {}),
     ...(jumps
