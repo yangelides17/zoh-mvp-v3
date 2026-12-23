@@ -4958,11 +4958,18 @@
       "change": "new"
     },
     {
-      "text": "Thank you very much. Noted. We will stop sending you messages.",
+      "text": "You're unsubscribed because you texted \"${text.trim()}\", which is an opt-out word. If you meant something else, text START to come back.",
+      "file": "src/testers/commands.ts",
+      "where": "optOutWordConfirmation",
+      "kind": "app text in history",
+      "change": "new"
+    },
+    {
+      "text": "You're unsubscribed. If that's not what you meant, text START to come back.",
       "file": "src/testers/commands.ts",
       "where": "OPT_OUT_CONFIRMATION",
       "kind": "app text in history",
-      "change": "unchanged"
+      "change": "new"
     },
     {
       "text": "stop all",

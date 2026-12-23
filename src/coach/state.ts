@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   DEFAULT_QUIET_HOURS,
@@ -28,7 +28,6 @@ import { type ReplyCarry, type StartMoment } from "../schedule/moments.js";
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
-import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { loadWeek, weekStart, type WeekLookback } from "./week.js";
 import { newGaps, noteGaps, read, type Gaps } from "./gaps.js";
 import { startedTextsSince } from "../schedule/store.js";
@@ -281,7 +280,8 @@ async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<bo
         eq(messages.contactNumber, tester.phone),
         eq(messages.direction, "outbound"),
         gte(messages.createdAt, since),
-        ne(messages.content, OPT_OUT_CONFIRMATION),
+        // #484: the confirmation is recognised by its command mark (set when sent), never by its words.
+        sql`${messages.timings}->>'command' is null`,
         sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`,
       ),
     )

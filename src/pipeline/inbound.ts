@@ -21,7 +21,7 @@ import { isAllowed } from "../config.js";
 import { safeError } from "../errors.js";
 import { alertFailure, alertGaps, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
-import { devCommandOffReply, isJumpText, isOptOutText, isResetText, OPT_OUT_CONFIRMATION, optOut } from "../testers/commands.js";
+import { devCommandOffReply, isJumpText, isOptOutText, isResetText, optOut, optOutWordConfirmation } from "../testers/commands.js";
 import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
 import { saveCheckpoint, loadCheckpoint, clockReal, checkpointStatus, listCheckpoints } from "../checkpoint/operations.js";
 import { aheadBy, jumpSettled, onTesterClock, testerNow } from "../testers/clock.js";
@@ -556,6 +556,7 @@ async function draftReply(
             .catch((err: unknown) => log.error({ ...ctx, err: safeError(err) }, "Saving a finished action with their text failed"));
         },
         onRefusal: (r) => logTool(`refused ${r}`),
+        onOptOut: () => (timings.opt_out_confirmation = 1),
         // #386: a tool that broke: kept with their text and the founders hear; they still get the coach's reply.
         onToolFailure: async (tool, err) => {
           // The cause only: a database error's own message holds the query's values (their words, among them).
@@ -790,7 +791,7 @@ async function sendReply(
         inReplyTo: inbound.id,
         sentAt,
         createdAt: onTesterClock(tester, sentAt),
-        ...(Object.keys(lookups).length || deps.build?.commit ? { timings: { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}) } } : {}),
+        ...(Object.keys(lookups).length || deps.build?.commit || timings.opt_out_confirmation ? { timings: { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}), ...(timings.opt_out_confirmation ? { command: 1 } : {}) } } : {}),
         raw: sent.raw as object,
       });
     } catch (err) {
@@ -1014,7 +1015,7 @@ async function runCommands(
     await optOut(db, tester, at);
     log.info(ctx, "Tester opted out");
     // Sendblue blocks this too until they text again (issue "Sendblue's own STOP opt-out"): no failure alert.
-    await sendCommandReply(deps, inbound, OPT_OUT_CONFIRMATION, tester);
+    await sendCommandReply(deps, inbound, optOutWordConfirmation(inbound.content ?? ""), tester);
     return { handled: true };
   }
 
