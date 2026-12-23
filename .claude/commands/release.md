@@ -10,7 +10,7 @@ then nothing reaches testers.
    If it's empty, say there's nothing to release and stop. From those commits, collect:
    - every merged PR (`Merge pull request #n`) and the issues it closes (`gh pr view <n> --json body,title,comments,reviews`);
    - quick changes made on `dev` (their `Quick:` issues or issue comments).
-   Read each issue (`gh issue view <n> --comments`): its spec, decisions, review comments and its "Live checks" comment.
+   Read each whole issue (see "Reading an issue" in `CLAUDE.md`): its spec, decisions, review comments and its "Live checks" comment.
 2. **Version.** The last tag is `git describe --tags --abbrev=0 origin/main` (no tag yet: the last is the `version` in `package.json` on `main`).
    Default: the next minor (`0.3.0` → `0.4.0`); a release of only bug fixes may be a patch (`0.4.1`). Use `$ARGUMENTS`
    if Yanni gave one. Bump it on `dev` so staging shows it too: in the main folder on a clean `dev`

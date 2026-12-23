@@ -55,6 +55,17 @@ title or a few words saying what it is, e.g. "#21 (note a possible non-Eastern t
 one") or empty. If it isn't a number, list open issues with the step's label and match it; if it's empty or matches
 more than one, show them as a short numbered list and ask Yanni. Use the chosen number for `$ARGUMENTS` throughout.
 
+**Reading an issue.** Read all of it: the spec (the body), the labels and every comment. Use this, never
+`gh issue view <n> --comments`, which prints only the comments when Claude runs it, so the spec goes missing:
+
+```
+gh issue view <n> --json number,title,state,labels,body,comments --jq '"#\(.number) \(.title) [\(.state)] labels: \([.labels[].name] | join(", "))\n\n\(.body)", (.comments[] | "\n=== \(.author.login) \(.createdAt)\n\(.body)")'
+```
+
+A long issue comes back as a short preview and the path of a temporary file: read that file to the end, in parts if needed,
+before going on. When there are several plans, the newest approved one counts, with the `Decision:` comments after it.
+The issue is the only copy: never save one in the repo.
+
 **Reading `dev`.** Plan and spec against the newest code: `git fetch origin`; if this folder is a clean `dev` that's
 behind, `git pull --ff-only`; if it's on another branch, read files with `git show origin/dev:<path>`, never by switching.
 
@@ -124,6 +135,8 @@ open an issue afterward. Never commit feature work straight to `main`. No requir
   Sendblue, Claude, the bucket or Speaches.
 - A test sets up only what comes before the change, never the state the change is meant to produce: run the
   real code path, so removing the change makes the test fail.
+- A PR that builds an issue, `@claude` builds on GitHub included, fills in "Must and guards" from the PR template: every
+  Must and guard, each with the test that proves it.
 - Schema changes only through `src/db/schema.ts` + a generated migration. Never edit applied migrations.
 - Never log or commit secrets, API keys or full phone numbers (use `maskNumber`).
 - Production holds real users' data: never write to it outside the app's own code paths, never without both
