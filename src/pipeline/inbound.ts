@@ -6,6 +6,8 @@ import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
 import { claimUnanswered, insertOutbound, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
+import { beginFileRead, finishFileRead, readFileChunks } from "../memory/files.js";
+import { handedAlong, readAndSaveFile, type Received } from "./file-step.js";
 import { coachHistory } from "../memory/context.js";
 import { checkpoints, consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
 import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
@@ -339,7 +341,7 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     if (batch.length > 1) latest.timings.texts_answered = batch.length;
     // #301: trigger — which inbound text(s) this reply answers.
     latest.timings.trigger = JSON.stringify({ kind: "reply", inboundIds: batch.map((p) => p.inbound.id) });
-    const reply = await sendReply(deps, tester, sendblue, batch, media, outcome.text);
+    const reply = await sendReply(deps, tester, sendblue, batch, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
     // #344: a reply written with gaps may not have seen the founders' due texts, so none count as carried in it.
     if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, outcome.gaps ? undefined : tester);
@@ -748,13 +750,12 @@ async function holdForTyping(
   }
 }
 
-/** Sends one reply for every text in the batch, records it against the latest, then files their media. */
+/** Sends one reply for every text in the batch and records it against the latest. */
 async function sendReply(
   deps: PipelineDeps,
   tester: Tester,
   sendblue: SendblueClient,
   batch: PendingText[],
-  media: (PreparedMedia | undefined)[],
   replyText: string,
 ): Promise<SentReply | undefined> {
   const { db, log } = deps;
@@ -814,11 +815,6 @@ async function sendReply(
     if (deps.typingIndicator) await sendblue.sendTypingIndicator(inbound.contactNumber, "stop");
   }
 
-  // 5. Media into memory right away, after the reply so it never adds to the wait.
-  for (const [i, p] of batch.entries()) {
-    if (p.inbound.mediaUrl) await describeMedia(deps, p.inbound, media[i], p.timings);
-  }
-
   for (const p of batch) {
     // Earlier texts in a burst point at the text whose reply answered them.
     if (p !== latest) p.timings.answered_with = inbound.id;
@@ -849,134 +845,6 @@ async function sendReply(
 
 /** #169: a reply Sendblue accepted: when, and its stored row (missing only if storing it failed). */
 type SentReply = { at: Date; message?: Message };
-
-/**
- * Saves a one-line description of a photo or document (from Claude) or a video (its caption) so memory
- * can search it at once. Voice notes already have their transcript. Failures are logged, never sent.
- */
-async function describeMedia(
-  deps: PipelineDeps,
-  inbound: Message,
-  prepared: PreparedMedia | undefined,
-  timings: Record<string, string | number>,
-): Promise<void> {
-  const kind = mediaKind(inbound.mediaContentType ?? undefined, inbound.mediaUrl ?? "");
-  const caption = inbound.content?.trim();
-  const image = prepared?.image;
-  const doc = prepared?.document;
-  try {
-    let description: string | undefined;
-    const t0 = Date.now();
-    if (image && deps.describer) {
-      description = await deps.describer.describe(image, caption);
-      timings.describe_ms = Date.now() - t0;
-    } else if (doc && doc.kind !== "unsupported" && deps.describer) {
-      description = await deps.describer.describeDocument(doc.kind === "pdf" ? { pdf: doc.pdf } : { text: doc.text }, caption);
-      timings.describe_ms = Date.now() - t0;
-    } else if (prepared?.video && "summary" in prepared.video && prepared.video.summary) {
-      // #163: Gemini's one line, written while it watched.
-      description = prepared.video.summary;
-    } else if (kind === "video") {
-      description = caption ? `A video: ${caption}` : "A video (not watchable here)";
-    }
-    if (description) await updateMessage(deps.db, inbound.id, { description });
-  } catch (err) {
-    deps.log.error({ messageId: inbound.id, contact: maskNumber(inbound.contactNumber), err: safeError(err) }, "Describing media failed");
-  }
-
-  // #411: create file and chunk rows for every inbound media, after the description.
-  try {
-    const { getTesterByPhone } = await import("../testers/testers.js");
-    const tester = await getTesterByPhone(deps.db, inbound.contactNumber);
-    if (!tester) return;
-    await ingestFile(deps, inbound, tester, prepared, kind);
-  } catch (err) {
-    deps.log.error({ messageId: inbound.id, err: safeError(err) }, "File ingest failed");
-  }
-}
-
-/** #411: create a file row and searchable chunks for an inbound media message. */
-async function ingestFile(
-  deps: PipelineDeps,
-  inbound: Message,
-  tester: { id: string },
-  prepared: PreparedMedia | undefined,
-  kind: string,
-): Promise<void> {
-  const { createFile, createChunk } = await import("../memory/files.js");
-  const now = deps.now?.() ?? new Date();
-  const summary = inbound.description ?? inbound.transcript?.slice(0, 100) ?? undefined;
-  const doc = prepared?.document;
-  const pageCount = doc?.kind === "pdf" ? doc.pages : doc?.kind === "text" ? doc.pages : undefined;
-
-  const file = await createFile(deps.db, {
-    testerId: tester.id,
-    messageId: inbound.id,
-    kind,
-    name: undefined,
-    pages: pageCount,
-    summary,
-  }, now);
-
-  if (kind === "image" && prepared?.image && deps.fileReader) {
-    // Full photo reading: pass originalBytes so the reader can tile dense images
-    const originalBytes = inbound.mediaKey && deps.media ? (await deps.media.get(inbound.mediaKey))?.bytes : undefined;
-    const { files: filesTable } = await import("../db/schema.js");
-    const { eq: eqOp } = await import("drizzle-orm");
-    let result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
-    if (result.cutOff) {
-      // Cut-off reading: flag and retry (the reader will tile if it has originalBytes)
-      await deps.db.update(filesTable).set({ status: "flagged", updatedAt: now }).where(eqOp(filesTable.id, file.id));
-      result = await deps.fileReader.readPhoto(prepared.image, inbound.content ?? undefined, originalBytes);
-    }
-    // Mark "failed" if the reader errored — the backfill CLI will retry it
-    if (result.error) {
-      deps.log.error({ messageId: inbound.id, err: result.error }, "photo.read.failed");
-      await deps.db.update(filesTable).set({ status: "failed", updatedAt: now }).where(eqOp(filesTable.id, file.id));
-      return;
-    }
-    if (result.transcription) {
-      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
-    }
-    // Keep the whole-image transcription as its own chunk so a bad strip read never loses the readable one
-    if (result.wholeImageTranscription && result.tiled) {
-      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
-    }
-    if (result.description) {
-      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Description", text: result.description }, now);
-    }
-    if (result.stripErrors) deps.log.warn({ messageId: inbound.id, stripErrors: result.stripErrors }, "photo.read.stripErrors");
-    if (result.calls) deps.log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
-  } else if (doc?.kind === "pdf") {
-    // PDF: one chunk per page
-    const { extractText } = await import("unpdf");
-    const bytes = inbound.mediaKey && deps.media ? (await deps.media.get(inbound.mediaKey))?.bytes : undefined;
-    if (bytes) {
-      const { totalPages, text: fullText } = await extractText(bytes, { mergePages: false });
-      const pages = typeof fullText === "string" ? [fullText] : fullText;
-      for (let i = 0; i < pages.length; i++) {
-        const pageText = pages[i]?.trim();
-        if (pageText) {
-          await createChunk(deps.db, { fileId: file.id, testerId: tester.id, pageFrom: i + 1, pageTo: i + 1, heading: `Page ${i + 1}`, text: pageText }, now);
-        }
-      }
-    } else if (doc.text) {
-      // Fallback: merged text as one chunk
-      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, pageFrom: 1, pageTo: doc.pages, text: doc.text }, now);
-    }
-  } else if (doc?.kind === "text" && doc.text) {
-    await createChunk(deps.db, { fileId: file.id, testerId: tester.id, text: doc.text }, now);
-  } else if (kind === "audio" && inbound.transcript) {
-    // Voice notes: chunked by time (simple: one chunk with the full transcript)
-    await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcript", text: inbound.transcript }, now);
-  } else if (kind === "video") {
-    const watched = prepared?.video;
-    const transcript = watched && "account" in watched ? watched.account : inbound.transcript;
-    if (transcript) {
-      await createChunk(deps.db, { fileId: file.id, testerId: tester.id, heading: "Transcript", text: transcript }, now);
-    }
-  }
-}
 
 /**
  * Gets or creates the tester, then handles opt-outs (stop and reply with the confirmation, no Claude)
@@ -1224,12 +1092,53 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
   }
 }
 
+/**
+ * #481: a text's file, from arrival to saved: the private copy, then the one file step that reads it in full and
+ * saves it (its record is made first, so every file has exactly one, whatever happens). Done before the reply, per
+ * text and never tied to a draft: another text arriving meanwhile doesn't restart or drop it. A text picked up again
+ * after a restart whose record is ready isn't read again.
+ */
 async function handleMedia(
   deps: PipelineDeps,
   tester: Tester,
   inbound: Message,
   timings: Record<string, string | number>,
 ): Promise<PreparedMedia> {
+  const at = deps.now?.() ?? new Date();
+  const { file, ready } = await beginFileRead(deps.db, { testerId: tester.id, messageId: inbound.id, kind: mediaKind(undefined, inbound.mediaUrl!) }, at);
+  let got: Received;
+  try {
+    // A record already read: its words come back from the saved pieces, so no model reads the file twice.
+    const known = ready ? (await readFileChunks(deps.db, tester.id, file.id))[0] : undefined;
+    got = await receiveMedia(deps, tester, inbound, timings, known ? { text: known.text, summary: file.summary } : undefined);
+  } catch (err) {
+    await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: `could not be received: ${errorMessage(err).slice(0, 200)}` }, at);
+    throw err;
+  }
+  if (got.media.tooBig) {
+    await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: "too big to open" }, at);
+    return got.media;
+  }
+  if (ready) return handedAlong(got.media, file, got, file.summary ?? undefined);
+  try {
+    return await readAndSaveFile(deps, tester, inbound, file, got, timings);
+  } catch (err) {
+    // The reply goes on with what was prepared; the record says why the file wasn't saved.
+    timings.file_error = errorMessage(err).slice(0, 200);
+    deps.log.error({ messageId: inbound.id, err: safeError(err) }, "Reading and saving the file failed");
+    await finishFileRead(deps.db, file.id, { status: "failed", kind: got.kind, why: `read failed: ${errorMessage(err).slice(0, 200)}` }, at);
+    return handedAlong(got.media, file, got);
+  }
+}
+
+/** The private copy, voice-note transcript, video account or document text and prepared image: what the reply and the file step both start from. */
+async function receiveMedia(
+  deps: PipelineDeps,
+  tester: Tester,
+  inbound: Message,
+  timings: Record<string, string | number>,
+  known?: { text: string; summary: string | null },
+): Promise<Received> {
   const url = inbound.mediaUrl!;
   let downloaded: DownloadedMedia;
   try {
@@ -1237,7 +1146,7 @@ async function handleMedia(
   } catch (err) {
     if (!(err instanceof MediaTooBigError)) throw err;
     timings.media_too_big = 1;
-    return { tooBig: true };
+    return { media: { tooBig: true }, kind: "other" };
   }
   const kind = mediaKind(downloaded.contentType, url);
   const ext = extensionOf(url) || "bin";
@@ -1270,6 +1179,19 @@ async function handleMedia(
     }
   }
   const key = `media/${inbound.contactNumber.replace(/\D/g, "")}/${inbound.id}.${stored.ext}`;
+  // Handed along as it happens, so nothing has to read these back from the text's row.
+  let contentTypeNow = stored.contentType;
+  const got = (media: PreparedMedia, kindNow: string = kind): Received => ({
+    media,
+    kind: kindNow,
+    mediaContentType: contentTypeNow,
+    ...(deps.media ? { mediaKey: key, original: stored.bytes } : {}),
+  });
+  const document = async (): Promise<Received> => {
+    const read = await prepareDocument(deps, inbound, downloaded, ext, timings);
+    if (read.contentType) contentTypeNow = read.contentType;
+    return got({ document: read.document }, read.document.kind === "unsupported" ? kind : "document");
+  };
   if (deps.media) {
     await deps.media.put(key, stored.bytes, stored.contentType);
     await updateMessage(deps.db, inbound.id, { mediaKey: key, mediaContentType: stored.contentType });
@@ -1279,15 +1201,19 @@ async function handleMedia(
   }
 
   if (kind === "audio" && deps.transcriber) {
+    if (known) return got({ transcript: known.text });
     const t0 = Date.now();
     const transcript = await deps.transcriber.transcribe(downloaded.bytes, `voice-note.${ext}`, downloaded.contentType);
     timings.transcription_ms = Date.now() - t0;
     await updateMessage(deps.db, inbound.id, { transcript });
-    return { transcript };
+    return got({ transcript });
   }
-  if (kind === "video") return { video: await watchVideo(deps, tester, inbound, stored, timings) };
-  if (kind === "audio") return {};
-  if (kind === "document") return { document: await prepareDocument(deps, inbound, downloaded, ext, timings) };
+  if (kind === "video") {
+    const video = known ? { account: known.text, summary: known.summary ?? "", clipped: false } : await watchVideo(deps, tester, inbound, stored, timings);
+    return got({ video });
+  }
+  if (kind === "audio") return got({});
+  if (kind === "document") return document();
 
   // Anything else may be a photo, whatever the CDN labels it: check the bytes.
   const t0 = Date.now();
@@ -1295,12 +1221,15 @@ async function handleMedia(
   const image = await prepareImageForClaude(stored.bytes);
   if (!image) {
     // Or a document with no telling name (a PDF says so in its first bytes); otherwise one it can't open.
-    return { document: await prepareDocument(deps, inbound, downloaded, ext, timings) };
+    return document();
   }
   timings.image_format = image.format;
   timings.image_prep_ms = Date.now() - t0;
-  if (kind !== "image") await updateMessage(deps.db, inbound.id, { mediaContentType: `image/${image.format}` });
-  return { image };
+  if (kind !== "image") {
+    contentTypeNow = `image/${image.format}`;
+    await updateMessage(deps.db, inbound.id, { mediaContentType: contentTypeNow });
+  }
+  return got({ image }, "image");
 }
 
 const isCaf = (ext: string, contentType: string) => ext === "caf" || /x-caf/i.test(contentType);
@@ -1348,17 +1277,17 @@ async function prepareDocument(
   downloaded: DownloadedMedia,
   ext: string,
   timings: Record<string, string | number>,
-): Promise<ReadDocument> {
+): Promise<{ document: ReadDocument; contentType?: string }> {
   const t0 = Date.now();
   const doc = await readDocument(downloaded.bytes, ext, downloaded.contentType);
   timings.document_ms = Date.now() - t0;
   timings.document_read = doc.kind;
-  if (doc.kind === "unsupported") return doc;
+  if (doc.kind === "unsupported") return { document: doc };
   if (doc.pages) timings.document_pages = doc.pages;
   // A PDF that arrived unlabeled is labeled now, so later replies and the console know what it is.
   const contentType = doc.kind === "pdf" && mediaKind(downloaded.contentType, inbound.mediaUrl!) !== "document" ? "application/pdf" : undefined;
   await updateMessage(deps.db, inbound.id, { ...(doc.text ? { transcript: doc.text } : {}), ...(contentType ? { mediaContentType: contentType } : {}) });
-  return doc;
+  return { document: doc, ...(contentType ? { contentType } : {}) };
 }
 
 /**

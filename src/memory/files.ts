@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { fileChunks, files, memoryForgotten, messages, onboardingCalls, type File, type FileChunk } from "../db/schema.js";
+import { fileChunks, files, memoryForgotten, messages, onboardingCalls, type File, type FileChunk, type FileChunkMethod, type FileStatus } from "../db/schema.js";
 import { memoryStart } from "./helpers.js";
 import type { Tester } from "../db/schema.js";
 
@@ -45,6 +45,8 @@ export interface CreateChunkInput {
   secondsTo?: string;
   heading?: string;
   text: string;
+  /** #481: how the piece was produced. */
+  method?: FileChunkMethod;
 }
 
 export async function createChunk(db: Db, input: CreateChunkInput, at: Date): Promise<FileChunk> {
@@ -57,10 +59,52 @@ export async function createChunk(db: Db, input: CreateChunkInput, at: Date): Pr
     secondsTo: input.secondsTo ?? null,
     heading: input.heading ?? null,
     text: input.text,
+    method: input.method ?? null,
     createdAt: at,
   }).returning();
   if (!row) throw new Error("createChunk returned no row");
   return row;
+}
+
+/**
+ * #481: the one record for a text's file, made before it is read (status "reading"). Found by message, never
+ * made twice. A record already "ready" is returned as `ready` (a text picked up again after a restart is not read
+ * again); one left in any other state is read again from scratch, once, into the same record, with the reason noted.
+ */
+export async function beginFileRead(
+  db: Db,
+  input: { testerId: string; messageId: string; kind: string },
+  at: Date,
+): Promise<{ file: File; ready: boolean }> {
+  const [found] = await db.select().from(files).where(eq(files.messageId, input.messageId)).orderBy(files.createdAt).limit(1);
+  if (!found) {
+    const [row] = await db.insert(files).values({ testerId: input.testerId, messageId: input.messageId, kind: input.kind, status: "reading", createdAt: at, updatedAt: at }).returning();
+    if (!row) throw new Error("beginFileRead returned no row");
+    return { file: row, ready: false };
+  }
+  if (found.status === "ready") return { file: found, ready: true };
+  await db.delete(fileChunks).where(eq(fileChunks.fileId, found.id));
+  const note = found.status === "reading" ? "read again after a restart: the earlier read never finished" : `read again: the earlier read ended as ${found.status}`;
+  const [row] = await db.update(files).set({ status: "reading", note, summary: null, updatedAt: at }).where(eq(files.id, found.id)).returning();
+  return { file: row ?? found, ready: false };
+}
+
+/** #481: closes a file's read: its final status, kind, size and summary, and the plain-words reason when it fell back or failed. */
+export async function finishFileRead(
+  db: Db,
+  fileId: string,
+  done: { status: FileStatus; kind: string; pages?: number; summary?: string; /** The reason it fell back or failed, in plain words (saved as the record's note). */ why?: string },
+  at: Date,
+): Promise<void> {
+  await db.update(files).set({
+    status: done.status,
+    kind: done.kind,
+    pages: done.pages ?? null,
+    summary: done.summary ?? null,
+    // The restart note set when the read began stays, with whatever this read added.
+    note: sql`nullif(concat_ws('; ', ${files.note}, ${done.why ?? null}::text), '')`,
+    updatedAt: at,
+  }).where(eq(files.id, fileId));
 }
 
 /** Get a file by ID. */
