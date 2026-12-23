@@ -16,14 +16,17 @@ describes); it's Yanni's call. Parallel branches from one plan merge one at a ti
 Features merge into `dev` (staging), never straight to production. A PR whose base is `main` is a release or hotfix:
 say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
 
-1. `gh issue view $ARGUMENTS --comments` (spec, plan, decisions); find the PR (`gh pr list --search "$ARGUMENTS"`),
+1. Read the whole issue: spec, plan, decisions (see "Reading an issue" in `CLAUDE.md`); find the PR (`gh pr list --search "$ARGUMENTS"`),
    then `gh pr view <pr>` and `gh pr diff <pr>`. Run the tests in its own worktree
    (from the main folder: `git fetch origin && git worktree add .claude/worktrees/review-$ARGUMENTS origin/<branch>`,
    then `EnterWorktree` with its absolute `path`, `npm install`).
 2. **Check it:**
    - Base is `dev` and the branch is up to date (`git merge-base --is-ancestor origin/dev origin/<branch>`); if not,
      rebase on `origin/dev` and push (`--force-with-lease`) first.
-   - Every **Must** has a real test, and `npm run check` passes. **Prove the tests catch a broken feature:** in the
+   - **Nothing got lost:** compare the PR's "Must and guards" checklist with the spec's Musts and the guards in the
+     plan's "Where it could break". A missing line, or one ticked without a named test, is **fix first**.
+   - Every **Must** has a real test, and `npm run check` passes. Read each one: a test that hands the code something the
+     app has to supply itself proves nothing. **Prove the tests catch a broken feature:** in the
      review worktree, put the source back to `dev` while keeping the PR's tests
      (`git restore --source=origin/dev --worktree -- src/`), run the new and changed test files
      (`npx vitest run <files>`) and confirm the Must tests fail; then `git restore --source=HEAD --worktree -- src/`.

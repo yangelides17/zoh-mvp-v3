@@ -31,7 +31,7 @@ labels and PRs straight and reports once all are done. They're reviewed and merg
 the next branch rebases on `dev` and reruns `npm run check`; if two changed what ZOH says, the second reruns its
 side-by-side once the first is on `dev`.
 
-1. `gh issue view $ARGUMENTS --comments`. It must be labeled `plan-approved` and have a `## Plan (approved by Yanni...)`
+1. Read the whole issue, even if you planned it in this session (see "Reading an issue" in `CLAUDE.md`). It must be labeled `plan-approved` and have a `## Plan (approved by Yanni...)`
    comment; if not, stop and say `/plan` comes first. The spec and plan are the contract.
 2. **Work in your own worktree,** never by switching branches in the main folder, and always from `dev`, never `main`.
    If this session already runs in a worktree, check its base (`git fetch origin && git merge-base --is-ancestor
@@ -45,7 +45,8 @@ side-by-side once the first is on `dev`.
    `docs/coach-voice.md` or `src/pipeline/inbound.ts`, post a `Decision:` on which lands first (a later migration is
    regenerated after the first merges). Note smaller overlaps under the PR's risks.
 3. Open a **draft PR** into `dev` early (`gh pr create --draft --base dev`, body from `.github/pull_request_template.md`,
-   first line `Closes #$ARGUMENTS`) and push as you go.
+   first line `Closes #$ARGUMENTS`) and push as you go. Fill in its **Must and guards** checklist now, before the code:
+   one line for every Must in the spec and every guard in the plan's "Where it could break", so none gets lost.
 4. Write the **Must** tests first, and make sure each one would fail if the feature were broken. Follow `CLAUDE.md`,
    including the simplicity rules and the plan's patterns to copy. Stay inside the plan. For a `bug` issue, start with a
    test that reproduces it and run it on the unchanged code to see it fail before fixing.
@@ -76,7 +77,11 @@ side-by-side once the first is on `dev`.
      shows nothing the plan didn't call for (hand-authored fixtures and docs are read-only to builders).
    - **Migrations:** a generated migration has its `drizzle/meta/NNNN_snapshot.json`, and `npx drizzle-kit generate`
      reports "No schema changes, nothing to migrate"; otherwise regenerate before pushing.
-8. Fill in the PR description from the template (for a group, a short section per issue), mark it ready
+8. Finish the **Must and guards** checklist: tick a line only with the file and name of the test that proves it. "Wired
+   in" or a pointer to code isn't proof, and neither is a test that hands the code something the app has to supply
+   itself (an id the model is never shown, a file the pipeline should have stored). A line no test can cover stays
+   unticked, with the reason, and goes on the Watch list. Never delete a line.
+   Fill in the rest of the PR description from the template (for a group, a short section per issue), mark it ready
    (`gh pr ready`), and `gh issue edit $ARGUMENTS --add-label in-review --remove-label building`.
 9. Finish with one line for Yanni, plus anything he should know now (a stop, an over-budget side-by-side, an issue taken out
    of the group): "Ready for review: `/review $ARGUMENTS` in a fresh session."
