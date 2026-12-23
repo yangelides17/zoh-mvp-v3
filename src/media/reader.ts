@@ -47,7 +47,7 @@ DESCRIPTION:
 const READ_STRIP_INSTRUCTIONS = `Transcribe every line of readable text in this horizontal strip of a larger image, verbatim, in reading order. Preserve structure (headings, numbering, columns). Do not paraphrase or summarize. Mark any part you cannot read as [unreadable]. Never guess at text you cannot see clearly. If there's no text, say "(no readable text)". Return only the transcription, nothing else.`;
 
 /** How many lines of text in a transcription suggest the image is dense enough to strip-read. */
-const DENSE_LINE_THRESHOLD = 15;
+export const DENSE_LINE_THRESHOLD = 15;
 /** Height of each horizontal strip in pixels. */
 const STRIP_HEIGHT = 1000;
 /** Vertical overlap between strips as a fraction. */

@@ -1104,6 +1104,10 @@ export type MemoryEntryAccountability = typeof memoryEntryAccountability.$inferS
 export const FILE_STATUSES = ["ready", "reading", "flagged", "failed", "error"] as const;
 export type FileStatus = (typeof FILE_STATUSES)[number];
 
+/** #481: how a saved piece of a file was produced, so raw content can be told from what a model wrote. */
+export const FILE_CHUNK_METHODS = ["pdf-text", "document-text", "image-whole", "image-strips", "speech-to-text", "video-watch"] as const;
+export type FileChunkMethod = (typeof FILE_CHUNK_METHODS)[number];
+
 export const files = pgTable(
   "files",
   {
@@ -1115,7 +1119,7 @@ export const files = pgTable(
     messageId: uuid("message_id").references(() => messages.id, { onDelete: "cascade" }),
     /** Or the onboarding call (call recordings). */
     callId: uuid("call_id").references((): AnyPgColumn => onboardingCalls.id, { onDelete: "cascade" }),
-    /** photo, document, audio, video. */
+    /** image, document, audio, video (what the code stores, as the file tools see it). */
     kind: text("kind").notNull(),
     name: text("name"),
     /** Number of pages (documents) or null. */
@@ -1123,6 +1127,8 @@ export const files = pgTable(
     /** One-line summary (the old description; kept for file lists). */
     summary: text("summary"),
     status: text("status", { enum: FILE_STATUSES }).notNull().default("ready"),
+    /** #481: why a read fell back or failed, in plain words (null when it went as expected). Never shown to ZOH. */
+    note: text("note"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1158,6 +1164,8 @@ export const fileChunks = pgTable(
     secondsTo: numeric("seconds_to"),
     heading: text("heading"),
     text: text("text").notNull(),
+    /** #481: how this piece was produced (FILE_CHUNK_METHODS). Never shown to ZOH. */
+    method: text("method"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
