@@ -20,6 +20,8 @@ import type {
 import type { Db } from "../src/db/client.js";
 import { migrationsFolder } from "../src/db/paths.js";
 import * as schema from "../src/db/schema.js";
+import type { MediaDescriber } from "../src/memory/describe.js";
+import type { FileReader, ReadResult } from "../src/media/reader.js";
 import type { MediaFetcher, MediaStore } from "../src/media/storage.js";
 import type { SendblueClient } from "../src/sendblue/client.js";
 import type { Transcriber } from "../src/transcription/speaches.js";
@@ -573,6 +575,48 @@ export class FakeWatcher implements VideoWatcher {
     return { account: this.account, summary: "Three squats in a garage", clipped: this.clipped };
   }
   async check() {}
+}
+
+/** #481: stands in for the photo reader: records whether it was handed the original, and reads in strips only then (when dense). */
+export class FakeFileReader implements FileReader {
+  calls: { hadOriginal: boolean }[] = [];
+  /** A dense photo: 20 lines, which a real reader would read again in strips from the original. */
+  dense = false;
+  error?: string;
+  private gates: Gate[] = [];
+  /** The next read stops until released, as if the reading were slow. */
+  pause(): Pause {
+    return addGate(this.gates);
+  }
+  async readPhoto(_image: unknown, _caption?: string, originalBytes?: Uint8Array): Promise<ReadResult> {
+    this.calls.push({ hadOriginal: !!originalBytes });
+    const gate = this.gates.shift();
+    if (gate) {
+      gate.reached();
+      await gate.released;
+    }
+    if (this.error) return { transcription: "", description: "", cutOff: false, error: this.error };
+    if (!this.dense) return { transcription: "Morning run 5k", description: "A running app screen", cutOff: false, calls: 1 };
+    const lines = Array.from({ length: 20 }, (_, i) => `Schedule line ${i + 1}`).join("\n");
+    if (!originalBytes) return { transcription: lines.split("\n").slice(0, 3).join("\n"), description: "A printed schedule", cutOff: false, calls: 1 };
+    return { transcription: lines, wholeImageTranscription: "Schedule line 1", description: "A printed schedule", cutOff: false, tiled: true, calls: 4 };
+  }
+  async readDocumentPage(text: string, page: number) {
+    return { heading: `Page ${page}`, text };
+  }
+}
+
+/** #481: stands in for the one-line describer. */
+export class FakeDescriber implements MediaDescriber {
+  fail = false;
+  async describe() {
+    if (this.fail) throw new Error("describer down");
+    return "A photo of a page of notes";
+  }
+  async describeDocument() {
+    if (this.fail) throw new Error("describer down");
+    return "An essay draft about a lighthouse";
+  }
 }
 
 let photoBytes: Promise<Uint8Array> | undefined;

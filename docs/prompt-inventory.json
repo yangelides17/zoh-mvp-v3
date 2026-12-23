@@ -4349,41 +4349,6 @@
       "change": "unchanged"
     },
     {
-      "text": "A video: ${caption}",
-      "file": "src/pipeline/inbound.ts",
-      "where": "describeMedia",
-      "kind": "media note",
-      "change": "unchanged"
-    },
-    {
-      "text": "A video (not watchable here)",
-      "file": "src/pipeline/inbound.ts",
-      "where": "describeMedia",
-      "kind": "media note",
-      "change": "unchanged"
-    },
-    {
-      "text": "Transcription (strips)",
-      "file": "src/pipeline/inbound.ts",
-      "where": "ingestFile > heading",
-      "kind": "not read by ZOH",
-      "change": "new"
-    },
-    {
-      "text": "Transcription (whole image)",
-      "file": "src/pipeline/inbound.ts",
-      "where": "ingestFile > heading",
-      "kind": "not read by ZOH",
-      "change": "new"
-    },
-    {
-      "text": "Page ${i + 1}",
-      "file": "src/pipeline/inbound.ts",
-      "where": "ingestFile > heading",
-      "kind": "not read by ZOH",
-      "change": "new"
-    },
-    {
       "text": "Couldn't take them off Sendblue's opt-out list (${errorMessage(err).slice(0, 120)})",
       "file": "src/pipeline/inbound.ts",
       "where": "runCommands",
@@ -4487,6 +4452,27 @@
       "where": "sendCommandReply > error",
       "kind": "not read by ZOH",
       "change": "unchanged"
+    },
+    {
+      "text": "could not be received: ${errorMessage(err).slice(0, 200)}",
+      "file": "src/pipeline/inbound.ts",
+      "where": "handleMedia > why",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
+      "text": "too big to open",
+      "file": "src/pipeline/inbound.ts",
+      "where": "handleMedia > why",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
+      "text": "read failed: ${errorMessage(err).slice(0, 200)}",
+      "file": "src/pipeline/inbound.ts",
+      "where": "handleMedia > why",
+      "kind": "not read by ZOH",
+      "change": "new"
     },
     {
       "text": "A video couldn't be watched: check the Gemini key and credits (GEMINI_API_KEY)",
