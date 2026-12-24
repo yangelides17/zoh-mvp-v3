@@ -112,6 +112,7 @@ describe("4b · search both content and transcript", () => {
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
       content: "photo attached", transcript: "yeah I'll do it for sure",
+      mediaUrl: "https://example.test/a.caf", mediaContentType: "audio/x-caf",
       createdAt: new Date("2026-12-01T13:50:00Z"),
     }).returning();
     const result = await verifyQuotedYes(db, tester, "I'll do it", `m:${msg!.id.slice(0, 8)}`, baseNow);
