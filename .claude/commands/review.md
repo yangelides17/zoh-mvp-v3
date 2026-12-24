@@ -23,6 +23,10 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
 2. **Check it:**
    - Base is `dev` and the branch is up to date (`git merge-base --is-ancestor origin/dev origin/<branch>`); if not,
      rebase on `origin/dev` and push (`--force-with-lease`) first.
+   - **Seams and the bigger picture** (see "Every change is judged with everything connected to it" in `CLAUDE.md`):
+     the plan has its "bigger picture" section; read the callers and other readers of what changed, not just the diff;
+     every seam in the plan has a test through the real path; look for seams the plan missed. A missed seam, or a
+     plan without the section, is **fix first**.
    - **Nothing got lost:** compare the PR's "Must and guards" checklist with the spec's Musts and the guards in the
      plan's "Where it could break". A missing line, or one ticked without a named test, is **fix first**.
    - Every **Must** has a real test, and `npm run check` passes. Read each one: a test that hands the code something the

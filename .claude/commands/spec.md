@@ -14,7 +14,7 @@ Yanni to pick or describe something new. If a description was given, reuse an op
 **Several at once (optional).** `$ARGUMENTS` may name a group: related or dependent issues, or a handful of small ones.
 Group only when it saves Yanni time without blurring the specs, and say so if you'd take one out (big, risky, a
 database change, needs its own conversation). Ask shared questions once; each issue still gets its own spec in its own
-body (a small bug can be a few lines: what's wrong, what should happen, Must and Watch), with `Part of a group with #a,
+body (a small bug can be a few lines: what's wrong, what should happen, Serves, Must and Watch), with `Part of a group with #a,
 #b` and `Depends on #n` lines where they apply. Approve and save them together.
 
 1. **Get context, quietly.** Read the newest code (see "Reading `dev`" in `CLAUDE.md`), `CLAUDE.md`,
@@ -35,6 +35,11 @@ body (a small bug can be a few lines: what's wrong, what should happen, Must and
    ```
    ## Why
    One or two sentences.
+
+   ## Serves
+   Which bigger plan this belongs to (a tracker entry, a parent issue, or a rule in `CLAUDE.md`) and how this change
+   moves it forward, in one or two lines. "Stands alone" only with a reason. See "Every change is judged with
+   everything connected to it" in `CLAUDE.md`.
 
    ## What the tester experiences
    Numbered steps from the tester's side of the phone.

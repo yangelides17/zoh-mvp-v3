@@ -66,6 +66,28 @@ A long issue comes back as a short preview and the path of a temporary file: rea
 before going on. When there are several plans, the newest approved one counts, with the `Decision:` comments after it.
 The issue is the only copy: never save one in the repo.
 
+**Every change is judged with everything connected to it (Dec 24).** No change stands alone. The code a change touches
+is only the part you can see: its callers, and everything that reads or writes what it changes, are part of the change
+too. The goal is that no bug slips in between the seams. This holds at every step:
+- **Spec:** the issue's "Serves" line names the bigger plan this belongs to and how this change moves it forward. The
+  spec lists the parts of ZOH it already knows will feel the change.
+- **Plan** (from `/plan`, or posted by a builder on GitHub): opens with **The bigger picture**:
+  1. **Serves:** the larger plan this change belongs to (the issue's "Serves" line: a tracker entry, a parent issue such
+     as #482, or a rule in this file), and in a sentence or two how this change moves it forward.
+  2. **Must not close off:** what later stages of that plan will need, and how this change leaves room for them, or
+     where it doesn't and why.
+  3. **Seams:** every caller of the code being changed, and every other part of the code that reads or writes the same
+     data, found by searching, not from the diff. Say what each one expects and whether the change breaks that, and give
+     one test per seam through the real path, not a stub of it. Where a test can't reach a seam (the test database
+     behaves differently from Postgres, or it needs a real Sendblue call), say so and add it to the live checks on staging.
+  4. **Judgment calls:** anywhere the change decides something the issue didn't. Name it as a question for the founders
+     instead of deciding it.
+
+  A plan without this section isn't approved. If the issue has no "Serves" line, the plan asks for one.
+- **Build:** when a change reaches a seam the plan didn't list, stop and add it to the plan on the issue before going on.
+- **Review:** read the callers and the other readers of what changed, not just the changed lines. Check that every seam in
+  the plan has its test, and look for ones the plan missed. A missed seam is **fix first**.
+
 **Reading `dev`.** Plan and spec against the newest code: `git fetch origin`; if this folder is a clean `dev` that's
 behind, `git pull --ff-only`; if it's on another branch, read files with `git show origin/dev:<path>`, never by switching.
 
