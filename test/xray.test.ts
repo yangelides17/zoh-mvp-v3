@@ -48,23 +48,23 @@ const query = (a: TestApp, payload: unknown, headers: Record<string, string | un
   a.app.inject({ method: "POST", url: "/xray/query", headers, payload: payload as object });
 
 describe("x-ray switch (rule 1)", () => {
-  it("is on only for staging with a key", () => {
-    expect(xrayEnabled(cfg({ APP_ENV: "staging", XRAY_KEY: "k" }))).toBe(true);
-    expect(xrayEnabled(cfg({ APP_ENV: "production", XRAY_KEY: "k" }))).toBe(false);
-    expect(xrayEnabled(cfg({ XRAY_KEY: "k" }))).toBe(false);
-    expect(xrayEnabled(cfg({ APP_ENV: "staging" }))).toBe(false);
+  it("is on in staging and production when both secrets are set, and off when either is missing (#497)", () => {
+    for (const appEnv of ["staging", "production"]) {
+      expect(xrayEnabled(cfg({ APP_ENV: appEnv, XRAY_KEY: "k", XRAY_DB_PASSWORD: "p" }))).toBe(true);
+      expect(xrayEnabled(cfg({ APP_ENV: appEnv, XRAY_KEY: "k" }))).toBe(false);
+      expect(xrayEnabled(cfg({ APP_ENV: appEnv, XRAY_DB_PASSWORD: "p" }))).toBe(false);
+      expect(xrayEnabled(cfg({ APP_ENV: appEnv }))).toBe(false);
+    }
   });
 
-  it("registers nothing in production or without the key or the password, and touches no database", async () => {
+  it("registers nothing without the key or the password, in either environment, and touches no database", async () => {
     const admin = { query: async () => { throw new Error("must not be used"); } } as unknown as pg.Pool;
-    for (const env of [
-      { APP_ENV: "production", XRAY_KEY: "k", XRAY_DB_PASSWORD: "p" },
-      { APP_ENV: "staging", XRAY_DB_PASSWORD: "p" },
-      { APP_ENV: "staging", XRAY_KEY: "k" },
-    ]) {
-      expect((await setupXray(cfg(env), admin)).deps).toBeUndefined();
+    for (const appEnv of ["staging", "production"]) {
+      for (const env of [{ XRAY_DB_PASSWORD: "p" }, { XRAY_KEY: "k" }, {}]) {
+        expect((await setupXray(cfg({ APP_ENV: appEnv, ...env }), admin)).deps).toBeUndefined();
+      }
+      expect((await setupXray(cfg({ APP_ENV: appEnv, XRAY_KEY: "k" }), admin)).warning).toContain("XRAY_DB_PASSWORD");
     }
-    expect((await setupXray(cfg({ APP_ENV: "staging", XRAY_KEY: "k" }), admin)).warning).toContain("XRAY_DB_PASSWORD");
   });
 
   it("answers 404 like any unknown path when the endpoint isn't registered", async () => {
