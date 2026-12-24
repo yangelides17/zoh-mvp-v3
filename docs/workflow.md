@@ -104,10 +104,10 @@ The same steps, run by `@claude` comments on an issue instead of a session on yo
 1. **Plan.** Comment `@claude` on the issue. It reads the code, writes the plan, has a second agent try to break it, and
    posts it. It never builds without an approved plan.
 2. **You approve** the plan in a comment, with answers to its questions.
-3. **Build.** It writes the promised tests first, builds, reviews its own work with the review checklist, and opens a PR
-   into `dev`.
-4. **Review.** A separate reviewer checks the PR on its own and posts its findings and a verdict. Each push to the PR gets a new
-   review.
+3. **Build.** On a draft PR into `dev`, pushing after each stage so a run that stops loses little. It writes the promised
+   tests first, builds, reviews its own work with the review checklist, and then marks the PR ready.
+4. **Review.** A separate reviewer checks the PR on its own and posts its findings and a verdict. Each push to a PR that's ready gets
+   a new review.
 5. **You merge,** then try the live checks on staging.
 
 Plans and reviews can run side by side freely. Builds run side by side only when they don't touch the same files or data;
