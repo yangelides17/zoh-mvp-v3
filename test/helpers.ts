@@ -582,8 +582,6 @@ export class FakeFileReader implements FileReader {
   calls: { hadOriginal: boolean }[] = [];
   /** A dense photo: 20 lines, which a real reader would read again in strips from the original. */
   dense = false;
-  /** #495: a dense photo whose strips came back empty (the whole-image reading is all there is). */
-  stripsEmpty = false;
   error?: string;
   private gates: Gate[] = [];
   /** The next read stops until released, as if the reading were slow. */
@@ -601,13 +599,59 @@ export class FakeFileReader implements FileReader {
     if (!this.dense) return { transcription: "Morning run 5k", description: "A running app screen", cutOff: false, calls: 1 };
     const lines = Array.from({ length: 20 }, (_, i) => `Schedule line ${i + 1}`).join("\n");
     if (!originalBytes) return { transcription: lines.split("\n").slice(0, 3).join("\n"), description: "A printed schedule", cutOff: false, calls: 1 };
-    if (this.stripsEmpty) return { transcription: "", wholeImageTranscription: "Schedule line 1 only", description: "A printed schedule", cutOff: false, tiled: true, calls: 4 };
     return { transcription: lines, wholeImageTranscription: "Schedule line 1", description: "A printed schedule", cutOff: false, tiled: true, calls: 4 };
   }
   async readDocumentPage(text: string, page: number) {
     return { heading: `Page ${page}`, text };
   }
 }
+
+/** #495: how one photo call can come back: its text, an error, an answer cut off partway, or one with no text block. */
+export type PhotoAnswer = string | Error | { cut: string } | { noText: true };
+
+/** #495: a dense made-up page, by strip. The whole-image reading is less sharp: it can't read "peppermint" and takes "timber" for "thimble". */
+export const PAGE_STRIPS = [
+  "Autumn plan\nMonday: lantern practice\nTuesday: rowing\nWednesday: pottery\nThursday: chess\nFriday: baking",
+  "Week two\nMonday: marigold planting\nTuesday: sailing\nWednesday: weaving\nThursday: archery\nFriday: singing",
+  "Week three\nMonday: peppermint tea\nTuesday: juggling\nWednesday: origami\nThursday: timber carving\nFriday: stargazing",
+] as const;
+export const PAGE_WHOLE = PAGE_STRIPS.join("\n").replace("peppermint", "[unreadable]").replace("timber", "thimble");
+
+/** #495: Claude under the real photo reader (`createFileReader`): one answer for the whole image, then one per strip. */
+export class FakePhotoModel implements ClaudeModel {
+  wholeReads = 0;
+  stripReads = 0;
+  private last: PhotoAnswer = "";
+  constructor(
+    private strips: readonly PhotoAnswer[] = PAGE_STRIPS,
+    private whole: PhotoAnswer = `TRANSCRIPTION:\n${PAGE_WHOLE}\n\nDESCRIPTION:\nA printed page`,
+  ) {}
+  async create(req: ModelRequest): Promise<ModelResponse> {
+    // An answer with no text block is asked for once more, at low effort: the same strip, not the next one.
+    if (req.effort !== "low") {
+      if (req.system[0]!.text.startsWith("Read this photo in full")) {
+        this.wholeReads += 1;
+        this.last = this.whole;
+      } else {
+        this.last = this.strips[this.stripReads % this.strips.length]!;
+        this.stripReads += 1;
+      }
+    }
+    const answer = this.last;
+    if (answer instanceof Error) throw answer;
+    const usage = { ...FAKE_USAGE };
+    if (typeof answer === "string") return { content: [{ type: "text", text: answer }], stopReason: "end_turn", usage };
+    if ("cut" in answer) return { content: [{ type: "text", text: answer.cut }], stopReason: "max_tokens", usage };
+    return { content: [], stopReason: "max_tokens", usage };
+  }
+  async check() {}
+}
+
+/** #495: every link is a real photo tall enough to be read in exactly three strips. */
+export const fetchTallPhoto: MediaFetcher = async () => {
+  const bytes = await sharp({ create: { width: 100, height: 2000, channels: 3, background: "#fff" } }).png().toBuffer();
+  return { bytes: new Uint8Array(bytes), contentType: "image/png" };
+};
 
 /** #481: stands in for the one-line describer. */
 export class FakeDescriber implements MediaDescriber {

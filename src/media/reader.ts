@@ -14,22 +14,24 @@ export interface FileReader {
 }
 
 export interface ReadResult {
-  /** All readable text, in reading order. */
+  /** All readable text, in reading order. After strips, what they gave: empty when none gave any text. */
   transcription: string;
   /** The whole-image transcription (kept even when strips produced a better one). */
   wholeImageTranscription?: string;
   /** What the image shows, as long as it needs. */
   description: string;
-  /** Whether the reading was cut off (stop_reason !== "end_turn"). */
+  /** Whether the reading was cut off (stop_reason !== "end_turn") and strips didn't make up for it. */
   cutOff: boolean;
-  /** Whether strip reading was used. */
+  /** Whether reading in strips was tried. */
   tiled?: boolean;
   /** Number of model calls made. */
   calls?: number;
   /** Set when the read failed — the caller should mark the file "failed" and log this. */
   error?: string;
-  /** Number of strip-level errors (logged by the caller). */
+  /** Number of strips that could not be read. */
   stripErrors?: number;
+  /** #495: why reading in strips stopped altogether, when it did. */
+  stripsStopped?: string;
 }
 
 const READ_PHOTO_INSTRUCTIONS = `Read this photo in full for a coach's long-term notes about the person who sent it.
@@ -55,8 +57,23 @@ const STRIP_OVERLAP = 0.25;
 /** Claude's max image edge: strips wider than this are scaled down. */
 const MAX_EDGE = 1568;
 
-function parseResponse(text: string): { transcription: string; description: string } {
+/**
+ * #495: a text made only of what the reader or the prompts write when there is nothing to read. A pattern (any
+ * capitals) shared with the SQL that recognises old saved pieces (`isMainChunk` in memory/files.ts).
+ */
+export const PLACEHOLDERS_ONLY = String.raw`^(\s|\.|\(no readable text\.?\)|\[unreadable\]|\(could not read image dimensions\))*$`;
+/** Marks where a strip could not be read. */
+export const STRIP_GAP = "[unreadable strip]";
+/** Starts what `readSingle` gives back when Claude's answer had no text. */
+export const NO_TEXT_BLOCK = "[no text block";
+
+const hasText = (text: string) => !new RegExp(PLACEHOLDERS_ONLY, "i").test(text) && !text.startsWith(NO_TEXT_BLOCK);
+
+function parseResponse(text: string, cutOff: boolean): { transcription: string; description: string } {
   const transMatch = text.match(/TRANSCRIPTION:\s*([\s\S]*?)(?=\nDESCRIPTION:)/);
+  // #495: cut off before the description began: all of it is transcription, not a description.
+  const unfinished = cutOff && !transMatch ? text.match(/TRANSCRIPTION:\s*([\s\S]*)$/) : null;
+  if (unfinished) return { transcription: unfinished[1]!.trim(), description: "" };
   const descMatch = text.match(/DESCRIPTION:\s*([\s\S]*?)$/);
   return {
     transcription: (transMatch?.[1] ?? "").trim(),
@@ -75,7 +92,6 @@ function lineCount(text: string): number {
  * different sections must survive.
  */
 export function mergeStrips(strips: string[]): string {
-  if (strips.length === 0) return "(no readable text)";
   if (strips.length === 1) return strips[0]!;
 
   const result: string[] = [];
@@ -103,7 +119,7 @@ export function mergeStrips(strips: string[]): string {
     // Append only the non-overlapping lines
     result.push(...lines.slice(overlapEnd));
   }
-  return result.join("\n") || "(no readable text)";
+  return result.join("\n");
 }
 
 export function createFileReader(model: ClaudeModel): FileReader {
@@ -149,7 +165,7 @@ export function createFileReader(model: ClaudeModel): FileReader {
       const retryText = retry.content.find((b) => b.type === "text");
       if (!retryText) {
         const blockTypes = retry.content.map((b) => b.type).join(", ");
-        return { text: `[no text block: stop=${retry.stopReason}, blocks=${blockTypes || "none"}]`, cutOff: retry.stopReason !== "end_turn" };
+        return { text: `${NO_TEXT_BLOCK}: stop=${retry.stopReason}, blocks=${blockTypes || "none"}]`, cutOff: retry.stopReason !== "end_turn" };
       }
       return { text: retryText.text, cutOff: retry.stopReason !== "end_turn" };
     }
@@ -159,20 +175,23 @@ export function createFileReader(model: ClaudeModel): FileReader {
     };
   }
 
-  let stripErrorCount = 0;
-
-  /** Read in full-width horizontal strips, top to bottom, with overlap-aware merge. */
-  async function readStrips(originalBytes: Uint8Array, caption?: string): Promise<string> {
+  /**
+   * Read in full-width horizontal strips, top to bottom, with overlap-aware merge. #495: says honestly what came of
+   * it: the text (empty when no strip gave any), and how many strips failed, each marked in the text where it belongs.
+   */
+  async function readStrips(originalBytes: Uint8Array, caption?: string): Promise<{ text: string; failed: number }> {
     const sharp = (await import("sharp")).default;
     // EXIF-rotate first so portrait phone photos are upright
     const rotated = await sharp(Buffer.from(originalBytes)).rotate().toBuffer();
     const meta = await sharp(rotated).metadata();
     const w = meta.width ?? 0;
     const h = meta.height ?? 0;
-    if (!w || !h) return "(could not read image dimensions)";
+    if (!w || !h) throw new Error("could not read image dimensions");
 
     const step = Math.round(STRIP_HEIGHT * (1 - STRIP_OVERLAP));
     const stripTexts: string[] = [];
+    let failed = 0;
+    let anyText = false;
 
     for (let y = 0; y < h; y += step) {
       const stripH = Math.min(STRIP_HEIGHT, h - y);
@@ -187,67 +206,55 @@ export function createFileReader(model: ClaudeModel): FileReader {
 
       const image: ClaudeImage = { mediaType: "image/jpeg", data: buf.toString("base64"), format: "jpeg" };
       try {
-        const { text } = await readSingle(image, READ_STRIP_INSTRUCTIONS, caption);
+        const { text, cutOff } = await readSingle(image, READ_STRIP_INSTRUCTIONS, caption);
         const trimmed = text.trim();
-        if (trimmed && trimmed !== "(no readable text)") stripTexts.push(trimmed);
+        if (hasText(trimmed)) {
+          anyText = true;
+          stripTexts.push(trimmed);
+          if (!cutOff) continue;
+        } else if (!cutOff && /^\(no readable text/i.test(trimmed)) continue; // read, and blank
       } catch {
-        stripErrorCount++;
-        stripTexts.push("[unreadable strip]");
+        // Counted and marked below, like any strip that could not be read.
       }
+      failed++;
+      stripTexts.push(STRIP_GAP);
     }
 
-    return mergeStrips(stripTexts);
+    return { text: anyText ? mergeStrips(stripTexts) : "", failed };
   }
 
   return {
     async readPhoto(image, caption, originalBytes) {
       callCount = 0;
-      stripErrorCount = 0;
       try {
         // First pass: read the downscaled image (whole-image read)
         const first = await readSingle(image, READ_PHOTO_INSTRUCTIONS, caption);
 
-        if (first.cutOff) {
-          // Cut off: retry in strips if we have the original, not with the same call
-          if (originalBytes) {
-            const stripped = await readStrips(originalBytes, caption);
-            const parsed = parseResponse(first.text);
-            return {
-              transcription: stripped,
-              wholeImageTranscription: parsed.transcription || undefined,
-              description: parsed.description,
-              cutOff: false,
-              tiled: true,
-              calls: callCount,
-              stripErrors: stripErrorCount || undefined,
-            };
+        const parsed = parseResponse(first.text, first.cutOff);
+        const result: ReadResult = { ...parsed, cutOff: first.cutOff };
+
+        // Dense or cut off: re-read in strips at full resolution for completeness, if we have the original
+        if (originalBytes && (first.cutOff || lineCount(parsed.transcription) >= DENSE_LINE_THRESHOLD)) {
+          result.tiled = true;
+          result.wholeImageTranscription = parsed.transcription || undefined;
+          try {
+            const strips = await readStrips(originalBytes, caption);
+            result.transcription = strips.text;
+            result.stripErrors = strips.failed || undefined;
+            result.cutOff = first.cutOff && (!strips.text || strips.failed > 0);
+          } catch (err) {
+            // #495: the whole-image reading is kept.
+            result.transcription = "";
+            result.stripsStopped = err instanceof Error ? err.message : String(err);
           }
-          const parsed = parseResponse(first.text);
-          return { ...parsed, cutOff: true, calls: callCount };
         }
-
-        const parsed = parseResponse(first.text);
-
-        // Dense image: re-read in strips at full resolution for completeness
-        if (originalBytes && lineCount(parsed.transcription) >= DENSE_LINE_THRESHOLD) {
-          const stripped = await readStrips(originalBytes, caption);
-          return {
-            transcription: stripped,
-            wholeImageTranscription: parsed.transcription,
-            description: parsed.description,
-            cutOff: false,
-            tiled: true,
-            calls: callCount,
-            stripErrors: stripErrorCount || undefined,
-          };
-        }
+        result.calls = callCount;
 
         // #417: a read with no usable content is failed. "(no readable text)" from the prompt instructions counts as empty.
-        const useless = (s: string) => !s || s === "(no readable text)" || s.startsWith("[no text block");
-        if (useless(parsed.transcription) && useless(parsed.description)) {
-          return { transcription: "", description: "", cutOff: false, calls: callCount, error: `Empty read: stop=${first.cutOff ? "cutoff" : "end_turn"}, raw=${first.text.slice(0, 500)}` };
+        if (![result.transcription, parsed.transcription, parsed.description].some(hasText)) {
+          return { ...result, transcription: "", description: "", error: `Empty read: stop=${first.cutOff ? "cutoff" : "end_turn"}, raw=${first.text.slice(0, 500)}` };
         }
-        return { ...parsed, cutOff: false, calls: callCount };
+        return result;
       } catch (err) {
         return { transcription: "", description: "", cutOff: false, calls: callCount, error: err instanceof Error ? err.message : String(err) };
       }

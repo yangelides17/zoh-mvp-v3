@@ -1110,9 +1110,7 @@ async function handleMedia(
   let got: Received;
   try {
     // A record already read: its words come back from the saved pieces, so no model reads the file twice.
-    // #495: the transcription, not whichever piece comes first (image pieces all have null pages).
-    const savedPieces = ready ? await readFileChunks(deps.db, tester.id, file.id) : [];
-    const known = savedPieces.find((c) => c.heading?.startsWith("Transcription")) ?? savedPieces[0];
+    const known = ready ? (await readFileChunks(deps.db, tester.id, file.id))[0] : undefined;
     got = await receiveMedia(deps, tester, inbound, timings, known ? { text: known.text, summary: file.summary } : undefined);
   } catch (err) {
     await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: `could not be received: ${errorMessage(err).slice(0, 200)}` }, at);

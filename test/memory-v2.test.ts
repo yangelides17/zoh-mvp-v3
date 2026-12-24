@@ -3003,35 +3003,3 @@ describe("per-tester advisory lock", () => {
     expect(unlocked).toBe(true);
   });
 });
-
-const noopLog = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Logger;
-describe("#495: the nightly pass sees a tiled photo's text once", () => {
-  it("the compare step gets the strips reading and not the backup", async () => {
-    const { createFile, createChunk } = await import("../src/memory/files.js");
-    const earlyAt = zonedTime("2025-10-05", "00:00", TZ);
-    const [fresh] = await db.insert(testers).values({
-      phone: "+15550003333", name: "V2 tester", phase: "active", timeZone: TZ, timeZoneStatus: "confirmed",
-      consentAt: earlyAt, contextStartedAt: earlyAt,
-    }).returning();
-    const dayAt = zonedTime("2025-10-06", "10:00", TZ);
-    const [msg] = await db.insert(messages).values({
-      direction: "inbound", contactNumber: fresh!.phone, content: "my plan", sentAt: dayAt, createdAt: dayAt,
-    }).returning();
-    const file = await createFile(db, { testerId: fresh!.id, messageId: msg!.id, kind: "image" }, dayAt);
-    await createChunk(db, { fileId: file.id, testerId: fresh!.id, heading: "Transcription (strips)", text: "Lantern list full reading", method: "image-strips" }, dayAt);
-    await createChunk(db, { fileId: file.id, testerId: fresh!.id, heading: "Transcription (whole image)", text: "Lantern list backup reading", method: "image-whole-backup" }, dayAt);
-
-    const model = new FakeClaudeModel();
-    model.script("[]");
-    model.script({ tools: [{ name: "write_daily_summary", input: { text: "Sent a plan." } }] });
-    const keeper = createMemoryKeeper({
-      db, log: noopLog, model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"],
-      now: () => zonedTime("2025-10-07", "03:00", TZ),
-    });
-    await keeper.tick();
-
-    const sentText = JSON.stringify(model.requests[0]);
-    expect(sentText).toContain("Lantern list full reading");
-    expect(sentText).not.toContain("Lantern list backup reading");
-  });
-});

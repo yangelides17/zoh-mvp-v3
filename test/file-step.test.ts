@@ -1,18 +1,28 @@
 import { and, eq } from "drizzle-orm";
+import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeDocx, makePdf } from "../eval/media.js";
 import { buildApp } from "../src/app.js";
 import { fileChunks, files, memoryForgotten, messages, type File } from "../src/db/schema.js";
-import { deleteFilesByMessage } from "../src/memory/files.js";
+import type { ClaudeModel } from "../src/claude/replier.js";
+import { localDate } from "../src/coach/state.js";
+import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
+import { createFileReader, type FileReader } from "../src/media/reader.js";
+import { deleteFilesByMessage, getFileChunks, searchFiles } from "../src/memory/files.js";
 import { fileHealth } from "../src/memory/file-health.js";
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
+import { createMemoryKeeper } from "../src/memory/keeper.js";
+import { searchMemory } from "../src/memory/writer.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
+import type { Logger } from "../src/pipeline/inbound.js";
+import { executeDesignerTool } from "../src/planning/tools.js";
 import { optOutWordConfirmation } from "../src/testers/commands.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
 import { MediaTooBigError, type MediaFetcher } from "../src/media/storage.js";
+import { addDays, zonedTime } from "../src/time.js";
 import {
-  DEV, FakeClaudeModel, FakeDescriber, FakeFileReader, FakeMedia, FakeReplier, FakeSendblue, FakeTranscriber, FakeWatcher,
-  ME, SECRET, WESTERN, fakeFetchMedia, inboundEvent, makeApp, postWebhook, type TestApp,
+  DEV, FakeClaudeModel, FakeDescriber, FakeFileReader, FakeMedia, FakePhotoModel, FakeReplier, FakeSendblue, FakeTranscriber, FakeWatcher,
+  ME, PAGE_STRIPS, PAGE_WHOLE, SECRET, WESTERN, fakeFetchMedia, fetchTallPhoto, inboundEvent, makeApp, postWebhook, type PhotoAnswer, type TestApp,
 } from "./helpers.js";
 
 // #481 (file pipeline stage 1): every file is read in full and saved BEFORE the reply, by one step that hands what
@@ -70,6 +80,21 @@ async function tools(file: File, query: string) {
   return { opened, read, found };
 }
 
+/** The app after a restart: the same database, its own fakes. */
+async function restarted(old: TestApp, reader: FileReader, transcriber = new FakeTranscriber()) {
+  const sendblue = new FakeSendblue();
+  const replier = new FakeReplier();
+  const built = await buildApp({
+    pipeline: {
+      db: old.db, allowedNumbers: [ME, DEV, WESTERN], devNumbers: [DEV], typingIndicator: true, sendblue, replier,
+      media: new FakeMedia(), transcriber, fetchMedia: fakeFetchMedia, retryDelaysMs: [0, 0],
+      fileReader: reader, describer: new FakeDescriber(), now: () => new Date(Date.now() + 3 * 60_000),
+    },
+    webhookSecret: SECRET, checker: new FakeClaudeModel("SAFE"), missingSettings: () => [],
+  });
+  return { ...built, db: old.db, sendblue, replier, close: () => built.app.close() } as TestApp;
+}
+
 describe("#481: one step reads and saves every file before the reply", () => {
   it("a photo: read whole, saved with its summary, from the original; the reply sees it", async () => {
     const reader = new FakeFileReader();
@@ -90,8 +115,8 @@ describe("#481: one step reads and saves every file before the reply", () => {
 
     const r = await tools(file!, "morning run");
     expect(r.opened.ok && r.read.ok && r.found.ok).toBe(true);
-    if (r.read.ok) expect(r.read.message).toContain("Morning run 5k");
-    if (r.found.ok) expect(r.found.message).toContain("image");
+    expect(r.read).toMatchObject({ message: expect.stringContaining("Morning run 5k") });
+    expect(r.found).toMatchObject({ message: expect.stringContaining("image") });
   });
 
   it("a dense photo is read in strips from the original, with a summary", async () => {
@@ -112,7 +137,7 @@ describe("#481: one step reads and saves every file before the reply", () => {
     expect(file!.summary).toBeTruthy();
     expect(await fileHealth(t.db)).toEqual({ densePhotosNotInStrips: 0, emptySummary: 0 });
     const r = await tools(file!, "schedule line");
-    if (r.read.ok) expect(r.read.message).toContain("Schedule line 20");
+    expect(r.read).toMatchObject({ ok: true, message: expect.stringContaining("Schedule line 20") });
   });
 
   it("a PDF: page by page, from the original, and the tools find it", async () => {
@@ -141,7 +166,7 @@ describe("#481: one step reads and saves every file before the reply", () => {
     expect((await chunksOf(file!)).map((c) => [c.heading, c.method, c.text])).toEqual([["Transcript", "speech-to-text", "I went for a run this morning"]]);
     const r = await tools(file!, "run this morning");
     expect(r.opened.ok && r.read.ok && r.found.ok).toBe(true);
-    if (r.found.ok) expect(r.found.message).toContain("audio");
+    expect(r.found).toMatchObject({ message: expect.stringContaining("audio") });
   });
 
   it("a document: its text is saved", async () => {
@@ -287,21 +312,6 @@ describe("#481: saving doesn't depend on the reply", () => {
 });
 
 describe("#481: a text picked up again after a restart", () => {
-  /** The app after a restart: the same database, its own fakes. */
-  async function restarted(old: TestApp, reader: FakeFileReader, transcriber = new FakeTranscriber()) {
-    const sendblue = new FakeSendblue();
-    const replier = new FakeReplier();
-    const built = await buildApp({
-      pipeline: {
-        db: old.db, allowedNumbers: [ME, DEV, WESTERN], devNumbers: [DEV], typingIndicator: true, sendblue, replier,
-        media: new FakeMedia(), transcriber, fetchMedia: fakeFetchMedia, retryDelaysMs: [0, 0],
-        fileReader: reader, describer: new FakeDescriber(), now: () => new Date(Date.now() + 3 * 60_000),
-      },
-      webhookSecret: SECRET, checker: new FakeClaudeModel("SAFE"), missingSettings: () => [],
-    });
-    return { ...built, db: old.db, sendblue, replier, close: () => built.app.close() } as TestApp;
-  }
-
   it("a saved record is reused: the file is not read again, and the reply still sees it", async () => {
     const first = new FakeFileReader();
     const old = await makeApp({ fileReader: first, describer: new FakeDescriber() });
@@ -371,81 +381,337 @@ describe("#481: a text forgotten during the read", () => {
   });
 });
 
-describe("#495: a photo read in strips counts once", () => {
-  async function densePhoto(setup?: (r: FakeFileReader) => void) {
-    const reader = new FakeFileReader();
-    reader.dense = true;
-    setup?.(reader);
-    t = await makeApp({ fileReader: reader, describer: new FakeDescriber() });
+// #495: the REAL photo reader behind a fake Claude (tests 1-8 of the fix plan), so a test can only see what the reader
+// can really return. "lantern" is in every copy, "marigold" only in the middle strip and the whole image, "peppermint"
+// only in the strips, "thimble" (a misreading of "timber") only in the whole image.
+describe("#495: a photo read in strips counts once, and never loses text ZOH could read", () => {
+  const [TOP, MIDDLE, BOTTOM] = PAGE_STRIPS;
+  const GAP = "[unreadable strip]";
+  const wholeCutOff: PhotoAnswer = { cut: `TRANSCRIPTION:\n${PAGE_WHOLE}` };
+  const down = new Error("overloaded");
+
+  async function photo(model: ClaudeModel, overrides: Parameters<typeof makeApp>[0] = {}): Promise<File> {
+    t = await makeApp({ fileReader: createFileReader(model), describer: new FakeDescriber(), fetchMedia: fetchTallPhoto, ...overrides });
     await hello();
     await send("", "plan.jpg");
     await t.queue.idle();
-    const [file] = await filesOf();
-    return file!;
+    const saved = await filesOf();
+    expect(saved).toHaveLength(1);
+    return saved[0]!;
   }
-  const hitsFor = async (query: string) => (await import("../src/memory/files.js")).searchFiles(t.db, (await getTesterByPhone(t.db, ME))!, query, 10);
 
-  it("search finds a tiled photo once, and read_file leaves the backup out (which is still saved)", async () => {
-    const file = await densePhoto();
-    const hits = await hitsFor("schedule line");
-    expect(hits.filter((h) => h.fileId === file.id)).toHaveLength(1);
-    const r = await tools(file, "schedule line");
-    expect(r.read.ok && r.read.message).toContain("Schedule line 20");
-    if (r.read.ok) {
-      expect(r.read.message).toContain("A printed schedule");
-      expect(r.read.message).not.toContain("Transcription (whole image)");
-    }
-    const { getFileChunks } = await import("../src/memory/files.js");
-    expect((await getFileChunks(t.db, file.id)).map((c) => [c.heading, c.method])).toContainEqual(["Transcription (whole image)", "image-whole-backup"]);
-  });
+  const person = async () => (await getTesterByPhone(t.db, ME))!;
+  const times = (text: string, part: string) => text.split(part).length - 1;
 
-  it("search_memory finds a tiled photo once", async () => {
-    const file = await densePhoto();
-    const tester = (await getTesterByPhone(t.db, ME))!;
+  /** A memory tool's answer, as ZOH gets it. A tool that fails fails the test. */
+  async function tool(name: string, input: Record<string, unknown>): Promise<string> {
     const ctx = { at: new Date(), budget: { lookups: 0, searches: 0 }, media: t.media, checker: new FakeClaudeModel("SAFE") };
-    const found = await runMemoryTool(t.db, tester, "search_memory", { query: "schedule line" }, ctx);
-    expect(found.ok).toBe(true);
-    if (found.ok) expect(found.message.split(`f:${file.id.slice(0, 8)}`).length - 1).toBe(1);
+    const r = await runMemoryTool(t.db, await person(), name, input, ctx);
+    if (!r.ok) throw new Error(`${name}: ${r.error}`);
+    return r.message;
+  }
+  const read = (file: File) => tool("read_file", { file: `f:${file.id.slice(0, 8)}` });
+
+  /** How many times search_files and search_memory each list the photo. */
+  async function hits(file: File, query: string): Promise<[number, number]> {
+    const ref = `f:${file.id.slice(0, 8)}`;
+    return [times(await tool("search_files", { query }), ref), times(await tool("search_memory", { query }), ref)];
+  }
+
+  const pieces = async (file: File) => (await chunksOf(file)).map((c) => `${c.heading}: ${c.method}`).sort();
+  const COMPLETE = ["Description: image-whole", "Transcription (strips): image-strips", "Transcription (whole image): image-whole-backup"];
+  const WITH_GAP = ["Description: image-whole", "Transcription (strips): image-strips", "Transcription (whole image): image-whole"];
+  const ONE_COPY = ["Description: image-whole", "Transcription: image-whole"];
+
+  it("every strip read: found once, read_file leaves the backup out, and the backup is still saved", async () => {
+    const file = await photo(new FakePhotoModel());
+    expect(file).toMatchObject({ status: "ready", note: null });
+    expect(await pieces(file)).toEqual(COMPLETE);
+    expect(await hits(file, "lantern")).toEqual([1, 1]);
+    const text = await read(file);
+    expect(times(text, "lantern")).toBe(1);
+    expect(text).toContain("peppermint");
+    expect(text).toContain("A printed page");
   });
 
   it("an untiled photo still returns its one transcription", async () => {
-    const reader = new FakeFileReader();
-    t = await makeApp({ fileReader: reader, describer: new FakeDescriber() });
+    const file = await photo(new FakePhotoModel([], "TRANSCRIPTION:\nMorning run 5k\n\nDESCRIPTION:\nA running app screen"));
+    expect(await pieces(file)).toEqual(ONE_COPY);
+    expect(await read(file)).toContain("Morning run 5k");
+    expect(await hits(file, "morning")).toEqual([1, 1]);
+  });
+
+  it.each<[string, PhotoAnswer, string]>([
+    ["errors", down, "3 strip(s) could not be read"],
+    ["is blank", "(no readable text)", "reading in strips found no text"],
+    ["is blank, written differently", "(No readable text).", "reading in strips found no text"],
+    ["has no text block", { noText: true }, "3 strip(s) could not be read"],
+    ["is only [unreadable]", "[unreadable]", "3 strip(s) could not be read"],
+  ])("1. every strip %s: the whole-image reading is the one copy, and the record says why", async (_, strip, why) => {
+    const file = await photo(new FakePhotoModel([strip]));
+    expect(file).toMatchObject({ status: "ready", note: why });
+    expect(await pieces(file)).toEqual(ONE_COPY);
+    expect(await hits(file, "marigold")).toEqual([1, 1]);
+    const text = await read(file);
+    expect(times(text, "marigold")).toBe(1);
+    for (const placeholder of [GAP, "readable text)", "[no text block"]) expect(text).not.toContain(placeholder);
+  });
+
+  it.each<[string, PhotoAnswer]>([
+    ["2. the middle strip errors", down],
+    ["3. the middle strip has no text block", { noText: true }],
+    ["3. the middle strip is cut off", { cut: "Week two\nMonday: mar" }],
+    ["3. the middle strip is only [unreadable]", "[unreadable]"],
+  ])("%s: its words are still found, once, and read_file has both copies", async (_, middle) => {
+    const file = await photo(new FakePhotoModel([TOP, middle, BOTTOM]));
+    expect(file).toMatchObject({ status: "ready", note: "1 strip(s) could not be read" });
+    expect(await pieces(file)).toEqual(WITH_GAP);
+    expect(await hits(file, "marigold")).toEqual([1, 1]); // only in the failed strip
+    expect(await hits(file, "lantern")).toEqual([1, 1]); // in both copies
+
+    // Several words, one in neither copy: the copy that matches best, whichever it is.
+    for (const name of ["search_files", "search_memory"]) {
+      const whole = await tool(name, { query: "lantern marigold zeppelin" });
+      expect(times(whole, `f:${file.id.slice(0, 8)}`)).toBe(1);
+      expect(whole).toContain("<b>marigold</b>");
+      const strips = await tool(name, { query: "lantern peppermint zeppelin" });
+      expect(times(strips, `f:${file.id.slice(0, 8)}`)).toBe(1);
+      expect(strips).toContain("<b>peppermint</b>");
+      // Both match equally well: the strips, which read "timber" right.
+      expect(await tool(name, { query: "origami" })).toContain("timber");
+    }
+
+    const text = await read(file);
+    for (const part of [GAP, "peppermint", "marigold", "Transcription (strips)", "Transcription (whole image)", "A printed page"]) expect(text).toContain(part);
+  });
+
+  it("3. a strip that is cut off keeps what it did read", async () => {
+    const file = await photo(new FakePhotoModel([TOP, { cut: "Week two\nMonday: walnut" }, BOTTOM]));
+    const strips = (await chunksOf(file)).find((c) => c.method === "image-strips")!;
+    expect(strips.text).toContain(`Monday: walnut\n${GAP}\nWeek three`);
+  });
+
+  it("2. a photo with two copies doesn't push another photo out of a short search, and a tie shows the strips", async () => {
+    // Both of the first photo's copies rank above the second photo's one.
+    const twice = `${TOP}\nlantern lantern lantern`;
+    let model = new FakePhotoModel([twice, down, BOTTOM], `TRANSCRIPTION:\n${twice}\n${MIDDLE}\n${BOTTOM}\n\nDESCRIPTION:\nA printed page`);
+    const file = await photo({ create: (req) => model.create(req), async check() {} });
+    const strips = (await chunksOf(file)).find((c) => c.method === "image-strips")!;
+    model = new FakePhotoModel([], "TRANSCRIPTION:\nA lantern\n\nDESCRIPTION:\nA sign");
+    await send("", "other.jpg");
+    await t.queue.idle();
+    const other = (await filesOf()).find((f) => f.id !== file.id)!;
+
+    const found = await searchFiles(t.db, await person(), "lantern", 2);
+    expect(found.map((h) => h.fileId)).toEqual([file.id, other.id]);
+    expect(found[0]!.chunkId).toBe(strips.id);
+    expect((await searchMemory(t.db, await person(), "lantern", 2)).map((h) => h.ref)).toEqual([`f:${file.id.slice(0, 8)}`, `f:${other.id.slice(0, 8)}`]);
+  });
+
+  it("4. the whole-image reading is cut off: found once, read once, and the description never holds the page", async () => {
+    const model = new FakePhotoModel(PAGE_STRIPS, wholeCutOff);
+    const file = await photo(model);
+    expect(file).toMatchObject({ status: "ready", note: null });
+    expect(await pieces(file)).toEqual(COMPLETE.slice(1));
+    expect(await hits(file, "lantern")).toEqual([1, 1]);
+    expect(times(await read(file), "lantern")).toBe(1);
+    expect(model.wholeReads).toBe(1);
+  });
+
+  /** The photo is saved, the app stops before its reply goes out, and a new app picks the text up. */
+  async function savedThenRestarted(model: FakePhotoModel, fetchMedia: MediaFetcher) {
+    const old = await makeApp({ fileReader: createFileReader(model), describer: new FakeDescriber(), fetchMedia });
+    t = old;
     await hello();
-    await send("my run", "run.jpg");
+    const held = old.replier.pause();
+    const before = old.replier.received.length;
+    await send("my plan", "plan.jpg");
+    await until(() => old.replier.received.length > before);
+    await old.app.close();
+    const [file] = await filesOf();
+    const saved = await chunksOf(file!);
+
+    const again = new FakePhotoModel();
+    const fresh = await restarted(old, createFileReader(again));
+    expect(await fresh.resume()).toBe(1);
+    await fresh.queue.idle();
+    held.release();
+    expect(again.wholeReads + again.stripReads).toBe(0);
+    expect(fresh.sendblue.sends).toHaveLength(1);
+    expect(await filesOf()).toHaveLength(1);
+    expect(await chunksOf(file!)).toEqual(saved);
+    return file!;
+  }
+
+  it("5. reading in strips crashes: the whole-image text is kept with the reason, and a restart doesn't read it again", async () => {
+    // Wider than a JPEG can be (65,535), so cutting a strip out of it throws.
+    const wide = await sharp({ create: { width: 65_600, height: 60, channels: 3, background: "#fff" } }).png().toBuffer();
+    const file = await savedThenRestarted(new FakePhotoModel(), async () => ({ bytes: new Uint8Array(wide), contentType: "image/png" }));
+    expect(file.status).toBe("ready");
+    expect(file.note).toMatch(/^reading in strips failed: \S/);
+    expect(await pieces(file)).toEqual(ONE_COPY);
+    expect(await hits(file, "marigold")).toEqual([1, 1]);
+  });
+
+  it("6. two photos at once through one reader: the first one's failed strip is still counted", async () => {
+    const first = new FakePhotoModel([TOP, down, BOTTOM]);
+    const second = new FakePhotoModel();
+    let secondBegan = () => {};
+    const began = new Promise<void>((r) => { secondBegan = r; });
+    const both: ClaudeModel = {
+      async create(req) {
+        if (JSON.stringify(req.messages).includes("Their caption: second")) {
+          secondBegan();
+          return second.create(req);
+        }
+        // The first photo's last strip waits until the second photo is being read.
+        if (first.stripReads === 2) await began;
+        return first.create(req);
+      },
+      async check() {},
+    };
+    t = await makeApp({ fileReader: createFileReader(both), describer: new FakeDescriber(), fetchMedia: fetchTallPhoto });
+    await hello();
+    await send("first", "plan.jpg");
+    await until(() => first.stripReads === 2);
+    await postWebhook(t, inboundEvent({ content: "second", media_url: url("other.jpg"), from_number: WESTERN, number: WESTERN }));
+    await t.queue.idle();
+
+    const all = await filesOf();
+    expect(all).toHaveLength(2);
+    const id = (await person()).id;
+    const mine = all.find((f) => f.testerId === id)!;
+    const theirs = all.find((f) => f.testerId !== id)!;
+    expect(mine.note).toBe("1 strip(s) could not be read");
+    expect(await pieces(mine)).toEqual(WITH_GAP);
+    expect(theirs.note).toBeNull();
+    expect(await pieces(theirs)).toEqual(COMPLETE);
+  });
+
+  it("7. the whole-image reading is cut off and every strip fails: what was read is saved, marked incomplete, and not read twice", async () => {
+    const model = new FakePhotoModel([down], wholeCutOff);
+    const file = await photo(model);
+    expect(file).toMatchObject({ status: "ready", note: "the reading was cut off and is incomplete; 3 strip(s) could not be read" });
+    expect(await pieces(file)).toEqual(["Transcription: image-whole"]);
+    expect(await hits(file, "marigold")).toEqual([1, 1]);
+    expect(model.wholeReads).toBe(1);
+  });
+
+  it.each([
+    ["with its stored original", {}],
+    ["with no stored original", { media: undefined }],
+  ])("7. nothing read at all, %s: failed", async (_, overrides) => {
+    const file = await photo(new FakePhotoModel([down], { cut: "TRANSCRIPTION:\n" }), overrides);
+    expect(file.status).toBe("failed");
+    expect(file.note).toContain("photo read failed: Empty read");
+    expect(await chunksOf(file)).toHaveLength(0);
+  });
+
+  describe.each([["no method", null], ["the old method", "image-whole" as const]])("8. old rows with %s", (_, method) => {
+    /** As saved before #495: the whole-image copy says nothing about being a backup. */
+    async function old(model: FakePhotoModel, stripsText?: string): Promise<File> {
+      const file = await photo(model);
+      await t.db.update(fileChunks).set({ method }).where(eq(fileChunks.fileId, file.id));
+      // The new reader can't make these any more, so what an old strips piece held is written by hand.
+      if (stripsText) await t.db.update(fileChunks).set({ text: stripsText }).where(and(eq(fileChunks.fileId, file.id), eq(fileChunks.heading, "Transcription (strips)")));
+      return file;
+    }
+
+    it("a complete strips reading hides the whole-image copy", async () => {
+      const file = await old(new FakePhotoModel());
+      expect(await hits(file, "lantern")).toEqual([1, 1]);
+      expect(await hits(file, "thimble")).toEqual([0, 0]);
+      expect(await read(file)).not.toContain("Transcription (whole image)");
+    });
+
+    it("a strips reading with a gap doesn't", async () => {
+      const file = await old(new FakePhotoModel([TOP, down, BOTTOM]));
+      expect(await hits(file, "marigold")).toEqual([1, 1]);
+      expect(await hits(file, "lantern")).toEqual([1, 1]);
+      expect(await read(file)).toContain("marigold");
+    });
+
+    it.each([
+      `${TOP}\n[no text block: stop=max_tokens, blocks=none]\n${BOTTOM}`,
+      GAP, "(no readable text)", "(No readable text).", "(could not read image dimensions)", "[unreadable]", "[unreadable]\n(no readable text)",
+      "[no text block: stop=end_turn, blocks=thinking]",
+    ])("nor does a strips piece saved as %j", async (stripsText) => {
+      const file = await old(new FakePhotoModel(), stripsText);
+      expect(await hits(file, "marigold")).toEqual([1, 1]);
+      expect(await read(file)).toContain("marigold");
+    });
+  });
+
+  it("9. the backup's own mark hides it, whatever its heading, and getFileChunks still returns it", async () => {
+    const file = await photo(new FakePhotoModel());
+    await t.db.update(fileChunks).set({ heading: "Another heading" }).where(and(eq(fileChunks.fileId, file.id), eq(fileChunks.heading, "Transcription (whole image)")));
+    expect(await hits(file, "lantern")).toEqual([1, 1]);
+    expect(await hits(file, "thimble")).toEqual([0, 0]);
+    expect(await read(file)).not.toContain("Another heading");
+    expect((await getFileChunks(t.db, file.id)).map((c) => c.method)).toContain("image-whole-backup");
+  });
+
+  it.each([
+    ["every strip read: the strips and no backup", PAGE_STRIPS, ["Transcription (strips)"]],
+    ["a strip failed: both copies", [TOP, down, BOTTOM], ["Transcription (strips)", "Transcription (whole image)"]],
+  ])("10. the nightly pass, %s", async (_, strips, headings) => {
+    await photo(new FakePhotoModel(strips));
+    const zone = (await person()).timeZone;
+    const model = new FakeClaudeModel();
+    model.script("[]", { tools: [{ name: "write_daily_summary", input: { text: "Sent a plan." } }] });
+    const log = { info() {}, warn() {}, error() {} } as unknown as Logger;
+    const keeper = createMemoryKeeper({ db: t.db, log, model, checker: new FakeClaudeModel("SAFE"), allowedNumbers: ["*"], now: () => zonedTime(addDays(localDate(new Date(), zone), 1), "03:30", zone) });
+    await keeper.tick();
+    const compare = model.requests.map((r) => r.system[0]!.text).find((s) => s.includes("NEW FILE CHUNKS TODAY"))!;
+    expect((compare.match(/\[Transcription[^\]]*\]/g) ?? []).sort()).toEqual(headings.map((h) => `[${h}]`));
+  });
+
+  it("11. a photo read in strips and picked up again after a restart isn't read again: one text, the same pieces", async () => {
+    const file = await savedThenRestarted(new FakePhotoModel(), fetchTallPhoto);
+    expect(await pieces(file)).toEqual(COMPLETE);
+  });
+
+  it("12. read_file on a PDF with a page number returns from that page on", async () => {
+    t = await makeApp({ describer: new FakeDescriber(), fetchMedia: serving({ "essay.pdf": { bytes: makePdf(["The harbor", "The storm", "The rescue"]), contentType: "application/pdf" } }) });
+    await hello();
+    await send("draft", "essay.pdf");
     await t.queue.idle();
     const [file] = await filesOf();
-    const r = await tools(file!, "morning run");
-    if (r.read.ok) expect(r.read.message).toContain("Morning run 5k");
-    expect((await hitsFor("morning run")).filter((h) => h.fileId === file!.id)).toHaveLength(1);
+    const text = await tool("read_file", { file: `f:${file!.id.slice(0, 8)}`, page: 2 });
+    expect(text).not.toContain("The harbor");
+    expect(text).toContain("The storm");
+    expect(text).toContain("The rescue");
   });
 
-  it("tiled with no strips text: the whole-image reading is the main copy", async () => {
-    const file = await densePhoto((r) => { r.stripsEmpty = true; });
-    expect((await chunksOf(file)).map((c) => [c.heading, c.method])).toContainEqual(["Transcription (whole image)", "image-whole"]);
-    const r = await tools(file, "schedule line");
-    if (r.read.ok) expect(r.read.message).toContain("Schedule line 1 only");
-    expect((await hitsFor("schedule line")).filter((h) => h.fileId === file.id)).toHaveLength(1);
+  it("13. the planner's search_memory finds a photo read in strips once, and nothing from the backup", async () => {
+    const file = await photo(new FakePhotoModel());
+    const ctx = { db: t.db, tester: await person(), now: new Date() };
+    const search = (query: string) => executeDesignerTool(ctx as Parameters<typeof executeDesignerTool>[0], "search_memory", { query });
+    expect(times(await search("lantern"), `f:${file.id.slice(0, 8)}`)).toBe(1);
+    expect(await search("thimble")).toBe("No results.");
   });
 
-  it("old rows with no method are told apart by heading: one hit, backup not read", async () => {
-    const file = await densePhoto();
-    await t.db.update(fileChunks).set({ method: null }).where(eq(fileChunks.fileId, file.id));
-    expect((await hitsFor("schedule line")).filter((h) => h.fileId === file.id)).toHaveLength(1);
-    const r = await tools(file, "schedule line");
-    if (r.read.ok) expect(r.read.message).not.toContain("Transcription (whole image)");
+  it("15. the console's memory search and forget check list it once, and nothing from the backup", async () => {
+    const secret = "console-test-secret";
+    const file = await photo(new FakePhotoModel(), { console: { password: "open sesame", sessionSecret: secret, names: ["Yanni"] } });
+    const cookie = `${SESSION_COOKIE}=${encodeURIComponent(encodeSession(newSession(new Date(), "Yanni"), secret))}`;
+    const id = (await person()).id;
+    const ask = async (path: string) => {
+      const res = await t.app.inject({ method: "POST", url: `/console/testers/${id}/memory/tools/${path}`, headers: { cookie } });
+      expect(res.statusCode).toBe(200);
+      return (res.json() as { text: string }).text;
+    };
+    expect(times(await ask("search?q=lantern"), `f:${file.id.slice(0, 8)}`)).toBe(1);
+    expect(times(await ask("forget-check?topic=lantern"), `f:${file.id.slice(0, 8)}`)).toBe(1);
+    expect(await ask("search?q=thimble")).toBe("No results.");
+    expect(await ask("forget-check?topic=thimble")).toContain("Clear.");
   });
 
-  it("a restart reuses the strips transcription, not the description or the backup", async () => {
-    const reader = new FakeFileReader();
-    reader.dense = true;
-    const old = await makeApp({ fileReader: reader, describer: new FakeDescriber() });
-    t = old;
-    await postWebhook(old, inboundEvent({ content: "plan", media_url: url("plan.jpg") }));
-    await old.queue.idle();
-    const { readFileChunks } = await import("../src/memory/files.js");
-    const [file] = await old.db.select().from(files);
-    const pieces = await readFileChunks(old.db, file!.testerId, file!.id);
-    expect(pieces.map((p) => p.heading).sort()).toEqual(["Description", "Transcription (strips)"]);
+  it.each<[string, readonly PhotoAnswer[], number]>([
+    ["every strip read counts 0", PAGE_STRIPS, 0],
+    ["every strip failed counts 1", [down], 1],
+  ])("16. file-health, a dense photo with %s", async (_, strips, count) => {
+    await photo(new FakePhotoModel(strips));
+    expect(await fileHealth(t.db)).toEqual({ densePhotosNotInStrips: count, emptySummary: 0 });
   });
 });
