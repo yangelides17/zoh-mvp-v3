@@ -2,7 +2,7 @@ import type { PreparedMedia } from "./conversation.js";
 import type { PipelineDeps } from "./inbound.js";
 import { updateMessage } from "../db/messages.js";
 import type { File, FileStatus, Message, Tester } from "../db/schema.js";
-import { createChunk, finishFileRead, getFile, type CreateChunkInput } from "../memory/files.js";
+import { createChunk, finishFileRead, getFile, photoPieces, type Piece } from "../memory/files.js";
 import { safeError } from "../errors.js";
 
 /**
@@ -19,8 +19,6 @@ export interface Received {
   /** The stored original's bytes, handed along (never fetched back): strips need the full-size photo. */
   original?: Uint8Array;
 }
-
-type Piece = Omit<CreateChunkInput, "fileId" | "testerId">;
 
 /**
  * #481: the one step that reads a file in full and saves it, before the reply: a one-line description,
@@ -77,19 +75,17 @@ export async function readAndSaveFile(
     } else {
       if (!got.original) notes.push(`read without the original: ${noOriginal}`);
       let result = await deps.fileReader.readPhoto(media.image, inbound.content ?? undefined, got.original);
-      if (result.cutOff) result = await deps.fileReader.readPhoto(media.image, inbound.content ?? undefined, got.original);
+      // Strips already read the photo again; only a photo without them is worth a second try.
+      if (result.cutOff && !result.tiled) result = await deps.fileReader.readPhoto(media.image, inbound.content ?? undefined, got.original);
       if (result.error) {
         log.error({ messageId: inbound.id, err: result.error }, "photo.read.failed");
         fail(`photo read failed: ${result.error.slice(0, 300)}`);
       } else {
         if (result.cutOff) notes.push("the reading was cut off and is incomplete");
-        if (result.transcription) {
-          pieces.push(result.tiled ? { heading: "Transcription (strips)", text: result.transcription, method: "image-strips" } : { heading: "Transcription", text: result.transcription, method: "image-whole" });
-        }
-        // The whole-image reading stays as its own piece, so a bad strip read never loses the readable one.
-        if (result.wholeImageTranscription && result.tiled) pieces.push({ heading: "Transcription (whole image)", text: result.wholeImageTranscription, method: "image-whole" });
-        if (result.description) pieces.push({ heading: "Description", text: result.description, method: "image-whole" });
-        if (result.stripErrors) notes.push(`${result.stripErrors} strip(s) could not be read`);
+        pieces.push(...photoPieces(result));
+        if (result.stripsStopped) notes.push(`reading in strips failed: ${result.stripsStopped.slice(0, 200)}`);
+        else if (result.stripErrors) notes.push(`${result.stripErrors} strip(s) could not be read`);
+        else if (result.tiled && !result.transcription) notes.push("reading in strips found no text");
         log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
       }
     }
