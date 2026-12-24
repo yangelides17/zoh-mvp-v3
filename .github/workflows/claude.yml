@@ -18,6 +18,7 @@ jobs:
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
       (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     permissions:
       contents: read
       pull-requests: read
@@ -28,7 +29,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install packages
+        continue-on-error: true
+        run: npm ci
+
+      # Same cached ffmpeg as ci.yml, so the voice-note test runs here too.
+      - name: Runner image (the ffmpeg cache key)
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Get ffmpeg from the cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/ffmpeg-debs
+          key: ffmpeg-debs-${{ steps.image.outputs.version }}
+      - name: Install ffmpeg
+        continue-on-error: true
+        timeout-minutes: 3
+        run: sudo dpkg -i "$HOME"/ffmpeg-debs/*.deb > /dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq --fix-broken ffmpeg)
 
       - name: Run Claude Code
         id: claude
@@ -36,7 +61,10 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           show_full_output: true
-          claude_args: '--model claude-opus-5-6'
+          claude_args: |
+            --model claude-opus-5-6
+            --effort high
+            --append-system-prompt "For work on an issue or a pull request, read .claude/builder-guide.md first and follow it from start to finish. Never build without a plan that a founder approved on the issue. When a comment only asks a question, just answer it. Packages and ffmpeg are installed, so npm run check works here."
 
           # This is an optional setting that allows Claude to read CI results on PRs
           additional_permissions: |

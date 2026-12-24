@@ -47,7 +47,7 @@ version). Each app keeps its own texts, memory and console; the staging console 
 | 1. Spec | `/spec` | You and Claude | Claude first says what it thinks you mean and sketches it; once you agree, you shape the rest together, including "Done means": it drafts the core scenarios and asks what would make you say it's broken and what case is missing. When you approve, it's an issue labeled `spec-approved`. |
 | 2. Plan | `/plan` | Claude proposes, you approve | Claude reads the code on `dev` and gives you a two-minute briefing: how it works in plain words, where it could break (including what changes in existing code), where it disagrees or is least sure, and questions for you. A technical appendix for the build sits below it. The approved plan is posted on the issue (`plan-approved`). |
 | 3. Build | `/build` | Claude, on its own | Its own branch, tests first, a draft PR you can watch (its checklist names the test behind every Must and every guard in the plan), a side-by-side if the plan recommends one. Stops to ask only if the spec, the design or something hard to undo is in question. Ends `in-review` with one line. |
-| 4. Review | `/review` | A fresh session, then you | Checks the PR against the spec and plan, that no Must or guard got lost, that the design held up and the code stays lean, and that the tests fail when the feature is taken out. PRs touching sending, the database, the pipeline or memory also get a quick extra check for silent failures (see Good habits). It tells you merge or fix, with what differed from the plan, an eval summary (detail only on what fell short), what ZOH will say differently, and the live checks ranked by importance. You say "merge"; it lands on `dev`, staging redeploys in about 2 minutes and the issue is `done`. Claude cleans up the branch and worktrees, updates your main folder and leaves the ranked live checks as a "Live checks" comment (checkboxes) on the issue. |
+| 4. Review | `/review` | A fresh session, then you | Checks the PR against the spec and plan, that no Must or guard got lost, that the design held up and the code stays lean, and that the tests fail when the feature is taken out. It uses `.claude/review-checklist.md`, the same list as the reviewer on GitHub. It tells you merge or fix, with what differed from the plan, an eval summary (detail only on what fell short), what ZOH will say differently, and the live checks ranked by importance. You say "merge"; it lands on `dev`, staging redeploys in about 2 minutes and the issue is `done`. Claude cleans up the branch and worktrees, updates your main folder and leaves the ranked live checks as a "Live checks" comment (checkboxes) on the issue. |
 | Live check | | You, on staging | Text `env staging`, then try the issue's "Live checks" and tick them. Not good: Claude files a `bug`. Best done before the next release. |
 | Release | `/release` | Claude, then you | Collects everything on `dev` since the last release, writes plain-language notes, opens the `dev` → `main` PR and lists anything "Worth a look" (important unticked live checks, concerns from the PRs). Suggestions only. You say "ship"; it merges, tags the version (v0.3, v0.4…), production deploys and Claude checks it's healthy. |
 
@@ -96,6 +96,23 @@ decide about time zones?", "mark #12 done".
 `idea` → `spec-approved` → `plan-approved` → `building` → `in-review` → `done` (on merge into `dev`),
 plus `decide` (a question waiting for Yes / Later / No) and `bug`.
 
+## Building on GitHub
+
+The same steps, run by `@claude` comments on an issue instead of a session on your computer. The builder follows
+`.claude/builder-guide.md`.
+
+1. **Plan.** Comment `@claude` on the issue. It reads the code, writes the plan, has a second agent try to break it, and
+   posts it. It never builds without an approved plan.
+2. **You approve** the plan in a comment, with answers to its questions.
+3. **Build.** It writes the promised tests first, builds, reviews its own work with the review checklist, and opens a PR
+   into `dev`.
+4. **Review.** A separate reviewer checks the PR on its own and posts its findings and a verdict. Each push to the PR gets a new
+   review.
+5. **You merge,** then try the live checks on staging.
+
+Plans and reviews can run side by side freely. Builds run side by side only when they don't touch the same files or data;
+the plan says so.
+
 ## Good habits
 
 - **Approve carefully at steps 1 and 2.** That's where you control what gets built and how strict the
@@ -104,10 +121,9 @@ plus `decide` (a question waiting for Yes / Later / No) and `bug`.
   Claude to walk you through it; you'll direct the next build better. Claude says so when it thinks the spec or
   plan is wrong, even after you've approved it. For big, risky features it can offer a separate critic first.
 - **Review in a fresh session**, not the one that built it, so it checks the work with fresh eyes.
-- **Extra review on risky PRs.** PRs touching anything that texts testers or decides who gets a text,
-  the database, the pipeline or memory get a background agent hunting for silent failures (a tester gets no reply and
-  nothing is logged), and a second opinion before any "fix first". Its result is a line in the review. Kept after a
-  five-PR trial (Nov 16): it's cheap and caught real gaps, like a missed alert. When a review finds a real problem, it
+- **One review checklist.** `.claude/review-checklist.md` is what every review checks, on GitHub and in `/review`: the
+  seams first, then what the real code returns, then failures that hide, and proof that the tests fail when each file's
+  change is undone. To change what reviews look for, change that file. When a review finds a real problem, `/review`
   also suggests a `CLAUDE.md` rule that would have caught it; you decide.
 - **Bugs start with a failing test.** `/build` and `/quick` first write a test that shows the bug, see it fail, then fix.
 - **At most 2 or 3 builds at once.** While one builds, spec and plan the next in another session. Each

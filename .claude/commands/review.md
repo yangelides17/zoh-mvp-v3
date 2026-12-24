@@ -1,5 +1,5 @@
 ---
-description: Independently review an issue's PR, then merge it when Yanni says so
+description: Independently review an issue's PR, then merge it when a founder says so
 argument-hint: [issue number or description; leave empty to pick]
 ---
 
@@ -20,51 +20,18 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
    then `gh pr view <pr>` and `gh pr diff <pr>`. Run the tests in its own worktree
    (from the main folder: `git fetch origin && git worktree add .claude/worktrees/review-$ARGUMENTS origin/<branch>`,
    then `EnterWorktree` with its absolute `path`, `npm install`).
-2. **Check it:**
+2. **Check it with `.claude/review-checklist.md`,** all of it. It's the same list the reviewer on GitHub uses, so there is
+   one place to change what a review checks. Read what that reviewer already posted on the PR: confirm its findings are
+   fixed, and don't redo what it proved. Then, only here:
    - Base is `dev` and the branch is up to date (`git merge-base --is-ancestor origin/dev origin/<branch>`); if not,
      rebase on `origin/dev` and push (`--force-with-lease`) first.
-   - **Seams and the bigger picture** (see "Every change is judged with everything connected to it" in `CLAUDE.md`):
-     the plan has its "bigger picture" section; read the callers and other readers of what changed, not just the diff;
-     every seam in the plan has a test through the real path; look for seams the plan missed. A missed seam, or a
-     plan without the section, is **fix first**.
-   - **Nothing got lost:** compare the PR's "Must and guards" checklist with the spec's Musts and the guards in the
-     plan's "Where it could break". A missing line, or one ticked without a named test, is **fix first**.
-   - Every **Must** has a real test, and `npm run check` passes. Read each one: a test that hands the code something the
-     app has to supply itself proves nothing. **Prove the tests catch a broken feature:** in the
-     review worktree, put the source back to `dev` while keeping the PR's tests
-     (`git restore --source=origin/dev --worktree -- src/`), run the new and changed test files
-     (`npx vitest run <files>`) and confirm the Must tests fail; then `git restore --source=HEAD --worktree -- src/`.
-     A Must test that still passes doesn't test the change: list it. Skip when the PR changes no code in `src/`.
-   - **Extra review (risky PRs only; kept after a 5-PR trial, Nov 16).** If the diff touches anything that starts a text or decides who gets one
-     (`src/sendblue/`, `src/nudges/`, `owns`/`ALLOWED_NUMBERS`), the database (`src/db/schema.ts`, `drizzle/`),
-     `src/pipeline/` or `src/memory/`, start one background agent (model `sonnet`) as soon as you have the diff, so it
-     runs while you check the rest. Give it the diff and the files it touches, and ask it only for silent failures:
-     errors caught and dropped, a send or memory write that can fail with nothing logged or alerted, a fallback that
-     hides a failure. Each finding: the line, and what a tester would experience. Fold the real ones into your review.
-     On a risky PR, before you say **fix first** over a problem you found (not failing tests or `needs-signoff`), have
-     a second agent check that finding on its own, told to refute it when unsure; drop what it refutes.
-   - **Text-sending and tester-data paths:** for changes that send texts or change a tester's data, reproduce the
-     risky paths with throwaway tests through the real wiring (counting texts sent), and run an independent
-     silent-failures pass. Review against the spec and plan, not a list of things to confirm.
-   - **The design held up:** it still works the way the plan's "How it works" says, and each risk in "Where it could
-     break" got its guard. If the plan or spec now looks wrong, say so plainly.
-   - **Simplicity:** nothing is more complicated than the spec needs (the rules in `CLAUDE.md`); unrelated code wasn't
-     reshaped.
-   - Nothing out of scope got built; every `Decision:` comment is reasonable. If the issue has `needs-signoff`, the
-     verdict is **fix first**: list the unsigned decisions and stop until a founder removes the label.
-   - The `CLAUDE.md` rules hold: no secrets or full phone numbers, one generated migration at most, the webhook stays
-     fast, replies only to allowed numbers, `docs/reference.md` updated if needed.
    - **Side-by-side** (#310; optional, so its absence isn't a fault, but the PR says why). Don't rerun it. If there's a
-     page in `eval/side-by-side/`, open it for Yanni (`open <page>`), with one line per case on what to look at, and
-     ask for his verdict on each: better, same or worse, and a line on why. Write them into the page (replace the
+     page in `eval/side-by-side/`, open it (`open <page>`), with one line per case on what to look at, and ask for a
+     verdict on each: better, same or worse, and a line on why. Write them into the page (replace the
      `<i>(Yanni's, at /review)</i>` after that case's `<!-- verdict:<feature>/<id> -->`) and into the PR, and commit
-     the page. A "worse" he won't ship is **fix first**: back to the build with his reason; it reruns only those cases.
-     A broken run left on the page (errored, empty column) is **fix first** too. The old graded eval is paused: don't
-     ask for it.
-   - **When the change replaces a system,** no file, field, name or comment of the old one remains, except what's
-     listed with a reason and a removal date.
+     the page. A "worse" that won't ship, or a broken run left on the page, is **fix first**.
 3. Fix small problems yourself (push to the PR branch). For bigger ones, list them and don't merge.
-4. **Tell Yanni**, in plain words, and post the same as a PR comment:
+4. **Tell the founder you're working with**, in plain words, and post the same as a PR comment:
    - **Verdict:** merge or fix first, and why in a line.
    - **Different from the plan:** only what changed and why; "As planned" if nothing did.
    - **Decisions worth knowing:** only those that affect testers or the design.
@@ -77,10 +44,9 @@ say so and stop (unless it's a hotfix Yanni asked for through `/quick`).
    - **What ZOH will say differently:** the instruction change in a sentence or two, and one or two exchanges from
      the side-by-side.
    - **Live checks:** the Watch list ranked by where the build is least sure, each of the top one or two with a reason.
-   - **Extra review** (risky PRs only): "Extra review: <what it found that was real> / nothing real".
    - **A rule that would have caught it** (only when the review found a real problem): the `CLAUDE.md` line to sharpen
      (or, failing that, one new line) that would have stopped it during the build. Yanni decides; `/quick` adds it.
-5. **Only when Yanni says merge:** `gh pr merge <pr> --merge --delete-branch`; `ExitWorktree` (`keep`) to get back to
+5. **Only when a founder says merge:** `gh pr merge <pr> --merge --delete-branch`; `ExitWorktree` (`keep`) to get back to
    the main folder, then remove this issue's worktrees (`git worktree list`, `git worktree remove --force <path>` with
    the path as listed, relative: `.claude/worktrees/<name>`, or `../zoh-worktrees/<name>` for older ones, `git worktree prune`); bring the main folder up to date
    (`git -C <main folder> pull --ff-only`, or say why not); `gh issue edit $ARGUMENTS --add-label done --remove-label
