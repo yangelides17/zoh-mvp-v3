@@ -247,7 +247,7 @@ export function createCoach(opts: CoachOptions): Replier {
     return `${NEW_PARTS_HEADER}\n${instructionsFor(added, opts.voice).moments}`;
   };
   return {
-    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onToolFailure, onSections, onCall, onActivity, onLookup, onMemory, onToolCall, onStateSheet, onGaps, interrupted, signal, dropped, media, carrying }: ReplyInput) {
+    async reply({ tester: initial, turns, now, messageId, onUsage, onAction, onRefusal, onToolFailure, onOptOut, onSections, onCall, onActivity, onLookup, onMemory, onToolCall, onStateSheet, onGaps, interrupted, signal, dropped, media, carrying }: ReplyInput) {
       const messages = toClaudeMessages(turns);
       if (messages.length === 0) throw new Error("Nothing to reply to");
       // #16: the reply that replaces dropped drafts hears what they did and wrote (#309: in the opening app note).
@@ -516,7 +516,10 @@ export function createCoach(opts: CoachOptions): Replier {
             tester = (await getTester(db, tester.id)) ?? tester;
             state = await loadCoachState(db, tester, { now, isFirstText, lastTesterText, lastZohText, carrying }, gaps);
           }
-          if (result.ok && "optedOut" in result && result.optedOut) return OPT_OUT_CONFIRMATION;
+          if (result.ok && "optedOut" in result && result.optedOut) {
+            onOptOut?.();
+            return OPT_OUT_CONFIRMATION;
+          }
           // #258: record memory tool calls so the eval grader can verify retrieval.
           if (isMem) {
             const args = JSON.stringify(call.input).slice(0, 200);

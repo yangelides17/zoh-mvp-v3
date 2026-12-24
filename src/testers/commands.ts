@@ -5,8 +5,13 @@ import { alertStop } from "../console/alerts.js";
 import { endPause } from "./pauses.js";
 import { updateTester } from "./testers.js";
 
-/** Feature 4, edge cases: the exact reply to "stop" and any other opt-out. */
-export const OPT_OUT_CONFIRMATION = "Thank you very much. Noted. We will stop sending you messages.";
+/** #484: the reply to an opt-out word: names the exact text they sent (trimmed) and how to come back. */
+export function optOutWordConfirmation(text: string): string {
+  return `You're unsubscribed because you texted "${text.trim()}", which is an opt-out word. If you meant something else, text START to come back.`;
+}
+
+/** #484: the reply when ZOH opted them out itself from a sentence: there is no word to name. */
+export const OPT_OUT_CONFIRMATION = "You're unsubscribed. If that's not what you meant, text START to come back.";
 
 /** Sendblue's own opt-out words are among these ("revoke" too), so its block list and ours agree. */
 const OPT_OUT_WORDS = new Set(["stop", "stop all", "unsubscribe", "cancel", "end", "quit", "revoke", "opt out", "optout"]);
@@ -32,7 +37,7 @@ export function isResetText(text: string | null | undefined): boolean {
 
 /**
  * Marks the tester as opted out, closes any pause (stop wins) and raises one alert for the founders.
- * The caller sends OPT_OUT_CONFIRMATION and nothing else. Also for the coach (T2) when it hears a
+ * The caller sends the confirmation (optOutWordConfirmation or OPT_OUT_CONFIRMATION) and nothing else. Also for the coach (T2) when it hears a
  * looser phrasing ("leave me alone"). Keeps the first stop time if they were already stopped.
  */
 export async function optOut(db: Db, tester: Tester, at: Date, how = "texted stop"): Promise<Tester> {

@@ -7,7 +7,7 @@ import { deleteFilesByMessage } from "../src/memory/files.js";
 import { fileHealth } from "../src/memory/file-health.js";
 import { runMemoryTool, type LookupBudget } from "../src/memory/coach-tools.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
-import { OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
+import { optOutWordConfirmation } from "../src/testers/commands.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
 import { MediaTooBigError, type MediaFetcher } from "../src/media/storage.js";
 import {
@@ -259,7 +259,7 @@ describe("#481: saving doesn't depend on the reply", () => {
     slow.release();
     await t.queue.idle();
 
-    expect(sent()).toEqual([OPT_OUT_CONFIRMATION]);
+    expect(sent()).toEqual([optOutWordConfirmation("stop")]);
     const [file] = await filesOf();
     expect(file).toMatchObject({ status: "ready" });
     expect(await chunksOf(file!)).not.toHaveLength(0);

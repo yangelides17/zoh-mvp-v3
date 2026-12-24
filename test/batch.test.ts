@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createCoach } from "../src/coach/coach.js";
 import { messages, type Message } from "../src/db/schema.js";
 import { ReplyLines } from "../src/pipeline/conversation.js";
-import { OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
+import { optOutWordConfirmation } from "../src/testers/commands.js";
 import { getTesterByPhone } from "../src/testers/testers.js";
 import { FakeClaudeModel, LINE, ME, SECRET, STRANGER, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
 
@@ -124,7 +124,7 @@ describe("one reply to back-to-back texts", () => {
     await until(() => lines.line(ME).cancelled);
     draft.release();
     await t.queue.idle();
-    expect(sent()).toEqual([OPT_OUT_CONFIRMATION]);
+    expect(sent()).toEqual([optOutWordConfirmation("stop")]);
     const [hey] = await inboundRows();
     expect(hey).toMatchObject({ status: "REPLY_DROPPED" });
   });
@@ -141,7 +141,7 @@ describe("one reply to back-to-back texts", () => {
     await until(() => lines.line(ME).cancelled);
     draft.release();
     await t.queue.idle();
-    expect(sent()).toEqual([OPT_OUT_CONFIRMATION]);
+    expect(sent()).toEqual([optOutWordConfirmation("stop")]);
     const [hey, wait] = await inboundRows();
     expect(hey).toMatchObject({ status: "REPLY_DROPPED" });
     expect(wait).toMatchObject({ status: "REPLY_DROPPED" });
@@ -393,7 +393,7 @@ describe("a short grace before a ready reply goes out (#132)", () => {
     await until(() => t.replier.inputs.length === 1);
     await post("stop");
     await t.queue.idle();
-    expect(sent()).toEqual([OPT_OUT_CONFIRMATION]);
+    expect(sent()).toEqual([optOutWordConfirmation("stop")]);
     const [hey] = await inboundRows();
     expect(hey).toMatchObject({ status: "REPLY_DROPPED" });
   });
@@ -403,7 +403,7 @@ describe("a short grace before a ready reply goes out (#132)", () => {
     const start = Date.now();
     await post("stop");
     await t.queue.idle();
-    expect(sent()).toEqual([OPT_OUT_CONFIRMATION]);
+    expect(sent()).toEqual([optOutWordConfirmation("stop")]);
     expect(Date.now() - start).toBeLessThan(2000);
   });
 
