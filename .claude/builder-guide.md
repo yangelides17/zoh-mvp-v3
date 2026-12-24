@@ -33,7 +33,10 @@ The quick lane in `CLAUDE.md` doesn't apply here: every build on GitHub gets a p
 ## The build
 1. Is the plan still true? Look at what merged into `dev` since, and at the open PRs. If something the plan relies on
    turns out wrong, or you reach a seam it doesn't list, stop and say so on the issue.
-2. **Push as you go.** The machine is thrown away when a run ends or hits its time limit, and only pushed work survives.
+2. **Push as you go, and be done within 50 minutes.** Your GitHub access ends one hour after the run starts. After that
+   nothing can be pushed or posted, and the machine is thrown away with whatever wasn't pushed (#503 lost its push this way).
+   - Run `date` first and keep an eye on it. At 50 minutes, push what you have, say in your progress comment what's done and
+     what's left, and end the run. A founder starts the next one, which carries on from there.
    - Keep the PR a **draft** while you build, so the reviewer waits. For a new branch, open the draft PR early. For a PR
      that's already open, turn it back into one first (`gh pr ready <n> --undo`).
    - Commit and push after each stage: the failing tests, each fix or group of fixes, and your own review. Unfinished
@@ -47,7 +50,8 @@ The quick lane in `CLAUDE.md` doesn't apply here: every build on GitHub gets a p
    only return what the real thing can return.
 4. Build only what the plan says, in the simplest way that works.
 5. **Before you mark the PR ready, review your own work** with `.claude/review-checklist.md`, including undoing each source
-   file and confirming that a test fails. Fix what you find. Run `npm run check`.
+   file and confirming that a test fails. Run only the test files that cover it, not the whole suite each time. Fix what you
+   find. Run `npm run check`.
 6. Finish the PR's description from the template (the PR goes into `dev`). List every numbered test from the plan with
    its file and name. If one is missing, say so and why. Never leave one out quietly.
 7. Finish with what changed from the plan, what you're least sure of, and what to try live on staging.
