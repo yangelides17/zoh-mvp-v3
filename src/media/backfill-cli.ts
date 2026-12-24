@@ -18,7 +18,7 @@
 import { and, count, eq, isNotNull, like } from "drizzle-orm";
 import { createDb } from "../db/client.js";
 import { fileChunks, files, memoryForgotten, messages, onboardingCalls, testers } from "../db/schema.js";
-import { createFile, createChunk, getFileChunks as getChunks } from "../memory/files.js";
+import { createFile, createChunk, getFileChunks as getChunks, photoPieces } from "../memory/files.js";
 import { memoryStart } from "../memory/helpers.js";
 import { mediaKind, type MediaStore } from "./storage.js";
 import { prepareImageForClaude } from "./images.js";
@@ -149,16 +149,8 @@ try {
               console.error(`  Photo ${m.id.slice(0, 8)} read failed: ${result.error}`);
               // success stays false → file marked "failed"
             } else {
-              if (result.transcription) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
-                chunks++;
-              }
-              if (result.wholeImageTranscription && result.tiled) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
-                chunks++;
-              }
-              if (result.description) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description }, now);
+              for (const piece of photoPieces(result)) {
+                await createChunk(db, { ...piece, fileId: file.id, testerId: t.id }, now);
                 chunks++;
               }
               console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "strips" : "single"}, ${result.calls ?? 1} call(s)`);

@@ -33,11 +33,21 @@ The quick lane in `CLAUDE.md` doesn't apply here: every build on GitHub gets a p
 ## The build
 1. Is the plan still true? Look at what merged into `dev` since, and at the open PRs. If something the plan relies on
    turns out wrong, or you reach a seam it doesn't list, stop and say so on the issue.
-2. Write the promised tests first and see them fail for the right reason. Go through the real path. A stand-in may
+2. **Push as you go.** The machine is thrown away when a run ends or hits its time limit, and only pushed work survives.
+   - Keep the PR a **draft** while you build, so the reviewer waits. For a new branch, open the draft PR early. For a PR
+     that's already open, turn it back into one first (`gh pr ready <n> --undo`).
+   - Commit and push after each stage: the failing tests, each fix or group of fixes, and your own review. Unfinished
+     work and red tests are fine on a draft. Say in the commit message what's done and what isn't, and keep your progress
+     comment current.
+   - Mark it ready (`gh pr ready <n>`) only when everything below is done and `npm run check` passes. That starts the
+     review.
+   - Picking up a run that stopped: read its commits and its progress comment, check that what's there holds, and carry on
+     from there. Don't start over.
+3. Write the promised tests first and see them fail for the right reason. Go through the real path. A stand-in may
    only return what the real thing can return.
-3. Build only what the plan says, in the simplest way that works.
-4. **Before opening the PR, review your own work** with `.claude/review-checklist.md`, including undoing each source
+4. Build only what the plan says, in the simplest way that works.
+5. **Before you mark the PR ready, review your own work** with `.claude/review-checklist.md`, including undoing each source
    file and confirming that a test fails. Fix what you find. Run `npm run check`.
-5. Open the PR into `dev` yourself, from the template. List every numbered test from the plan with its file and name.
-   If one is missing, say so and why. Never leave one out quietly.
-6. Finish with what changed from the plan, what you're least sure of, and what to try live on staging.
+6. Finish the PR's description from the template (the PR goes into `dev`). List every numbered test from the plan with
+   its file and name. If one is missing, say so and why. Never leave one out quietly.
+7. Finish with what changed from the plan, what you're least sure of, and what to try live on staging.

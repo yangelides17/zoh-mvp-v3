@@ -1461,12 +1461,13 @@ export async function writeDay(
   // rebuild sets every file's created_at to today, and UTC midnight misaligns with the tester's day).
   const { fileChunks: fileChunksTable, files: filesTable } = await import("../db/schema.js");
   const { inArray: inArrayOp } = await import("drizzle-orm");
+  const { isMainChunk } = await import("./files.js");
   const msgIdList = [...inboundMsgIds];
   const todayChunks = msgIdList.length > 0
     ? await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
         .from(fileChunksTable)
         .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
-        .where(and(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, msgIdList)))
+        .where(and(eq(fileChunksTable.testerId, tester.id), isMainChunk, inArrayOp(filesTable.messageId, msgIdList)))
     : [];
   const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
 
@@ -1899,18 +1900,19 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
       .limit(limit);
 
     // 5. #411: file chunks — #426: use shared source-time filter so pre-reset files don't surface
-    const { fileChunkWhere } = await import("./files.js");
+    const { fileChunkWhere, onePerPhoto, stripsFirst } = await import("./files.js");
     const { onboardingCalls } = await import("../db/schema.js");
     const chunkDoc = sql`${fileChunks.text}`;
-    const chunkRows = await db
-      .select({ chunkId: fileChunks.id, fileId: files.id, kind: files.kind, pageFrom: fileChunks.pageFrom, score: rankFn(chunkDoc), snippet: headlineFn(chunkDoc) })
+    const rankedChunks = await db
+      .select({ chunkId: fileChunks.id, fileId: files.id, heading: fileChunks.heading, kind: files.kind, pageFrom: fileChunks.pageFrom, score: rankFn(chunkDoc), snippet: headlineFn(chunkDoc) })
       .from(fileChunks)
       .innerJoin(files, eqOp(files.id, fileChunks.fileId))
       .leftJoin(messages, eqOp(files.messageId, messages.id))
       .leftJoin(onboardingCalls, eqOp(files.callId, onboardingCalls.id))
       .where(andOp(fileChunkWhere(db, tester), matchFn(chunkDoc)))
-      .orderBy(desc(rankFn(chunkDoc)))
-      .limit(limit);
+      .orderBy(desc(rankFn(chunkDoc)), stripsFirst)
+      .limit(limit * 2);
+    const chunkRows = onePerPhoto(rankedChunks, limit);
 
     return { entryRows, pageRows, dailyRows, msgRows, chunkRows };
   }

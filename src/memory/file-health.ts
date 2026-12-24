@@ -7,7 +7,7 @@ import { DENSE_LINE_THRESHOLD } from "../media/reader.js";
  * (A third, "media texts with no file record", waits for the module that holds every read of `messages`, tracker 1.11.)
  */
 export interface FileHealth {
-  /** Photos whose whole-image reading is dense (many lines) but were never read in strips. */
+  /** Photos whose whole-image reading is dense (many lines) with no strips reading: never tried, or no strip gave text (#495). */
   densePhotosNotInStrips: number;
   /** Files saved with no one-line summary. */
   emptySummary: number;

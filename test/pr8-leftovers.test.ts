@@ -4,7 +4,8 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { makeDb, seedCommitment, seedStep, seedJudgedStep } from "./helpers.js";
+import { FakeDescriber, FakePhotoModel, fetchTallPhoto, inboundEvent, makeDb, ME, postWebhook, seedCommitment, seedStep, seedJudgedStep } from "./helpers.js";
+import { createFileReader } from "../src/media/reader.js";
 import type { Db } from "../src/db/client.js";
 import {
   memoryEntries,
@@ -19,7 +20,7 @@ import {
   type Tester,
 } from "../src/db/schema.js";
 import { inArray } from "drizzle-orm";
-import { resetTester } from "../src/testers/testers.js";
+import { getTesterByPhone, resetTester } from "../src/testers/testers.js";
 import { buildStepNeighbourhood } from "../src/schedule/wakeup-context.js";
 
 let db: Db;
@@ -141,6 +142,31 @@ describe("F33: the Related lookup for a step-linked wake-up works with the full 
     expect(result).not.toBeNull();
     expect(result).toContain("Step [");
     // The Related line may or may not appear depending on tsquery matches, but it should not throw.
+  });
+
+  it("#495 test 14: a photo read in strips is in the Related lines once, and nothing from its backup", async () => {
+    const t = await makeApp({ fileReader: createFileReader(new FakePhotoModel()), describer: new FakeDescriber(), fetchMedia: fetchTallPhoto });
+    await postWebhook(t, inboundEvent({ content: "hi" }));
+    await t.queue.idle();
+    await postWebhook(t, inboundEvent({ content: "", media_url: "https://cdn.sendblue.test/files/plan.jpg" }));
+    await t.queue.idle();
+    const tester = (await getTesterByPhone(t.db, ME))!;
+    const c = await seedCommitment(t.db, tester, baseNow);
+
+    /** The Related lines of a planned text for a step with these words, without the step's own line. */
+    const related = async (words: string, date: string) => {
+      const step = await seedStep(t.db, tester, c, date, [], words);
+      const [entry] = await t.db.insert(scheduleEntries).values({
+        testerId: tester.id, dueAt: baseNow, tooLateAt: new Date(baseNow.getTime() + 3_600_000),
+        purpose: "kickoff", why: "step", createdBy: "planner", status: "pending", createdAt: baseNow, updatedAt: baseNow,
+      }).returning();
+      await t.db.insert(schedulePointers).values({ entryId: entry!.id, kind: "memory_entry", ref: step.id.slice(0, 8) });
+      const line = (await buildStepNeighbourhood(t.db, tester, entry!))!.split("Related: ")[1]!;
+      return line.split("; ").filter((item) => item !== `<b>${words}</b>`);
+    };
+    expect(await related("lantern", "2026-12-01")).toHaveLength(1);
+    expect(await related("thimble", "2026-12-02")).toHaveLength(0);
+    await t.close();
   });
 
   it("a second person's data is not mixed in", async () => {
