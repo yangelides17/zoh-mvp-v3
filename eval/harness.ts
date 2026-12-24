@@ -33,6 +33,7 @@ import { startPause } from "../src/testers/pauses.js";
 import { evalApiKey } from "./cli.js";
 import { EvalClock, evalDay, zonedDate } from "./clock.js";
 import { billedDollars, type BilledUsage } from "./cost.js";
+import { currentPurpose, type SimLogger, type CallRecord, type ToolCallRecord } from "./sim/logger.js";
 import type { MediaFetcher } from "../src/media/storage.js";
 import { evalMediaFetcher, evalTranscriber, evalWatcher, parseMediaLine } from "./media.js";
 import { localDate } from "../src/coach/state.js";
@@ -174,6 +175,220 @@ export function guardFetch(meter?: Meter): () => void {
   };
 }
 
+/**
+ * Like guardFetch, but also records every Claude API call in full detail to the SimLogger.
+ * Captures: sim time, real time, duration, purpose, model, settings, complete request (system,
+ * tools, messages), complete response (including thinking), stop reason, all token counts,
+ * tool calls, failed calls and retries. Never logs API keys or auth headers.
+ */
+export function guardFetchWithLogger(
+  meter: Meter,
+  logger: SimLogger,
+  simClock: () => Date,
+  leakChecker?: {
+    check(callId: string, purpose: string, reqBody: unknown): import("./sim/leak-check.js").LeakHit[];
+  },
+  /** Collected leak hits — caller passes an array and we push into it. */
+  leakHits?: import("./sim/leak-check.js").LeakHit[],
+): () => void {
+  const real = globalThis.fetch;
+
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (/sendblue/i.test(url.hostname)) throw new Error("The eval must never call Sendblue");
+
+    const isClaude = url.hostname === "api.anthropic.com" && url.pathname === "/v1/messages";
+    if (!isClaude) return real(input, init);
+
+    // Parse the request body
+    let reqBody: Record<string, unknown> = {};
+    if (init?.body) {
+      try { reqBody = JSON.parse(typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body as ArrayBuffer)); }
+      catch { /* non-JSON body */ }
+    }
+
+    const callId = logger.nextCallId();
+    const { purpose, round } = currentPurpose();
+    const realStart = (await import("./sim/shifted-date.js")).RealDate.now();
+    const simTime = simClock().toISOString();
+
+    // Leak check: scan non-persona requests for content the coach shouldn't see.
+    if (leakChecker) {
+      const hits = leakChecker.check(callId, purpose, reqBody);
+      for (const hit of hits) {
+        logger.logApp("error", simTime, `LEAK: ${hit.kind} in ${hit.purpose} call ${hit.callId}: ${hit.detail}`);
+        leakHits?.push(hit);
+      }
+    }
+
+    // Extract tool results from the PREVIOUS turn's messages (the follow-up request).
+    extractToolResults(callId, reqBody, logger);
+
+    // Build complete settings including effort and thinking.
+    const settings: CallRecord["settings"] = {
+      maxTokens: reqBody.max_tokens as number | undefined,
+      temperature: reqBody.temperature as number | undefined,
+      topP: reqBody.top_p as number | undefined,
+      topK: reqBody.top_k as number | undefined,
+      stream: reqBody.stream as boolean | undefined,
+    };
+    // Effort (Anthropic "thinking" beta).
+    if (reqBody.thinking) settings.thinking = reqBody.thinking;
+    // Anthropic betas header.
+    const betasHeader = init?.headers && typeof init.headers === "object" && !Array.isArray(init.headers)
+      ? (init.headers as Record<string, string>)["anthropic-beta"] : undefined;
+    if (betasHeader) settings.betas = betasHeader;
+
+    let res: Response;
+    let failed = false;
+    let error: string | undefined;
+    try {
+      res = await real(input, init);
+      if (!res.ok) { failed = true; error = `HTTP ${res.status}`; }
+    } catch (err) {
+      failed = true;
+      error = err instanceof Error ? err.message : String(err);
+      logger.logCall({
+        id: callId, simTime, realTime: new Date(realStart).toISOString(),
+        durationMs: (await import("./sim/shifted-date.js")).RealDate.now() - realStart,
+        purpose, round, model: String(reqBody.model ?? "unknown"), settings,
+        request: { system: reqBody.system, tools: reqBody.tools, messages: reqBody.messages },
+        response: null, stopReason: null,
+        tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+        webSearches: 0, cost: 0, error, failed: true,
+      });
+      throw err;
+    }
+
+    const { RealDate: RD } = await import("./sim/shifted-date.js");
+    const durationMs = RD.now() - realStart;
+    const isStream = (res.headers.get("content-type") ?? "").includes("event-stream");
+    const clonedRes = res.clone();
+
+    // Process the response — AWAIT it so logs are written before the next call.
+    const processResponse = async () => {
+      let responseBody: unknown;
+      let usage: MessageUsage | undefined;
+
+      if (isStream) {
+        const text = await clonedRes.text().catch(() => "");
+        usage = usageFromStream(text);
+        const events: unknown[] = [];
+        for (const line of text.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          try { events.push(JSON.parse(line.slice(6))); } catch { /* skip */ }
+        }
+        responseBody = events;
+      } else {
+        responseBody = await clonedRes.json().catch(() => null);
+        usage = responseBody as MessageUsage | undefined;
+      }
+
+      const tokens = {
+        input: usage?.usage?.input_tokens ?? 0,
+        cacheRead: usage?.usage?.cache_read_input_tokens ?? 0,
+        cacheWrite: usage?.usage?.cache_creation_input_tokens ?? 0,
+        output: usage?.usage?.output_tokens ?? 0,
+      };
+      const webSearches = usage?.usage?.server_tool_use?.web_search_requests ?? 0;
+      const model = usage?.model ?? String(reqBody.model ?? "unknown");
+
+      if (res.ok && usage?.model && usage.usage) {
+        const u: BilledUsage = { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, output: tokens.output };
+        const m = (meter.byModel[model] ??= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+        for (const k of ["input", "cacheRead", "cacheWrite", "output"] as const) m[k] += u[k];
+        meter.dollars += billedDollars(u, model) + webSearches * SEARCH_DOLLARS;
+      }
+
+      const cost = res.ok
+        ? billedDollars({ input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, output: tokens.output }, model) + webSearches * SEARCH_DOLLARS
+        : 0;
+
+      let stopReason: string | null = null;
+      if (isStream) {
+        const evts = responseBody as { type?: string; delta?: { stop_reason?: string } }[];
+        stopReason = evts?.find((e) => e.type === "message_delta")?.delta?.stop_reason ?? null;
+      } else {
+        stopReason = (responseBody as { stop_reason?: string } | null)?.stop_reason ?? null;
+      }
+
+      logger.logCall({
+        id: callId, simTime, realTime: new Date(realStart).toISOString(), durationMs,
+        purpose, round, model, settings,
+        request: { system: reqBody.system, tools: reqBody.tools, messages: reqBody.messages },
+        response: responseBody, stopReason, tokens, webSearches, cost, error, failed,
+      });
+
+      extractToolCalls(callId, responseBody, isStream, logger);
+    };
+
+    // Await so logs are ordered (the pipeline is sequential anyway).
+    await processResponse().catch(() => undefined);
+
+    return res;
+  }) as typeof fetch;
+
+  return () => { globalThis.fetch = real; };
+}
+
+/**
+ * Extract tool_result blocks from the follow-up request's messages — these are the
+ * results of tool calls from the PREVIOUS response. Each tool_result carries the
+ * tool_use_id, the content (the result), and optionally is_error (refused).
+ */
+function extractToolResults(callId: string, reqBody: Record<string, unknown>, logger: SimLogger): void {
+  const messages = reqBody.messages as { role?: string; content?: unknown }[] | undefined;
+  if (!messages) return;
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    const content = msg.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content as { type?: string; tool_use_id?: string; content?: unknown; is_error?: boolean }[]) {
+      if (block.type !== "tool_result") continue;
+      logger.logToolCall({
+        callId,
+        toolName: "(result)",
+        toolId: block.tool_use_id ?? "",
+        input: null,
+        result: block.content,
+        refused: !!block.is_error,
+        refusalReason: block.is_error ? String(block.content ?? "").slice(0, 200) : undefined,
+      });
+    }
+  }
+}
+
+/** Extract tool use blocks from a Claude response and log each one. */
+function extractToolCalls(callId: string, responseBody: unknown, isStream: boolean, logger: SimLogger): void {
+  if (!responseBody) return;
+
+  if (isStream) {
+    const events = responseBody as { type?: string; index?: number; content_block?: { type?: string; name?: string; id?: string }; delta?: { type?: string; partial_json?: string } }[];
+    const toolInputs = new Map<number, { name: string; id: string; jsonBuf: string }>();
+    for (const event of events ?? []) {
+      if (event.type === "content_block_start" && event.content_block?.type === "tool_use") {
+        toolInputs.set(event.index ?? toolInputs.size, { name: event.content_block.name ?? "", id: event.content_block.id ?? "", jsonBuf: "" });
+      }
+      if (event.type === "content_block_delta" && event.delta?.type === "input_json_delta" && event.delta.partial_json) {
+        const tool = toolInputs.get(event.index ?? -1);
+        if (tool) tool.jsonBuf += event.delta.partial_json;
+      }
+    }
+    for (const tool of toolInputs.values()) {
+      let input: unknown;
+      try { input = JSON.parse(tool.jsonBuf); } catch { input = tool.jsonBuf; }
+      logger.logToolCall({ callId, toolName: tool.name, toolId: tool.id, input, result: null, refused: false });
+    }
+  } else {
+    const body = responseBody as { content?: { type: string; name?: string; id?: string; input?: unknown }[] };
+    for (const block of body?.content ?? []) {
+      if (block.type === "tool_use") {
+        logger.logToolCall({ callId, toolName: block.name ?? "", toolId: block.id ?? "", input: block.input, result: null, refused: false });
+      }
+    }
+  }
+}
+
 export interface EvalApp {
   built: BuiltApp;
   db: Db;
@@ -191,6 +406,21 @@ export interface EvalApp {
 }
 
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger;
+
+/** Full-logging variant: writes every level to the SimLogger's app.log and keeps errors. */
+function fullLog(errors: string[], sl: SimLogger, clock: EvalClock): Logger {
+  const write = (level: string, obj: unknown, msg?: string) => {
+    const text = [msg, (obj as { err?: { message?: string } } | undefined)?.err?.message].filter(Boolean).join(": ");
+    sl.logApp(level, clock.now().toISOString(), text || JSON.stringify(obj));
+    if (level === "error") errors.push(text);
+  };
+  return {
+    info: (obj: unknown, msg?: string) => write("info", obj, msg),
+    warn: (obj: unknown, msg?: string) => write("warn", obj, msg),
+    error: (obj: unknown, msg?: string) => write("error", obj, msg),
+    debug: (obj: unknown, msg?: string) => write("debug", obj, msg),
+  } as unknown as Logger;
+}
 
 /** Quiet, except errors are kept: a nudge that keeps failing to be written would otherwise vanish. */
 function errorKeepingLog(errors: string[]): Logger {
@@ -216,33 +446,42 @@ export async function startEvalApp(opts: {
   realWakeUp?: boolean;
   /** Override the media fetcher (the sim serves generated images; existing tests use fixtures). */
   fetchMedia?: MediaFetcher;
+  /** When set, all log levels are written to the SimLogger's app.log. */
+  simLogger?: SimLogger;
 }): Promise<EvalApp> {
   const client = new PGlite();
   const db = drizzle({ client, schema });
   await migrate(db, { migrationsFolder });
   const sendblue = new RecordingSendblue(opts.phone, opts.clock.now);
+  // In sim mode (simLogger set), enable production-parity features.
+  // Remaining overrides that still differ from production:
+  //   transcriber: evalTranscriber — no real Speaches server; voice notes carry their transcript inline.
+  //   rewrapper: undefined — no ffmpeg; eval voice notes aren't real audio.
+  //   watcher: evalWatcher — no Gemini; case videos carry what they show inline.
+  //   sendblue: RecordingSendblue — no real SMS; texts are captured in memory.
+  const isSim = !!opts.simLogger;
+  const simMedia = isSim ? createInMemoryMediaStore() : undefined;
+  const simDescriber = isSim ? await makeSimDescriber(opts.config) : undefined;
+  const simFileReader = isSim ? await makeSimFileReader(opts.config) : undefined;
   const deps = appDeps(
     opts.config,
     db as unknown as Db,
     {
       sendblue,
-      media: undefined,
-      // Case photos come from eval/fixtures; voice notes carry their transcript (eval/media.ts).
+      media: simMedia,
       transcriber: evalTranscriber,
       fetchMedia: opts.fetchMedia ?? evalMediaFetcher,
-      // Photo descriptions are for memory's search, not the reply being graded: skip the extra Claude call.
-      describer: undefined,
-      // #185: the eval's voice notes aren't real audio; nothing to rewrap.
+      describer: isSim ? simDescriber : undefined,
+      fileReader: isSim ? simFileReader : undefined,
       rewrapper: undefined,
-      // #163: case videos carry what they show; never Gemini.
       watcher: evalWatcher,
-      // #163: no "watching it now" here; it never changes the reply being graded.
-      holdingAfterMs: undefined,
+      holdingAfterMs: isSim ? 0 : undefined, // 0 matches production (HOLDING_AFTER_MS)
       allowedNumbers: [opts.phone],
       now: opts.clock.now,
-      // #132: no reply grace here. Turns go one at a time and the grace never changes the words, so it would
-      // only add 2.5 seconds of real time to every turn (and to the free tests that use this harness).
-      lines: new ReplyLines({ holdMs: opts.config.typingHoldSeconds * 1000 }),
+      lines: new ReplyLines({
+        holdMs: opts.config.typingHoldSeconds * 1000,
+        ...(isSim ? { graceMs: Math.round(opts.config.replyGraceSeconds * 1000) } : {}),
+      }),
       ...(opts.replier ? { replier: opts.replier } : {}),
     },
     { webhookSecret: WEBHOOK_SECRET, logger: false, ...(opts.consoleCoach ? { consoleCoach: opts.consoleCoach } : {}) },
@@ -260,8 +499,10 @@ export async function startEvalApp(opts: {
           async (_db, _t, entries) => ({ text: `nudge: ${entries[0]!.purpose.replace(/ \(fake planner\)$/, "")}`, reasoning: "eval echo" });
         return evalWakeUp;
       })();
-  const dispatcher = dispatcherFor(deps, errorKeepingLog(backgroundErrors), { lineNumber: LINE, wakeUp: wakeUpOverride });
-  const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, errorKeepingLog(backgroundErrors)) : undefined;
+  // When a simLogger is present, capture all log levels to app.log alongside errors.
+  const bgLog = opts.simLogger ? fullLog(backgroundErrors, opts.simLogger, opts.clock) : errorKeepingLog(backgroundErrors);
+  const dispatcher = dispatcherFor(deps, bgLog, { lineNumber: LINE, wakeUp: wakeUpOverride });
+  const keeper = opts.memory ? memoryKeeperFor(opts.config, deps, bgLog) : undefined;
   return {
     built,
     db: db as unknown as Db,
@@ -1299,3 +1540,35 @@ function plainRow(row: Record<string, unknown>, phone: string): Record<string, u
     Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v === phone ? maskNumber(phone) : v]),
   );
 }
+
+// ---- Sim-mode helpers ----
+
+/** In-memory MediaStore so ZOH can reopen photos it stored earlier in the conversation. */
+function createInMemoryMediaStore(): import("../src/media/storage.js").MediaStore {
+  const store = new Map<string, { bytes: Uint8Array; contentType: string }>();
+  return {
+    async put(key, body, contentType) { store.set(key, { bytes: new Uint8Array(body), contentType }); },
+    async get(key) { return store.get(key); },
+    async delete(key) { store.delete(key); },
+    async check() { /* in-memory, always available */ },
+    async presign(key) { return `mem://${key}`; },
+    async list(prefix) { return [...store.keys()].filter((k) => k.startsWith(prefix)); },
+  };
+}
+
+/** Create the real photo describer for sim mode (same as production's makeDescriber). */
+async function makeSimDescriber(config: Config) {
+  if (!config.claude.apiKey) return undefined;
+  const { createClaudeModel } = await import("../src/claude/replier.js");
+  const { createMediaDescriber } = await import("../src/memory/describe.js");
+  return createMediaDescriber(createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: 1000, effort: "low" }));
+}
+
+/** Create the real file reader for sim mode (same as production's makeFileReader). */
+async function makeSimFileReader(config: Config) {
+  if (!config.claude.apiKey) return undefined;
+  const { createClaudeModel } = await import("../src/claude/replier.js");
+  const { createFileReader } = await import("../src/media/reader.js");
+  return createFileReader(createClaudeModel({ apiKey: config.claude.apiKey, model: config.claude.model, maxTokens: 8000, effort: "low", timeoutMs: 90_000 }));
+}
+

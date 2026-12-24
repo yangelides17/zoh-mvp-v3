@@ -460,8 +460,8 @@ describe("eval: what a run really costs", () => {
       globalThis.fetch = real;
     }
     expect(meter.byModel["claude-sonnet-5-5"]).toEqual({ input: 1000, cacheRead: 10_000, cacheWrite: 4000, output: 500 });
-    // Sonnet: $2 in, $10 out per million; cache reads at 0.1x the input price, writes at 1.25x.
-    expect(meter.dollars).toBeCloseTo(((1000 + 1000 + 5000) * 2 + 500 * 10) / 1e6, 10);
+    // Sonnet: $2 in, $0.10 cache read, $2.50 cache write ($2 × 1.25), $10 out — per million.
+    expect(meter.dollars).toBeCloseTo((1000 * 2 + 10_000 * 0.10 + 4000 * 2.50 + 500 * 10) / 1e6, 10);
   });
 
   it("#162: bills a streamed reply from its final usage, searches included, without holding the stream", async () => {

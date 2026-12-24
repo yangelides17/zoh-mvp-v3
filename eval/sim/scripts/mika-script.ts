@@ -33,7 +33,7 @@ const ARC: { day: number; description: string }[] = [
   { day: 2, description: "Rest day. Quick morning check-in. Mentions resting HR was 79 this morning." },
   { day: 3, description: "Elliptical session, 35 min zone 2. Sends Garmin screenshot. HR average 138." },
   { day: 4, description: "Rest day. Light day, no exercise." },
-  { day: 5, description: "Morning jog. Mentions resting HR trending down (77 bpm). Proof photo." },
+  { day: 5, description: "Morning jog. Mentions resting HR trending down (77 bpm). Sends a Garmin screenshot." },
 ];
 
 const CALL_TRANSCRIPT = `

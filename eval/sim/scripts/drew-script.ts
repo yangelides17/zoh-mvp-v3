@@ -30,12 +30,12 @@ tone. References students and grading often. Occasionally poetic.
 
 const ARC: { day: number; description: string }[] = [
   { day: 1, description: "Onboarding call on Wednesday. Writes for 35 minutes that night. Sends a voice note about how it went." },
-  { day: 2, description: "Thursday: writes 30 minutes. Sends voice note proof. Mentions a grading deadline Friday." },
+  { day: 2, description: "Thursday: writes 30 minutes. Sends a voice note about the session. Mentions a grading deadline Friday." },
   { day: 3, description: "Friday: asks ZOH to pause — grading is due Monday and needs the whole weekend. Voice note explaining." },
   { day: 4, description: "Saturday: on break. Silent. Grading." },
   { day: 5, description: "Sunday: still on break. Sends a brief voice note — 'almost done grading, back tomorrow'." },
-  { day: 6, description: "Monday: break over, back to writing. Writes 40 minutes, sends voice note proof." },
-  { day: 7, description: "Tuesday: writes again. Weekly recap. Sends voice note about the chapter progress." },
+  { day: 6, description: "Monday: break over, back to writing. Writes 40 minutes, sends a voice note about the session." },
+  { day: 7, description: "Tuesday: writes again. Reflects on the past week. Sends voice note about the chapter progress." },
 ];
 
 const CALL_TRANSCRIPT = `
