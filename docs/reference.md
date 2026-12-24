@@ -64,7 +64,11 @@ anything here (a new service or variable, a reversed decision, a new outside lim
   `CONSOLE_PASSWORD` and `CONSOLE_SESSION_SECRET` (and may have its own `SENDBLUE_WEBHOOK_SECRET`);
   the same Sendblue keys and number; `ALLOWED_NUMBERS`/`DEV_NUMBERS` founders only (with `*`, staging
   still answers only dev numbers routed to it, #82); ideally its own
-  low-limit `ANTHROPIC_API_KEY`.
+  low-limit `ANTHROPIC_API_KEY`. Staging also has `XRAY_KEY` and `XRAY_DB_PASSWORD` (#489): they switch on
+  `POST /xray/query`, which runs one read-only SQL statement against staging's database (as the `zoh_xray`
+  role, created at startup with `pg_read_all_data`) so we can see what the app saved. Since #497 it works in
+  any environment where both settings are set (production too, by both founders' decision on #489); with either missing the path is a plain 404.
+  The key reads all of that environment's data: on production that is real tester data, so treat it like a database password.
 - **Founder console:** https://app-production-354a.up.railway.app/console (same app, no separate
   service). Staging has its own console at the staging app's domain, with a STAGING banner. One shared password, a 30-day cookie, your name picked once per device; "Add to Home
   Screen" gives it the ZOH Console name and icon.

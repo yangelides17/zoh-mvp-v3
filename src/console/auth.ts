@@ -50,7 +50,7 @@ export function passwordMatches(given: unknown, expected: string): boolean {
   return typeof given === "string" && sameText(given, expected);
 }
 
-function sameText(a: string, b: string): boolean {
+export function sameText(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);

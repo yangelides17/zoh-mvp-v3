@@ -10,6 +10,7 @@ import type { MemoryKeeper } from "./memory/keeper.js";
 import type { Dispatcher } from "./schedule/dispatcher.js";
 import { appDeps, consoleJobsFor, memoryKeeperFor, dispatcherFor } from "./wiring.js";
 import { syncRuleDefaults } from "./schedule/seed.js";
+import { setupXray } from "./xray/xray.js";
 
 let config;
 try {
@@ -49,8 +50,10 @@ try {
 }
 
 
+const xray = await setupXray(config, pool);
 const deps = appDeps(config, db, {}, { version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7), ruleSeedFailed, ruleSeedError, pool });
-const { app, queue, resume } = await buildApp(deps);
+const { app, queue, resume } = await buildApp({ ...deps, ...(xray.deps ? { xray: xray.deps } : {}) });
+if (xray.warning) app.log.warn(xray.warning);
 let resumeTimer: NodeJS.Timeout | undefined;
 let dispatcher: Dispatcher | undefined;
 let keeper: MemoryKeeper | undefined;
@@ -72,6 +75,7 @@ async function shutdown(signal: string) {
   await app.close();
   // #381: Railway allows 60 s (RAILWAY_DEPLOYMENT_DRAINING_SECONDS); a reply still unfinished is picked up by the new app.
   await Promise.race([queue.idle(), new Promise((r) => setTimeout(r, 50_000))]);
+  await xray.close();
   await closeDb();
   process.exit(0);
 }
