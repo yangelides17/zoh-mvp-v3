@@ -19,8 +19,13 @@ beforeAll(async () => {
   ({ client } = await makeDb());
 });
 
+/** PGlite takes only text and values, so unwrap the query-config form the real code sends to pg. */
+function runOnPglite(text: string | { text: string; values: unknown[] }, values?: unknown[]) {
+  return (typeof text === "string" ? client.query(text, values) : client.query(text.text, text.values)) as never;
+}
+
 function pglitePool(): XrayPool {
-  return { connect: async () => ({ query: (text, values) => client.query(text, values) as never, release: () => {} }) };
+  return { connect: async () => ({ query: (text, values) => runOnPglite(text, values), release: () => {} }) };
 }
 
 const baseEnv = { DATABASE_URL: "postgres://u:p@db.internal:5432/app" };
@@ -142,6 +147,35 @@ describe("queries (rules 3 and 4)", () => {
     }
   });
 
+  // PGlite can't show node-postgres's simple-protocol behaviour, so check what we hand to pg: a named query
+  // makes pg send Parse/Bind/Execute, where Postgres refuses a second statement (#493).
+  it("sends the caller's SQL as a named query, a fresh name per request", async () => {
+    const calls: unknown[] = [];
+    app = await makeApp({
+      xray: {
+        key: KEY,
+        pool: {
+          connect: async () => ({
+            query: (t, v) => {
+              calls.push(t);
+              return runOnPglite(t, v);
+            },
+            release: () => {},
+          }),
+        },
+      },
+    });
+    await query(app, { sql: "select 1 as one" });
+    await query(app, { sql: "select 1 as one" });
+    const caller = calls.filter((c) => typeof c !== "string") as { text: string; values: unknown[]; name: string }[];
+    expect(caller).toHaveLength(2);
+    expect(caller[0]).toMatchObject({ text: "select 1 as one", values: [] });
+    expect(caller[0]!.name).toMatch(/^xray_[0-9a-f]{32}$/);
+    expect(caller[1]!.name).not.toBe(caller[0]!.name);
+    expect(calls[0]).toBe("BEGIN READ ONLY");
+    expect(calls.filter((c) => typeof c === "string").at(-1)).toBe("ROLLBACK");
+  });
+
   it("refuses writes and leaves the table unchanged", async () => {
     const a = await start();
     await client.exec("drop table if exists xray_probe; create table xray_probe (n int); insert into xray_probe values (1)");
@@ -186,7 +220,7 @@ describe("queries (rules 3 and 4)", () => {
   it("destroys the connection after every request, even a failed one", async () => {
     const released: unknown[] = [];
     app = await makeApp({
-      xray: { key: KEY, pool: { connect: async () => ({ query: (t, v) => client.query(t, v) as never, release: (d) => void released.push(d) }) } },
+      xray: { key: KEY, pool: { connect: async () => ({ query: (t, v) => runOnPglite(t, v), release: (d) => void released.push(d) }) } },
     });
     await query(app, { sql: "select 1" });
     await query(app, { sql: "select nope" });
