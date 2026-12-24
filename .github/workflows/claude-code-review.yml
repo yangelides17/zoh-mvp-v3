@@ -3,21 +3,23 @@ name: Claude Code Review
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+
+# A new push to the same PR stops the review of the old code and starts a fresh one.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   claude-review:
+    # Reviews run the PR's code, so only our own PRs are reviewed, and drafts wait until they're ready.
     if: |
-      github.event.pull_request.user.login == 'claude[bot]' ||
-      github.event.pull_request.user.login == 'StamatiA20' ||
-      github.event.pull_request.user.login == 'yangelides17'
-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.user.login == 'claude[bot]' ||
+       github.event.pull_request.user.login == 'StamatiA20' ||
+       github.event.pull_request.user.login == 'yangelides17')
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: write
@@ -28,7 +30,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install packages
+        run: npm ci
 
       - name: Run Claude Code Review
         id: claude-review
@@ -40,8 +51,18 @@ jobs:
           show_full_output: true
           claude_args: |
             --model claude-opus-5-6
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*)"
-            --append-system-prompt "Beyond bugs in the diff, apply the CLAUDE.md rule 'Every change is judged with everything connected to it'. Read the issue the PR closes (see 'Reading an issue' in CLAUDE.md), including the plan and its 'The bigger picture' section. Search the repo for every caller of the changed code and every other reader or writer of the same data, and check each still gets what it expects. Report, as findings: a seam the plan missed, a seam with no test through the real path, a plan with no 'The bigger picture' section, and any judgment the PR makes that the issue did not decide."
-          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
-          plugins: 'code-review@claude-code-plugins'
-          prompt: '/code-review:code-review ${{ github.repository }}/pull/${{ github.event.pull_request.number }} --comment'
+            --effort high
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Grep,Glob,Edit,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr checks:*),Bash(gh issue view:*),Bash(git grep:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git blame:*),Bash(git status:*),Bash(git merge-base:*),Bash(git restore:*),Bash(rm test/*),Bash(npx vitest run:*),Bash(npm run typecheck)"
+          prompt: |
+            Review pull request ${{ github.event.pull_request.number }} in ${{ github.repository }}.
+
+            Follow .claude/review-checklist.md from start to finish, and CLAUDE.md. Read both before anything else.
+
+            Where you are: this checkout is the PR already merged with its base branch, which is origin/${{ github.base_ref }}.
+            Packages are installed, so tests run. Files you change here are thrown away afterwards. Run one command at a
+            time: loops and chained commands are refused. ffmpeg isn't installed, so test/rewrap.test.ts can't run here.
+
+            Do every part of the review yourself. Don't approve, merge, push or change labels.
+
+            Put each finding on its line as an inline comment. Then post the summary from section 4 of the checklist with
+            gh pr comment, every time, even when there is nothing to fix.
