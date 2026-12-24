@@ -6,6 +6,7 @@ import { accountabilityBlock } from "../coach/accountability-context.js";
 import { TAKEAWAY_HEAD } from "../coach/today.js";
 import { computeStreak, getActiveGoalPages, judgedSteps } from "../memory/views.js";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import { consoleMessages, memoryEntries, messages, testers, type Tester } from "../db/schema.js";
 import { evidenceText, learnings } from "../coach/week.js";
 import { safeError } from "../errors.js";
@@ -261,7 +262,7 @@ async function testerContext(db: Db, tester: Tester, now: Date): Promise<string>
     .limit(12);
   const texts = recent
     .reverse()
-    .map((m) => `${m.direction === "inbound" ? "Them" : "ZOH"} (${m.createdAt.toISOString().slice(0, 16)}): ${m.content ?? m.transcript?.slice(0, 300) ?? m.description ?? "(media)"}`); // #163: a document's words can run to pages
+    .map((m) => `${m.direction === "inbound" ? "Them" : "ZOH"} (${m.createdAt.toISOString().slice(0, 16)}): ${withSendNote(m, m.content ?? m.transcript?.slice(0, 300) ?? m.description ?? "(media)")}`); // #163: a document's words can run to pages
   return [
     `Tester: ${tester.name ?? "unnamed"}, ${tester.phase}${tester.stoppedAt ? ", stopped" : ""}`,
     // #445: what they've agreed to and how it's going, as the coach reads it.

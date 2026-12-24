@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { messages, scheduleEntries, testers, type Tester } from "../src/db/schema.js";
-import { createSendblueClient, SendblueError, sendOutcome } from "../src/sendblue/client.js";
+import { createSendblueClient, failedStatus, SendblueError, sendOutcome } from "../src/sendblue/client.js";
 import { toTurns } from "../src/pipeline/inbound.js";
 import { coachHistory } from "../src/memory/context.js";
 import { addEntry } from "../src/schedule/store.js";
@@ -85,6 +85,31 @@ describe("sending: what is tried again", () => {
     expect(sendOutcome(await limited.client.sendMessage({ number: "+1", content: "x" }).catch((e: unknown) => e))).toBe("refused");
     expect(declined.calls() + limited.calls()).toBe(2);
   });
+
+  it("T23: an OK answer that can't be read, or is empty, is unknown and never tried again", async () => {
+    for (const body of ["<html>Bad gateway</html>", ""]) {
+      const { client, calls } = clientWith(() => new Response(body, { status: 200 }));
+      const err = await client.sendMessage({ number: "+19085550100", content: "hi" }).catch((e: unknown) => e);
+      expect(sendOutcome(err)).toBe("unknown");
+      expect(calls()).toBe(1);
+    }
+  });
+
+  it.each([
+    { how: "timed out while opening", cause: { code: "UND_ERR_CONNECT_TIMEOUT" } },
+    { how: "host unreachable", cause: { code: "EHOSTUNREACH", syscall: "connect" } },
+    { how: "every address failed while connecting", cause: Object.assign(new AggregateError([]), { code: "ETIMEDOUT", errors: [{ code: "ETIMEDOUT", syscall: "connect" }, { code: "ENETUNREACH", syscall: "connect" }] }) },
+  ])("T25: a connection that never opened ($how) is failed, and not tried again: each try takes about 10 seconds", async ({ cause }) => {
+    const { client, calls } = clientWith(() => { throw Object.assign(new TypeError("fetch failed"), { cause }); });
+    const err = await client.sendMessage({ number: "+19085550100", content: "hi" }).catch((e: unknown) => e);
+    expect(failedStatus(err)).toBe("SEND_FAILED");
+    expect(calls()).toBe(1);
+  });
+
+  it("T25: a timeout on a connection that did open stays unknown", async () => {
+    const { client } = clientWith(() => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT", syscall: "read" } }); });
+    expect(failedStatus(await client.sendMessage({ number: "+19085550100", content: "hi" }).catch((e: unknown) => e))).toBe("SEND_UNKNOWN");
+  });
 });
 
 // ---- A reply that fails: what ZOH reads next ----
@@ -108,7 +133,7 @@ describe("a reply that fails to send", () => {
     const [failed] = (await t.db.select().from(messages).where(eq(messages.direction, "outbound")));
     expect(failed).toMatchObject({ status: "SEND_FAILED" });
     const texts = await secondTurnTexts();
-    expect(texts).toEqual(["Hi there", `${FAILED_LINE}\n${failed!.content}`, "Sorry, what was that?"]);
+    expect(texts).toEqual(["Hi there", `${FAILED_LINE}\n"${failed!.content}"`, "Sorry, what was that?"]);
   });
 
   it("shows an unknown outcome as unknown, and keeps the full reason only for the founders", async () => {
@@ -119,18 +144,22 @@ describe("a reply that fails to send", () => {
     const [row] = await t.db.select().from(messages).where(eq(messages.direction, "outbound"));
     expect(row).toMatchObject({ status: "SEND_UNKNOWN", error: "Sendblue send failed (HTTP 500)" });
     const texts = await secondTurnTexts();
-    expect(texts[1]).toBe(`${UNKNOWN_LINE}\n${row!.content}`);
+    expect(texts[1]).toBe(`${UNKNOWN_LINE}\n"${row!.content}"`);
     for (const text of texts) expect(text).not.toMatch(/Sendblue|HTTP|OPTED_OUT|error/i);
   });
 
-  it("a command reply that times out is saved as unknown, not failed", async () => {
+  it("T2: a command reply that times out is one unknown row, and ZOH never reads it", async () => {
     t.sendblue.failSend = true;
     t.sendblue.failError = new SendblueError("Sendblue send failed (TimeoutError)", 0, undefined, "unknown");
     await postWebhook(t, inboundEvent({ content: "STOP" }));
     await t.queue.idle();
     const out = await t.db.select().from(messages).where(eq(messages.direction, "outbound"));
-    expect(out.every((m) => m.status === "SEND_UNKNOWN")).toBe(true);
+    expect(out.map((m) => m.status)).toEqual(["SEND_UNKNOWN"]);
     expect(t.sendblue.sends).toHaveLength(1);
+    t.sendblue.failSend = false;
+    await postWebhook(t, inboundEvent({ content: "Hello again", message_handle: "in-3" }));
+    await t.queue.idle();
+    expect(t.replier.received[0]!.map((turn) => turn.text)).toEqual(["Hello again"]);
   });
 });
 
@@ -177,13 +206,13 @@ describe("a scheduled text that fails to send", () => {
     expect(entry!.status).toBe("failed");
     expect(sb.sends).toHaveLength(1);
     const turns = toTurns(await coachHistory(db, tester, baseNow, 50), new Map());
-    expect(turns.at(-1)!.text).toBe(`${FAILED_LINE}\nReady for your ten pages?`);
+    expect(turns.at(-1)!.text).toBe(`${FAILED_LINE}\n"Ready for your ten pages?"`);
   });
 
   it("is saved as unknown after a timeout", async () => {
     await run(new SendblueError("Sendblue send failed (TimeoutError)", 0, undefined, "unknown"));
     const turns = toTurns(await coachHistory(db, tester, baseNow, 50), new Map());
-    expect(turns.at(-1)!.text).toBe(`${UNKNOWN_LINE}\nReady for your ten pages?`);
+    expect(turns.at(-1)!.text).toBe(`${UNKNOWN_LINE}\n"Ready for your ten pages?"`);
     for (const turn of turns) expect(turn.text).not.toMatch(/Sendblue|HTTP|Timeout/);
   });
 });

@@ -8,6 +8,9 @@ import { consoleMessages, flags, type ConsoleMessage, type Flag } from "../db/sc
  * fires once however often its trigger runs. The console shows them; a founder marks each one seen.
  */
 
+/** #494: what the founders read about a text whose outcome isn't known: saying it didn't send would have them send it twice. */
+export const MAY_HAVE_GONE = "This may have gone out. Check their messages before sending it again.";
+
 export const PLAN_REVIEW_TOPIC = "plan_review";
 export interface AlertInput {
   testerId: string;

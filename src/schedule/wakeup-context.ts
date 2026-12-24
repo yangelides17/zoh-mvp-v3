@@ -133,7 +133,7 @@ export async function buildStepNeighbourhood(
     const { searchMemory } = await import("../memory/writer.js");
     const results = await searchMemory(db, tester as Tester, stepRow.entry.text, 5);
     if (results.length > 0) {
-      lines.push(`Related: ${results.map((r) => `${r.text.slice(0, 80)}`).join("; ")}`);
+      lines.push(`Related: ${results.map((r) => `${r.unsent ? `${r.where}: ` : ""}${r.text.slice(0, 80)}`).join("; ")}`);
     }
   } catch (err) {
     console.error("buildStepNeighbourhood: Related search failed", { testerId: tester.id, error: err instanceof Error ? err.message : String(err) });

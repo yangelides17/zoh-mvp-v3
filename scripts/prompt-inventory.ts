@@ -28,6 +28,7 @@ export const SCANNED_FILES = [
   "src/memory/coach-tools.ts",
   "src/memory/context.ts",
   "src/pipeline/inbound.ts",
+  "src/db/messages.ts",
   // Found by the #196 check: reasons a file can't open, memory page titles and search lines, command replies.
   "src/media/documents.ts",
   "src/memory/store.ts",
@@ -253,6 +254,8 @@ export function kindOf(f: Found): string {
     case "src/testers/env.ts":
       // The words a command is recognized by, and why an opt-out was recorded, aren't texts.
       return ["OPT_OUT_WORDS", "optOut", "parseEnv"].includes(top) ? "not read by ZOH" : "app text in history";
+    case "src/db/messages.ts":
+      return top === "sendNote" ? "media note" : "not read by ZOH";
     case "src/pipeline/inbound.ts":
       if (["toTurns", "documentLine", "videoLine"].includes(top)) return "media note";
       if (["FALLBACK_REPLY", "SYSTEM_DOWN_REPLY", "HOLDING_TEXTS", "STATUS_TEXTS"].includes(top)) return "app text in history";

@@ -48,6 +48,22 @@ export async function insertFailedOutbound(db: Db, err: unknown, row: Omit<NewMe
   return insertOutbound(db, { ...row, status: failedStatus(err), error: (err instanceof Error ? err.message : String(err)).slice(0, 500) });
 }
 
+/**
+ * #494: the plain fact about a text of ZOH's that didn't clearly go out, for every place its words are read; undefined for
+ * one that did. Never the reason (that stays with the founders).
+ */
+export function sendNote(m: Pick<Message, "status">): string | undefined {
+  if (m.status === "SEND_FAILED") return "[This text failed to send. They never received it.]";
+  if (m.status === "SEND_UNKNOWN") return "[It's not known whether this text reached them.]";
+  return undefined;
+}
+
+/** `sendNote` in front of a text's words, for the readers that show one text a line. */
+export const withSendNote = (m: Pick<Message, "status">, words: string): string => [sendNote(m), words].filter(Boolean).join(" ");
+
+/** #494: the texts they got, or may have (the founders' rule: unknown counts as delivered). */
+export const arrived = () => sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`;
+
 export async function updateMessage(
   db: Db,
   id: string,

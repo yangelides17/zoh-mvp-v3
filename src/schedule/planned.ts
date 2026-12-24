@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, gte, inArray, isNull, lte, notLike, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
+import { MAY_HAVE_GONE } from "../console/alerts.js";
 import { ruleDefaults, rules, scheduleEntries, type ScheduleEntry, type Tester } from "../db/schema.js";
 
 /** #354: how a planned text's outcome opens when ZOH chose to send nothing (its reason follows). */
@@ -107,7 +108,8 @@ export async function unkeptTexts(db: Db, tester: Pick<Tester, "id" | "contextSt
         eq(scheduleEntries.testerAsked, true),
         inArray(scheduleEntries.status, ["missed", "skipped", "failed"]),
         // #354: one ZOH chose to skip was its call, not a text that couldn't go out.
-        or(isNull(scheduleEntries.outcome), notLike(scheduleEntries.outcome, `${CHOSE_QUIET}%`)),
+        // #494: nor one that may have gone out: the conversation says it isn't known.
+        or(isNull(scheduleEntries.outcome), and(notLike(scheduleEntries.outcome, `${CHOSE_QUIET}%`), notLike(scheduleEntries.outcome, `${MAY_HAVE_GONE}%`))),
         gte(scheduleEntries.updatedAt, since),
       ),
     )

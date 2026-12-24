@@ -33,9 +33,11 @@ const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * What we know about a send that threw (#494): "not_sent" = it never left this machine (safe to try again),
- * "refused" = Sendblue read it and said no, "unknown" = it may have gone (never tried again: they could get it twice).
+ * "unreachable" = it never left either, but finding that out took about 10 seconds, so it isn't tried again (they could
+ * text STOP meanwhile), "refused" = Sendblue read it and said no, "unknown" = it may have gone (never tried again: they
+ * could get it twice).
  */
-export type SendOutcome = "not_sent" | "refused" | "unknown";
+export type SendOutcome = "not_sent" | "unreachable" | "refused" | "unknown";
 
 export class SendblueError extends Error {
   constructor(
@@ -57,8 +59,23 @@ export class NoTesterError extends Error {
   }
 }
 
-/** Network errors that prove the request never reached Sendblue (the connection never opened). */
+/** Network errors that prove the request never reached Sendblue (the connection never opened), and that come back at once. */
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH"]);
+
+type NetworkError = { code?: string; syscall?: string; errors?: NetworkError[] };
+
+/** What a request that got no answer comes to: fetch throws a TypeError whose cause holds the system error (or one per address tried). */
+function networkOutcome(cause: NetworkError | undefined): SendOutcome {
+  if (!cause) return "unknown";
+  if (cause.code && NOT_SENT_CODES.has(cause.code)) return "not_sent";
+  const whileOpening = (e: NetworkError) => e.code === "UND_ERR_CONNECT_TIMEOUT" || e.syscall === "connect";
+  return (cause.errors?.length ? cause.errors : [cause]).every(whileOpening) ? "unreachable" : "unknown";
+}
+
+/** An error before the send was even tried: nothing went out, whatever the error was. */
+export function neverTried(err: unknown): SendblueError {
+  return new SendblueError(err instanceof Error ? err.message : String(err), 0, undefined, "not_sent");
+}
 
 /** The one place an error becomes an outcome: anything not provably one or the other is unknown. */
 export function sendOutcome(err: unknown): SendOutcome {
@@ -89,7 +106,7 @@ export function createSendblueClient(opts: SendblueClientOptions): SendblueClien
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 15_000;
 
-  async function post(path: string, body: Record<string, unknown>): Promise<{ status: number; json: any }> {
+  async function post(path: string, body: Record<string, unknown>): Promise<{ status: number; json: any; readable: boolean }> {
     const res = await doFetch(`${opts.baseUrl}${path}`, {
       method: "POST",
       headers: {
@@ -101,27 +118,30 @@ export function createSendblueClient(opts: SendblueClientOptions): SendblueClien
       signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
-    let json: any;
+    let json: any = {};
+    let readable = text !== "";
     try {
-      json = text ? JSON.parse(text) : {};
+      if (readable) json = JSON.parse(text);
     } catch {
       json = { raw: text.slice(0, 500) };
+      readable = false;
     }
-    return { status: res.status, json };
+    return { status: res.status, json, readable };
   }
 
   /** One try at a send: throws a SendblueError carrying what we know about whether it went. */
   async function sendOnce(body: Record<string, unknown>): Promise<SendResult> {
-    let res: { status: number; json: any };
+    let res: Awaited<ReturnType<typeof post>>;
     try {
       res = await post("/api/send-message", body);
     } catch (err) {
-      // fetch throws a TypeError whose cause holds the system error code; a timeout is a TimeoutError.
-      const cause = (err as { cause?: { code?: string } } | undefined)?.cause;
-      const outcome: SendOutcome = cause?.code && NOT_SENT_CODES.has(cause.code) ? "not_sent" : "unknown";
-      throw new SendblueError(`Sendblue send failed (${outcome === "not_sent" ? `no connection: ${cause?.code}` : err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 200) : "no answer"})`, 0, undefined, outcome);
+      const cause = (err as { cause?: NetworkError } | undefined)?.cause;
+      const outcome = networkOutcome(cause);
+      throw new SendblueError(`Sendblue send failed (${outcome !== "unknown" ? `no connection: ${cause?.code}` : err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 200) : "no answer"})`, 0, undefined, outcome);
     }
-    const { status, json } = res;
+    const { status, json, readable } = res;
+    // An OK answer that says nothing we can read (a proxy's page, an empty body) doesn't prove Sendblue took it.
+    if (status >= 200 && status < 300 && !readable) throw new SendblueError(`Sendblue send failed (HTTP ${status}, unreadable answer)`, status);
     if (status < 200 || status >= 300 || json?.status === "ERROR" || json?.status === "DECLINED") {
       const key = json?.error_key ?? json?.error_message ?? undefined;
       // A 4xx or an answer of ERROR/DECLINED: Sendblue read it and said no. A 5xx may have queued it: unknown.

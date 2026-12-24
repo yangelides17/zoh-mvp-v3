@@ -9,6 +9,7 @@ import { loadCoachState, localTime } from "../coach/state.js";
 import { EXTRAS, findRule, runTool, scheduleList, type ToolResult } from "../coach/tools.js";
 import { loadVoiceDoc, splitVoicePage } from "../coach/voice.js";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import { addGuidance } from "../coaching/coaching.js";
 import { GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES, listGuidance } from "../coaching/guidance.js";
 import {
@@ -1483,7 +1484,7 @@ function textLine(m: Message, tester: Tester): string {
     parts.push(kind === "audio" ? `[voice note${m.transcript ? `: ${m.transcript}` : ""}]` : kind === "image" ? `[photo${m.description ? `: ${m.description}` : ""}]` : `[${kind}]`);
   }
   if (m.content?.trim()) parts.push(m.content.trim());
-  return `${localTime(messageTime(m), tester.timeZone)} ${who}: ${parts.join(" ")}`;
+  return `${localTime(messageTime(m), tester.timeZone)} ${who}: ${withSendNote(m, parts.join(" "))}`;
 }
 
 /**

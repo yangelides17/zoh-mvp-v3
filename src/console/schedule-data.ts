@@ -73,9 +73,9 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
 
   // #261 PR 2: load sent text and reply for sent entries.
   const sentMessageIds = entries.filter((e) => e.messageId).map((e) => e.messageId!);
-  const sentTexts = new Map<string, { text: string; reply?: string }>();
+  const sentTexts = new Map<string, { text: string; status: string | null; reply?: string }>();
   if (sentMessageIds.length > 0) {
-    const sentMsgs = await db.select({ id: messages.id, content: messages.content, sentAt: messages.sentAt, contactNumber: messages.contactNumber })
+    const sentMsgs = await db.select({ id: messages.id, content: messages.content, status: messages.status, sentAt: messages.sentAt, contactNumber: messages.contactNumber })
       .from(messages).where(inArray(messages.id, sentMessageIds));
     for (const msg of sentMsgs) {
       // Find the next inbound message after this one (the reply).
@@ -88,7 +88,7 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
         ))
         .orderBy(asc(messages.createdAt))
         .limit(1) : [];
-      sentTexts.set(msg.id, { text: msg.content ?? "", reply: reply?.content ?? undefined });
+      sentTexts.set(msg.id, { text: msg.content ?? "", status: msg.status, reply: reply?.content ?? undefined });
     }
   }
 
@@ -96,6 +96,7 @@ export async function loadScheduleTab(db: Db, tester: Tester, now: Date): Promis
     entries: entriesWithEvents.map((e) => ({
       ...e,
       sentText: e.messageId ? sentTexts.get(e.messageId)?.text : undefined,
+      sentStatus: e.messageId ? sentTexts.get(e.messageId)?.status : undefined,
       replyText: e.messageId ? sentTexts.get(e.messageId)?.reply : undefined,
     })),
     brief: briefs[0],

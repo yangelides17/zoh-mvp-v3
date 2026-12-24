@@ -12,6 +12,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import {
   goalProposals,
   memoryEntries,
@@ -763,7 +764,7 @@ export async function executeDesignerTool(
         .orderBy(msgs.createdAt);
       return rows.map((m) => {
         const who = m.direction === "inbound" ? "Tester" : "ZOH";
-        return `[${m.createdAt.toISOString()}] ${who}: ${m.content ?? ""}`;
+        return `[${m.createdAt.toISOString()}] ${who}: ${withSendNote(m, m.content ?? "")}`;
       }).join("\n") || "No texts in this range.";
     }
 

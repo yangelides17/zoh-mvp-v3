@@ -5,7 +5,7 @@ import { DraftDroppedError, NoReplyTextError, THINKING_TOTAL_CHARS, type Dropped
 import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from "./conversation.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
-import { claimUnanswered, insertFailedOutbound, insertOutbound, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
+import { claimUnanswered, insertFailedOutbound, insertOutbound, mergeTimings, sendNote, unansweredInbound, updateMessage } from "../db/messages.js";
 import { beginFileRead, finishFileRead, readFileChunks } from "../memory/files.js";
 import { handedAlong, readAndSaveFile, type Received } from "./file-step.js";
 import { coachHistory } from "../memory/context.js";
@@ -17,12 +17,12 @@ import type { AudioRewrapper } from "../media/rewrap.js";
 import { todaysStepLine } from "../coach/state.js";
 import { MAX_WATCH_SECONDS, VideoWatchError, type VideoWatcher, type Watched } from "../video/gemini.js";
 import { extensionOf, MAX_MEDIA_BYTES, MediaTooBigError, mediaKind, type DownloadedMedia, type MediaFetcher, type MediaStore } from "../media/storage.js";
-import type { SendblueClient } from "../sendblue/client.js";
+import { neverTried, sendOutcome, type SendblueClient, type SendOutcome } from "../sendblue/client.js";
 import type { Transcriber } from "../transcription/speaches.js";
 import { isAllowed } from "../config.js";
 import { safeError } from "../errors.js";
-import { alertFailure, alertGaps, alertTextedAfterStop, alertWaitingForCall } from "../console/alerts.js";
-import { closeRequest, doneLine, releaseRequest, requestsClaimed } from "../console/requests.js";
+import { alertFailure, alertGaps, alertTextedAfterStop, alertWaitingForCall, MAY_HAVE_GONE } from "../console/alerts.js";
+import { closeRequest, doneLine, releaseRequest, requestsClaimed, settleUnsent } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, optOut, optOutWordConfirmation } from "../testers/commands.js";
 import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
 import { saveCheckpoint, loadCheckpoint, clockReal, checkpointStatus, listCheckpoints } from "../checkpoint/operations.js";
@@ -344,8 +344,13 @@ async function answerLine(deps: PipelineDeps, line: ReplyLine, first: Tester, se
     const reply = await sendReply(deps, tester, sendblue, batch, outcome.text);
     // #169: what this reply carried counts only once it's sent, and only in the coach's own words.
     // #344: a reply written with gaps may not have seen the founders' due texts, so none count as carried in it.
-    if (reply && outcome.fromCoach) await closeClaims(db, claimed, reply, outcome.gaps ? undefined : tester);
-    else await releaseClaims(db, claimed);
+    if (!outcome.fromCoach) await releaseClaims(db, claimed);
+    else if (reply.outcome === "sent") await closeClaims(db, claimed, reply, outcome.gaps ? undefined : tester);
+    else {
+      // #494: not clearly sent. One that may have gone counts as asked, so nothing it carried goes out again.
+      await settleUnsent(db, { testerId: tester.id, ids: claimed, outcome: reply.outcome, messageId: reply.message?.id, at: reply.at });
+      if (reply.outcome === "unknown" && !outcome.gaps) await settleRiders(db, tester, reply.at, { status: "cancelled", outcome: "a reply that may have gone out carried it" });
+    }
     claimed = [];
     batch = [];
     dropped = { actions: [] };
@@ -422,19 +427,22 @@ async function closeClaims(db: Db, ids: readonly string[], reply: SentReply, tes
   }
   // #334: mark pending founder entries (no exactText, due or past due) as sent — they rode in the reply.
   // #392: not a request's own text: that closes with its request (above), only when ZOH marked it carried.
-  if (tester && message) {
-    await db
-      .update(scheduleEntries)
-      .set({ status: "sent", outcome: "carried in reply", messageId: message.id, updatedAt: at })
-      .where(and(
-        eq(scheduleEntries.testerId, tester.id),
-        eq(scheduleEntries.createdBy, "founder"),
-        sql`${scheduleEntries.exactText} is null`,
-        sql`(${scheduleEntries.createdByRef} is null or (${scheduleEntries.createdByRef} not like 'request:%' and ${scheduleEntries.createdByRef} not like 'suggestion:%'))`,
-        eq(scheduleEntries.status, "pending"),
-        lte(scheduleEntries.dueAt, at),
-      ));
-  }
+  if (tester && message) await settleRiders(db, tester, at, { status: "sent", outcome: "carried in reply", messageId: message.id });
+}
+
+/** #334: the founder entries with no request behind them that rode in a reply. */
+async function settleRiders(db: Db, tester: Tester, at: Date, set: Partial<typeof scheduleEntries.$inferInsert>): Promise<void> {
+  await db
+    .update(scheduleEntries)
+    .set({ ...set, updatedAt: at })
+    .where(and(
+      eq(scheduleEntries.testerId, tester.id),
+      eq(scheduleEntries.createdBy, "founder"),
+      sql`${scheduleEntries.exactText} is null`,
+      sql`(${scheduleEntries.createdByRef} is null or (${scheduleEntries.createdByRef} not like 'request:%' and ${scheduleEntries.createdByRef} not like 'suggestion:%'))`,
+      eq(scheduleEntries.status, "pending"),
+      lte(scheduleEntries.dueAt, at),
+    ));
 }
 
 /** #169: hands back the requests a reply claimed but didn't send (stopped, failed, or not the coach's words). */
@@ -758,7 +766,7 @@ async function sendReply(
   sendblue: SendblueClient,
   batch: PendingText[],
   replyText: string,
-): Promise<SentReply | undefined> {
+): Promise<SentReply> {
   const { db, log } = deps;
   const now = deps.now ?? (() => new Date());
   const clock = clockFor(deps, tester);
@@ -768,20 +776,25 @@ async function sendReply(
 
   // 4. Send and record the reply.
   await Promise.all(batch.map((p) => p.typing));
-  let result: SentReply | undefined;
+  let result: SentReply;
+  // #162: the reply carries what it looked up, for the console's cost line beside it. The command mark keeps a stop's
+  // confirmation from counting as ZOH's reply after it (#484), whether or not it went (#494).
+  const lookups = Object.fromEntries(LOOKUP_TIMINGS.filter((k) => timings[k]).map((k) => [k, Number(timings[k])]));
+  const marks = { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}), ...(timings.opt_out_confirmation ? { command: 1 } : {}) };
+  const withMarks = Object.keys(marks).length ? { timings: marks } : {};
+  let tried = false;
   try {
     // #381: marked first, so a restart between the send and its record never sends the reply twice.
     for (const p of batch) await mergeTimings(db, p.inbound.id, { reply_sending_at: now().toISOString() });
+    tried = true;
     const sent = await sendblue.sendMessage({ number: inbound.contactNumber, content: replyText });
     const realSentAt = now();
     const sentAt = testerNow(tester, realSentAt);
-    result = { at: sentAt };
+    result = { at: sentAt, outcome: "sent" };
     timings.reply_sent_at = realSentAt.toISOString();
     if (inbound.sentAt) timings.received_to_reply_sent_ms = sentAt.getTime() - inbound.sentAt.getTime();
     const started = Date.parse(String(timings.processing_started_at));
     if (Number.isFinite(started)) timings.processing_ms = realSentAt.getTime() - started;
-    // #162: the reply carries what it looked up, for the console's cost line beside it.
-    const lookups = Object.fromEntries(LOOKUP_TIMINGS.filter((k) => timings[k]).map((k) => [k, Number(timings[k])]));
     try {
       result.message = await insertOutbound(db, {
         contactNumber: inbound.contactNumber,
@@ -792,7 +805,7 @@ async function sendReply(
         inReplyTo: inbound.id,
         sentAt,
         createdAt: onTesterClock(tester, sentAt),
-        ...(Object.keys(lookups).length || deps.build?.commit || timings.opt_out_confirmation ? { timings: { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}), ...(timings.opt_out_confirmation ? { command: 1 } : {}) } } : {}),
+        ...withMarks,
         raw: sent.raw as object,
       });
     } catch (err) {
@@ -800,17 +813,23 @@ async function sendReply(
       errors.push(`record reply: ${errorMessage(err)}`);
       log.error({ ...ctx, err: safeError(err) }, "The reply was sent but storing it failed");
     }
-  } catch (err) {
+  } catch (thrown) {
+    // #494: an error before the send (the mark above) means nothing went out.
+    const err = tried ? thrown : neverTried(thrown);
+    const outcome = sendOutcome(err);
+    const why = errorMessage(err).slice(0, 120);
     errors.push(`send: ${errorMessage(err)}`);
-    log.error({ ...ctx, err: safeError(err) }, "Sending the reply failed");
-    await alertFailure(db, tester.id, `A reply didn't send (${errorMessage(err).slice(0, 120)})`, now());
-    await insertFailedOutbound(db, err, {
+    log.error({ ...ctx, err: safeError(thrown) }, "Sending the reply failed");
+    await alertFailure(db, tester.id, outcome === "unknown" ? `${MAY_HAVE_GONE} (A reply: ${why})` : `A reply didn't send (${why})`, now());
+    const message = await insertFailedOutbound(db, err, {
       contactNumber: inbound.contactNumber,
       lineNumber: inbound.lineNumber,
       content: replyText,
       inReplyTo: inbound.id,
       createdAt: onTesterClock(tester, clock()),
+      ...withMarks,
     });
+    result = { at: clock(), outcome, ...(message ? { message } : {}) };
     if (deps.typingIndicator) await sendblue.sendTypingIndicator(inbound.contactNumber, "stop");
   }
 
@@ -842,8 +861,8 @@ async function sendReply(
   return result;
 }
 
-/** #169: a reply Sendblue accepted: when, and its stored row (missing only if storing it failed). */
-type SentReply = { at: Date; message?: Message };
+/** #169: what came of a reply's send: when, whether it went (#494), and its stored row (missing only if storing it failed). */
+type SentReply = { at: Date; outcome: "sent" | SendOutcome; message?: Message };
 
 /**
  * Gets or creates the tester, then handles opt-outs (stop and reply with the confirmation, no Claude)
@@ -1060,8 +1079,24 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
     return;
   }
   const commandTimings = { command: 1 };
+  let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
   try {
-    const sent = await deps.sendblue.sendMessage({ number: inbound.contactNumber, content });
+    sent = await deps.sendblue.sendMessage({ number: inbound.contactNumber, content });
+  } catch (err) {
+    log.error({ ...ctx, err: safeError(err) }, "Sending the command reply failed");
+    await insertFailedOutbound(db, err, {
+      contactNumber: inbound.contactNumber,
+      lineNumber: inbound.lineNumber,
+      content,
+      inReplyTo: inbound.id,
+      createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
+      timings: commandTimings,
+    });
+    await updateMessage(db, inbound.id, { status: "REPLIED_WITH_ERRORS", error: `send: ${errorMessage(err)}` });
+    return;
+  }
+  let recordError: string | undefined;
+  try {
     await insertOutbound(db, {
       contactNumber: inbound.contactNumber,
       lineNumber: inbound.lineNumber,
@@ -1074,19 +1109,12 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
       raw: sent.raw as object,
       timings: commandTimings,
     });
-    if (!skipReplyTo) await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
   } catch (err) {
-    log.error({ ...ctx, err: safeError(err) }, "Sending the command reply failed");
-    await insertFailedOutbound(db, err, {
-      contactNumber: inbound.contactNumber,
-      lineNumber: inbound.lineNumber,
-      content,
-      inReplyTo: inbound.id,
-      createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
-      timings: commandTimings,
-    });
-    await updateMessage(db, inbound.id, { status: "REPLIED_WITH_ERRORS", error: `send: ${errorMessage(err)}` });
+    // #494: it went out: never saved or reported as one that didn't.
+    recordError = `record reply: ${errorMessage(err)}`;
+    log.error({ ...ctx, err: safeError(err) }, "The command reply was sent but storing it failed");
   }
+  if (!skipReplyTo) await updateMessage(db, inbound.id, recordError ? { status: "REPLIED_WITH_ERRORS", error: recordError } : { status: "REPLIED", error: null });
 }
 
 /**
@@ -1309,10 +1337,11 @@ export function toTurns(history: Message[], current: ReadonlyMap<string, Prepare
       else if (now?.document || kind === "document" || (kind === "other" && !isCurrent)) parts.push(documentLine(m, now?.document));
       else parts.push(`[Sent a ${kind} attachment]`);
     }
-    // #494: the plain fact about a text that didn't go out, never the reason (that stays with the founders).
-    if (m.status === "SEND_FAILED") parts.unshift("[This text failed to send. They never received it.]");
-    else if (m.status === "SEND_UNKNOWN") parts.unshift("[It's not known whether this text reached them.]");
-    if (m.content?.trim()) parts.push(m.content.trim());
+    // #494: the plain fact about a text that didn't clearly go out. Its words are in quotation marks: with no reply
+    // between, Claude gets it and ZOH's next text as one message, and they show where this one ends.
+    const note = sendNote(m);
+    if (note) parts.unshift(note);
+    if (m.content?.trim()) parts.push(note ? `"${m.content.trim()}"` : m.content.trim());
     const turn: Turn = { role, text: parts.join("\n") };
     if (now?.image) turn.image = { mediaType: now.image.mediaType, data: now.image.data };
     if (now?.document?.kind === "pdf") turn.pdf = now.document.pdf;

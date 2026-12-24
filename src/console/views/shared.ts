@@ -171,6 +171,13 @@ export const lockTag = (locked: boolean, to?: string): string =>
     ? switchTag({ name: "exactly", value: String(!locked), to, label: locked ? "🔒 exactly" : "🔓 ZOH may adjust", title: locked ? "Locked: it goes word for word. Press to let ZOH adjust it if they text first." : "If they text before it goes, ZOH reviews it. Press to lock it word for word." })
     : tag(locked ? "🔒 exactly" : "🔓 ZOH may adjust");
 /** #434: what came of a queued text, for the card: what ZOH changed and why, or why it skipped it. */
+/** #494: how a text of ZOH's that didn't clearly go out reads in the console; undefined for one that went. */
+export function unsentLabel(status: string | null | undefined): string | undefined {
+  return status === "SEND_FAILED" ? "didn't send" : status === "SEND_UNKNOWN" ? "may not have sent" : undefined;
+}
+
+export const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+
 export function textOutcome(c: CardText, approved: string | null | undefined): string {
   const e = c.entry;
   if (e?.status === "skipped") return `<div class="card-note"><b>Skipped by ZOH:</b> ${esc(e.outcome ?? "")}</div>`;

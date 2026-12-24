@@ -4237,6 +4237,13 @@
       "change": "moved from src/pipeline/inbound.ts (HOLDING_TEXTS > video)"
     },
     {
+      "text": "a reply that may have gone out carried it",
+      "file": "src/pipeline/inbound.ts",
+      "where": "answerLine > outcome",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
       "text": "media: ${errorMessage(err)}",
       "file": "src/pipeline/inbound.ts",
       "where": "prepareMedia",
@@ -4342,11 +4349,18 @@
       "change": "unchanged"
     },
     {
-      "text": "A reply didn't send (${errorMessage(err).slice(0, 120)})",
+      "text": "${MAY_HAVE_GONE} (A reply: ${why})",
       "file": "src/pipeline/inbound.ts",
       "where": "sendReply",
       "kind": "not read by ZOH",
-      "change": "unchanged"
+      "change": "new"
+    },
+    {
+      "text": "A reply didn't send (${why})",
+      "file": "src/pipeline/inbound.ts",
+      "where": "sendReply",
+      "kind": "not read by ZOH",
+      "change": "new"
     },
     {
       "text": "Couldn't take them off Sendblue's opt-out list (${errorMessage(err).slice(0, 120)})",
@@ -4454,6 +4468,13 @@
       "change": "unchanged"
     },
     {
+      "text": "record reply: ${errorMessage(err)}",
+      "file": "src/pipeline/inbound.ts",
+      "where": "sendCommandReply",
+      "kind": "not read by ZOH",
+      "change": "moved from src/pipeline/inbound.ts (sendReply)"
+    },
+    {
       "text": "could not be received: ${errorMessage(err).slice(0, 200)}",
       "file": "src/pipeline/inbound.ts",
       "where": "handleMedia > why",
@@ -4536,20 +4557,6 @@
       "where": "toTurns",
       "kind": "media note",
       "change": "unchanged"
-    },
-    {
-      "text": "[This text failed to send. They never received it.]",
-      "file": "src/pipeline/inbound.ts",
-      "where": "toTurns",
-      "kind": "media note",
-      "change": "new"
-    },
-    {
-      "text": "[It's not known whether this text reached them.]",
-      "file": "src/pipeline/inbound.ts",
-      "where": "toTurns",
-      "kind": "media note",
-      "change": "new"
     },
     {
       "text": "[Sent ${read.reason}${name ? ` (${name})` : \"\"}, which couldn't be opened: a PDF, screenshot or voice note would work]",
@@ -4683,6 +4690,20 @@
       "where": "videoLine",
       "kind": "media note",
       "change": "unchanged"
+    },
+    {
+      "text": "[This text failed to send. They never received it.]",
+      "file": "src/db/messages.ts",
+      "where": "sendNote",
+      "kind": "media note",
+      "change": "moved from src/pipeline/inbound.ts (toTurns)"
+    },
+    {
+      "text": "[It's not known whether this text reached them.]",
+      "file": "src/db/messages.ts",
+      "where": "sendNote",
+      "kind": "media note",
+      "change": "moved from src/pipeline/inbound.ts (toTurns)"
     },
     {
       "text": "an Apple Pages file",
