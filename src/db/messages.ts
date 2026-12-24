@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gt, gte, isNull, notInArray, or, sql } from "drizzle-orm";
+import { failedStatus, NoTesterError } from "../sendblue/client.js";
 import type { Db } from "./client.js";
 import { messages, type Message, type NewMessage } from "./schema.js";
 
@@ -35,6 +36,16 @@ export async function insertOutbound(db: Db, row: Omit<NewMessage, "direction">)
   const message = inserted[0];
   if (!message) throw new Error("insertOutbound returned no row");
   return message;
+}
+
+/**
+ * #494: a text that didn't go out, kept in the conversation in its place. "SEND_FAILED" when it never arrived,
+ * "SEND_UNKNOWN" when it may have; the full reason stays in `error` for the founders, and ZOH reads only the plain fact.
+ */
+export async function insertFailedOutbound(db: Db, err: unknown, row: Omit<NewMessage, "direction" | "status" | "error">): Promise<Message | undefined> {
+  // A deleted tester's number is never written to again.
+  if (err instanceof NoTesterError) return undefined;
+  return insertOutbound(db, { ...row, status: failedStatus(err), error: (err instanceof Error ? err.message : String(err)).slice(0, 500) });
 }
 
 export async function updateMessage(

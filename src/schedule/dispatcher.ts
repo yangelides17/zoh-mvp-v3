@@ -25,7 +25,7 @@ import { safeError } from "../errors.js";
 import { quietNow, serviceDate } from "../time.js";
 import { activePause } from "../testers/pauses.js";
 import { callHold } from "../onboarding/call.js";
-import { insertOutbound } from "../db/messages.js";
+import { insertFailedOutbound, insertOutbound } from "../db/messages.js";
 import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
 import { blastFiles, blastOf } from "../console/blast.js";
 import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR, releaseRequest, requestsClaimed } from "../console/requests.js";
@@ -466,6 +466,8 @@ async function deliver(
   try {
     sent = await deps.sendblue!.sendMessage({ number: tester.phone, content: text, ...(file ? { mediaUrl: file.url } : {}) });
   } catch (err) {
+    // #494: kept in the conversation as failed (or unknown), so ZOH reads the plain fact; the entry still records why.
+    await saveFailed(deps, tester, err, { content: text, ...(file ? { mediaUrl: file.url, mediaKey: file.key, mediaContentType: file.contentType, description: file.account } : {}), ...(record.timings ? { timings: record.timings } : {}) }, now);
     return { ok: false, error: errorText(err) };
   }
   const ids = entries.map((e) => e.id);
@@ -513,6 +515,15 @@ async function failEntries(deps: DispatcherDeps, tester: Tester, entries: Schedu
     if (!blastOf(entry.createdByRef)) await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
     // Cancel the linked request so the console shows the failure, and why.
     if (entry.createdBy === "founder" || entry.testerAsked) await cancelLinkedRequest(deps.db, tester.id, entry, reason, now);
+  }
+}
+
+/** #494: a scheduled text that didn't go out is saved like one that did, marked failed or unknown. Never throws: the failure is already being reported. */
+async function saveFailed(deps: DispatcherDeps, tester: Tester, err: unknown, row: { content: string | null; mediaUrl?: string; mediaKey?: string; mediaContentType?: string; description?: string | null; timings?: Record<string, string | number> }, now: Date): Promise<void> {
+  try {
+    await insertFailedOutbound(deps.db, err, { contactNumber: tester.phone, lineNumber: deps.lineNumber ?? null, ...row, inReplyTo: null, createdAt: onTesterClock(tester, now) });
+  } catch (saveErr) {
+    deps.log.error({ contact: maskNumber(tester.phone), err: safeError(saveErr) }, "A scheduled text failed, and saving it as failed did too");
   }
 }
 
@@ -617,6 +628,7 @@ async function sendExact(
         raw: sent.raw as object,
       });
     } catch (err) {
+      await saveFailed(deps, tester, err, { content: null, mediaUrl: next.url, mediaKey: next.key, mediaContentType: next.contentType, description: next.account }, now);
       await failEntries(deps, tester, [entry], `the text went, but "${next.name}" didn't: ${errorText(err)}`, "A scheduled text didn't send", now);
       return;
     }

@@ -5,7 +5,7 @@ import { DraftDroppedError, NoReplyTextError, THINKING_TOTAL_CHARS, type Dropped
 import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from "./conversation.js";
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
-import { claimUnanswered, insertOutbound, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
+import { claimUnanswered, insertFailedOutbound, insertOutbound, mergeTimings, unansweredInbound, updateMessage } from "../db/messages.js";
 import { beginFileRead, finishFileRead, readFileChunks } from "../memory/files.js";
 import { handedAlong, readAndSaveFile, type Received } from "./file-step.js";
 import { coachHistory } from "../memory/context.js";
@@ -804,12 +804,10 @@ async function sendReply(
     errors.push(`send: ${errorMessage(err)}`);
     log.error({ ...ctx, err: safeError(err) }, "Sending the reply failed");
     await alertFailure(db, tester.id, `A reply didn't send (${errorMessage(err).slice(0, 120)})`, now());
-    await insertOutbound(db, {
+    await insertFailedOutbound(db, err, {
       contactNumber: inbound.contactNumber,
       lineNumber: inbound.lineNumber,
       content: replyText,
-      status: "SEND_FAILED",
-      error: errorMessage(err),
       inReplyTo: inbound.id,
       createdAt: onTesterClock(tester, clock()),
     });
@@ -1079,12 +1077,10 @@ async function sendCommandReply(deps: PipelineDeps, inbound: Message, content: s
     if (!skipReplyTo) await updateMessage(db, inbound.id, { status: "REPLIED", error: null });
   } catch (err) {
     log.error({ ...ctx, err: safeError(err) }, "Sending the command reply failed");
-    await insertOutbound(db, {
+    await insertFailedOutbound(db, err, {
       contactNumber: inbound.contactNumber,
       lineNumber: inbound.lineNumber,
       content,
-      status: "SEND_FAILED",
-      error: errorMessage(err),
       inReplyTo: inbound.id,
       createdAt: onTesterClock(tester, testerNow(tester, (deps.now ?? (() => new Date()))())),
       timings: commandTimings,
@@ -1313,6 +1309,9 @@ export function toTurns(history: Message[], current: ReadonlyMap<string, Prepare
       else if (now?.document || kind === "document" || (kind === "other" && !isCurrent)) parts.push(documentLine(m, now?.document));
       else parts.push(`[Sent a ${kind} attachment]`);
     }
+    // #494: the plain fact about a text that didn't go out, never the reason (that stays with the founders).
+    if (m.status === "SEND_FAILED") parts.unshift("[This text failed to send. They never received it.]");
+    else if (m.status === "SEND_UNKNOWN") parts.unshift("[It's not known whether this text reached them.]");
     if (m.content?.trim()) parts.push(m.content.trim());
     const turn: Turn = { role, text: parts.join("\n") };
     if (now?.image) turn.image = { mediaType: now.image.mediaType, data: now.image.data };

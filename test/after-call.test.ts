@@ -26,7 +26,7 @@ import { ensureRequiredPages, createPage, entryRef, messageRef, pageRef } from "
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { Replier, StartTextRequest } from "../src/claude/replier.js";
 import { FakeClaudeModel, makeDb, FakeSendblue } from "./helpers.js";
-import type { SendblueClient } from "../src/sendblue/client.js";
+import { SendblueError, type SendblueClient } from "../src/sendblue/client.js";
 
 const TZ = "America/New_York";
 const NOW = new Date("2026-12-15T15:00:00Z");
@@ -119,6 +119,23 @@ describe("the after_call flow", () => {
     expect(commitment).toBeDefined();
     expect(commitment!.text).toBe("Practice Rubik's cube 10 minutes every day");
     // A review run is queued when the schedule hook is wired (the full app does this via onAccountabilityChange).
+  });
+
+  it("#494: a send that times out ends the loop: one send, saved as unknown, no second text", async () => {
+    const me = (await confirmCall(db, tester, "Yanni", NOW)) as Tester;
+    let drafts = 0;
+    const replier: Replier = { reply: async () => "reply", startText: async () => `Draft ${++drafts}: sound right?`, check: async () => {} };
+    const sendblue = new FakeSendblue();
+    sendblue.failSend = true;
+    sendblue.failError = new SendblueError("Sendblue send failed (TimeoutError)", 0, undefined, "unknown");
+    await runAfterCall({ db, log: noopLog, sendblue: sendblue as unknown as SendblueClient, replier }, me, NOW);
+    expect(sendblue.sends).toHaveLength(1);
+    expect(drafts).toBe(1);
+    const out = await db.select().from(messages).where(eq(messages.direction, "outbound"));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ status: "SEND_UNKNOWN", content: "Draft 1: sound right?" });
+    const entries = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, me.id));
+    expect(entries.some((e) => e.status === "failed")).toBe(true);
   });
 
   it("confirmCall lifts the call hold so the dispatcher is not blocked", async () => {

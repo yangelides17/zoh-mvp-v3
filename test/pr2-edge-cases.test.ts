@@ -171,6 +171,23 @@ describe("4d · ignore SEND_FAILED when finding ZOH's last text", () => {
   });
 });
 
+describe("4d2 · #494: an unknown outcome counts as delivered", () => {
+  it("a SEND_UNKNOWN outbound still counts as ZOH's last text (it may have arrived)", async () => {
+    tester = await insertOnboardingTester();
+    const { findQuotedYes } = await import("../src/planning/verify.js");
+    await db.insert(messages).values({
+      direction: "inbound", contactNumber: "+19085550100", content: "yes", createdAt: new Date("2026-12-01T13:20:00Z"),
+    });
+    await db.insert(messages).values({
+      direction: "outbound", contactNumber: "+19085550100", content: "So running 3x a week, that right?",
+      status: "SEND_UNKNOWN", createdAt: new Date("2026-12-01T13:30:00Z"),
+    });
+    // The "yes" came before ZOH's (unknown) last text, so it is not an answer to it.
+    const result = await findQuotedYes(db, tester, "yes", baseNow);
+    expect(result.ok).toBe(false);
+  });
+});
+
 // ── 4e. Proposal is ZOH's last delivered text before the yes ────────────
 
 describe("4e · proposal is from the message before the yes, not latest overall", () => {

@@ -4538,6 +4538,20 @@
       "change": "unchanged"
     },
     {
+      "text": "[This text failed to send. They never received it.]",
+      "file": "src/pipeline/inbound.ts",
+      "where": "toTurns",
+      "kind": "media note",
+      "change": "new"
+    },
+    {
+      "text": "[It's not known whether this text reached them.]",
+      "file": "src/pipeline/inbound.ts",
+      "where": "toTurns",
+      "kind": "media note",
+      "change": "new"
+    },
+    {
       "text": "[Sent ${read.reason}${name ? ` (${name})` : \"\"}, which couldn't be opened: a PDF, screenshot or voice note would work]",
       "file": "src/pipeline/inbound.ts",
       "where": "documentLine",

@@ -16,7 +16,8 @@ import type { Db } from "../db/client.js";
 import { scheduleEntries, scheduleEvents, type Tester } from "../db/schema.js";
 import { owns, type Routing } from "../testers/env.js";
 import { onTesterClock } from "../testers/clock.js";
-import { insertOutbound } from "../db/messages.js";
+import { insertFailedOutbound, insertOutbound } from "../db/messages.js";
+import { sendOutcome } from "../sendblue/client.js";
 import { alertFailure } from "../console/alerts.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
@@ -154,7 +155,18 @@ export async function runAfterCall(
       }
 
       // 4. Send via sendblue.
-      const sent = await deps.sendblue.sendMessage({ number: tester.phone, content: text });
+      let sent: Awaited<ReturnType<typeof deps.sendblue.sendMessage>>;
+      try {
+        sent = await deps.sendblue.sendMessage({ number: tester.phone, content: text });
+      } catch (err) {
+        // #494: a send that failed isn't written again by another attempt (it may have gone: they'd get it twice).
+        // Kept in the conversation as failed or unknown; the entry ends failed and the founders are told.
+        log.warn({ contact: maskNumber(tester.phone), attempt, outcome: sendOutcome(err), err: safeError(err) }, "afterCall: send failed");
+        await insertFailedOutbound(db, err, { contactNumber: tester.phone, lineNumber: deps.lineNumber ?? null, content: text, inReplyTo: null, createdAt: onTesterClock(tester, now), timings });
+        await markFailed(db, entry!.id, `send failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`, now);
+        await alertFailure(db, tester.id, ALERT_TEXT, now);
+        return;
+      }
       try {
         await db.update(scheduleEntries)
           .set({ status: "sent", outcome: "sent as after-call summary", updatedAt: now })

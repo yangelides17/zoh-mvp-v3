@@ -41,6 +41,7 @@ export function deliveryLabel(m: ConsoleMessage, delivery?: string | null): stri
   if (m.answerStatus === "answered") return "answered";
   const d = (delivery ?? "").toUpperCase();
   if (["ERROR", "DECLINED", "SEND_FAILED"].includes(d)) return "didn't send";
+  if (d === "SEND_UNKNOWN") return "may not have sent";
   return d === "DELIVERED" || d === "READ" ? "delivered" : "sent";
 }
 const DRAFT_STATUS_LABELS: Record<string, string> = { draft: "Draft", confirmed: "Done", cancelled: "Cancelled", failed: "Not done" };
@@ -137,7 +138,7 @@ function lineHtml(m: ConsoleMessage, ctx: ThreadContext, delivery?: string | nul
           unansweredTag(ctx, own && status === "pending"),
         ],
         status: label[0]!.toUpperCase() + label.slice(1),
-        warn: label === "queued" || label === "didn't send",
+        warn: label === "queued" || label === "didn't send" || label === "may not have sent",
         body: editable ? cardWords(m.id, m.body ?? "") : cardText(sent ?? m.body ?? ""),
         ...(why ? { why: `<div class="muted">${esc(why)}</div>` } : {}),
         notes: `${textOutcome(text, m.body)}${timing.length ? `<div class="muted">${timing.map(esc).join(" · ")}</div>` : ""}${m.doneAt && status !== "pending" ? `<div class="muted">${esc(skipped ? "skipped" : status)} ${esc(when(m.doneAt))}</div>` : ""}${answer}`,

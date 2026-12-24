@@ -23,7 +23,7 @@ import * as schema from "../src/db/schema.js";
 import type { MediaDescriber } from "../src/memory/describe.js";
 import type { FileReader, ReadResult } from "../src/media/reader.js";
 import type { MediaFetcher, MediaStore } from "../src/media/storage.js";
-import type { SendblueClient } from "../src/sendblue/client.js";
+import { SendblueError, type SendblueClient } from "../src/sendblue/client.js";
 import type { Transcriber } from "../src/transcription/speaches.js";
 import type { VideoWatchError, VideoWatcher, WatchRequest } from "../src/video/gemini.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
@@ -282,6 +282,8 @@ export class FakeRecordingTranscriber {
 export class FakeSendblue implements SendblueClient {
   calls: { kind: "typing" | "send" | "opt_in"; number: string; content?: string; mediaUrl?: string; state?: string; at: number }[] = [];
   failSend = false;
+  /** #494: what a failed send throws; default is Sendblue refusing (an opted-out number), which never arrived. */
+  failError: Error = new SendblueError("Sendblue send failed (HTTP 400, OPTED_OUT)", 400, "OPTED_OUT", "refused");
   failOptIn = false;
   async optIn(number: string) {
     this.calls.push({ kind: "opt_in", number, at: performance.now() });
@@ -298,7 +300,7 @@ export class FakeSendblue implements SendblueClient {
   }
   async sendMessage(input: { number: string; content?: string; mediaUrl?: string }) {
     this.calls.push({ kind: "send", number: input.number, content: input.content, ...(input.mediaUrl ? { mediaUrl: input.mediaUrl } : {}), at: performance.now() });
-    if (this.failSend) throw new Error("Sendblue send failed (HTTP 500)");
+    if (this.failSend) throw this.failError;
     this.n += 1;
     return { messageHandle: `out-${this.n}`, status: "QUEUED", raw: { status: "QUEUED" } };
   }

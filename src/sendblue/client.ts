@@ -31,16 +31,47 @@ export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 /** #168: an upload can take far longer than a send. */
 const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
+/**
+ * What we know about a send that threw (#494): "not_sent" = it never left this machine (safe to try again),
+ * "refused" = Sendblue read it and said no, "unknown" = it may have gone (never tried again: they could get it twice).
+ */
+export type SendOutcome = "not_sent" | "refused" | "unknown";
+
 export class SendblueError extends Error {
   constructor(
     message: string,
     readonly httpStatus: number,
     readonly errorKey?: string,
+    readonly outcome: SendOutcome = "unknown",
   ) {
     super(message);
     this.name = "SendblueError";
   }
 }
+
+/** The last gate before Sendblue found no tester for the number (deleted): nothing is sent, and nothing about it is saved. */
+export class NoTesterError extends Error {
+  constructor() {
+    super("No tester for this number (deleted): not sent");
+    this.name = "NoTesterError";
+  }
+}
+
+/** Network errors that prove the request never reached Sendblue (the connection never opened). */
+const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH"]);
+
+/** The one place an error becomes an outcome: anything not provably one or the other is unknown. */
+export function sendOutcome(err: unknown): SendOutcome {
+  return err instanceof SendblueError ? err.outcome : "unknown";
+}
+
+/** The status a failed text is saved with: "SEND_FAILED" (never arrived) or "SEND_UNKNOWN" (may have). */
+export function failedStatus(err: unknown): "SEND_FAILED" | "SEND_UNKNOWN" {
+  return sendOutcome(err) === "unknown" ? "SEND_UNKNOWN" : "SEND_FAILED";
+}
+
+/** Tries after the first, and the waits before them. Only an outcome of "not_sent" is ever tried again. */
+const RETRY_WAITS_MS = [500, 1_500];
 
 export interface SendblueClientOptions {
   baseUrl: string;
@@ -50,6 +81,8 @@ export interface SendblueClientOptions {
   fromNumber: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** Waits between tries of a send that provably never left (tests pass 0). */
+  retryWaitsMs?: number[];
 }
 
 export function createSendblueClient(opts: SendblueClientOptions): SendblueClient {
@@ -77,23 +110,47 @@ export function createSendblueClient(opts: SendblueClientOptions): SendblueClien
     return { status: res.status, json };
   }
 
+  /** One try at a send: throws a SendblueError carrying what we know about whether it went. */
+  async function sendOnce(body: Record<string, unknown>): Promise<SendResult> {
+    let res: { status: number; json: any };
+    try {
+      res = await post("/api/send-message", body);
+    } catch (err) {
+      // fetch throws a TypeError whose cause holds the system error code; a timeout is a TimeoutError.
+      const cause = (err as { cause?: { code?: string } } | undefined)?.cause;
+      const outcome: SendOutcome = cause?.code && NOT_SENT_CODES.has(cause.code) ? "not_sent" : "unknown";
+      throw new SendblueError(`Sendblue send failed (${outcome === "not_sent" ? `no connection: ${cause?.code}` : err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 200) : "no answer"})`, 0, undefined, outcome);
+    }
+    const { status, json } = res;
+    if (status < 200 || status >= 300 || json?.status === "ERROR" || json?.status === "DECLINED") {
+      const key = json?.error_key ?? json?.error_message ?? undefined;
+      // A 4xx or an answer of ERROR/DECLINED: Sendblue read it and said no. A 5xx may have queued it: unknown.
+      const refused = status < 500;
+      throw new SendblueError(`Sendblue send failed (HTTP ${status}${key ? `, ${key}` : ""})`, status, key, refused ? "refused" : "unknown");
+    }
+    return { messageHandle: json?.message_handle, status: json?.status, raw: json };
+  }
+
+  const retryWaits = opts.retryWaitsMs ?? RETRY_WAITS_MS;
+
   return {
     async sendMessage({ number, content, mediaUrl }) {
-      const { status, json } = await post("/api/send-message", {
+      const body = {
         number,
         from_number: opts.fromNumber,
         ...(content !== undefined ? { content } : {}),
         ...(mediaUrl !== undefined ? { media_url: mediaUrl } : {}),
-      });
-      if (status < 200 || status >= 300 || json?.status === "ERROR" || json?.status === "DECLINED") {
-        const key = json?.error_key ?? json?.error_message ?? undefined;
-        throw new SendblueError(
-          `Sendblue send failed (HTTP ${status}${key ? `, ${key}` : ""})`,
-          status,
-          key,
-        );
+      };
+      // #494: every send in the app goes through here, so one rule covers them all: the same request is sent again
+      // only when the error proves it never left (never after a timeout or an answer, or they could get it twice).
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await sendOnce(body);
+        } catch (err) {
+          if (sendOutcome(err) !== "not_sent" || attempt >= retryWaits.length) throw err;
+          await new Promise((r) => setTimeout(r, retryWaits[attempt]));
+        }
       }
-      return { messageHandle: json?.message_handle, status: json?.status, raw: json };
     },
 
     async uploadFile({ bytes, contentType, name }) {
