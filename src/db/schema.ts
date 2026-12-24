@@ -1105,7 +1105,7 @@ export const FILE_STATUSES = ["ready", "reading", "flagged", "failed", "error"] 
 export type FileStatus = (typeof FILE_STATUSES)[number];
 
 /** #481: how a saved piece of a file was produced, so raw content can be told from what a model wrote. */
-export const FILE_CHUNK_METHODS = ["pdf-text", "document-text", "image-whole", "image-strips", "speech-to-text", "video-watch"] as const;
+export const FILE_CHUNK_METHODS = ["pdf-text", "document-text", "image-whole", "image-whole-backup", "image-strips", "speech-to-text", "video-watch"] as const;
 export type FileChunkMethod = (typeof FILE_CHUNK_METHODS)[number];
 
 export const files = pgTable(

@@ -106,7 +106,7 @@ describe("#481: one step reads and saves every file before the reply", () => {
     const chunks = await chunksOf(file!);
     expect(chunks.map((c) => [c.heading, c.method])).toEqual([
       ["Transcription (strips)", "image-strips"],
-      ["Transcription (whole image)", "image-whole"],
+      ["Transcription (whole image)", "image-whole-backup"],
       ["Description", "image-whole"],
     ]);
     expect(file!.summary).toBeTruthy();
@@ -368,5 +368,84 @@ describe("#481: a text forgotten during the read", () => {
     await t.queue.idle();
     expect(await t.db.select().from(fileChunks)).toHaveLength(0);
     expect(await filesOf()).toHaveLength(0);
+  });
+});
+
+describe("#495: a photo read in strips counts once", () => {
+  async function densePhoto(setup?: (r: FakeFileReader) => void) {
+    const reader = new FakeFileReader();
+    reader.dense = true;
+    setup?.(reader);
+    t = await makeApp({ fileReader: reader, describer: new FakeDescriber() });
+    await hello();
+    await send("", "plan.jpg");
+    await t.queue.idle();
+    const [file] = await filesOf();
+    return file!;
+  }
+  const hitsFor = async (query: string) => (await import("../src/memory/files.js")).searchFiles(t.db, (await getTesterByPhone(t.db, ME))!, query, 10);
+
+  it("search finds a tiled photo once, and read_file leaves the backup out (which is still saved)", async () => {
+    const file = await densePhoto();
+    const hits = await hitsFor("schedule line");
+    expect(hits.filter((h) => h.fileId === file.id)).toHaveLength(1);
+    const r = await tools(file, "schedule line");
+    expect(r.read.ok && r.read.message).toContain("Schedule line 20");
+    if (r.read.ok) {
+      expect(r.read.message).toContain("A printed schedule");
+      expect(r.read.message).not.toContain("Transcription (whole image)");
+    }
+    const { getFileChunks } = await import("../src/memory/files.js");
+    expect((await getFileChunks(t.db, file.id)).map((c) => [c.heading, c.method])).toContainEqual(["Transcription (whole image)", "image-whole-backup"]);
+  });
+
+  it("search_memory finds a tiled photo once", async () => {
+    const file = await densePhoto();
+    const tester = (await getTesterByPhone(t.db, ME))!;
+    const ctx = { at: new Date(), budget: { lookups: 0, searches: 0 }, media: t.media, checker: new FakeClaudeModel("SAFE") };
+    const found = await runMemoryTool(t.db, tester, "search_memory", { query: "schedule line" }, ctx);
+    expect(found.ok).toBe(true);
+    if (found.ok) expect(found.message.split(`f:${file.id.slice(0, 8)}`).length - 1).toBe(1);
+  });
+
+  it("an untiled photo still returns its one transcription", async () => {
+    const reader = new FakeFileReader();
+    t = await makeApp({ fileReader: reader, describer: new FakeDescriber() });
+    await hello();
+    await send("my run", "run.jpg");
+    await t.queue.idle();
+    const [file] = await filesOf();
+    const r = await tools(file!, "morning run");
+    if (r.read.ok) expect(r.read.message).toContain("Morning run 5k");
+    expect((await hitsFor("morning run")).filter((h) => h.fileId === file!.id)).toHaveLength(1);
+  });
+
+  it("tiled with no strips text: the whole-image reading is the main copy", async () => {
+    const file = await densePhoto((r) => { r.stripsEmpty = true; });
+    expect((await chunksOf(file)).map((c) => [c.heading, c.method])).toContainEqual(["Transcription (whole image)", "image-whole"]);
+    const r = await tools(file, "schedule line");
+    if (r.read.ok) expect(r.read.message).toContain("Schedule line 1 only");
+    expect((await hitsFor("schedule line")).filter((h) => h.fileId === file.id)).toHaveLength(1);
+  });
+
+  it("old rows with no method are told apart by heading: one hit, backup not read", async () => {
+    const file = await densePhoto();
+    await t.db.update(fileChunks).set({ method: null }).where(eq(fileChunks.fileId, file.id));
+    expect((await hitsFor("schedule line")).filter((h) => h.fileId === file.id)).toHaveLength(1);
+    const r = await tools(file, "schedule line");
+    if (r.read.ok) expect(r.read.message).not.toContain("Transcription (whole image)");
+  });
+
+  it("a restart reuses the strips transcription, not the description or the backup", async () => {
+    const reader = new FakeFileReader();
+    reader.dense = true;
+    const old = await makeApp({ fileReader: reader, describer: new FakeDescriber() });
+    t = old;
+    await postWebhook(old, inboundEvent({ content: "plan", media_url: url("plan.jpg") }));
+    await old.queue.idle();
+    const { readFileChunks } = await import("../src/memory/files.js");
+    const [file] = await old.db.select().from(files);
+    const pieces = await readFileChunks(old.db, file!.testerId, file!.id);
+    expect(pieces.map((p) => p.heading).sort()).toEqual(["Description", "Transcription (strips)"]);
   });
 });

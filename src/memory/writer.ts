@@ -1460,12 +1460,13 @@ export async function writeDay(
   // rebuild sets every file's created_at to today, and UTC midnight misaligns with the tester's day).
   const { fileChunks: fileChunksTable, files: filesTable } = await import("../db/schema.js");
   const { inArray: inArrayOp } = await import("drizzle-orm");
+  const { isMainChunk } = await import("./files.js");
   const msgIdList = [...inboundMsgIds];
   const todayChunks = msgIdList.length > 0
     ? await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
         .from(fileChunksTable)
         .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
-        .where(and(eq(fileChunksTable.testerId, tester.id), inArrayOp(filesTable.messageId, msgIdList)))
+        .where(and(eq(fileChunksTable.testerId, tester.id), isMainChunk, inArrayOp(filesTable.messageId, msgIdList)))
     : [];
   const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
 

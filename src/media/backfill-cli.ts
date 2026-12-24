@@ -150,15 +150,15 @@ try {
               // success stays false → file marked "failed"
             } else {
               if (result.transcription) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
+                await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription, method: result.tiled ? "image-strips" : "image-whole" }, now);
                 chunks++;
               }
               if (result.wholeImageTranscription && result.tiled) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
+                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription, method: result.transcription ? "image-whole-backup" : "image-whole" }, now);
                 chunks++;
               }
               if (result.description) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description }, now);
+                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description, method: "image-whole" }, now);
                 chunks++;
               }
               console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "strips" : "single"}, ${result.calls ?? 1} call(s)`);

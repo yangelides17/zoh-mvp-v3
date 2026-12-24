@@ -582,6 +582,8 @@ export class FakeFileReader implements FileReader {
   calls: { hadOriginal: boolean }[] = [];
   /** A dense photo: 20 lines, which a real reader would read again in strips from the original. */
   dense = false;
+  /** #495: a dense photo whose strips came back empty (the whole-image reading is all there is). */
+  stripsEmpty = false;
   error?: string;
   private gates: Gate[] = [];
   /** The next read stops until released, as if the reading were slow. */
@@ -599,6 +601,7 @@ export class FakeFileReader implements FileReader {
     if (!this.dense) return { transcription: "Morning run 5k", description: "A running app screen", cutOff: false, calls: 1 };
     const lines = Array.from({ length: 20 }, (_, i) => `Schedule line ${i + 1}`).join("\n");
     if (!originalBytes) return { transcription: lines.split("\n").slice(0, 3).join("\n"), description: "A printed schedule", cutOff: false, calls: 1 };
+    if (this.stripsEmpty) return { transcription: "", wholeImageTranscription: "Schedule line 1 only", description: "A printed schedule", cutOff: false, tiled: true, calls: 4 };
     return { transcription: lines, wholeImageTranscription: "Schedule line 1", description: "A printed schedule", cutOff: false, tiled: true, calls: 4 };
   }
   async readDocumentPage(text: string, page: number) {

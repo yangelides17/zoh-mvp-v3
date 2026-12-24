@@ -119,7 +119,15 @@ export async function findFileByCall(db: Db, callId: string): Promise<File | und
   return row;
 }
 
-/** Get chunks for a file. */
+/**
+ * #495: SQL for "this piece counts" (search, read_file, the nightly pass). A whole-image transcription saved
+ * next to a strips reading is only a backup for debugging. New rows say so in `method`; rows from before
+ * #495 are told apart by their heading while a strips piece exists. If a later stage renames headings,
+ * keep the heading branch or backfill `image-whole-backup` first. `getFileChunks` still returns everything.
+ */
+export const isMainChunk = sql`(${fileChunks.method} is distinct from 'image-whole-backup' and not (${fileChunks.heading} = 'Transcription (whole image)' and exists (select 1 from file_chunks sib where sib.file_id = ${fileChunks.fileId} and sib.heading = 'Transcription (strips)')))`;
+
+/** Get chunks for a file (every piece, backup included: for debugging views). */
 export async function getFileChunks(db: Db, fileId: string): Promise<FileChunk[]> {
   return db.select().from(fileChunks).where(eq(fileChunks.fileId, fileId)).orderBy(fileChunks.pageFrom, fileChunks.secondsFrom);
 }
@@ -145,6 +153,7 @@ export function fileChunkWhere(db: Db, tester: Tester) {
   const forgottenMsgs = db.select({ id: memoryForgotten.messageId }).from(memoryForgotten).where(eq(memoryForgotten.testerId, tester.id));
   return and(
     eq(fileChunks.testerId, tester.id),
+    isMainChunk,
     gte(fileSourceTime, start),
     sql`(${files.messageId} is null or ${files.messageId} not in (${forgottenMsgs}))`,
   );
@@ -198,7 +207,7 @@ export async function readFileChunks(
   opts?: { pageFrom?: number; pageTo?: number },
 ): Promise<{ heading: string | null; text: string; pageFrom: number | null; pageTo: number | null }[]> {
   const { lte } = await import("drizzle-orm");
-  const conditions = [eq(fileChunks.fileId, fileId), eq(fileChunks.testerId, testerId)];
+  const conditions = [eq(fileChunks.fileId, fileId), eq(fileChunks.testerId, testerId), isMainChunk];
   if (opts?.pageFrom != null) conditions.push(gte(fileChunks.pageFrom, opts.pageFrom));
   if (opts?.pageTo != null) conditions.push(lte(fileChunks.pageTo, opts.pageTo));
 

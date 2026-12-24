@@ -86,8 +86,11 @@ export async function readAndSaveFile(
         if (result.transcription) {
           pieces.push(result.tiled ? { heading: "Transcription (strips)", text: result.transcription, method: "image-strips" } : { heading: "Transcription", text: result.transcription, method: "image-whole" });
         }
-        // The whole-image reading stays as its own piece, so a bad strip read never loses the readable one.
-        if (result.wholeImageTranscription && result.tiled) pieces.push({ heading: "Transcription (whole image)", text: result.wholeImageTranscription, method: "image-whole" });
+        // #495: the whole-image reading stays saved for debugging. With a strips reading it is only a backup
+        // (search and read_file skip it); with no strips text it is the one transcription and counts.
+        if (result.wholeImageTranscription && result.tiled) {
+          pieces.push({ heading: "Transcription (whole image)", text: result.wholeImageTranscription, method: result.transcription ? "image-whole-backup" : "image-whole" });
+        }
         if (result.description) pieces.push({ heading: "Description", text: result.description, method: "image-whole" });
         if (result.stripErrors) notes.push(`${result.stripErrors} strip(s) could not be read`);
         log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
