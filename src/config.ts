@@ -117,7 +117,7 @@ const envSchema = z.object({
   /** Comma-separated names to pick from, once per device. */
   CONSOLE_NAMES: withDefault("Yanni,Stamati"),
 
-  /** #489: the staging-only read-only x-ray endpoint stays off unless both are set (and APP_ENV is staging). */
+  /** #489: the read-only x-ray endpoint stays off unless both are set, in any environment (#497). */
   XRAY_KEY: optionalString,
   XRAY_DB_PASSWORD: optionalString,
 });

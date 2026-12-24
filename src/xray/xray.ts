@@ -3,7 +3,7 @@ import pg from "pg";
 import type { Config } from "../config.js";
 
 /**
- * #489: a read-only window onto staging's database, for us (never for ZOH). Read-only is enforced by the
+ * #489: a read-only window onto the saved data (staging, and production when its two secrets are set, #497), for us (never for ZOH). Read-only is enforced by the
  * database: a login role that may only read, a READ ONLY transaction, a 10 s timeout, and one statement per
  * request (a named, so prepared, query makes Postgres itself refuse "select 1; delete ...").
  */
@@ -44,9 +44,9 @@ export interface XrayResult {
   ms: number;
 }
 
-/** On only for staging with a key; anywhere else the path doesn't exist. */
-export function xrayEnabled(config: Pick<Config, "appEnv" | "xray">): boolean {
-  return config.appEnv === "staging" && !!config.xray.key;
+/** On in any environment where both secrets are set (#497); otherwise the path doesn't exist. */
+export function xrayEnabled(config: Pick<Config, "xray">): boolean {
+  return !!config.xray.key && !!config.xray.dbPassword;
 }
 
 /** Same host, port and database as `DATABASE_URL`, logging in as the x-ray role. */
@@ -81,9 +81,9 @@ export interface XraySetup {
 /** Startup: decides whether the endpoint exists, prepares the role and the endpoint's own small pool. */
 export async function setupXray(config: Config, admin: pg.Pool): Promise<XraySetup> {
   const off: XraySetup = { close: async () => {} };
-  if (!xrayEnabled(config)) return off;
   const password = config.xray.dbPassword;
-  if (!password) return { ...off, warning: "XRAY_KEY is set but XRAY_DB_PASSWORD is missing; the x-ray endpoint stays off" };
+  if (config.xray.key && !password) return { ...off, warning: "XRAY_KEY is set but XRAY_DB_PASSWORD is missing; the x-ray endpoint stays off" };
+  if (!xrayEnabled(config) || !password) return off;
   try {
     await ensureXrayRole(admin, password);
   } catch (err) {
