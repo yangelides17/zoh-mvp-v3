@@ -16,8 +16,9 @@ import type { Db } from "../db/client.js";
 import { scheduleEntries, scheduleEvents, type Tester } from "../db/schema.js";
 import { owns, type Routing } from "../testers/env.js";
 import { onTesterClock } from "../testers/clock.js";
-import { insertOutbound } from "../db/messages.js";
-import { alertFailure } from "../console/alerts.js";
+import { insertFailedOutbound, insertOutbound } from "../db/messages.js";
+import { sendOutcome } from "../sendblue/client.js";
+import { alertFailure, MAY_HAVE_GONE } from "../console/alerts.js";
 import { maskNumber, type Logger } from "../pipeline/inbound.js";
 import { safeError } from "../errors.js";
 import type { SendblueClient } from "../sendblue/client.js";
@@ -154,7 +155,25 @@ export async function runAfterCall(
       }
 
       // 4. Send via sendblue.
-      const sent = await deps.sendblue.sendMessage({ number: tester.phone, content: text });
+      let sent: Awaited<ReturnType<typeof deps.sendblue.sendMessage>>;
+      try {
+        sent = await deps.sendblue.sendMessage({ number: tester.phone, content: text });
+      } catch (err) {
+        // #494: a send that failed isn't written again by another attempt (it may have gone: they'd get it twice).
+        // Kept in the conversation as failed or unknown; the entry ends failed and the founders are told.
+        const unknown = sendOutcome(err) === "unknown";
+        log.warn({ contact: maskNumber(tester.phone), attempt, outcome: sendOutcome(err), err: safeError(err) }, "afterCall: send failed");
+        const reason = `send failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`;
+        // Each on its own, and neither thrown on: an error here must never reach the loop, which would send again.
+        const quietly = (what: string, work: Promise<unknown>) => work.catch((e: unknown) => log.error({ contact: maskNumber(tester.phone), err: safeError(e) }, `afterCall: ${what} failed`));
+        await quietly("marking the entry failed", markFailed(db, entry!.id, unknown ? `${MAY_HAVE_GONE} (${reason})` : reason, now));
+        await quietly("saving the failed text", (async () => {
+          const saved = await insertFailedOutbound(db, err, { contactNumber: tester.phone, lineNumber: deps.lineNumber ?? null, content: text, inReplyTo: null, createdAt: onTesterClock(tester, now), timings });
+          if (saved) await db.update(scheduleEntries).set({ messageId: saved.id }).where(eq(scheduleEntries.id, entry!.id));
+        })());
+        await alertFailure(db, tester.id, unknown ? `${MAY_HAVE_GONE} (The after-call text)` : ALERT_TEXT, now);
+        return;
+      }
       try {
         await db.update(scheduleEntries)
           .set({ status: "sent", outcome: "sent as after-call summary", updatedAt: now })

@@ -1,6 +1,7 @@
 import { and, asc, eq, gte } from "drizzle-orm";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import { goals, memoryEntries, messages, onboardingCalls, PROOF_METHODS, testers, type CallBox, type OnboardingCall, type Tester } from "../db/schema.js";
 import { safeError } from "../errors.js";
 import type { MediaStore } from "../media/storage.js";
@@ -194,7 +195,7 @@ export async function makeCard(deps: Pick<RecordingDeps, "db" | "model" | "now">
     .from(messages)
     .where(and(eq(messages.contactNumber, tester!.phone), gte(messages.createdAt, since)))
     .orderBy(asc(messages.createdAt));
-  const lines = texts.map((m) => `${m.direction === "inbound" ? "Them" : "ZOH"}: ${m.content || m.description || m.transcript || "(media)"}`);
+  const lines = texts.map((m) => `${m.direction === "inbound" ? "Them" : "ZOH"}: ${withSendNote(m, m.content || m.description || m.transcript || "(media)")}`);
   const material = [
     `Their name: ${tester!.name ?? "not given"}`,
     `RECORDING 1 (before ZOH joined)\n${call.transcript ?? "(not uploaded)"}`,

@@ -8,7 +8,7 @@ import type { Db } from "../db/client.js";
 import { checkpoints, consoleMessages, messages, onboardingCalls, scheduleEntries, testers, type Tester } from "../db/schema.js";
 import { BLAST_FOLDER, type MediaStore } from "../media/storage.js";
 import type { ReplyLines } from "../pipeline/conversation.js";
-import type { SendblueClient } from "../sendblue/client.js";
+import { NoTesterError, type SendblueClient } from "../sendblue/client.js";
 import { deleteCheckpoint, homeNameFor } from "../checkpoint/operations.js";
 import { blockNumber } from "./blocked.js";
 import { whileLoading } from "./clock.js";
@@ -115,7 +115,7 @@ export function onlyToTesters(db: Db, sendblue: SendblueClient): SendblueClient 
     optIn: (number) => sendblue.optIn(number),
     uploadFile: (file) => sendblue.uploadFile(file),
     async sendMessage(input) {
-      if (!(await getTesterByPhone(db, input.number))) throw new Error("No tester for this number (deleted): not sent");
+      if (!(await getTesterByPhone(db, input.number))) throw new NoTesterError();
       return sendblue.sendMessage(input);
     },
   };

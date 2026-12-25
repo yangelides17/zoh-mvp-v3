@@ -5,9 +5,10 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
 import {
+  consoleMessages,
   goals,
   memoryEntries,
   memoryEntryAccountability,
@@ -26,7 +27,7 @@ import { ensureRequiredPages, createPage, entryRef, messageRef, pageRef } from "
 import type { Logger } from "../src/pipeline/inbound.js";
 import type { Replier, StartTextRequest } from "../src/claude/replier.js";
 import { FakeClaudeModel, makeDb, FakeSendblue } from "./helpers.js";
-import type { SendblueClient } from "../src/sendblue/client.js";
+import { SendblueError, type SendblueClient } from "../src/sendblue/client.js";
 
 const TZ = "America/New_York";
 const NOW = new Date("2026-12-15T15:00:00Z");
@@ -119,6 +120,58 @@ describe("the after_call flow", () => {
     expect(commitment).toBeDefined();
     expect(commitment!.text).toBe("Practice Rubik's cube 10 minutes every day");
     // A review run is queued when the schedule hook is wired (the full app does this via onAccountabilityChange).
+  });
+
+  it("#494: a send that times out ends the loop: one send, saved as unknown, no second text", async () => {
+    const me = (await confirmCall(db, tester, "Yanni", NOW)) as Tester;
+    let drafts = 0;
+    const replier: Replier = { reply: async () => "reply", startText: async () => `Draft ${++drafts}: sound right?`, check: async () => {} };
+    const sendblue = new FakeSendblue();
+    sendblue.failSend = true;
+    sendblue.failError = new SendblueError("Sendblue send failed (TimeoutError)", 0, undefined, "unknown");
+    await runAfterCall({ db, log: noopLog, sendblue: sendblue as unknown as SendblueClient, replier }, me, NOW);
+    expect(sendblue.sends).toHaveLength(1);
+    expect(drafts).toBe(1);
+    const out = await db.select().from(messages).where(eq(messages.direction, "outbound"));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ status: "SEND_UNKNOWN", content: "Draft 1: sound right?" });
+    const entries = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, me.id));
+    expect(entries.some((e) => e.status === "failed")).toBe(true);
+  });
+
+  it("#494 T3: a send that times out and can't be saved either still ends the loop: one send, entry failed, one alert", async () => {
+    const me = (await confirmCall(db, tester, "Yanni", NOW)) as Tester;
+    let drafts = 0;
+    const replier: Replier = { reply: async () => "reply", startText: async () => `Draft ${++drafts}: sound right?`, check: async () => {} };
+    const sendblue = new FakeSendblue();
+    sendblue.failSend = true;
+    sendblue.failError = new SendblueError("Sendblue send failed (TimeoutError)", 0, undefined, "unknown");
+    await db.execute(sql.raw("CREATE FUNCTION no_outbound() RETURNS trigger AS $$ BEGIN IF NEW.direction = 'outbound' THEN RAISE EXCEPTION 'database blip'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql"));
+    await db.execute(sql.raw("CREATE TRIGGER no_outbound BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION no_outbound()"));
+    try {
+      await runAfterCall({ db, log: noopLog, sendblue: sendblue as unknown as SendblueClient, replier }, me, NOW);
+    } finally {
+      // The test database is shared by the file: never leave it failing for the next test.
+      await db.execute(sql.raw("DROP TRIGGER no_outbound ON messages"));
+      await db.execute(sql.raw("DROP FUNCTION no_outbound"));
+    }
+    expect(sendblue.sends).toHaveLength(1);
+    const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.testerId, me.id));
+    expect(entry).toMatchObject({ status: "failed" });
+    const alerts = await db.select().from(consoleMessages).where(and(eq(consoleMessages.testerId, me.id), eq(consoleMessages.topic, "failure")));
+    expect(alerts).toHaveLength(1);
+  });
+
+  it("#494 T5: the after-call text's prompt shows an earlier text that failed", async () => {
+    const me = (await confirmCall(db, tester, "Yanni", NOW)) as Tester;
+    const requests: StartTextRequest[] = [];
+    const replier: Replier = { reply: async () => "reply", startText: async (req) => { requests.push(req); return "Sound right?"; }, check: async () => {} };
+    const sendblue = new FakeSendblue();
+    sendblue.failSend = true;
+    await runAfterCall({ db, log: noopLog, sendblue: sendblue as unknown as SendblueClient, replier }, me, NOW);
+    sendblue.failSend = false;
+    await runAfterCall({ db, log: noopLog, sendblue: sendblue as unknown as SendblueClient, replier }, me, new Date(NOW.getTime() + 60_000));
+    expect(requests[1]!.turns.at(-1)!.text).toBe('[This text failed to send. They never received it.]\n"Sound right?"');
   });
 
   it("confirmCall lifts the call hold so the dispatcher is not blocked", async () => {

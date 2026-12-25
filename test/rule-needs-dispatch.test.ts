@@ -228,8 +228,9 @@ describe("a missed or failed text does not meet the rule", () => {
     expect(sent).toEqual(["Yo, kickoff"]);
     expect((await ruleNeeds(db, tester, [DAY], at("10:00"))).find((n) => n.ruleTitle === "kickoff")!.status).toBe("met");
 
-    // The entry later fails (simulated: Sendblue couldn't deliver, or it was stuck).
+    // Had Sendblue refused it instead: the entry failed, and its text saved as never received (#494).
     const [entry] = await db.select().from(scheduleEntries).where(eq(scheduleEntries.status, "sent"));
+    await db.update(messages).set({ status: "SEND_FAILED" }).where(eq(messages.id, entry!.messageId!));
     await db.update(scheduleEntries).set({ status: "failed", outcome: "send failed" }).where(eq(scheduleEntries.id, entry!.id));
 
     // The need is "open" now — a failed text doesn't meet it.

@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
+import { sendNote } from "../db/messages.js";
 import { ACCOUNTABILITY_ENTRY_TYPES, KNOWLEDGE_ENTRY_TYPES, memoryDaily, memoryPages, plannerBriefs, type MemoryEntryType, type MemoryPage, type Message, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { weekdayOf } from "../time.js";
@@ -1829,6 +1830,8 @@ export interface SearchHit {
   where: string;
   date: string;
   text: string;
+  /** #494: a text of ZOH's that didn't clearly arrive; `where` says so. */
+  unsent?: boolean;
 }
 
 /**
@@ -1939,7 +1942,8 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
     ...results.dailyRows.map((r) => ({ ref: `d:${r.date}`, where: "daily", date: r.date, text: r.snippet || r.summary, score: r.score })),
     ...results.msgRows.map((r) => ({
       ref: messageRef(r.message.id),
-      where: r.message.direction === "inbound" ? (r.message.mediaUrl ? `their ${mediaLabel(r.message)}` : "their text") : "ZOH's text",
+      where: r.message.direction === "inbound" ? (r.message.mediaUrl ? `their ${mediaLabel(r.message)}` : "their text") : ["ZOH's text", sendNote(r.message)].filter(Boolean).join(" "),
+      ...(sendNote(r.message) ? { unsent: true } : {}),
       date: ld(messageTime(r.message), tester.timeZone),
       text: r.snippet || (r.message.mediaUrl ? mediaText(r.message) : (r.message.content ?? "")),
       score: r.score,

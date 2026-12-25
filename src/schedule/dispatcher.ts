@@ -25,16 +25,16 @@ import { safeError } from "../errors.js";
 import { quietNow, serviceDate } from "../time.js";
 import { activePause } from "../testers/pauses.js";
 import { callHold } from "../onboarding/call.js";
-import { insertOutbound } from "../db/messages.js";
-import { alertFailure, raiseAlert, saveFlag } from "../console/alerts.js";
+import { insertFailedOutbound, insertOutbound } from "../db/messages.js";
+import { alertFailure, MAY_HAVE_GONE, raiseAlert, saveFlag } from "../console/alerts.js";
 import { blastFiles, blastOf } from "../console/blast.js";
-import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR, releaseRequest, requestsClaimed } from "../console/requests.js";
+import { closeRequest, pendingExact, doneLine, founderTime, addThreadLine, APP_AUTHOR, mayHaveGoneLine, releaseRequest, requestsClaimed, settleUnsent } from "../console/requests.js";
 import { markRaised, raisedAt, unraise, waitingToRaise } from "../console/suggestions.js";
 import { updateTester } from "../testers/testers.js";
 import { withDaySteps } from "../tracker/quiet.js";
 // Planner guard is used by runPlanner injected via deps, not directly here.
 import { activeRules, pendingEntries } from "./store.js";
-import type { SendblueClient } from "../sendblue/client.js";
+import { sendOutcome, type SendblueClient, type SendOutcome } from "../sendblue/client.js";
 import type { MediaStore } from "../media/storage.js";
 import { MAX_UNANSWERED } from "./moments.js";
 export { MAX_UNANSWERED };
@@ -459,14 +459,16 @@ async function deliver(
   record: { outcome: string | null; by: string; note: string; timings?: Record<string, string | number> },
   now: Date,
   file?: SentFile,
-): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; messageId?: string } | ({ ok: false; error: string } & Unsent)> {
   const { db, log } = deps;
   let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
   let messageId: string | undefined;
   try {
     sent = await deps.sendblue!.sendMessage({ number: tester.phone, content: text, ...(file ? { mediaUrl: file.url } : {}) });
   } catch (err) {
-    return { ok: false, error: errorText(err) };
+    // #494: kept in the conversation as failed (or unknown), so ZOH reads the plain fact; the entry still records why.
+    const saved = await saveFailed(deps, tester, err, { content: text, ...(file ? { mediaUrl: file.url, mediaKey: file.key, mediaContentType: file.contentType, description: file.account } : {}), ...(record.timings ? { timings: record.timings } : {}) }, now);
+    return { ok: false, error: errorText(err), outcome: sendOutcome(err), ...(saved ? { messageId: saved } : {}) };
   }
   const ids = entries.map((e) => e.id);
   try {
@@ -492,7 +494,7 @@ async function deliver(
       // Close the linked founder request so the console shows it went (word for word → "sent", own words → "done").
       if (entry.createdBy === "founder") {
         const how = !entry.exactText ? "in ZOH's words" : text === entry.exactText ? "sent word for word" : "sent, adjusted by ZOH";
-        await closeLinkedRequest(db, tester.id, entry, entry.exactText ? "sent" : "done", how, message.id, now);
+        await closeLinkedRequest(db, tester.id, entry, (body) => doneLine(body, how, now), message.id, now);
         const suggestionId = suggestionOf(entry);
         if (suggestionId) await markRaised(db, suggestionId, now);
       }
@@ -505,14 +507,47 @@ async function deliver(
   return { ok: true, ...(messageId ? { messageId } : {}) };
 }
 
-/** A send that failed: recorded, not retried (it may have gone); the founders hear of every one (#344: ZOH's own too). */
-async function failEntries(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], reason: string, alert: string, now: Date): Promise<void> {
+/** #494: what's known about a send that threw, and the row it was saved as. */
+interface Unsent {
+  outcome: SendOutcome;
+  messageId?: string;
+}
+
+/**
+ * A text that failed: recorded, not retried (it may have gone); the founders hear of every one (#344: ZOH's own too).
+ * `send`: the send itself is what failed (not the writing, or a file). #494: one with an unknown outcome is never called
+ * unsent, and what it raised or asked counts as asked.
+ */
+async function failEntries(deps: DispatcherDeps, tester: Tester, entries: ScheduleEntry[], reason: string, alert: string, now: Date, send?: Unsent): Promise<void> {
+  const { db } = deps;
+  const unknown = send?.outcome === "unknown";
+  const outcome = unknown ? `${MAY_HAVE_GONE} (${reason})` : reason;
   for (const entry of entries) {
-    await markFailed(deps.db, entry.id, reason, now, deps.log);
+    await markFailed(db, entry.id, outcome, now, deps.log);
+    if (send?.messageId) await db.update(scheduleEntries).set({ messageId: send.messageId }).where(eq(scheduleEntries.id, entry.id));
     // #435: a blast's failures show under the blast, not as an alert on every tester.
-    if (!blastOf(entry.createdByRef)) await alertFailure(deps.db, tester.id, `${alert}: ${entry.purpose.slice(0, 100)}`, now);
-    // Cancel the linked request so the console shows the failure, and why.
-    if (entry.createdBy === "founder" || entry.testerAsked) await cancelLinkedRequest(deps.db, tester.id, entry, reason, now);
+    const purpose = entry.purpose.slice(0, 100);
+    if (!blastOf(entry.createdByRef)) await alertFailure(db, tester.id, unknown ? `${MAY_HAVE_GONE} (A scheduled text: ${purpose})` : `${alert}: ${purpose}`, now);
+    if (entry.createdBy !== "founder" && !entry.testerAsked) continue;
+    if (!unknown) {
+      // Cancel the linked request so the console shows the failure, and why.
+      await cancelLinkedRequest(db, tester.id, entry, reason, now);
+      continue;
+    }
+    await closeLinkedRequest(db, tester.id, entry, (body) => mayHaveGoneLine(body, now), send.messageId, now);
+    const suggestionId = suggestionOf(entry);
+    if (suggestionId) await markRaised(db, suggestionId, now);
+  }
+}
+
+/** #494: a scheduled text that didn't go out is saved like one that did, marked failed or unknown: the row's id. Never throws: the failure is already being reported. */
+async function saveFailed(deps: DispatcherDeps, tester: Tester, err: unknown, row: { content: string | null; mediaUrl?: string; mediaKey?: string; mediaContentType?: string; description?: string | null; timings?: Record<string, string | number> }, now: Date): Promise<string | undefined> {
+  try {
+    const saved = await insertFailedOutbound(deps.db, err, { contactNumber: tester.phone, lineNumber: deps.lineNumber ?? null, ...row, inReplyTo: null, createdAt: onTesterClock(tester, now) });
+    return saved?.id;
+  } catch (saveErr) {
+    deps.log.error({ contact: maskNumber(tester.phone), err: safeError(saveErr) }, "A scheduled text failed, and saving it as failed did too");
+    return undefined;
   }
 }
 
@@ -594,13 +629,21 @@ async function sendExact(
   const note = reviewed?.outcome ?? (file ? "exact text sent with its file" : "exact text sent");
   const result = await deliver(deps, tester, [entry], reviewed?.text ?? entry.exactText, { outcome: reviewed?.outcome ?? null, by: reviewed ? "wakeup" : "dispatcher", note, timings }, now, file);
   if (!result.ok) {
-    await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now);
+    await failEntries(deps, tester, [entry], `send failed: ${result.error}`, "A scheduled text didn't send", now, result);
     return;
   }
   // #435: a text carries one file, so a blast's other files follow as texts of their own, in the order attached.
   for (const next of more) {
+    let sent: Awaited<ReturnType<SendblueClient["sendMessage"]>>;
     try {
-      const sent = await deps.sendblue.sendMessage({ number: tester.phone, mediaUrl: next.url });
+      sent = await deps.sendblue.sendMessage({ number: tester.phone, mediaUrl: next.url });
+    } catch (err) {
+      await saveFailed(deps, tester, err, { content: null, mediaUrl: next.url, mediaKey: next.key, mediaContentType: next.contentType, description: next.account }, now);
+      // The entry stays linked to its first text, which went.
+      await failEntries(deps, tester, [entry], `the text went, but "${next.name}" failed: ${errorText(err)}`, "A scheduled text didn't send", now, { outcome: sendOutcome(err) });
+      return;
+    }
+    try {
       await insertOutbound(db, {
         contactNumber: tester.phone,
         lineNumber: deps.lineNumber ?? null,
@@ -617,8 +660,8 @@ async function sendExact(
         raw: sent.raw as object,
       });
     } catch (err) {
-      await failEntries(deps, tester, [entry], `the text went, but "${next.name}" didn't: ${errorText(err)}`, "A scheduled text didn't send", now);
-      return;
+      // #494: it went, so it's never reported as unsent, and the next file still goes.
+      log.error({ contact: maskNumber(tester.phone), entryId: entry.id, err: safeError(err) }, "A file was sent, but recording it failed");
     }
   }
   log.info({ contact: maskNumber(tester.phone), entryId: entry.id }, "Exact text sent");
@@ -737,12 +780,12 @@ async function sendWithWakeUp(deps: DispatcherDeps, tester: Tester, entries: Sch
   };
   const sent = await deliver(deps, tester, entries, result.text, { outcome: result.reasoning ?? null, by: "wakeup", note: result.reasoning ?? "sent", timings }, now);
   if (!sent.ok) {
-    await failEntries(deps, tester, entries, `send failed: ${sent.error}`, "A scheduled text didn't send", now);
-    // #434: a next step this text recorded as raised isn't: Sendblue refused the text.
-    await unraise(db, tester.id, now, raisedBefore);
+    await failEntries(deps, tester, entries, `send failed: ${sent.error}`, "A scheduled text didn't send", now, sent);
+    await settleUnsent(db, { testerId: tester.id, ids: carried.map((r) => r.id), outcome: sent.outcome, messageId: sent.messageId, at: now });
+    // #434: a next step this text recorded as raised isn't, unless it may have gone (#494).
+    if (sent.outcome !== "unknown") await unraise(db, tester.id, now, raisedBefore);
     return;
   }
-  // A send that failed leaves them claimed: it may have gone, so they're cancelled with an alert (#188), not asked twice.
   for (const request of carried) {
     await closeRequest(db, { request, status: "done", at: now, ...(sent.messageId ? { messageId: sent.messageId } : {}), line: doneLine(request.body, "with the morning text", now) });
   }
@@ -1074,12 +1117,12 @@ async function findLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry,
   return undefined;
 }
 
-/** Close the linked founder request when the entry sends (exact text → "sent", others → "done"). */
-async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, status: "sent" | "done", how: string, messageId: string | undefined, now: Date): Promise<void> {
+/** Close the linked founder request when the entry sends, or may have (exact text → "sent", others → "done"). */
+async function closeLinkedRequest(db: Db, testerId: string, entry: ScheduleEntry, line: (body: string) => string, messageId: string | undefined, now: Date): Promise<void> {
   const match = await findLinkedRequest(db, testerId, entry, now);
   if (match) {
     // #434: a question sent in approved words is asked like any other: "done" is what its answer is listened for from.
-    await closeRequest(db, { request: match, status: match.question ? "done" : status, at: now, messageId, line: doneLine(match.body ?? "", how, now) });
+    await closeRequest(db, { request: match, status: entry.exactText && !match.question ? "sent" : "done", at: now, messageId, line: line(match.body) });
   }
 }
 

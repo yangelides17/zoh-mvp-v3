@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { localDate } from "../coach/state.js";
 import type { Db } from "../db/client.js";
+import { arrived } from "../db/messages.js";
 import {
   consoleMessages,
   goals,
@@ -179,9 +180,22 @@ export interface CardText {
   sent?: string;
 }
 export type ThreadItem =
-  /** `delivery` (#168): Sendblue's status for the text that carried a request. */
+  /** `delivery` (#168): Sendblue's status for the text that carried a request, or raised a next step (#494). */
   | ({ type: "line"; id: string; at: Date; line: ConsoleMessage; delivery?: string | null } & CardText)
-  | ({ type: "suggestion"; id: string; at: Date; suggestion: Suggestion } & CardText);
+  | ({ type: "suggestion"; id: string; at: Date; suggestion: Suggestion; delivery?: string | null } & CardText);
+
+/** #494: the status of the text that raised each next step (its newest entry's), for the cards; none for one without a text yet. */
+export type Deliveries = Map<string, string | null>;
+async function nextStepDeliveries(db: Db, ideas: Suggestion[]): Promise<Deliveries> {
+  if (!ideas.length) return new Map();
+  const rows = await db
+    .select({ ref: scheduleEntries.createdByRef, status: messages.status })
+    .from(scheduleEntries)
+    .leftJoin(messages, eq(messages.id, scheduleEntries.messageId))
+    .where(inArray(scheduleEntries.createdByRef, ideas.map((s) => `suggestion:${s.id}`)))
+    .orderBy(asc(scheduleEntries.createdAt));
+  return new Map(rows.map((r) => [r.ref!.slice("suggestion:".length), r.status]));
+}
 
 /** #168: each request's line, with Sendblue's status for the text that carried it; #434: every card with its text. */
 async function threadItems(db: Db, lines: ConsoleMessage[], ideas: Suggestion[]): Promise<ThreadItem[]> {
@@ -193,6 +207,7 @@ async function threadItems(db: Db, lines: ConsoleMessage[], ideas: Suggestion[])
   const ids = [...requests.map((l) => l.messageId), ...entries.map((e) => e.messageId)].filter((id): id is string => !!id);
   const rows = ids.length ? await db.select({ id: messages.id, status: messages.status, content: messages.content }).from(messages).where(inArray(messages.id, ids)) : [];
   const text = new Map(rows.map((r) => [r.id, r]));
+  const deliveries = await nextStepDeliveries(db, ideas);
   const card = (ref: string, messageId: string | null | undefined): CardText => {
     const entry = entryOf.get(ref);
     const sent = text.get(messageId ?? entry?.messageId ?? "")?.content;
@@ -207,7 +222,7 @@ async function threadItems(db: Db, lines: ConsoleMessage[], ideas: Suggestion[])
       ...(line.messageId ? { delivery: text.get(line.messageId)?.status ?? null } : {}),
       ...(line.kind === "request" ? card(`request:${line.id}`, line.messageId) : {}),
     })),
-    ...ideas.map((suggestion) => ({ type: "suggestion" as const, id: suggestion.id, at: suggestion.createdAt, suggestion, ...card(`suggestion:${suggestion.id}`, undefined) })),
+    ...ideas.map((suggestion) => ({ type: "suggestion" as const, id: suggestion.id, at: suggestion.createdAt, suggestion, ...card(`suggestion:${suggestion.id}`, undefined), delivery: deliveries.get(suggestion.id) })),
   ];
 }
 
@@ -296,7 +311,7 @@ export interface ConsoleTab {
   /** Needs you (#214): console chat drafts waiting for a founder's Do it, oldest first. */
   drafts: ConsoleMessage[];
   /** Waiting on the tester (#105): what the founders settled that hasn't played out yet. */
-  waiting: { requests: ConsoleMessage[]; suggestions: Suggestion[] };
+  waiting: { requests: ConsoleMessage[]; suggestions: Suggestion[]; deliveries: Deliveries };
 }
 
 export async function consoleTab(db: Db, testerId: string): Promise<ConsoleTab> {
@@ -327,7 +342,8 @@ export async function sideSection(db: Db, testerId: string): Promise<SideSection
     .from(suggestions)
     .where(and(eq(suggestions.testerId, testerId), inArray(suggestions.decision, ["approved", "changed"])))
     .orderBy(asc(suggestions.createdAt));
-  const waiting = { requests, suggestions: approved.filter(stillOpen) };
+  const open = approved.filter(stillOpen);
+  const waiting = { requests, suggestions: open, deliveries: await nextStepDeliveries(db, open) };
   return { alerts: { unseen: await alerts(false), earlier: await alerts(true) }, pending, drafts: await openDrafts(db, testerId), waiting };
 }
 
@@ -379,6 +395,7 @@ export interface ProgressTab {
   /** #465 N14: steps with verdicts and logs, newest first. */
   steps: ProgressStepView[];
   suggestions: Suggestion[];
+  deliveries: Deliveries;
   lessons: LessonView[];
   /** #107: every break they asked for, oldest first, shown between step days (never counted as one). */
   pauses: Pause[];
@@ -476,10 +493,12 @@ export async function progressTab(db: Db, tester: Tester): Promise<ProgressTab> 
     };
   });
 
+  const nextSteps = await listSuggestions(db, tester.id);
   return {
     switches: [...(await switchReasons(db, tester)).entries()].map(([pair, s]) => ({ pair, ...s })),
     steps,
-    suggestions: await listSuggestions(db, tester.id),
+    suggestions: nextSteps,
+    deliveries: await nextStepDeliveries(db, nextSteps),
     lessons,
     pauses: await db.select().from(pauses).where(eq(pauses.testerId, tester.id)).orderBy(asc(pauses.startedAt)),
     timeZone: tester.timeZone,
@@ -517,7 +536,7 @@ export async function waitingAlerts(db: Db, testerIds?: string[]): Promise<Conso
     .orderBy(desc(consoleMessages.createdAt));
 }
 
-/** #435: texts sent to them since their last reply (ZOH's and the founders'), for a founder text's card. */
+/** #435: texts sent to them since their last reply (ZOH's and the founders'), for a founder text's card. #494: not ones they never got. */
 export async function textsSinceReply(db: Db, tester: Pick<Tester, "phone" | "contextStartedAt">): Promise<number> {
   const at = sql<string>`coalesce(${messages.sentAt}, ${messages.createdAt})`;
   const mine = and(eq(messages.contactNumber, tester.phone), gte(messages.createdAt, tester.contextStartedAt));
@@ -525,6 +544,6 @@ export async function textsSinceReply(db: Db, tester: Pick<Tester, "phone" | "co
   const [row] = await db
     .select({ n: count() })
     .from(messages)
-    .where(and(mine, eq(messages.direction, "outbound"), heard?.at ? sql`${at} > ${new Date(heard.at)}` : undefined));
+    .where(and(mine, eq(messages.direction, "outbound"), arrived(), heard?.at ? sql`${at} > ${new Date(heard.at)}` : undefined));
   return row?.n ?? 0;
 }

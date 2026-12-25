@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
+import { arrived } from "../db/messages.js";
 import {
   DEFAULT_QUIET_HOURS,
   goals,
@@ -351,8 +352,8 @@ export async function loadProof(db: Db, tester: Tester, today: string, now: Date
   const outbound = await db
     .select({ at: sentTime })
     .from(messages)
-    // #163: a "watching it now" holding text isn't one of ZOH's texts since the proof.
-    .where(and(window, eq(messages.direction, "outbound"), sql`${messages.timings}->>'holding' is null`))
+    // #163: a "watching it now" holding text isn't one of ZOH's texts since the proof. #494: nor is one they never got.
+    .where(and(window, eq(messages.direction, "outbound"), arrived(), sql`${messages.timings}->>'holding' is null`))
     .orderBy(desc(sentTime));
   const proof = inbound.filter((m) => PROOF_KINDS.includes(mediaKind(m.mediaContentType ?? undefined, m.mediaUrl!)));
   const outTimes = outbound.map((o) => new Date(o.at).getTime());

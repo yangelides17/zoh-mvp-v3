@@ -13,6 +13,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { and, asc, desc, eq, gte, inArray, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import {
   memoryDaily,
   memoryEntries,
@@ -275,7 +276,7 @@ export async function notesMaterial(db: Db, tester: Tester, now: Date, opts: { r
   if (texts.length) {
     sections.push(
       `THE LAST TWO DAYS OF TEXTS\n${texts
-        .map((m) => `${localDate(messageTime(m), tester.timeZone)} ${localClock(messageTime(m), tester.timeZone)} ${messageRef(m.id)} ${m.direction === "inbound" ? "Them" : "ZOH"}: ${m.description ? `[${m.description}] ` : ""}${m.content ?? ""}`.trimEnd())
+        .map((m) => `${localDate(messageTime(m), tester.timeZone)} ${localClock(messageTime(m), tester.timeZone)} ${messageRef(m.id)} ${m.direction === "inbound" ? "Them" : "ZOH"}: ${withSendNote(m, `${m.description ? `[${m.description}] ` : ""}${m.content ?? ""}`)}`.trimEnd())
         .join("\n")}`,
     );
   }

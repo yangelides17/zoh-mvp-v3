@@ -6,6 +6,7 @@ import { blasts, messages, scheduleEntries, testers, type Blast, type BlastFile,
 import { BLAST_FOLDER, type MediaStore } from "../media/storage.js";
 import { maskNumber } from "../pipeline/inbound.js";
 import { createSendTextEntry } from "../schedule/founder-entries.js";
+import { MAY_HAVE_GONE } from "./alerts.js";
 import type { SendblueClient } from "../sendblue/client.js";
 import { testerNow } from "../testers/clock.js";
 import { owns, routeOf, type Routing } from "../testers/env.js";
@@ -205,6 +206,8 @@ export interface BlastLine {
   waiting: number;
   /** Who didn't get it, and why. Empty when all went well. */
   failures: string[];
+  /** #494: who may have got it, and what's known. */
+  unknown: string[];
 }
 
 /** Blasts past the draft, newest first, each with who didn't get it. One cut off mid-send shows too: some people have it. */
@@ -216,13 +219,15 @@ export async function blastLines(db: Db, limit = 30): Promise<BlastLine[]> {
     .from(scheduleEntries)
     .innerJoin(testers, eq(testers.id, scheduleEntries.testerId))
     .where(inArray(scheduleEntries.createdByRef, sent.map((b) => blastRef(b.id))));
+  const unknown = (e: { status: string; outcome: string | null }) => e.status === "failed" && !!e.outcome?.startsWith(MAY_HAVE_GONE);
   return sent.map((blast) => {
     const mine = entries.filter((e) => e.ref === blastRef(blast.id));
     return {
       blast,
       to: mine.length,
       waiting: mine.filter((e) => e.status === "pending" || e.status === "claimed").length,
-      failures: [...blast.notQueued, ...mine.filter((e) => e.status === "failed" || e.status === "missed").map((e) => `${whoIs(e)}: ${e.outcome ?? "didn't send"}`)],
+      unknown: mine.filter(unknown).map((e) => `${whoIs(e)}${e.outcome!.slice(MAY_HAVE_GONE.length)}`),
+      failures: [...blast.notQueued, ...mine.filter((e) => (e.status === "failed" || e.status === "missed") && !unknown(e)).map((e) => `${whoIs(e)}: ${e.outcome ?? "didn't send"}`)],
     };
   });
 }
