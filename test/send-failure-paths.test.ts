@@ -778,7 +778,7 @@ describe("a scheduled text that may have arrived isn't planned or given again (t
     await tick(0);
     works();
     expect(sends()).toEqual(["Your week: three for three."]);
-    expect(await sheet()).toContain(how === "refused" ? "Recap: not given yet" : "Recap: given today");
+    expect(await sheet(later(now, 1))).toContain(how === "refused" ? "Recap: not given yet" : "Recap: given today");
 
     // Not in a reply...
     model.script({ tools: [{ name: "record_week_recap", input: { summary: "Three steps kept" } }] }, "Good to hear.");

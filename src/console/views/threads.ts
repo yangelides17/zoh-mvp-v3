@@ -244,7 +244,7 @@ function isLive(i: ThreadItem): boolean {
  * say so: the page swaps a card in place when its signature changes (#105).
  */
 export function itemHtml(i: ThreadItem, ctx: ThreadContext): string {
-  const html = i.type === "line" ? lineHtml(i.line, ctx, i.delivery, i) : suggestionCard(i.suggestion, ctx.testerId, ctx.titles, { id: true, entry: i.entry, sent: i.sent });
+  const html = i.type === "line" ? lineHtml(i.line, ctx, i.delivery, i) : suggestionCard(i.suggestion, ctx.testerId, ctx.titles, { id: true, entry: i.entry, sent: i.sent, delivery: i.delivery });
   if (i.type === "line" && i.line.kind !== "request" && i.line.kind !== "draft") return html;
   return html.replace("<div ", `<div data-sig="${cardSig(html)}"${isLive(i) ? " data-live" : ""} `);
 }
@@ -332,9 +332,9 @@ export function sideHtml(side: SideSection, ctx: ThreadContext, sig: string): st
     ? // The same draft is in the chat too: its body's id is kept apart, so each card's Edit reaches its own.
       [...side.drafts.map((d) => lineHtml(d, ctx).replaceAll('"card-', '"side-card-')), ...side.pending.map((s) => suggestionCard(s, ctx.testerId, ctx.titles))].join("")
     : `<p class="muted">Nothing needs you. To suggest a next step, tell ZOH in the chat.</p>`;
-  const { requests, suggestions } = side.waiting;
+  const { requests, suggestions, deliveries } = side.waiting;
   const waiting =
-    [...suggestions.map((s) => suggestionCard(s, ctx.testerId, ctx.titles)), ...requests.map((r) => lineHtml(r, ctx))].join("") ||
+    [...suggestions.map((s) => suggestionCard(s, ctx.testerId, ctx.titles, { delivery: deliveries.get(s.id) })), ...requests.map((r) => lineHtml(r, ctx))].join("") ||
     `<p class="muted">Nothing waiting on them.</p>`;
   const waitingCount = requests.length + suggestions.length;
   return `<div id="side" data-sig="${esc(sig)}"><h2 id="alerts">Alerts${unseen.length ? ` <span class="badge">${unseen.length}</span>` : ""}</h2>${alerts}${older}

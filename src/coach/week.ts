@@ -1,11 +1,11 @@
-import { and, asc, eq, gte, inArray, like, lt, lte } from "drizzle-orm";
+import { and, asc, eq, gte, like, lt, lte, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { memoryEntries, memoryEntryAccountability, scheduleEntries, type Takeaway, type TakeawayEvidence, type Tester } from "../db/schema.js";
 import { judgedSteps, type JudgedStep } from "../memory/views.js";
 import { TAKEAWAY_HEAD } from "./today.js";
 import { addDays, weekdayOf, zonedTime } from "../time.js";
 import { LOOKBACK_KIND, LOOKBACK_MIN_STEP_DAYS, momentFor, ruleMoment } from "../schedule/moments.js";
-import { activeRules, cancelEntry, meetNeed, pendingEntries } from "../schedule/store.js";
+import { activeRules, cancelEntry, meetNeed, pendingEntries, wentOrMayHave } from "../schedule/store.js";
 
 /**
  * The Sunday look-back (#78): what counts as progress this week, shared by the coach's state, the
@@ -129,8 +129,8 @@ const localDay = (at: Date, timeZone: string) => new Intl.DateTimeFormat("en-CA"
 export const RECAP_IN_CONVERSATION = "the week's recap was given in conversation";
 
 /**
- * When the week's recap was given on their local `date`, if it was: a look-back text that went out (a sent entry
- * for the week look-back rule), or a reply that recorded it with record_week_recap.
+ * When the week's recap was given on their local `date`, if it was: a look-back text that went out or may have (#494:
+ * an entry for the week look-back rule), or a reply that recorded it with record_week_recap.
  */
 export async function recapGiven(db: Db, tester: Pick<Tester, "id" | "timeZone">, date: string): Promise<Date | undefined> {
   const rows = await db
@@ -139,14 +139,14 @@ export async function recapGiven(db: Db, tester: Pick<Tester, "id" | "timeZone">
     .where(
       and(
         eq(scheduleEntries.testerId, tester.id),
-        inArray(scheduleEntries.status, ["sent", "skipped"]),
+        or(eq(scheduleEntries.status, "skipped"), wentOrMayHave(db)),
         gte(scheduleEntries.updatedAt, zonedTime(date, "00:00", tester.timeZone)),
         lt(scheduleEntries.updatedAt, zonedTime(addDays(date, 1), "00:00", tester.timeZone)),
       ),
     );
   for (const row of rows) {
     if (row.status === "skipped" && row.createdBy === "coach" && row.outcome === RECAP_IN_CONVERSATION) return row.dueAt;
-    if (row.status === "sent" && (await momentFor(db, row)) === LOOKBACK_KIND) return row.updatedAt;
+    if (row.status !== "skipped" && (await momentFor(db, row)) === LOOKBACK_KIND) return row.updatedAt;
   }
   return undefined;
 }
