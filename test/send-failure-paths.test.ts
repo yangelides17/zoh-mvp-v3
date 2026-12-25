@@ -22,16 +22,19 @@ import { entryRef } from "../src/memory/store.js";
 import { writeDay } from "../src/memory/writer.js";
 import { makeCard } from "../src/onboarding/call.js";
 import { STATUS_TEXTS, type Logger } from "../src/pipeline/inbound.js";
+import { runPlanningPass } from "../src/planning/pass.js";
 import { executeDesignerTool } from "../src/planning/tools.js";
 import { runAfterCall } from "../src/schedule/after-call.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
-import { addEntry } from "../src/schedule/store.js";
+import { onAccountabilityChange } from "../src/schedule/hooks.js";
+import { copyRulesForTester, syncRuleDefaults } from "../src/schedule/seed.js";
+import { addEntry, rulesWithKeys } from "../src/schedule/store.js";
 import { createWakeUpFn } from "../src/schedule/wakeup.js";
 import { buildStepNeighbourhood } from "../src/schedule/wakeup-context.js";
 import { createSendblueClient, SendblueError } from "../src/sendblue/client.js";
 import { onlyToTesters } from "../src/testers/delete.js";
 import { createJumper } from "../src/testers/jump.js";
-import { zonedTime } from "../src/time.js";
+import { localClock, zonedTime } from "../src/time.js";
 import { createDayKeeper } from "../src/tracker/day-keeper.js";
 import { FakeClaudeModel, inboundEvent, LINE, makeApp, makeDb, ME, noopDayKeeper, postWebhook, seedCommittedDays, seedJudgedStep, seedStep, startedText, type Committed, type FakeStep, type TestApp } from "./helpers.js";
 
@@ -115,14 +118,17 @@ async function checkin(words = WORDS, more: Partial<Parameters<typeof addEntry>[
   return added.entry.id;
 }
 /** One scheduler tick, `minutes` on, with the real wake-up and coach. `morning`: a due text is the kickoff. */
-async function tick(minutes = 1, o: { morning?: boolean; writer?: FakeClaudeModel } = {}): Promise<void> {
+async function tick(minutes = 1, o: { morning?: boolean; writer?: FakeClaudeModel; planner?: FakeClaudeModel } = {}): Promise<void> {
   now = later(now, minutes);
   const when = now;
-  const writer = o.writer ?? model;
-  await createDispatcher({
+  const { planner, writer = model } = o;
+  const dispatcher = createDispatcher({
     db: t.db, log: silent, sendblue: t.sendblue, allowedNumbers: ["*"], dayKeeper: noopDayKeeper, media: t.media, now: () => when,
     wakeUp: createWakeUpFn({ db: t.db, log: silent, replier: createCoach({ db: t.db, model: writer, checker: new FakeClaudeModel("SAFE") }), ...(o.morning ? { momentOverride: "kickoff" as const } : {}) }),
-  }).tickTester(await me(), when);
+    ...(planner ? { runPlanner: async (who: Tester, at: Date, trigger = "review" as const) => (await runPlanningPass({ db: t.db, model: planner, checker: new FakeClaudeModel("SAFE"), log: silent, trigger }, who, at)).outcome } : {}),
+  });
+  await dispatcher.tickTester(await me(), when);
+  await dispatcher.waitForPlanner();
   await stamp();
 }
 /** Half an hour of ticks, with a coach that would send any text it's woken for: what's due would really go out. */
@@ -323,12 +329,15 @@ describe("what ZOH reads about a scheduled text that didn't arrive (F3)", () => 
 });
 
 describe("what counts as ZOH's last text (F4, F5)", () => {
-  it("T13: a refused scheduled text leaves a closed reflection closed; an unknown one counts like any text", async () => {
+  it("T13: a refused scheduled text leaves a reflection as it was, open or closed; an unknown one closes it as any text ZOH starts does", async () => {
     await seedJudgedStep(t.db, tester, committed, TUE, "kept");
     now = at(TUE, "19:31");
     model.script("Nice one. What made it work?");
     await texts("done!", 0);
     const state = async (hhmm: string) => loadCoachState(t.db, await me(), { now: at(TUE, hhmm), isFirstText: false });
+    now = at(TUE, "19:40");
+    await failedCheckin(REFUSED, "Ready for tomorrow?");
+    expect((await state("19:45")).reflection).toMatchObject({ open: true });
     const before = await state("20:09");
     expect(before.reflection).toMatchObject({ open: false, closedBy: "quiet" });
 
@@ -343,7 +352,7 @@ describe("what counts as ZOH's last text (F4, F5)", () => {
     const unknown = await state("20:25");
     expect(unknown.proof.zohTextsSince).toBe(before.proof.zohTextsSince + 1);
     expect(unknown.proof.lastZohAt).toEqual(later(at(TUE, "20:20"), 1 / 60));
-    expect(unknown.reflection).toMatchObject({ open: true });
+    expect(unknown.reflection).toMatchObject({ open: false, closedBy: "started" });
   });
 
   it("T14: \"hasn't answered the last N texts\": a refused text adds 0, an unknown one adds 1", async () => {
@@ -714,5 +723,122 @@ describe("a request that goes back to pending never loops (the condition on answ
     expect(sends()).toEqual(["How about reading right after dinner?", "Got it."]);
     expect(await failureAlerts()).toHaveLength(1);
     expect(await suggestionRow(s.id)).toMatchObject({ outcome: null });
+  });
+});
+
+/** A planner that does what its portrait asks: plans today's kickoff a quarter of an hour on, whenever it's listed as not planned yet. */
+class KickoffPlanner extends FakeClaudeModel {
+  /** How many passes were told the kickoff is still to plan. */
+  asked = 0;
+  override async create(req: Parameters<FakeClaudeModel["create"]>[0]) {
+    const open = new RegExp(`- kickoff \\[rule_id [0-9a-f-]+, need_date ${TUE}\\]`).test(JSON.stringify(req.system));
+    if (open && req.messages.length === 1) {
+      this.asked++;
+      this.script({ tools: [{ name: "add_wakeup", input: { due_at: `${TUE}T${localClock(later(now, 15), TZ)}`, purpose: "Morning kickoff", why: "their rule", rule_id: "kickoff", need_date: TUE, reason: "their rule calls for it" } }] });
+    }
+    return super.create(req);
+  }
+}
+
+describe("a scheduled text that may have arrived isn't planned or given again (the second review)", () => {
+  it.each(BOTH)("T35: a kickoff ($how), then a planning run while its window is open", async ({ how, error }) => {
+    await syncRuleDefaults(t.db);
+    await copyRulesForTester(t.db, tester.id);
+    const planner = new KickoffPlanner("Planned.");
+    now = at(TUE, "09:05");
+    await tick(0, { planner });
+    expect(planner.asked).toBe(1);
+
+    fail(error);
+    model.script(sendIt("Morning! Ten pages tonight."));
+    await tick(16, { planner });
+    works();
+    expect((await outbound()).map((m) => m.status)).toEqual([how === "refused" ? "SEND_FAILED" : "SEND_UNKNOWN"]);
+
+    // Their plan changes, so a planning run starts a few minutes later.
+    await onAccountabilityChange(t.db, tester.id, now);
+    model.script(sendIt("Morning again!"));
+    for (let i = 0; i < 10; i++) await tick(4, { planner });
+    // The run did happen, and was shown the kickoff only if they surely don't have it.
+    expect((await me()).reviewQueuedAt).toBeNull();
+    expect(planner.asked).toBe(how === "refused" ? 2 : 1);
+    expect(sends()).toEqual(how === "refused" ? ["Morning! Ten pages tonight.", "Morning again!"] : ["Morning! Ten pages tonight."]);
+  });
+
+  it.each(BOTH)("T36: the Sunday recap ($how): given if it may have arrived, still to give if it didn't", async ({ how, error }) => {
+    const SUN = "2026-11-08";
+    for (const date of ["2026-11-05", "2026-11-06", "2026-11-07"]) await seedJudgedStep(t.db, tester, committed, date, "kept");
+    await syncRuleDefaults(t.db);
+    await copyRulesForTester(t.db, tester.id);
+    const ruleId = (await rulesWithKeys(t.db, tester.id)).find((r) => r.key === "week_lookback")!.id;
+    now = at(SUN, "18:00");
+    await checkin(undefined, { purpose: "Week recap", exactText: undefined, ruleId, needDate: SUN });
+    model.script(sendIt("Your week: three for three."));
+    fail(error);
+    await tick(0);
+    works();
+    expect(sends()).toEqual(["Your week: three for three."]);
+    expect(await sheet()).toContain(how === "refused" ? "Recap: not given yet" : "Recap: given today");
+
+    // Not in a reply...
+    model.script({ tools: [{ name: "record_week_recap", input: { summary: "Three steps kept" } }] }, "Good to hear.");
+    await texts("hey, home now", 5);
+    expect(shown()).toContain(how === "refused" ? "your text now gives the recap" : "already given today");
+    // ...and not as a text of its own.
+    now = later(now, 30);
+    await checkin(undefined, { purpose: "Week recap", exactText: undefined, ruleId, needDate: SUN });
+    model.script(sendIt("Your week again!"));
+    await tick();
+    expect(sends()).toEqual(["Your week: three for three.", "Good to hear."]);
+  });
+
+  it.each(BOTH)("T37: a step's own text ($how): the step is only short of a text if they surely didn't get it", async ({ how, error }) => {
+    const step = await seedStep(t.db, tester, committed, TUE, ["12:30"], "Read at lunch");
+    now = at(TUE, "12:20");
+    await checkin(undefined, { pointers: [{ kind: "memory_entry", ref: entryRef(step.id).replace(/^e:/, "").slice(0, 8) }] });
+    fail(error);
+    const planner = new FakeClaudeModel("Nothing to plan.");
+    await tick(0, { planner });
+    works();
+    await tick(15, { planner });
+    const unmet = (await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "need_unmet"))).filter((a) => a.body.startsWith("Rhythm need"));
+    expect(unmet).toHaveLength(how === "refused" ? 1 : 0);
+    if (how === "unknown") expect(planner.requests).toEqual([]);
+  });
+
+  it("T38: it's the text that decides, not how the entry ended: words that went with a file that didn't still close a reflection", async () => {
+    await seedJudgedStep(t.db, tester, committed, TUE, "kept");
+    now = at(TUE, "19:35");
+    await twoFileBlast();
+    failNth(2, REFUSED);
+    await tick();
+    expect((await entries())[0]).toMatchObject({ status: "failed" });
+    expect((await loadCoachState(t.db, await me(), { now: later(now, 1), isFirstText: false })).reflection).toMatchObject({ open: false, closedBy: "started" });
+  });
+});
+
+describe("a next step's card (the second review)", () => {
+  it.each(BOTH)("T39: says what's known in the chat, under Waiting on the tester and on the Progress tab ($how)", async ({ how, error, label }) => {
+    await nextStep("now");
+    model.script(sendIt("How about reading right after dinner?"));
+    fail(error);
+    await tick();
+    const cards = (html: string) => html.split(/(?=<div [^>]*class="event)/).filter((c) => c.includes("<b>Next step</b>"));
+    const shownCards = [...cards(await tab("console")), ...cards(await tab("progress"))];
+    expect(shownCards).toHaveLength(3);
+    for (const card of shownCards) {
+      expect(card).toContain(`<span class="chip warn">${label}</span>`);
+      expect(card).toContain(how === "refused" ? "Approved" : "Raised");
+      expect(card).not.toMatch(/delivered/);
+    }
+  });
+
+  it("T39b: one that went says delivered, as before", async () => {
+    await nextStep("now");
+    model.script(sendIt("How about reading right after dinner?"));
+    await tick();
+    const html = await tab("console");
+    expect(html).toContain("delivered Nov 3");
+    expect(html).not.toMatch(/didn't send|may not have sent/);
   });
 });
