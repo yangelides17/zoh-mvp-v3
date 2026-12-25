@@ -200,8 +200,7 @@ export function suggestionCard(s: Suggestion, testerId: string, titles: Map<stri
   const entry = opts.entry;
   const words = entry?.exactText ?? undefined;
   const queued = !!words && entry?.status === "pending";
-  // #494: until they've answered it, what's known about the text that raised it.
-  const unsent = s.outcome === null || s.outcome === "delivered" ? unsentLabel(opts.delivery) : undefined;
+  const unsent = unsentLabel(opts.delivery);
   const history = [
     `Raised by ${esc(s.raisedByName ?? s.raisedBy)} ${esc(when(s.createdAt))}`,
     s.decision !== "waiting" && `${esc(s.decision)} by ${esc(s.decidedBy)} ${esc(when(s.decidedAt))}${s.decisionReason ? `: ${esc(s.decisionReason)}` : ""}`,

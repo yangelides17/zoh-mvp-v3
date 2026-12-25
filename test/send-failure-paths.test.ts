@@ -604,6 +604,15 @@ describe("an unknown text afterwards (the first plan's missing tests)", () => {
     await tick();
     expect(sends()).toEqual([WORDS, "Third time lucky?"]);
   });
+
+  it("T28b: nor is it counted when a founder's request runs out of time and they're told why", async () => {
+    await (await CAPABILITIES.plan_request!.prepare(ctx(), { what: "Ask what makes mornings hard", when: "naturally", too_late_after: `${TUE} 14:00` })).apply();
+    await startedText(t.db, tester, later(now, -120));
+    await startedText(t.db, tester, later(now, -60));
+    await failedCheckin(UNKNOWN);
+    await createDayKeeper({ db: t.db, log: silent, allowedNumbers: [ME] }).tickTester(await me(), at(TUE, "14:05"));
+    expect((await lines("coach")).join("\n")).toContain("Didn't go out in time (no fitting text came up)");
+  });
 });
 
 describe("a founder's request or a next step carried by a text that didn't clearly arrive (answer 4)", () => {
@@ -831,6 +840,16 @@ describe("a next step's card (the second review)", () => {
       expect(card).toContain(how === "refused" ? "Approved" : "Raised");
       expect(card).not.toMatch(/delivered/);
     }
+  });
+
+  it("T39c: once it's queued again, the text that didn't send is history", async () => {
+    const s = await nextStep("now");
+    model.script(sendIt("How about reading right after dinner?"));
+    fail(REFUSED);
+    await tick();
+    now = later(now, 10);
+    await checkin(undefined, { createdBy: "founder", createdByRef: `suggestion:${s.id}`, dueAt: later(now, 60) });
+    expect(await tab("progress")).not.toContain("didn't send");
   });
 
   it("T39b: one that went says delivered, as before", async () => {
