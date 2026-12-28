@@ -28,6 +28,7 @@ export const SCANNED_FILES = [
   "src/memory/coach-tools.ts",
   "src/memory/context.ts",
   "src/pipeline/inbound.ts",
+  "src/db/messages.ts",
   // Found by the #196 check: reasons a file can't open, memory page titles and search lines, command replies.
   "src/media/documents.ts",
   "src/memory/store.ts",
@@ -246,13 +247,17 @@ export function kindOf(f: Found): string {
       return "memory block";
     case "src/media/documents.ts":
       return "media note";
+    case "src/pipeline/file-step.ts":
+      // #481: the video line is kept as the file's description, which later media notes show; the rest are reasons on the file's record.
+      return top === "readAndSaveFile" && f.text.startsWith("A video") ? "media note" : "not read by ZOH";
     case "src/testers/commands.ts":
     case "src/testers/env.ts":
       // The words a command is recognized by, and why an opt-out was recorded, aren't texts.
       return ["OPT_OUT_WORDS", "optOut", "parseEnv"].includes(top) ? "not read by ZOH" : "app text in history";
+    case "src/db/messages.ts":
+      return top === "sendNote" ? "media note" : "not read by ZOH";
     case "src/pipeline/inbound.ts":
-      // describeMedia's line is kept as the file's description, which later media notes show.
-      if (["toTurns", "documentLine", "videoLine"].includes(top) || (top === "describeMedia" && f.text.startsWith("A video"))) return "media note";
+      if (["toTurns", "documentLine", "videoLine"].includes(top)) return "media note";
       if (["FALLBACK_REPLY", "SYSTEM_DOWN_REPLY", "HOLDING_TEXTS", "STATUS_TEXTS"].includes(top)) return "app text in history";
       return "not read by ZOH";
     default:

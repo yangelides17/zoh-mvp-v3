@@ -1,6 +1,6 @@
 {
   "name": "zoh-mvp-v3",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "description": "ZOH MVP v3: text-based coach over iMessage (Sendblue + Claude)",
   "type": "module",
@@ -23,6 +23,7 @@
     "sim-check": "tsx eval/sim-check.ts",
     "side": "tsx eval/side.ts",
     "memory": "tsx src/memory/show-cli.ts",
+    "file-health": "tsx src/memory/file-health-cli.ts",
     "memory:dump": "tsx src/memory/dump-cli.ts",
     "migrate:testers": "tsx src/migration/migrate-cli.ts",
     "memory:rebuild": "tsx src/memory/rebuild-cli.ts",

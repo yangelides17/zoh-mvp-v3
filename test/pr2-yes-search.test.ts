@@ -49,6 +49,7 @@ describe("F15 · a spoken yes by voice is accepted", () => {
     const [msg] = await db.insert(messages).values({
       direction: "inbound", contactNumber: "+19085550100",
       content: null, transcript: "Yeah I'm in, let's do it",
+      mediaUrl: "https://example.test/a.caf", mediaContentType: "audio/x-caf",
       createdAt: new Date("2026-12-01T13:50:00Z"),
     }).returning();
 

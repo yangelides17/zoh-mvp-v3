@@ -11,7 +11,7 @@
  * All time comparisons use zonedTime with tester.timeZone.
  */
 
-import { and, eq, isNull, lt, lte, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import {
   memoryEntries,
@@ -22,6 +22,7 @@ import {
   schedulePointers,
 } from "../db/schema.js";
 import { getCurrentMilestone, getMilestonesForCommitment } from "../memory/milestone-tools.js";
+import { wentOrMayHave } from "../schedule/store.js";
 import { addDays, zonedTime } from "../time.js";
 
 // ─── Rhythm needs (per step, created by design_step) ─────────────────
@@ -45,7 +46,7 @@ export async function upsertRhythmNeed(
 
 /**
  * Is a rhythm need met? One query: join schedule_entries to schedule_pointers,
- * filter by tester, status in (pending, sent), pointer ref = step prefix. LIMIT 1.
+ * filter by tester, still pending or went out (or may have, #494), pointer ref = step prefix. LIMIT 1.
  */
 export async function isRhythmNeedMet(db: Db, testerId: string, stepId: string): Promise<boolean> {
   const prefix = stepId.slice(0, 8);
@@ -55,7 +56,7 @@ export async function isRhythmNeedMet(db: Db, testerId: string, stepId: string):
     .innerJoin(schedulePointers, eq(scheduleEntries.id, schedulePointers.entryId))
     .where(and(
       eq(scheduleEntries.testerId, testerId),
-      sql`${scheduleEntries.status} IN ('pending', 'sent')`,
+      or(eq(scheduleEntries.status, "pending"), wentOrMayHave(db)),
       eq(schedulePointers.kind, "memory_entry"),
       eq(schedulePointers.ref, prefix),
     ))

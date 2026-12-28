@@ -4,6 +4,7 @@ import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import { allowsEveryone } from "../config.js";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import { memoryEntries, onboardingCalls, testers, type Message, type Tester } from "../db/schema.js";
 import { alertFailure } from "../console/alerts.js";
 import { safeError } from "../errors.js";
@@ -36,7 +37,7 @@ export function transcriptLine(m: Message, tester: Tester): string {
   const who = m.direction === "inbound" ? "Tester" : "ZOH";
   // #163: a document's words can run to pages; its summary (or their start) is enough to file the day.
   const media = m.mediaUrl ? `[${mediaLabel(m)}: ${m.description ?? m.transcript?.slice(0, 1000) ?? "not described"}] ` : "";
-  return `[${localClock(messageTime(m), tester.timeZone)}] ${messageRef(m.id)} ${who}: ${media}${m.content ?? ""}`.trimEnd();
+  return `[${localClock(messageTime(m), tester.timeZone)}] ${messageRef(m.id)} ${who}: ${withSendNote(m, `${media}${m.content ?? ""}`)}`.trimEnd();
 }
 
 /** #219, #445: what's on record for that day's steps (each with its verdict and logs), so counted proof is never filed as missing. */

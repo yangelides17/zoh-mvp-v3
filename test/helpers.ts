@@ -20,8 +20,10 @@ import type {
 import type { Db } from "../src/db/client.js";
 import { migrationsFolder } from "../src/db/paths.js";
 import * as schema from "../src/db/schema.js";
+import type { MediaDescriber } from "../src/memory/describe.js";
+import type { FileReader, ReadResult } from "../src/media/reader.js";
 import type { MediaFetcher, MediaStore } from "../src/media/storage.js";
-import type { SendblueClient } from "../src/sendblue/client.js";
+import { SendblueError, type SendblueClient } from "../src/sendblue/client.js";
 import type { Transcriber } from "../src/transcription/speaches.js";
 import type { VideoWatchError, VideoWatcher, WatchRequest } from "../src/video/gemini.js";
 import { createDispatcher } from "../src/schedule/dispatcher.js";
@@ -280,6 +282,8 @@ export class FakeRecordingTranscriber {
 export class FakeSendblue implements SendblueClient {
   calls: { kind: "typing" | "send" | "opt_in"; number: string; content?: string; mediaUrl?: string; state?: string; at: number }[] = [];
   failSend = false;
+  /** #494: what a failed send throws; default is Sendblue refusing (an opted-out number), which never arrived. */
+  failError: Error = new SendblueError("Sendblue send failed (HTTP 400, OPTED_OUT)", 400, "OPTED_OUT", "refused");
   failOptIn = false;
   async optIn(number: string) {
     this.calls.push({ kind: "opt_in", number, at: performance.now() });
@@ -296,7 +300,7 @@ export class FakeSendblue implements SendblueClient {
   }
   async sendMessage(input: { number: string; content?: string; mediaUrl?: string }) {
     this.calls.push({ kind: "send", number: input.number, content: input.content, ...(input.mediaUrl ? { mediaUrl: input.mediaUrl } : {}), at: performance.now() });
-    if (this.failSend) throw new Error("Sendblue send failed (HTTP 500)");
+    if (this.failSend) throw this.failError;
     this.n += 1;
     return { messageHandle: `out-${this.n}`, status: "QUEUED", raw: { status: "QUEUED" } };
   }
@@ -573,6 +577,108 @@ export class FakeWatcher implements VideoWatcher {
     return { account: this.account, summary: "Three squats in a garage", clipped: this.clipped };
   }
   async check() {}
+}
+
+/** #481: stands in for the photo reader: records whether it was handed the original, and reads in strips only then (when dense). */
+export class FakeFileReader implements FileReader {
+  calls: { hadOriginal: boolean }[] = [];
+  /** A dense photo: 20 lines, which a real reader would read again in strips from the original. */
+  dense = false;
+  error?: string;
+  private gates: Gate[] = [];
+  /** The next read stops until released, as if the reading were slow. */
+  pause(): Pause {
+    return addGate(this.gates);
+  }
+  async readPhoto(_image: unknown, _caption?: string, originalBytes?: Uint8Array): Promise<ReadResult> {
+    this.calls.push({ hadOriginal: !!originalBytes });
+    const gate = this.gates.shift();
+    if (gate) {
+      gate.reached();
+      await gate.released;
+    }
+    if (this.error) return { transcription: "", description: "", cutOff: false, error: this.error };
+    if (!this.dense) return { transcription: "Morning run 5k", description: "A running app screen", cutOff: false, calls: 1 };
+    const lines = Array.from({ length: 20 }, (_, i) => `Schedule line ${i + 1}`).join("\n");
+    if (!originalBytes) return { transcription: lines.split("\n").slice(0, 3).join("\n"), description: "A printed schedule", cutOff: false, calls: 1 };
+    return { transcription: lines, wholeImageTranscription: "Schedule line 1", description: "A printed schedule", cutOff: false, tiled: true, calls: 4 };
+  }
+  async readDocumentPage(text: string, page: number) {
+    return { heading: `Page ${page}`, text };
+  }
+}
+
+/** #495: how one photo call can come back: its text, an error, an answer cut off partway, or one with no text block. */
+export type PhotoAnswer = string | Error | { cut: string } | { noText: true };
+
+/** #495: a dense made-up page, by strip. The whole-image reading is less sharp: it can't read "peppermint" and takes "timber" for "thimble". */
+export const PAGE_STRIPS = [
+  "Autumn plan\nMonday: lantern practice\nTuesday: rowing\nWednesday: pottery\nThursday: chess\nFriday: baking",
+  "Week two\nMonday: marigold planting\nTuesday: sailing\nWednesday: weaving\nThursday: archery\nFriday: singing",
+  "Week three\nMonday: peppermint tea\nTuesday: juggling\nWednesday: origami\nThursday: timber carving\nFriday: stargazing",
+] as const;
+export const PAGE_WHOLE = PAGE_STRIPS.join("\n").replace("peppermint", "[unreadable]").replace("timber", "thimble");
+
+/** #524: which part of a photo a call shows (its strip, told from the pixels: see `tallPhoto`), and its caption. */
+export async function photoPart(req: ModelRequest): Promise<{ photo: string; part: number | "whole"; retry: boolean }> {
+  const blocks = req.messages[0]!.content as Anthropic.ContentBlockParam[];
+  const caption = blocks.flatMap((b) => (b.type === "text" ? [b.text] : []))[0]?.replace("Their caption: ", "") ?? "";
+  // An answer with no text block is asked for once more, at low effort: the same part, not the next one.
+  const retry = req.effort === "low";
+  if (req.system[0]!.text.startsWith("Read this photo in full")) return { photo: caption, part: "whole", retry };
+  const image = blocks.find((b) => b.type === "image")!.source as Anthropic.Base64ImageSource;
+  const top = await sharp(Buffer.from(image.data, "base64")).extract({ left: 0, top: 8, width: 8, height: 8 }).raw().toBuffer();
+  return { photo: caption, part: Math.round((top[0]! - 20) / 15), retry };
+}
+
+/** #524: a photo answer as the Claude client gives it back. */
+export function photoResponse(answer: PhotoAnswer): ModelResponse {
+  if (answer instanceof Error) throw answer;
+  const usage = { ...FAKE_USAGE };
+  if (typeof answer === "string") return { content: [{ type: "text", text: answer }], stopReason: "end_turn", usage };
+  if ("cut" in answer) return { content: [{ type: "text", text: answer.cut }], stopReason: "max_tokens", usage };
+  return { content: [], stopReason: "max_tokens", usage };
+}
+
+/** #495: Claude under the real photo reader (`createFileReader`): one answer for the whole image, then one per strip. */
+export class FakePhotoModel implements ClaudeModel {
+  wholeReads = 0;
+  stripReads = 0;
+  constructor(
+    private strips: readonly PhotoAnswer[] = PAGE_STRIPS,
+    private whole: PhotoAnswer = `TRANSCRIPTION:\n${PAGE_WHOLE}\n\nDESCRIPTION:\nA printed page`,
+  ) {}
+  async create(req: ModelRequest): Promise<ModelResponse> {
+    const isWhole = req.system[0]!.text.startsWith("Read this photo in full");
+    if (req.effort !== "low") isWhole ? this.wholeReads++ : this.stripReads++;
+    const { part } = await photoPart(req);
+    return photoResponse(part === "whole" ? this.whole : this.strips[part % this.strips.length]!);
+  }
+  async check() {}
+}
+
+/** #524: a real photo read in exactly this many strips (15 at most), each starting in its own shade of grey, so a call can be told from its pixels. */
+export async function tallPhoto(strips: number): Promise<Uint8Array> {
+  const height = 750 * (strips - 1) + 500;
+  const pixels = Buffer.alloc(100 * height);
+  for (let i = 0; i < strips; i++) pixels.fill(20 + 15 * i, 100 * 750 * i);
+  return new Uint8Array(await sharp(pixels, { raw: { width: 100, height, channels: 1 } }).png().toBuffer());
+}
+
+/** #495: every link is a real photo tall enough to be read in exactly three strips. */
+export const fetchTallPhoto: MediaFetcher = async () => ({ bytes: await tallPhoto(3), contentType: "image/png" });
+
+/** #481: stands in for the one-line describer. */
+export class FakeDescriber implements MediaDescriber {
+  fail = false;
+  async describe() {
+    if (this.fail) throw new Error("describer down");
+    return "A photo of a page of notes";
+  }
+  async describeDocument() {
+    if (this.fail) throw new Error("describer down");
+    return "An essay draft about a lighthouse";
+  }
 }
 
 let photoBytes: Promise<Uint8Array> | undefined;

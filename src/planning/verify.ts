@@ -7,8 +7,8 @@
  * F1 (DEC-12): for a yes, code searches every inbound message since ZOH last wrote,
  * voice transcripts included. The coach gives only the quote; code finds the message.
  *
- * F15: one "what they said" accessor — text or transcript — used by the yes check
- * and the judge.
+ * F15: one "what they said" accessor — text or transcript — used by the judge.
+ * #490: the yes check uses theirOwnWords instead, which counts a transcript only for a voice note.
  *
  * N9: every inbound message since ZOH last wrote is searched, not just the latest.
  */
@@ -17,6 +17,7 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { findMessage } from "../memory/store.js";
 import { memoryStart } from "../memory/helpers.js";
+import { mediaKind } from "../media/storage.js";
 import { messages, type Message, type Tester } from "../db/schema.js";
 
 /** 48-hour window for valid source messages. */
@@ -34,6 +35,21 @@ export type VerifyResult =
 export function whatTheySaid(msg: Pick<Message, "content" | "transcript">): string | undefined {
   const c = msg.content?.trim();
   const t = msg.transcript?.trim();
+  if (c && t) return `${c} ${t}`;
+  return c || t || undefined;
+}
+
+/**
+ * #490: only the person's own words — for the yes check. Typed text always counts; a
+ * transcript counts only when the media is audio (a voice note). A document's text and
+ * a model's account of a video are not something they said. No media info fails closed.
+ */
+export function theirOwnWords(
+  msg: Pick<Message, "content" | "transcript" | "mediaContentType" | "mediaUrl">,
+): string | undefined {
+  const c = msg.content?.trim();
+  const isVoiceNote = mediaKind(msg.mediaContentType ?? undefined, msg.mediaUrl ?? "") === "audio";
+  const t = isVoiceNote ? msg.transcript?.trim() : undefined;
   if (c && t) return `${c} ${t}`;
   return c || t || undefined;
 }
@@ -89,7 +105,7 @@ export async function verifySourceMessage(
 /**
  * Verify a quoted yes against a specific message: resolve the m: ref, check the quote
  * appears in the message (case-insensitive, whitespace-normalized, word-boundary, text
- * or transcript). Returns the full resolved message ID.
+ * or a voice note's transcript). Returns the full resolved message ID.
  */
 export async function verifyQuotedYes(
   db: Db,
@@ -102,8 +118,8 @@ export async function verifyQuotedYes(
   if (!sourceCheck.ok) return sourceCheck;
 
   const msg = await findMessage(db, tester, sourceMessageRef);
-  // F15: check both content and transcript (voice notes, documents)
-  const said = msg ? whatTheySaid(msg) : undefined;
+  // #490: their typed text, plus a transcript only for voice notes
+  const said = msg ? theirOwnWords(msg) : undefined;
   if (!said) return { ok: false, error: "NOT SAVED — that message has no text content" };
 
   if (!containsWholeWords(normalize(said), normalize(quotedYes))) {
@@ -166,7 +182,7 @@ export async function findQuotedYes(
   for (const msg of inbound) {
     if (now.getTime() - msg.createdAt.getTime() > SOURCE_MESSAGE_WINDOW_MS) continue;
     if (msg.createdAt < contextStart) continue;
-    const said = whatTheySaid(msg);
+    const said = theirOwnWords(msg);
     if (!said) continue;
     if (containsWholeWords(normalize(said), normalizedQuote)) {
       return { ok: true, messageId: msg.id };

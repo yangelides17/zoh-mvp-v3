@@ -1,5 +1,6 @@
 /** #435: the "Text everyone" page: write one text for every active tester (or the people named), check who gets it, send. */
 import type { Blast } from "../../db/schema.js";
+import { MAY_HAVE_GONE } from "../alerts.js";
 import { MAX_BLAST_FILES, type Audience, type BlastLine } from "../blast.js";
 import { founderTime } from "../requests.js";
 import { layout } from "./layout.js";
@@ -13,7 +14,8 @@ function lineHtml(l: BlastLine): string {
   const files = l.blast.files.length ? ` · 📎 ${esc(l.blast.files.map((f) => f.name).join(", "))}` : "";
   const waiting = l.waiting ? ` · ${l.waiting} still to go` : "";
   const failed = l.failures.length ? `<div class="event app blast-failed">Didn't reach ${esc(l.failures.join("; "))}</div>` : "";
-  return `<div class="msg me"><div class="bubble">${esc(l.blast.body)}</div><div class="meta">${esc(l.blast.author)} · ${esc(founderTime(l.blast.sentAt ?? l.blast.createdAt))} · to ${plural(l.to, "person").replace("persons", "people")}${waiting}${files}</div></div>${failed}`;
+  const unknown = l.unknown.length ? `<div class="event app">${esc(MAY_HAVE_GONE)} ${esc(l.unknown.join("; "))}</div>` : "";
+  return `<div class="msg me"><div class="bubble">${esc(l.blast.body)}</div><div class="meta">${esc(l.blast.author)} · ${esc(founderTime(l.blast.sentAt ?? l.blast.createdAt))} · to ${plural(l.to, "person").replace("persons", "people")}${waiting}${files}</div></div>${failed}${unknown}`;
 }
 
 /** The page: the box to write a blast in, and the blasts already sent. */

@@ -14,7 +14,7 @@ that change what ZOH says. A group gets **one** plan, plus: the build order and 
 tests (so each can be dropped on its own); one branch and PR (the default) or separate ones; and, for separate
 branches, whether you'd build them as parallel agents (see `/build`) and why it's safe.
 
-1. `gh issue view $ARGUMENTS --comments`; it must have the `spec-approved` label.
+1. Read the whole issue (see "Reading an issue" in `CLAUDE.md`); it must have the `spec-approved` label.
 2. **Plan against `dev`** (see "Reading `dev`" in `CLAUDE.md`). Read `CLAUDE.md`, `docs/coach-voice.md` (if ZOH's
    words are involved) and the code the feature touches. Check work in flight: `gh issue list --label plan-approved`,
    the same with `--label building`, and `gh pr list`; name any shared files by issue number and title.

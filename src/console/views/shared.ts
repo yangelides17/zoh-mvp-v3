@@ -170,6 +170,13 @@ export const lockTag = (locked: boolean, to?: string): string =>
   to
     ? switchTag({ name: "exactly", value: String(!locked), to, label: locked ? "🔒 exactly" : "🔓 ZOH may adjust", title: locked ? "Locked: it goes word for word. Press to let ZOH adjust it if they text first." : "If they text before it goes, ZOH reviews it. Press to lock it word for word." })
     : tag(locked ? "🔒 exactly" : "🔓 ZOH may adjust");
+/** #494: how a text of ZOH's that didn't clearly go out reads in the console; undefined for one that went. */
+export function unsentLabel(status: string | null | undefined): string | undefined {
+  return status === "SEND_FAILED" ? "didn't send" : status === "SEND_UNKNOWN" ? "may not have sent" : undefined;
+}
+
+export const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+
 /** #434: what came of a queued text, for the card: what ZOH changed and why, or why it skipped it. */
 export function textOutcome(c: CardText, approved: string | null | undefined): string {
   const e = c.entry;
@@ -182,9 +189,10 @@ export function textOutcome(c: CardText, approved: string | null | undefined): s
 
 /**
  * One next step. #434: when the founders approved the words it's raised with, those are the body: editable while
- * the text waits for its time, and afterwards what went, with a note if ZOH adjusted or skipped it.
+ * the text waits for its time, and afterwards what went, with a note if ZOH adjusted or skipped it. `delivery`: the
+ * status of the text that raised it (#494).
  */
-export function suggestionCard(s: Suggestion, testerId: string, titles: Map<string, Goal>, opts: { id?: boolean } & CardText = {}): string {
+export function suggestionCard(s: Suggestion, testerId: string, titles: Map<string, Goal>, opts: { id?: boolean; delivery?: string | null } & CardText = {}): string {
   const goal = (slug: string | null) => (slug ? esc(titles.get(slug)?.title ?? slug) : "");
   const at = `/console/testers/${esc(testerId)}/suggestions/${esc(s.id)}`;
   const base = `${at}/decide`;
@@ -192,11 +200,12 @@ export function suggestionCard(s: Suggestion, testerId: string, titles: Map<stri
   const entry = opts.entry;
   const words = entry?.exactText ?? undefined;
   const queued = !!words && entry?.status === "pending";
+  const unsent = unsentLabel(opts.delivery);
   const history = [
     `Raised by ${esc(s.raisedByName ?? s.raisedBy)} ${esc(when(s.createdAt))}`,
     s.decision !== "waiting" && `${esc(s.decision)} by ${esc(s.decidedBy)} ${esc(when(s.decidedAt))}${s.decisionReason ? `: ${esc(s.decisionReason)}` : ""}`,
     s.decision === "changed" && `Now: ${esc(final.kind)}, "${esc(final.proposal)}"`,
-    s.outcome && `${esc(s.outcome)} ${esc(when(s.outcomeAt ?? s.deliveredAt))}`,
+    s.outcome && `${esc(unsent ?? s.outcome)} ${esc(when(s.outcomeAt ?? s.deliveredAt))}`,
   ].filter(Boolean);
   const kinds = SUGGESTION_KINDS.map((k) => `<option value="${k}"${k === s.kind ? " selected" : ""}>${k}</option>`).join("");
   // #394: approved and not raised yet, it can still be cancelled; once ZOH raised it, they'd have to be told.
@@ -222,6 +231,7 @@ export function suggestionCard(s: Suggestion, testerId: string, titles: Map<stri
       tag(s.kind.replace("_", " ")),
       `<span class="chip">${goal(s.goalSlug)}${s.newGoalSlug ? ` → ${goal(s.newGoalSlug)}` : ""}</span>`,
       entry?.status === "pending" && tag(`its own text · ${when(entry.dueAt)}`),
+      tag(unsent, true),
       words && (queued ? lockTag(!entry!.adjustable, `${at}/edit`) : ""),
     ],
     status,

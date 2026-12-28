@@ -1,4 +1,5 @@
 import * as prompt from "../src/coach/prompt.js";
+import { buildStateBlock } from "../src/coach/prompt.js";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { COACH_HISTORY_CAP, createCoach, DECLINE_NOTE, hasToolNameLine, MAX_ROUNDS, NOT_SENT_NOTE, readsAsSendDecision, TOOL_AS_TEXT_NOTE, withoutToolNames } from "../src/coach/coach.js";
@@ -22,7 +23,7 @@ import { MEMORY_TOOL_DEFINITIONS } from "../src/memory/coach-tools.js";
 import type { Db } from "../src/db/client.js";
 import { messages, planInputs, type Tester } from "../src/db/schema.js";
 import { FALLBACK_REPLY, SYSTEM_DOWN_REPLY } from "../src/pipeline/inbound.js";
-import { OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
+import { OPT_OUT_CONFIRMATION, optOutWordConfirmation } from "../src/testers/commands.js";
 import { getTesterByPhone, updateTester } from "../src/testers/testers.js";
 import { DEV, FakeClaudeModel, ME, WESTERN, inboundEvent, makeApp, makeDb, onTextOnboarding, postWebhook, type TestApp } from "./helpers.js";
 
@@ -223,7 +224,7 @@ describe("opting out and failures", () => {
   it('"stop" never reaches the coach', async () => {
     await text(ME, "stop");
     expect(model.requests).toHaveLength(0);
-    expect(sent()).toEqual([OPT_OUT_CONFIRMATION]);
+    expect(sent()).toEqual([optOutWordConfirmation("stop")]);
   });
 
   it('"leave me alone" reaches the coach, and the opt-out tool stops them with the exact confirmation', async () => {
@@ -233,6 +234,17 @@ describe("opting out and failures", () => {
     expect((await tester()).stoppedAt).toBeInstanceOf(Date);
     expect(sent().at(-1)).toBe(OPT_OUT_CONFIRMATION);
     expect(model.requests).toHaveLength(2);
+  });
+
+  it("#484: after ZOH opts them out from a sentence, the sheet still says the restart question isn't asked yet", async () => {
+    await text(ME, "Start");
+    model.script({ tools: [{ name: "opt_out", input: {} }], text: "Sorry to see you go!" });
+    await text(ME, "leave me alone");
+    expect(sent().at(-1)).toBe(OPT_OUT_CONFIRMATION);
+    const block = async () => buildStateBlock(await loadCoachState(t.db, await tester(), { now: new Date(Date.now() + 60_000), isFirstText: false, lastTesterText: "" }));
+    expect(await block()).toContain("Not asked yet if they want to restart.");
+    await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Want to start again?", createdAt: new Date(Date.now() + 1000) });
+    expect(await block()).toContain("You've asked if they want to restart.");
   });
 
   it("Claude failing three times sends the system-down text and records the errors", async () => {

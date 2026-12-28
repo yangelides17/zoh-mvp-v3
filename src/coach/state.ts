@@ -1,5 +1,6 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
+import { arrived } from "../db/messages.js";
 import {
   DEFAULT_QUIET_HOURS,
   goals,
@@ -28,7 +29,6 @@ import { type ReplyCarry, type StartMoment } from "../schedule/moments.js";
 const loadStore = () => import("../memory/store.js");
 import { withDaySteps } from "../tracker/quiet.js";
 import { activePause } from "../testers/pauses.js";
-import { OPT_OUT_CONFIRMATION } from "../testers/commands.js";
 import { loadWeek, weekStart, type WeekLookback } from "./week.js";
 import { newGaps, noteGaps, read, type Gaps } from "./gaps.js";
 import { startedTextsSince } from "../schedule/store.js";
@@ -269,7 +269,7 @@ export async function loadCoachState(
 }
 
 /**
- * #109: ZOH replied after their stop (the stop's own confirmation aside): the restart question was asked.
+ * #109: ZOH replied after their stop (the stop's own confirmation and status texts aside): the restart question was asked.
  * A failed send doesn't count: they never saw it, so the question is still to ask.
  */
 async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<boolean> {
@@ -281,7 +281,11 @@ async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<bo
         eq(messages.contactNumber, tester.phone),
         eq(messages.direction, "outbound"),
         gte(messages.createdAt, since),
-        ne(messages.content, OPT_OUT_CONFIRMATION),
+        // #484: a confirmation is recognised by its mark, never by its words: a command's reply, or ZOH's own (#505).
+        sql`${messages.timings}->>'command' is null`,
+        sql`${messages.timings}->>'opt_out_confirmation' is null`,
+        // #505: a status text ("looking that up 🔎") doesn't ask anything.
+        sql`${messages.timings}->>'holding' is null`,
         sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`,
       ),
     )
@@ -351,8 +355,8 @@ export async function loadProof(db: Db, tester: Tester, today: string, now: Date
   const outbound = await db
     .select({ at: sentTime })
     .from(messages)
-    // #163: a "watching it now" holding text isn't one of ZOH's texts since the proof.
-    .where(and(window, eq(messages.direction, "outbound"), sql`${messages.timings}->>'holding' is null`))
+    // #163: a "watching it now" holding text isn't one of ZOH's texts since the proof. #494: nor is one they never got.
+    .where(and(window, eq(messages.direction, "outbound"), arrived(), sql`${messages.timings}->>'holding' is null`))
     .orderBy(desc(sentTime));
   const proof = inbound.filter((m) => PROOF_KINDS.includes(mediaKind(m.mediaContentType ?? undefined, m.mediaUrl!)));
   const outTimes = outbound.map((o) => new Date(o.at).getTime());

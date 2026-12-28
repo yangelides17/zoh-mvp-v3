@@ -5,6 +5,7 @@
 
 import { and, asc, eq, gte, lte, notInArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
+import { withSendNote } from "../db/messages.js";
 import { memoryForgotten, messages, type Tester } from "../db/schema.js";
 import { localDate } from "../coach/state.js";
 import { messageRef } from "../memory/helpers.js";
@@ -42,11 +43,11 @@ export async function readTexts(db: Db, tester: Tester, from: Date, to: Date, no
 }
 
 /** A text as a line (with ref, timestamp, who). */
-export function formatText(t: { id: string; direction: string; content: string | null; sentAt: Date | null; createdAt: Date; mediaUrl?: string | null; description?: string | null; transcript?: string | null }, tester: Tester): string {
+export function formatText(t: { id: string; direction: string; status: string | null; content: string | null; sentAt: Date | null; createdAt: Date; mediaUrl?: string | null; description?: string | null; transcript?: string | null }, tester: Tester): string {
   const who = t.direction === "inbound" ? tester.name ?? "Tester" : "ZOH";
   const at = t.sentAt ?? t.createdAt;
   const stamp = localStamp(at, tester.timeZone);
   const ref = messageRef(t.id);
   const media = t.mediaUrl ? `[${t.description ?? t.transcript?.slice(0, 200) ?? "media"}] ` : "";
-  return `[${stamp}] ${ref} ${who}: ${media}${t.content ?? ""}`.trimEnd();
+  return `[${stamp}] ${ref} ${who}: ${withSendNote(t, `${media}${t.content ?? ""}`)}`.trimEnd();
 }

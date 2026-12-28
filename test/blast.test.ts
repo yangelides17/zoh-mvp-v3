@@ -242,7 +242,7 @@ describe("a blast: when it can't go", () => {
     const cal = await tester("Cal");
     const send = t.sendblue.sendMessage.bind(t.sendblue);
     t.sendblue.sendMessage = async (input) => {
-      if (input.number === bea.phone) throw new Error("Sendblue send failed (HTTP 400)");
+      if (input.number === bea.phone) throw t.sendblue.failError;
       return send(input);
     };
     await blast(WORDS);

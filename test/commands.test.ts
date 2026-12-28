@@ -358,12 +358,22 @@ describe("after a stop", () => {
     const restart = TOOL_DEFINITIONS.find((x) => x.name === "restart_coaching")!.description!;
     expect(restart).toContain("Ask once, warmly, if they want to pick their goal back up; once asked, just answer, with no new offer, invite or mention of their goal or step.");
     expect(restart).toContain("only on a clear yes to starting again");
-    await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Thank you very much. Noted. We will stop sending you messages.", createdAt: at(MON, "08:01") });
+    await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "You're unsubscribed because you texted \"Cancel\", which is an opt-out word. If you meant something else, text START to come back.", timings: { command: 1 }, createdAt: at(MON, "08:01") });
     expect(await block()).toContain("Not asked yet if they want to restart.");
     // A reply that never reached them doesn't count as asking.
     await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Want to pick reading back up?", status: "SEND_FAILED", createdAt: at(MON, "10:00") });
     expect(await block()).toContain("Not asked yet if they want to restart.");
     await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Want to pick reading back up?", createdAt: at(MON, "11:00") });
+    expect(await block()).toContain("You've asked if they want to restart.");
+  });
+
+  it("#484: after a word opt-out through the real path, the sheet still says not asked yet, until ZOH sends something else", async () => {
+    const sam = await setup();
+    const block = async () => buildStateBlock(await loadCoachState(t.db, (await getTester(t.db, sam.id))!, { now: new Date(Date.now() + 60_000), isFirstText: false, lastTesterText: "" }));
+    await text("Cancel");
+    expect(t.sendblue.sends.at(-1)!.content).toContain('"Cancel"');
+    expect(await block()).toContain("Not asked yet if they want to restart.");
+    await t.db.insert(messages).values({ direction: "outbound", contactNumber: ME, content: "Want to pick reading back up?", createdAt: new Date(Date.now() + 1000) });
     expect(await block()).toContain("You've asked if they want to restart.");
   });
 

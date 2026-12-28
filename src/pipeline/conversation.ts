@@ -26,6 +26,14 @@ export interface PreparedMedia {
   video?: Watched | { unwatched: true };
   /** #163: the file never reached us (over the size cap), so the coach says so. */
   tooBig?: boolean;
+  /** #481: what the file step learned, handed along so no later step looks back at the text's stored row. */
+  fileId?: string;
+  /** The kind after correction: image, document, audio, video (or other). */
+  kind?: string;
+  mediaKey?: string;
+  mediaContentType?: string;
+  /** The one-line description, also written to the text's row. */
+  description?: string;
 }
 
 /** One stored text waiting for (or covered by) the reply being written. */

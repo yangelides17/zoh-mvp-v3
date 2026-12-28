@@ -5,7 +5,7 @@ import { messageTime } from "../../memory/helpers.js";
 import { cardFields } from "../chat.js";
 import type { CardText, ConsoleTab, SideSection, ThreadItem } from "../data.js";
 import { APP_AUTHOR, awaitingAnswer, LISTEN_DAYS } from "../requests.js";
-import { alertCard, cancelButton, cardHtml, cardText, cardWords, clock, dayLabel, editButton, esc, founderDay, lockTag, proofHtml, suggestionCard, switchTag, tag, textOutcome, when } from "./shared.js";
+import { alertCard, cancelButton, capital, cardHtml, cardText, cardWords, clock, dayLabel, editButton, esc, founderDay, lockTag, proofHtml, suggestionCard, switchTag, tag, textOutcome, unsentLabel, when } from "./shared.js";
 
 /**
  * The console chat and the texts thread (#63), iMessage-style: newest at the bottom, a divider per
@@ -33,14 +33,16 @@ const unansweredTag = (ctx: ThreadContext, show: boolean): string =>
  * #168: where something the founders sent stands: queued → going out now → sent → delivered (Sendblue's report on the
  * text that carried it) → answered (#169, a question), or didn't send / cancelled.
  */
-export function deliveryLabel(m: ConsoleMessage, delivery?: string | null): string {
+export function deliveryLabel(m: ConsoleMessage, delivery?: string | null, entry?: CardText["entry"]): string {
   const status = m.requestStatus ?? "pending";
   if (status === "pending") return "queued";
   if (status === "sending") return "going out now";
-  if (status === "cancelled") return "cancelled";
   if (m.answerStatus === "answered") return "answered";
   const d = (delivery ?? "").toUpperCase();
-  if (["ERROR", "DECLINED", "SEND_FAILED"].includes(d)) return "didn't send";
+  const unsent = ["ERROR", "DECLINED"].includes(d) ? "didn't send" : unsentLabel(d);
+  if (unsent) return unsent;
+  // #494: one the app closed because its text failed (a file that couldn't go up leaves no text to read it from).
+  if (status === "cancelled") return entry?.status === "failed" ? "didn't send" : "cancelled";
   return d === "DELIVERED" || d === "READ" ? "delivered" : "sent";
 }
 const DRAFT_STATUS_LABELS: Record<string, string> = { draft: "Draft", confirmed: "Done", cancelled: "Cancelled", failed: "Not done" };
@@ -114,7 +116,8 @@ function lineHtml(m: ConsoleMessage, ctx: ThreadContext, delivery?: string | nul
       const base = `/console/testers/${esc(ctx.testerId)}/requests/${esc(m.id)}`;
       const entry = text.entry;
       const skipped = entry?.status === "skipped";
-      const label = skipped ? "skipped" : deliveryLabel(m, delivery);
+      const label = skipped ? "skipped" : deliveryLabel(m, delivery, entry);
+      const unsent = label === "didn't send" || label === "may not have sent";
       const own = m.exact || m.delivery === "own_text";
       // Approved words are edited on their queued text; a brief is read fresh when ZOH writes, so it's edited here.
       const editable = status === "pending" && (m.exact ? entry?.status === "pending" && !!entry.exactText : true);
@@ -136,11 +139,11 @@ function lineHtml(m: ConsoleMessage, ctx: ThreadContext, delivery?: string | nul
           tag(m.sendNow && "even in quiet hours"),
           unansweredTag(ctx, own && status === "pending"),
         ],
-        status: label[0]!.toUpperCase() + label.slice(1),
-        warn: label === "queued" || label === "didn't send",
+        status: capital(label),
+        warn: label === "queued" || unsent,
         body: editable ? cardWords(m.id, m.body ?? "") : cardText(sent ?? m.body ?? ""),
         ...(why ? { why: `<div class="muted">${esc(why)}</div>` } : {}),
-        notes: `${textOutcome(text, m.body)}${timing.length ? `<div class="muted">${timing.map(esc).join(" · ")}</div>` : ""}${m.doneAt && status !== "pending" ? `<div class="muted">${esc(skipped ? "skipped" : status)} ${esc(when(m.doneAt))}</div>` : ""}${answer}`,
+        notes: `${textOutcome(text, m.body)}${timing.length ? `<div class="muted">${timing.map(esc).join(" · ")}</div>` : ""}${m.doneAt && status !== "pending" ? `<div class="muted">${esc(skipped || unsent ? label : status)} ${esc(when(m.doneAt))}</div>` : ""}${answer}`,
         ...(editable
           ? { form: `${base}/edit`, actions: `<button class="primary small">Save changes</button>${editButton(m.id)}${cancelButton(`${base}/cancel`, true)}` }
           : status === "pending"
@@ -241,7 +244,7 @@ function isLive(i: ThreadItem): boolean {
  * say so: the page swaps a card in place when its signature changes (#105).
  */
 export function itemHtml(i: ThreadItem, ctx: ThreadContext): string {
-  const html = i.type === "line" ? lineHtml(i.line, ctx, i.delivery, i) : suggestionCard(i.suggestion, ctx.testerId, ctx.titles, { id: true, entry: i.entry, sent: i.sent });
+  const html = i.type === "line" ? lineHtml(i.line, ctx, i.delivery, i) : suggestionCard(i.suggestion, ctx.testerId, ctx.titles, { id: true, entry: i.entry, sent: i.sent, delivery: i.delivery });
   if (i.type === "line" && i.line.kind !== "request" && i.line.kind !== "draft") return html;
   return html.replace("<div ", `<div data-sig="${cardSig(html)}"${isLive(i) ? " data-live" : ""} `);
 }
@@ -261,12 +264,13 @@ export function textItemsHtml(texts: Message[], now: Date, target?: string): str
       const who = m.direction === "inbound" ? "them" : "me";
       // #301: command replies render as system/event lines, not ZOH bubbles.
       const t = (m.timings ?? {}) as Record<string, unknown>;
+      const unsent = unsentLabel(m.status);
       if (who === "me" && t.command) {
-        return `<div class="event" data-id="${esc(m.id)}">${esc(m.content ?? "")} · ${esc(clock(messageTime(m)))}</div>`;
+        return `<div class="event" data-id="${esc(m.id)}">${esc(m.content ?? "")} · ${esc(clock(messageTime(m)))}${unsent ? ` · ${esc(unsent)}` : ""}</div>`;
       }
       // #407: a text ZOH sent with a file shows both; a tester's file stands alone, as before.
       const body = !m.mediaUrl ? esc(m.content ?? "") : who === "me" && m.content ? `${proofHtml(m)}<br>${esc(m.content)}` : proofHtml(m);
-      const status = m.status && who === "me" ? ` · ${esc(m.status.toLowerCase())}` : "";
+      const status = m.status && who === "me" ? ` · ${esc(unsent ?? m.status.toLowerCase())}` : "";
       const lookups = who === "me" ? lookupLine(m.timings) : "";
       return `<div class="msg ${who}${m.id === target ? " target" : ""}" data-id="${esc(m.id)}"><div class="bubble">${body}</div><div class="meta">${esc(clock(messageTime(m)))}${status}${lookups ? ` · ${esc(lookups)}` : ""}</div></div>`;
     },
@@ -328,9 +332,9 @@ export function sideHtml(side: SideSection, ctx: ThreadContext, sig: string): st
     ? // The same draft is in the chat too: its body's id is kept apart, so each card's Edit reaches its own.
       [...side.drafts.map((d) => lineHtml(d, ctx).replaceAll('"card-', '"side-card-')), ...side.pending.map((s) => suggestionCard(s, ctx.testerId, ctx.titles))].join("")
     : `<p class="muted">Nothing needs you. To suggest a next step, tell ZOH in the chat.</p>`;
-  const { requests, suggestions } = side.waiting;
+  const { requests, suggestions, deliveries } = side.waiting;
   const waiting =
-    [...suggestions.map((s) => suggestionCard(s, ctx.testerId, ctx.titles)), ...requests.map((r) => lineHtml(r, ctx))].join("") ||
+    [...suggestions.map((s) => suggestionCard(s, ctx.testerId, ctx.titles, { delivery: deliveries.get(s.id) })), ...requests.map((r) => lineHtml(r, ctx))].join("") ||
     `<p class="muted">Nothing waiting on them.</p>`;
   const waitingCount = requests.length + suggestions.length;
   return `<div id="side" data-sig="${esc(sig)}"><h2 id="alerts">Alerts${unseen.length ? ` <span class="badge">${unseen.length}</span>` : ""}</h2>${alerts}${older}

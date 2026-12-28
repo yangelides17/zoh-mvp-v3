@@ -3,7 +3,7 @@ import { messageTime } from "../../memory/helpers.js";
 import { maskNumber } from "../../pipeline/inbound.js";
 import type { TesterRow } from "../data.js";
 import { layout } from "./layout.js";
-import { ago, alertCard, esc, hitRateText, initials, phaseLabel } from "./shared.js";
+import { ago, alertCard, esc, hitRateText, initials, phaseLabel, unsentLabel } from "./shared.js";
 
 /** The home page (#63): a card per tester, the ones needing a look first, then alerts across everyone. */
 /** `waiting`: ids of next steps still waiting for a decision (#69: their alerts point to it instead of Seen). */
@@ -14,7 +14,7 @@ export function listPage(rows: TesterRow[], alerts: ConsoleMessage[], name: stri
       const t = r.tester;
       const badge = r.alertsWaiting + r.suggestionsWaiting + r.draftsWaiting;
       const last = r.lastText
-        ? `<span>${r.lastText.direction === "inbound" ? "" : "ZOH: "}${esc((r.lastText.content || "(photo or voice note)").slice(0, 120))}</span>`
+        ? `<span>${r.lastText.direction === "inbound" ? "" : unsentLabel(r.lastText.status) ? `ZOH (${esc(unsentLabel(r.lastText.status))}): ` : "ZOH: "}${esc((r.lastText.content || "(photo or voice note)").slice(0, 120))}</span>`
         : `<span>No texts yet</span>`;
       const status = [t.scenario && "synthetic", t.stoppedAt && "stopped", t.autoTextsPausedAt && "auto texts paused"].filter(Boolean).map((s) => `<span class="chip${s === "synthetic" ? "" : " warn"}">${esc(s)}</span>`).join("");
       // #432: the card's own menu sits beside the link, never inside it.

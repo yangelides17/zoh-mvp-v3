@@ -1,10 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSession, newSession, SESSION_COOKIE } from "../src/console/auth.js";
-import { consoleMessages, memoryForgotten, memoryEntries, messages, onboardingCalls, plans, testers, type OnboardingCall, type Tester } from "../src/db/schema.js";
+import { consoleMessages, files, memoryForgotten, memoryEntries, messages, onboardingCalls, plans, testers, type OnboardingCall, type Tester } from "../src/db/schema.js";
 import { memoryBlock } from "../src/memory/context.js";
 import { createMemoryKeeper } from "../src/memory/keeper.js";
-import { callRef } from "../src/memory/writer.js";
+import { callRef, searchMemory } from "../src/memory/writer.js";
 import { ensureRequiredPages, pageRef } from "../src/memory/store.js";
 import { CARD_INSTRUCTIONS, NOT_TRUE } from "../src/onboarding/call.js";
 import type { Logger } from "../src/pipeline/inbound.js";
@@ -283,6 +283,15 @@ describe("filing the call into memory overnight", () => {
     expect(again.requests).toHaveLength(0);
     expect(await page("artifacts")).toContain("Filed into memory");
     expect(await page("artifacts")).not.toContain("Filed into memory tonight");
+  });
+
+  it("#506 test 18: the call's recording, an audio file with no text behind it, is still found by search_memory", async () => {
+    const { tester } = await approved();
+    now = zonedTime("2026-11-12", "03:30", TZ);
+    await keeper(new FakeClaudeModel("Done")).tick();
+    const [file] = await t.db.select().from(files).where(eq(files.testerId, tester.id));
+    expect(file).toMatchObject({ kind: "audio", messageId: null });
+    expect((await searchMemory(t.db, tester, "nephew", 8)).map((h) => h.ref)).toEqual([`f:${file!.id.slice(0, 8)}`]);
   });
 
   it("a filing that leaves nothing from the call in memory tells the founders", async () => {

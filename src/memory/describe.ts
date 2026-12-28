@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { ClaudeModel } from "../claude/replier.js";
+import { withTimeLimit } from "../claude/time-limit.js";
 import type { ClaudeImage } from "../media/images.js";
 
 /**
@@ -19,13 +20,15 @@ export const DESCRIBE_DOCUMENT_INSTRUCTIONS = `Describe this document in one pla
 /** Enough of a long document's text to say what it is. */
 const DESCRIBE_DOCUMENT_CHARS = 12_000;
 
-export function createMediaDescriber(model: ClaudeModel): MediaDescriber {
+/** `limitMs`: how long a description may take, as the reply waits for it (#524; tests pass a short one). */
+export function createMediaDescriber(model: ClaudeModel, limitMs?: number): MediaDescriber {
   async function oneLine(system: string, content: Anthropic.ContentBlockParam[], caption?: string): Promise<string> {
-    const response = await model.create({
+    const response = await withTimeLimit((signal) => model.create({
       system: [{ type: "text", text: system }],
       messages: [{ role: "user", content: [...content, { type: "text", text: caption?.trim() ? `Their caption: ${caption.trim()}` : "No caption." }] }],
       tools: [],
-    });
+      signal,
+    }), limitMs);
     const line = response.content
       .filter((b) => b.type === "text")
       .map((b) => b.text)

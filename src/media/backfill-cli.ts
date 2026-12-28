@@ -9,6 +9,7 @@
  * - Re-reads files whose only chunks came from the old copy path or that have no chunks
  * - Retries files marked status "failed" from a previous run
  * - --redo forces re-reading everything for a tester
+ * - A photo or document with saved pieces but no stored copy is always kept as it is (#506)
  *
  * Photos: fetched from bucket, run through the full reader (with strip tiling)
  * PDFs: fetched from bucket, one chunk per page via extractText
@@ -18,7 +19,7 @@
 import { and, count, eq, isNotNull, like } from "drizzle-orm";
 import { createDb } from "../db/client.js";
 import { fileChunks, files, memoryForgotten, messages, onboardingCalls, testers } from "../db/schema.js";
-import { createFile, createChunk, getFileChunks as getChunks } from "../memory/files.js";
+import { createFile, createChunk, getFileChunks as getChunks, photoPieces } from "../memory/files.js";
 import { memoryStart } from "../memory/helpers.js";
 import { mediaKind, type MediaStore } from "./storage.js";
 import { prepareImageForClaude } from "./images.js";
@@ -121,6 +122,12 @@ try {
 
     if (existingFile && !redo && !(await needsRead(existingFile.id, existingFile.summary))) continue;
 
+    // #506: with no stored copy there is nothing to read again, so clearing what was saved when it arrived would lose it for good.
+    if (existingFile && !m.mediaKey && (kind === "image" || kind === "document") && (await getChunks(db, existingFile.id)).length) {
+      console.log(`Keeping: ${kind} for message ${m.id.slice(0, 8)} (${t.name ?? "?"}) has no stored copy to read again`);
+      continue;
+    }
+
     if (dryRun) {
       console.log(`Would ${existingFile ? "re-read" : "create"}: ${kind} for message ${m.id.slice(0, 8)} (${t.name ?? "?"})`);
       created++;
@@ -149,16 +156,8 @@ try {
               console.error(`  Photo ${m.id.slice(0, 8)} read failed: ${result.error}`);
               // success stays false → file marked "failed"
             } else {
-              if (result.transcription) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: result.tiled ? "Transcription (strips)" : "Transcription", text: result.transcription }, now);
-                chunks++;
-              }
-              if (result.wholeImageTranscription && result.tiled) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Transcription (whole image)", text: result.wholeImageTranscription }, now);
-                chunks++;
-              }
-              if (result.description) {
-                await createChunk(db, { fileId: file.id, testerId: t.id, heading: "Description", text: result.description }, now);
+              for (const piece of photoPieces(result)) {
+                await createChunk(db, { ...piece, fileId: file.id, testerId: t.id }, now);
                 chunks++;
               }
               console.log(`  Photo ${m.id.slice(0, 8)}: ${result.tiled ? "strips" : "single"}, ${result.calls ?? 1} call(s)`);

@@ -7,11 +7,11 @@
  * window. Milestone rules (relative_milestone) have their own check (./rules.ts).
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { scheduleEntries, scheduleNeeds, type Tester } from "../db/schema.js";
 import { loadStepSchedule, needsForDays, type Need } from "../schedule/needs.js";
-import { rulesWithKeys } from "../schedule/store.js";
+import { rulesWithKeys, wentOrMayHave } from "../schedule/store.js";
 import { localClock, weekdayOf } from "../time.js";
 import { withDaySteps } from "../tracker/quiet.js";
 
@@ -22,9 +22,6 @@ export interface RuleNeed extends Need {
   /** That day has no step yet, so a rule for days without one may stop applying once a step is designed. */
   untilAStep: boolean;
 }
-
-/** Only texts still ahead or already delivered meet a need; a missed, failed or skipped one doesn't. */
-const PLANNED = ["pending", "claimed", "sent"] as const;
 
 /** Every need their active rules produce for `dates`, with where each stands. */
 export async function ruleNeeds(db: Db, tester: Tester, dates: string[], now: Date): Promise<RuleNeed[]> {
@@ -39,7 +36,8 @@ export async function ruleNeeds(db: Db, tester: Tester, dates: string[], now: Da
   const entries = await db
     .select({ id: scheduleEntries.id, ruleId: scheduleEntries.ruleId, dueAt: scheduleEntries.dueAt })
     .from(scheduleEntries)
-    .where(and(eq(scheduleEntries.testerId, tester.id), inArray(scheduleEntries.ruleId, ruleIds), inArray(scheduleEntries.status, [...PLANNED])));
+    // Only texts still ahead, or that went out or may have (#494), meet a need; a missed, refused or skipped one doesn't.
+    .where(and(eq(scheduleEntries.testerId, tester.id), inArray(scheduleEntries.ruleId, ruleIds), or(inArray(scheduleEntries.status, ["pending", "claimed"]), wentOrMayHave(db))));
   const marks = await db.select().from(scheduleNeeds).where(and(eq(scheduleNeeds.testerId, tester.id), inArray(scheduleNeeds.date, dates)));
 
   return needs.map((n) => {

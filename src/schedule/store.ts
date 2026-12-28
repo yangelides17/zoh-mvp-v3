@@ -3,10 +3,11 @@
  * replies, console) goes through here. Enforces all write-time checks from the spec.
  */
 
-import { and, count, eq, gte, inArray, isNotNull, isNull, lte, ne, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, exists, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { localClock, quietNow, serviceDate, weekdayOf } from "../time.js";
 import { validWindow } from "./needs.js";
 import type { Db } from "../db/client.js";
+import { arrived } from "../db/messages.js";
 import {
   memoryEntries,
   memoryForgotten,
@@ -580,8 +581,19 @@ async function logEvent(db: Db, input: LogEventInput): Promise<void> {
 // ---- Queries ----
 
 /**
- * Texts ZOH started (sent schedule entries) that went out after `since`. A group's entries share one text,
- * so texts are counted, not entries.
+ * #494: the entries whose text went out, or may have. The founders' rule: one that may have arrived counts as sent for
+ * whatever decides if a text is still to plan, give or send. Read from the text the entry links to, so a failed entry
+ * counts unless that text is known not to have arrived (or none was saved).
+ */
+export const wentOrMayHave = (db: Db): SQL =>
+  or(
+    eq(scheduleEntries.status, "sent"),
+    and(eq(scheduleEntries.status, "failed"), exists(db.select({ one: sql`1` }).from(messages).where(and(eq(messages.id, scheduleEntries.messageId), arrived())))),
+  )!;
+
+/**
+ * Texts ZOH started that went out, or may have (#494), after `since`. A group's entries share one text, so texts are
+ * counted, not entries. `zohOnly` is the unanswered cap's count: only texts that surely went, and none of the founders'.
  */
 export async function startedTextsSince(db: Db, testerId: string, since: Date, opts: { zohOnly?: boolean } = {}): Promise<number> {
   const [row] = await db
@@ -591,9 +603,8 @@ export async function startedTextsSince(db: Db, testerId: string, since: Date, o
     .where(
       and(
         eq(scheduleEntries.testerId, testerId),
-        eq(scheduleEntries.status, "sent"),
         // #435: the unanswered cap counts only texts ZOH started on its own, not the founders'.
-        opts.zohOnly ? ne(scheduleEntries.createdBy, "founder") : undefined,
+        opts.zohOnly ? and(eq(scheduleEntries.status, "sent"), ne(scheduleEntries.createdBy, "founder")) : wentOrMayHave(db),
         sql`coalesce(${messages.sentAt}, ${messages.createdAt}) > ${since}`,
       ),
     );

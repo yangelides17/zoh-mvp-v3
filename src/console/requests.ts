@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { raiseAlert } from "./alerts.js";
+import type { SendOutcome } from "../sendblue/client.js";
+import { MAY_HAVE_GONE, raiseAlert } from "./alerts.js";
 import { consoleMessages, type AnswerStatus, type ConsoleMessage, type RequestDelivery, type Tester } from "../db/schema.js";
 import { cancelEntriesFor } from "../schedule/store.js";
 
@@ -213,6 +214,32 @@ export function founderTime(at: Date): string {
 export function doneLine(body: string, how: string, at: Date): string {
   const short = body.length > 120 ? `${body.slice(0, 117)}...` : body;
   return `Done (${how}, ${founderTime(at)}): ${short}`;
+}
+
+/** #494: the thread's line for a request whose text may have gone out. */
+export function mayHaveGoneLine(body: string, at: Date): string {
+  return `${MAY_HAVE_GONE} (${founderTime(at)}): ${clip(body, 120)}`;
+}
+
+/**
+ * #494: what becomes of the requests a text carried when it didn't clearly arrive. Unknown: closed as asked, with the
+ * founders told it may have gone, and its own waiting text cancelled, so they're never asked twice. Otherwise: back to
+ * pending, to ride along in the next text that goes anyway (a pending request never starts one). A refusal cancels its
+ * own waiting text too: Sendblue would refuse that one as well.
+ */
+export async function settleUnsent(db: Db, o: { testerId: string; ids: readonly string[]; outcome: SendOutcome; messageId?: string; at: Date }): Promise<void> {
+  for (const id of o.ids) {
+    if (o.outcome === "unknown") {
+      const [request] = await db.select().from(consoleMessages).where(eq(consoleMessages.id, id));
+      if (request) await closeRequest(db, { request, status: "done", at: o.at, messageId: o.messageId, line: mayHaveGoneLine(request.body, o.at) });
+    } else {
+      await releaseRequest(db, id);
+    }
+    if (o.outcome === "unknown" || o.outcome === "refused") {
+      const why = o.outcome === "unknown" ? "a text that may have gone out carried it" : "Sendblue refused the text that carried it";
+      await cancelEntriesFor(db, { testerId: o.testerId, ref: `request:${id}`, by: `the app (${why})`, now: o.at });
+    }
+  }
 }
 
 /** What a reply may carry: a natural request, or a manual nudge that's due (they're mid-conversation, so it goes in the reply). */

@@ -1,6 +1,6 @@
 import type { OnboardingCall } from "../../db/schema.js";
 import type { ArtifactsData, MediaItem } from "../artifacts-view.js";
-import { dayAndTime, esc, proofHtml, when } from "./shared.js";
+import { dayAndTime, esc, proofHtml, unsentLabel, when } from "./shared.js";
 
 /**
  * The Artifacts tab (#324): the Media view as it was on the Memory tab before #302 (#98, #168, #218, #284), on its own
@@ -19,7 +19,8 @@ function mediaItem(item: MediaItem, testerId: string, timeZone: string): string 
     item.stepDay && `<a href="${base}?tab=progress#day-${esc(item.day)}">that day's step</a>`,
   ].filter(Boolean);
   // #168: a founder's file ZOH sent them, never to be taken for one of theirs.
-  const sent = item.message.direction === "outbound" ? ` <span class="chip">${esc(SENT_BY_ZOH)}</span>` : "";
+  const unsent = unsentLabel(item.message.status);
+  const sent = item.message.direction === "outbound" ? ` <span class="chip">${esc(unsent ? `From ZOH, ${unsent}` : SENT_BY_ZOH)}</span>` : "";
   return `<div class="card media-item" data-id="${esc(item.message.id)}" data-search="${esc(item.search)}"><div class="muted">${esc(dayAndTime(item.at, timeZone))}${sent}</div>${proofHtml(item.message)}<div class="row muted">${links.join(" · ")}</div></div>`;
 }
 

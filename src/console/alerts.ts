@@ -8,6 +8,9 @@ import { consoleMessages, flags, type ConsoleMessage, type Flag } from "../db/sc
  * fires once however often its trigger runs. The console shows them; a founder marks each one seen.
  */
 
+/** #494: what the founders read about a text whose outcome isn't known: saying it didn't send would have them send it twice. */
+export const MAY_HAVE_GONE = "This may have gone out. Check their messages before sending it again.";
+
 export const PLAN_REVIEW_TOPIC = "plan_review";
 export interface AlertInput {
   testerId: string;
@@ -110,6 +113,20 @@ export async function alertFailure(db: Db, testerId: string, what: string, at: D
     return await raiseAlert(db, { testerId, topic: "failure", key: `failure:${testerId}:${at.toISOString().slice(0, 13)}`, body: what, at });
   } catch {
     return false;
+  }
+}
+
+/**
+ * #506: our copy of a file couldn't be stored, so nothing can open it again once Sendblue's link expires. One
+ * alert per tester and day, under its own key: `alertFailure`'s hourly one would then hide a reply that didn't send.
+ * Best effort: the reply goes on without it.
+ */
+export async function alertNoCopy(db: Db, testerId: string, error: string, at: Date): Promise<void> {
+  try {
+    // utc-ok: server-side alert dedup key
+    await raiseAlert(db, { testerId, topic: "failure", key: `no_copy:${testerId}:${at.toISOString().slice(0, 10)}`, body: `A file they sent couldn't be saved to our storage, so it can't be opened again once Sendblue's link expires (30 days). Check the storage (${error.slice(0, 120)})`, at });
+  } catch {
+    // The file's record and the log say it too.
   }
 }
 

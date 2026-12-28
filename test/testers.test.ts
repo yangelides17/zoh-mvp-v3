@@ -4,7 +4,7 @@ import { loadConfig } from "../src/config.js";
 import { recentConversation } from "../src/db/messages.js";
 import { flags, goals, messages, planInputs, testers } from "../src/db/schema.js";
 import { guessTimeZone } from "../src/testers/area-codes.js";
-import { isOptOutText, isResetText, OPT_OUT_CONFIRMATION } from "../src/testers/commands.js";
+import { isOptOutText, isResetText, optOutWordConfirmation } from "../src/testers/commands.js";
 import { getTesterByPhone, updateTester } from "../src/testers/testers.js";
 import { DEV, ME, STRANGER, WESTERN, inboundEvent, makeApp, makeDb, postWebhook, type TestApp } from "./helpers.js";
 
@@ -79,14 +79,14 @@ describe("testers", () => {
       it(`"${word}" stops the tester with exactly one confirmation and no Claude`, async () => {
         await text(t, ME, word);
         expect((await tester(t, ME)).stoppedAt).toBeInstanceOf(Date);
-        expect(t.sendblue.calls).toEqual([expect.objectContaining({ kind: "send", number: ME, content: OPT_OUT_CONFIRMATION })]);
+        expect(t.sendblue.calls).toEqual([expect.objectContaining({ kind: "send", number: ME, content: optOutWordConfirmation(word) })]);
         expect(t.replier.received).toHaveLength(0);
         const out = await t.db.select().from(messages).where(eq(messages.direction, "outbound"));
-        expect(out).toEqual([expect.objectContaining({ content: OPT_OUT_CONFIRMATION })]);
+        expect(out).toEqual([expect.objectContaining({ content: optOutWordConfirmation(word) })]);
       });
     }
 
-    for (const sentence of ["please don't stop texting me", "stop by the gym later"]) {
+    for (const sentence of ["please don't stop texting me", "stop by the gym later", "I'll cancel tonight's walk"]) {
       it(`"${sentence}" is not an opt-out`, async () => {
         await text(t, ME, sentence);
         expect((await tester(t, ME)).stoppedAt).toBeNull();
@@ -103,7 +103,7 @@ describe("testers", () => {
       expect((await tester(t, ME)).stoppedAt).not.toBeNull();
       expect(t.replier.received).toHaveLength(1);
       expect(t.replier.received[0]?.at(-1)).toMatchObject({ role: "user", text: "hey" });
-      expect(t.sendblue.sends.map((s) => s.content)).toEqual([OPT_OUT_CONFIRMATION, "Hey! Thanks for the message."]);
+      expect(t.sendblue.sends.map((s) => s.content)).toEqual([optOutWordConfirmation("stop"), "Hey! Thanks for the message."]);
     });
   });
 

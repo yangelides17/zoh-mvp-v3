@@ -8,9 +8,9 @@
 import type { ScheduleEntry, PlannerBrief, Rule, RuleDefault, ScheduleNeed, MemoryChange, ScheduleEvent } from "../../db/schema.js";
 import { localDate } from "../../coach/state.js";
 import { addDays } from "../../time.js";
-import { esc } from "./shared.js";
+import { capital, esc, unsentLabel } from "./shared.js";
 
-type TabEntry = ScheduleEntry & { events?: ScheduleEvent[]; sentText?: string; replyText?: string };
+type TabEntry = ScheduleEntry & { events?: ScheduleEvent[]; sentText?: string; sentStatus?: string | null; replyText?: string };
 
 export interface ScheduleTabData {
   entries: TabEntry[];
@@ -124,7 +124,7 @@ ${field("Outcome", e.outcome, true)}
 ${field("Purpose", e.purpose)}
 ${field("Why", e.why)}
 ${field("Wrong if", e.wrongIf)}
-${e.sentText ? field("Text sent", e.sentText) : field("Exact text", e.exactText)}
+${e.sentText ? field(capital(unsentLabel(e.sentStatus) ?? "text sent"), e.sentText) : field("Exact text", e.exactText)}
 ${field("Reply", e.replyText)}
 ${history ? `<div class="sch-field"><span>History</span><span class="muted">${history}</span></div>` : ""}
 </div>
