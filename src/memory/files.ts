@@ -90,6 +90,11 @@ export async function beginFileRead(
   return { file: row ?? found, ready: false };
 }
 
+/** #506: adds a plain-words reason to the record of a file still being read; what ends the read adds its own after it. */
+export async function noteOnFile(db: Db, fileId: string, why: string, at: Date): Promise<void> {
+  await db.update(files).set({ note: sql`concat_ws('; ', ${files.note}, ${why}::text)`, updatedAt: at }).where(eq(files.id, fileId));
+}
+
 /** #481: closes a file's read: its final status, kind, size and summary, and the plain-words reason when it fell back or failed. */
 export async function finishFileRead(
   db: Db,
@@ -102,7 +107,7 @@ export async function finishFileRead(
     kind: done.kind,
     pages: done.pages ?? null,
     summary: done.summary ?? null,
-    // The restart note set when the read began stays, with whatever this read added.
+    // The notes set since the read began (a restart, no stored copy) stay, with whatever this read added.
     note: sql`nullif(concat_ws('; ', ${files.note}, ${done.why ?? null}::text), '')`,
     updatedAt: at,
   }).where(eq(files.id, fileId));

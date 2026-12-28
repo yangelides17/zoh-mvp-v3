@@ -6,10 +6,10 @@ import { ReplyLines, type PendingText, type PreparedMedia, type ReplyLine } from
 import { COACH_HISTORY_CAP } from "../coach/coach.js";
 import type { Db } from "../db/client.js";
 import { claimUnanswered, insertFailedOutbound, insertOutbound, mergeTimings, sendNote, unansweredInbound, updateMessage } from "../db/messages.js";
-import { beginFileRead, finishFileRead, readFileChunks } from "../memory/files.js";
+import { beginFileRead, finishFileRead, noteOnFile, readFileChunks } from "../memory/files.js";
 import { handedAlong, readAndSaveFile, type Received } from "./file-step.js";
 import { coachHistory } from "../memory/context.js";
-import { checkpoints, consoleMessages, messages, scheduleEntries, type Message, type Tester } from "../db/schema.js";
+import { checkpoints, consoleMessages, messages, scheduleEntries, type File, type Message, type Tester } from "../db/schema.js";
 import { heicToJpeg, prepareImageForClaude, sniffImageFormat, type ClaudeImage } from "../media/images.js";
 import type { MediaDescriber } from "../memory/describe.js";
 import { MAX_DOCUMENT_PAGES, readDocument, type ReadDocument } from "../media/documents.js";
@@ -21,7 +21,7 @@ import { neverTried, sendOutcome, type SendblueClient, type SendOutcome } from "
 import type { Transcriber } from "../transcription/speaches.js";
 import { isAllowed } from "../config.js";
 import { safeError } from "../errors.js";
-import { alertFailure, alertGaps, alertTextedAfterStop, alertWaitingForCall, MAY_HAVE_GONE } from "../console/alerts.js";
+import { alertFailure, alertGaps, alertNoCopy, alertTextedAfterStop, alertWaitingForCall, MAY_HAVE_GONE } from "../console/alerts.js";
 import { closeRequest, doneLine, releaseRequest, requestsClaimed, settleUnsent } from "../console/requests.js";
 import { devCommandOffReply, isJumpText, isOptOutText, isResetText, optOut, optOutWordConfirmation } from "../testers/commands.js";
 import { mightBeCheckpointCommand, parseCheckpointCommand } from "../checkpoint/commands.js";
@@ -1135,7 +1135,7 @@ async function handleMedia(
   try {
     // A record already read: its words come back from the saved pieces, so no model reads the file twice.
     const known = ready ? (await readFileChunks(deps.db, tester.id, file.id))[0] : undefined;
-    got = await receiveMedia(deps, tester, inbound, timings, known ? { text: known.text, summary: file.summary } : undefined);
+    got = await receiveMedia(deps, tester, inbound, { file, ready }, timings, known ? { text: known.text, summary: file.summary } : undefined);
   } catch (err) {
     // #506: a file already read stays read, whatever happens to a second download.
     if (!ready) await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: `could not be received: ${errorMessage(err).slice(0, 200)}` }, at);
@@ -1164,6 +1164,7 @@ async function receiveMedia(
   deps: PipelineDeps,
   tester: Tester,
   inbound: Message,
+  { file, ready }: { file: File; ready: boolean },
   timings: Record<string, string | number>,
   known?: { text: string; summary: string | null },
 ): Promise<Received> {
@@ -1206,14 +1207,16 @@ async function receiveMedia(
       deps.log.warn({ messageId: inbound.id, err: safeError(err) }, "Turning a HEIC photo into a JPEG failed; keeping the HEIC");
     }
   }
-  const key = `media/${inbound.contactNumber.replace(/\D/g, "")}/${inbound.id}.${stored.ext}`;
+  // #506: a copy stored before a restart counts, whether or not this one can be stored.
+  let mediaKey = inbound.mediaKey ?? undefined;
   // Handed along as it happens, so nothing has to read these back from the text's row.
   let contentTypeNow = stored.contentType;
   const got = (media: PreparedMedia, kindNow: string = kind): Received => ({
     media,
     kind: kindNow,
     mediaContentType: contentTypeNow,
-    ...(deps.media ? { mediaKey: key, original: stored.bytes } : {}),
+    ...(mediaKey ? { mediaKey } : {}),
+    ...(deps.media ? { original: stored.bytes } : {}),
   });
   const document = async (): Promise<Received> => {
     const read = await prepareDocument(deps, inbound, downloaded, ext, timings);
@@ -1221,11 +1224,22 @@ async function receiveMedia(
     return got({ document: read.document }, read.document.kind === "unsupported" ? kind : "document");
   };
   if (deps.media) {
-    await deps.media.put(key, stored.bytes, stored.contentType);
-    await updateMessage(deps.db, inbound.id, { mediaKey: key, mediaContentType: stored.contentType });
-    timings.media_stored_at = new Date().toISOString();
-  } else {
-    await updateMessage(deps.db, inbound.id, { mediaContentType: stored.contentType });
+    const key = `media/${inbound.contactNumber.replace(/\D/g, "")}/${inbound.id}.${stored.ext}`;
+    try {
+      await deps.media.put(key, stored.bytes, stored.contentType);
+      mediaKey = key;
+      timings.media_stored_at = new Date().toISOString();
+    } catch (err) {
+      // #506: the app still holds the file, so it is read all the same.
+      timings.media_store_error = errorMessage(err).slice(0, 200);
+      deps.log.error({ messageId: inbound.id, contact: maskNumber(inbound.contactNumber), err: safeError(err) }, "Storing our copy of a file failed; reading it anyway");
+    }
+  }
+  await updateMessage(deps.db, inbound.id, { ...(mediaKey ? { mediaKey } : {}), mediaContentType: stored.contentType });
+  if (deps.media && !mediaKey) {
+    const at = deps.now?.() ?? new Date();
+    if (!ready) await noteOnFile(deps.db, file.id, `our copy couldn't be stored when it arrived: ${timings.media_store_error}`, at);
+    await alertNoCopy(deps.db, tester.id, String(timings.media_store_error), at);
   }
 
   if (kind === "audio" && deps.transcriber) {

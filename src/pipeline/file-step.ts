@@ -16,7 +16,7 @@ export interface Received {
   /** The private copy's key and type once stored (the type as corrected on arrival). */
   mediaKey?: string;
   mediaContentType?: string;
-  /** The stored original's bytes, handed along (never fetched back): strips need the full-size photo. */
+  /** The original's bytes, handed along (never fetched back), stored or not (#506): strips need the full-size photo. */
   original?: Uint8Array;
 }
 
@@ -68,7 +68,7 @@ export async function readAndSaveFile(
     log.error({ messageId: inbound.id, err: safeError(err) }, "Describing media failed");
   }
 
-  const noOriginal = deps.media ? "no stored copy found" : "media storage is not set up";
+  const noOriginal = "media storage is not set up";
   if (media.image) {
     if (!deps.fileReader) {
       fail("photo not read in full: no file reader is set up");

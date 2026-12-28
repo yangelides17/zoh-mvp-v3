@@ -912,7 +912,7 @@ describe("#506: storage is down: the file is read all the same, and the record s
     expect(again.calls).toEqual([{ hadOriginal: true }]);
     expect((await filesOf())[0]).toMatchObject({ status: "ready", note: "read again after a restart: the earlier read never finished" });
     expect((await inbounds())[0]!.mediaKey).toBe(key);
-    expect(await t.db.select().from(consoleMessages)).toHaveLength(0);
+    expect(await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "failure"))).toHaveLength(0);
     slow.release();
   });
 
