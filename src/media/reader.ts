@@ -1,11 +1,12 @@
 import type { ClaudeModel } from "../claude/replier.js";
+import { CallStoppedError, withTimeLimit } from "../claude/time-limit.js";
 import type { ClaudeImage } from "./images.js";
 
 /**
  * #411: full photo reading — verbatim text transcription plus a description as long as the
  * image warrants. For dense images (many lines of text), reads the EXIF-rotated original in
- * full-width horizontal strips at full resolution and merges the transcriptions with
- * overlap-aware deduplication.
+ * full-width horizontal strips at full resolution, side by side (#524), and merges the
+ * transcriptions with overlap-aware deduplication.
  */
 
 export interface FileReader {
@@ -30,6 +31,8 @@ export interface ReadResult {
   error?: string;
   /** Number of strips that could not be read. */
   stripErrors?: number;
+  /** #524: those of them that were stopped for taking too long, and the reason in words. */
+  stripsTimedOut?: { count: number; why: string };
   /** #495: why reading in strips stopped altogether, when it did. */
   stripsStopped?: string;
 }
@@ -56,6 +59,27 @@ const STRIP_HEIGHT = 1000;
 const STRIP_OVERLAP = 0.25;
 /** Claude's max image edge: strips wider than this are scaled down. */
 const MAX_EDGE = 1568;
+
+/**
+ * #524: how many photo calls (whole images and strips) run at once, counted for the whole app: people send several
+ * screenshots within seconds. More at once risks Claude refusing some, and a strip refused twice is a gap.
+ */
+const MAX_PHOTO_CALLS = 8;
+let running = 0;
+/** Calls waiting for a turn, first come, first served. */
+const waiting: (() => void)[] = [];
+
+/** Waits for a turn. `readInTurn` gives it back, so call that right after, with nothing in between that can throw. */
+async function takeTurn(): Promise<void> {
+  if (running < MAX_PHOTO_CALLS) running++;
+  else await new Promise<void>((next) => waiting.push(next));
+}
+
+function giveTurnBack(): void {
+  const next = waiting.shift();
+  if (next) next(); // the turn passes on, so as many run as before
+  else running--;
+}
 
 /**
  * #495: a text made only of what the reader or the prompts write when there is nothing to read. A pattern (any
@@ -122,64 +146,85 @@ export function mergeStrips(strips: string[]): string {
   return result.join("\n");
 }
 
-export function createFileReader(model: ClaudeModel): FileReader {
-  let callCount = 0;
+/** One photo's reading: its calls are counted here, as other photos are read at the same time. */
+interface Reading {
+  caption?: string;
+  calls: number;
+}
 
-  async function readSingle(
-    image: ClaudeImage,
-    system: string,
-    caption?: string,
-  ): Promise<{ text: string; cutOff: boolean }> {
-    callCount++;
-    const response = await model.create({
-      system: [{ type: "text", text: system }],
-      messages: [{
-        role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } },
-          ...(caption?.trim() ? [{ type: "text" as const, text: `Their caption: ${caption.trim()}` }] : []),
-        ],
-      }],
-      tools: [],
-      toolChoice: "none",
-    });
-    const textBlock = response.content.find((b) => b.type === "text");
-    // #417b: if the response has no text block (e.g. thinking-only at higher effort), retry once
-    // with effort explicitly dropped. The model already runs at low effort, but this guards against
-    // upstream changes. If the retry also has no text, return a diagnostic.
-    if (!textBlock) {
-      callCount++;
-      const retry = await model.create({
+/** What came of one strip: its text, if any, and whether some or all of it could not be read. */
+interface StripRead {
+  text?: string;
+  failed: boolean;
+  /** Why it was stopped, when it took too long. */
+  timedOut?: string;
+}
+
+/** `limitMs`: how long one turn may take, its second try included (tests pass a short one). */
+export function createFileReader(model: ClaudeModel, limitMs?: number): FileReader {
+  async function readSingle(image: ClaudeImage, system: string, reading: Reading, signal: AbortSignal): Promise<{ text: string; cutOff: boolean }> {
+    const caption = reading.caption?.trim();
+    const ask = (effort?: "low") => {
+      reading.calls++;
+      return model.create({
         system: [{ type: "text", text: system }],
         messages: [{
           role: "user",
           content: [
             { type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } },
-            ...(caption?.trim() ? [{ type: "text" as const, text: `Their caption: ${caption.trim()}` }] : []),
+            ...(caption ? [{ type: "text" as const, text: `Their caption: ${caption}` }] : []),
           ],
         }],
         tools: [],
         toolChoice: "none",
-        effort: "low",
+        ...(effort ? { effort } : {}),
+        signal,
       });
-      const retryText = retry.content.find((b) => b.type === "text");
-      if (!retryText) {
-        const blockTypes = retry.content.map((b) => b.type).join(", ");
-        return { text: `${NO_TEXT_BLOCK}: stop=${retry.stopReason}, blocks=${blockTypes || "none"}]`, cutOff: retry.stopReason !== "end_turn" };
-      }
-      return { text: retryText.text, cutOff: retry.stopReason !== "end_turn" };
-    }
-    return {
-      text: textBlock.text,
-      cutOff: response.stopReason !== "end_turn",
     };
+    let response = await ask();
+    let textBlock = response.content.find((b) => b.type === "text");
+    // #417b: if the response has no text block (e.g. thinking-only at higher effort), retry once
+    // with effort explicitly dropped. The model already runs at low effort, but this guards against
+    // upstream changes. If the retry also has no text, return a diagnostic.
+    if (!textBlock) {
+      signal.throwIfAborted();
+      response = await ask("low");
+      textBlock = response.content.find((b) => b.type === "text");
+    }
+    const cutOff = response.stopReason !== "end_turn";
+    if (textBlock) return { text: textBlock.text, cutOff };
+    const blockTypes = response.content.map((b) => b.type).join(", ");
+    return { text: `${NO_TEXT_BLOCK}: stop=${response.stopReason}, blocks=${blockTypes || "none"}]`, cutOff };
+  }
+
+  /** Reads once `takeTurn` has given a turn, and gives it back however that ends. The time limit starts here. */
+  async function readInTurn(image: ClaudeImage, system: string, reading: Reading) {
+    try {
+      return await withTimeLimit((signal) => readSingle(image, system, reading, signal), limitMs);
+    } finally {
+      giveTurnBack();
+    }
+  }
+
+  /** Never throws: a strip that fails is counted and marked, and the others go on. */
+  async function readStrip(image: ClaudeImage, reading: Reading): Promise<StripRead> {
+    try {
+      const { text, cutOff } = await readInTurn(image, READ_STRIP_INSTRUCTIONS, reading);
+      const trimmed = text.trim();
+      if (hasText(trimmed)) return { text: trimmed, failed: cutOff };
+      return { failed: cutOff || !/^\(no readable text/i.test(trimmed) }; // not failed: read, and blank
+    } catch (err) {
+      return { failed: true, ...(err instanceof CallStoppedError ? { timedOut: err.message } : {}) };
+    }
   }
 
   /**
-   * Read in full-width horizontal strips, top to bottom, with overlap-aware merge. #495: says honestly what came of
-   * it: the text (empty when no strip gave any), and how many strips failed, each marked in the text where it belongs.
+   * Read in full-width horizontal strips, with overlap-aware merge. #524: side by side, joined in page order whichever
+   * finishes first. Each is cut only once the one before has its turn, so a photo has at most one waiting (a tall one
+   * can't hold back the others, or fill the memory). #495: says honestly what came of it: the text (empty when no strip
+   * gave any), and how many strips failed, each marked in the text where it belongs.
    */
-  async function readStrips(originalBytes: Uint8Array, caption?: string): Promise<{ text: string; failed: number }> {
+  async function readStrips(originalBytes: Uint8Array, reading: Reading): Promise<{ text: string; strips: StripRead[] }> {
     const sharp = (await import("sharp")).default;
     // EXIF-rotate first so portrait phone photos are upright
     const rotated = await sharp(Buffer.from(originalBytes)).rotate().toBuffer();
@@ -189,46 +234,40 @@ export function createFileReader(model: ClaudeModel): FileReader {
     if (!w || !h) throw new Error("could not read image dimensions");
 
     const step = Math.round(STRIP_HEIGHT * (1 - STRIP_OVERLAP));
-    const stripTexts: string[] = [];
-    let failed = 0;
-    let anyText = false;
+    const reads: Promise<StripRead>[] = [];
+    let strips: StripRead[];
+    try {
+      for (let y = 0; y < h; y += step) {
+        const stripH = Math.min(STRIP_HEIGHT, h - y);
+        if (stripH < 50) break; // skip tiny residual strips
 
-    for (let y = 0; y < h; y += step) {
-      const stripH = Math.min(STRIP_HEIGHT, h - y);
-      if (stripH < 50) break; // skip tiny residual strips
+        let buf = await sharp(rotated).extract({ left: 0, top: y, width: w, height: stripH }).jpeg({ quality: 90 }).toBuffer();
 
-      let buf = await sharp(rotated).extract({ left: 0, top: y, width: w, height: stripH }).jpeg({ quality: 90 }).toBuffer();
+        // Scale down if wider than Claude's limit
+        if (w > MAX_EDGE) {
+          buf = await sharp(buf).resize({ width: MAX_EDGE, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+        }
 
-      // Scale down if wider than Claude's limit
-      if (w > MAX_EDGE) {
-        buf = await sharp(buf).resize({ width: MAX_EDGE, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+        const image: ClaudeImage = { mediaType: "image/jpeg", data: buf.toString("base64"), format: "jpeg" };
+        await takeTurn();
+        reads.push(readStrip(image, reading));
       }
-
-      const image: ClaudeImage = { mediaType: "image/jpeg", data: buf.toString("base64"), format: "jpeg" };
-      try {
-        const { text, cutOff } = await readSingle(image, READ_STRIP_INSTRUCTIONS, caption);
-        const trimmed = text.trim();
-        if (hasText(trimmed)) {
-          anyText = true;
-          stripTexts.push(trimmed);
-          if (!cutOff) continue;
-        } else if (!cutOff && /^\(no readable text/i.test(trimmed)) continue; // read, and blank
-      } catch {
-        // Counted and marked below, like any strip that could not be read.
-      }
-      failed++;
-      stripTexts.push(STRIP_GAP);
+    } finally {
+      // Also when cutting fails partway: nothing is left running, and every call is counted.
+      strips = await Promise.all(reads);
     }
 
-    return { text: anyText ? mergeStrips(stripTexts) : "", failed };
+    const texts = strips.flatMap((s) => [...(s.text ? [s.text] : []), ...(s.failed ? [STRIP_GAP] : [])]);
+    return { text: strips.some((s) => s.text) ? mergeStrips(texts) : "", strips };
   }
 
   return {
     async readPhoto(image, caption, originalBytes) {
-      callCount = 0;
+      const reading: Reading = { caption, calls: 0 };
       try {
         // First pass: read the downscaled image (whole-image read)
-        const first = await readSingle(image, READ_PHOTO_INSTRUCTIONS, caption);
+        await takeTurn();
+        const first = await readInTurn(image, READ_PHOTO_INSTRUCTIONS, reading);
 
         const parsed = parseResponse(first.text, first.cutOff);
         const result: ReadResult = { ...parsed, cutOff: first.cutOff };
@@ -238,17 +277,20 @@ export function createFileReader(model: ClaudeModel): FileReader {
           result.tiled = true;
           result.wholeImageTranscription = parsed.transcription || undefined;
           try {
-            const strips = await readStrips(originalBytes, caption);
-            result.transcription = strips.text;
-            result.stripErrors = strips.failed || undefined;
-            result.cutOff = first.cutOff && (!strips.text || strips.failed > 0);
+            const { text, strips } = await readStrips(originalBytes, reading);
+            const failed = strips.filter((s) => s.failed).length;
+            const timedOut = strips.flatMap((s) => s.timedOut ?? []);
+            result.transcription = text;
+            result.stripErrors = failed || undefined;
+            if (timedOut[0]) result.stripsTimedOut = { count: timedOut.length, why: timedOut[0] };
+            result.cutOff = first.cutOff && (!text || failed > 0);
           } catch (err) {
             // #495: the whole-image reading is kept.
             result.transcription = "";
             result.stripsStopped = err instanceof Error ? err.message : String(err);
           }
         }
-        result.calls = callCount;
+        result.calls = reading.calls;
 
         // #417: a read with no usable content is failed. "(no readable text)" from the prompt instructions counts as empty.
         if (![result.transcription, parsed.transcription, parsed.description].some(hasText)) {
@@ -256,7 +298,7 @@ export function createFileReader(model: ClaudeModel): FileReader {
         }
         return result;
       } catch (err) {
-        return { transcription: "", description: "", cutOff: false, calls: callCount, error: err instanceof Error ? err.message : String(err) };
+        return { transcription: "", description: "", cutOff: false, calls: reading.calls, error: err instanceof Error ? err.message : String(err) };
       }
     },
 

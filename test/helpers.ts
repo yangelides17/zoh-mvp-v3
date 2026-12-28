@@ -619,41 +619,54 @@ export const PAGE_STRIPS = [
 ] as const;
 export const PAGE_WHOLE = PAGE_STRIPS.join("\n").replace("peppermint", "[unreadable]").replace("timber", "thimble");
 
+/** #524: which part of a photo a call shows (its strip, told from the pixels: see `tallPhoto`), and its caption. */
+export async function photoPart(req: ModelRequest): Promise<{ photo: string; part: number | "whole"; retry: boolean }> {
+  const blocks = req.messages[0]!.content as Anthropic.ContentBlockParam[];
+  const caption = blocks.flatMap((b) => (b.type === "text" ? [b.text] : []))[0]?.replace("Their caption: ", "") ?? "";
+  // An answer with no text block is asked for once more, at low effort: the same part, not the next one.
+  const retry = req.effort === "low";
+  if (req.system[0]!.text.startsWith("Read this photo in full")) return { photo: caption, part: "whole", retry };
+  const image = blocks.find((b) => b.type === "image")!.source as Anthropic.Base64ImageSource;
+  const top = await sharp(Buffer.from(image.data, "base64")).extract({ left: 0, top: 8, width: 8, height: 8 }).raw().toBuffer();
+  return { photo: caption, part: Math.round((top[0]! - 20) / 15), retry };
+}
+
+/** #524: a photo answer as the Claude client gives it back. */
+export function photoResponse(answer: PhotoAnswer): ModelResponse {
+  if (answer instanceof Error) throw answer;
+  const usage = { ...FAKE_USAGE };
+  if (typeof answer === "string") return { content: [{ type: "text", text: answer }], stopReason: "end_turn", usage };
+  if ("cut" in answer) return { content: [{ type: "text", text: answer.cut }], stopReason: "max_tokens", usage };
+  return { content: [], stopReason: "max_tokens", usage };
+}
+
 /** #495: Claude under the real photo reader (`createFileReader`): one answer for the whole image, then one per strip. */
 export class FakePhotoModel implements ClaudeModel {
   wholeReads = 0;
   stripReads = 0;
-  private last: PhotoAnswer = "";
   constructor(
     private strips: readonly PhotoAnswer[] = PAGE_STRIPS,
     private whole: PhotoAnswer = `TRANSCRIPTION:\n${PAGE_WHOLE}\n\nDESCRIPTION:\nA printed page`,
   ) {}
   async create(req: ModelRequest): Promise<ModelResponse> {
-    // An answer with no text block is asked for once more, at low effort: the same strip, not the next one.
-    if (req.effort !== "low") {
-      if (req.system[0]!.text.startsWith("Read this photo in full")) {
-        this.wholeReads += 1;
-        this.last = this.whole;
-      } else {
-        this.last = this.strips[this.stripReads % this.strips.length]!;
-        this.stripReads += 1;
-      }
-    }
-    const answer = this.last;
-    if (answer instanceof Error) throw answer;
-    const usage = { ...FAKE_USAGE };
-    if (typeof answer === "string") return { content: [{ type: "text", text: answer }], stopReason: "end_turn", usage };
-    if ("cut" in answer) return { content: [{ type: "text", text: answer.cut }], stopReason: "max_tokens", usage };
-    return { content: [], stopReason: "max_tokens", usage };
+    const isWhole = req.system[0]!.text.startsWith("Read this photo in full");
+    if (req.effort !== "low") isWhole ? this.wholeReads++ : this.stripReads++;
+    const { part } = await photoPart(req);
+    return photoResponse(part === "whole" ? this.whole : this.strips[part % this.strips.length]!);
   }
   async check() {}
 }
 
+/** #524: a real photo read in exactly this many strips (15 at most), each starting in its own shade of grey, so a call can be told from its pixels. */
+export async function tallPhoto(strips: number): Promise<Uint8Array> {
+  const height = 750 * (strips - 1) + 500;
+  const pixels = Buffer.alloc(100 * height);
+  for (let i = 0; i < strips; i++) pixels.fill(20 + 15 * i, 100 * 750 * i);
+  return new Uint8Array(await sharp(pixels, { raw: { width: 100, height, channels: 1 } }).png().toBuffer());
+}
+
 /** #495: every link is a real photo tall enough to be read in exactly three strips. */
-export const fetchTallPhoto: MediaFetcher = async () => {
-  const bytes = await sharp({ create: { width: 100, height: 2000, channels: 3, background: "#fff" } }).png().toBuffer();
-  return { bytes: new Uint8Array(bytes), contentType: "image/png" };
-};
+export const fetchTallPhoto: MediaFetcher = async () => ({ bytes: await tallPhoto(3), contentType: "image/png" });
 
 /** #481: stands in for the one-line describer. */
 export class FakeDescriber implements MediaDescriber {

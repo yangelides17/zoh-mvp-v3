@@ -21,8 +21,8 @@ export interface Received {
 }
 
 /**
- * #481: the one step that reads a file in full and saves it, before the reply: a one-line description,
- * then the pieces ZOH searches (photo whole and in strips, PDF by page, transcript, document text, a video's
+ * #481: the one step that reads a file in full and saves it, before the reply: a one-line description
+ * and the pieces ZOH searches (photo whole and in strips, PDF by page, transcript, document text, a video's
  * account). Every fallback and failure leaves its reason on the file's record. Returns what it learned,
  * added to what the arrival step handed in, for the reply and every later step.
  */
@@ -37,7 +37,6 @@ export async function readAndSaveFile(
   const { db, log } = deps;
   const at = deps.now?.() ?? new Date();
   const { media } = got;
-  const caption = inbound.content?.trim() || undefined;
   const doc = media.document;
   const notes: string[] = [];
   const pieces: Piece[] = [];
@@ -47,26 +46,8 @@ export async function readAndSaveFile(
     notes.push(why);
   };
 
-  // The one line memory and later replies show for it.
-  let description: string | undefined;
-  try {
-    const t0 = Date.now();
-    if (media.image && deps.describer) {
-      description = await deps.describer.describe(media.image, caption);
-      timings.describe_ms = Date.now() - t0;
-    } else if (doc && doc.kind !== "unsupported" && deps.describer) {
-      description = await deps.describer.describeDocument(doc.kind === "pdf" ? { pdf: doc.pdf } : { text: doc.text }, caption);
-      timings.describe_ms = Date.now() - t0;
-    } else if (media.video && "summary" in media.video && media.video.summary) {
-      // #163: Gemini's one line, written while it watched.
-      description = media.video.summary;
-    } else if (got.kind === "video") {
-      description = caption ? `A video: ${caption}` : "A video (not watchable here)";
-    }
-  } catch (err) {
-    notes.push(`no description: ${safeError(err).message.slice(0, 200)}`);
-    log.error({ messageId: inbound.id, err: safeError(err) }, "Describing media failed");
-  }
+  // #524: the one line memory and later replies show for it, written while the file is read.
+  const describing = describeFile(deps, inbound, got, timings);
 
   const noOriginal = "media storage is not set up";
   if (media.image) {
@@ -74,9 +55,11 @@ export async function readAndSaveFile(
       fail("photo not read in full: no file reader is set up");
     } else {
       if (!got.original) notes.push(`read without the original: ${noOriginal}`);
+      const t0 = Date.now();
       let result = await deps.fileReader.readPhoto(media.image, inbound.content ?? undefined, got.original);
       // Strips already read the photo again; only a photo without them is worth a second try.
       if (result.cutOff && !result.tiled) result = await deps.fileReader.readPhoto(media.image, inbound.content ?? undefined, got.original);
+      timings.photo_read_ms = Date.now() - t0;
       if (result.error) {
         log.error({ messageId: inbound.id, err: result.error }, "photo.read.failed");
         fail(`photo read failed: ${result.error.slice(0, 300)}`);
@@ -84,8 +67,10 @@ export async function readAndSaveFile(
         if (result.cutOff) notes.push("the reading was cut off and is incomplete");
         pieces.push(...photoPieces(result));
         if (result.stripsStopped) notes.push(`reading in strips failed: ${result.stripsStopped.slice(0, 200)}`);
-        else if (result.stripErrors) notes.push(`${result.stripErrors} strip(s) could not be read`);
-        else if (result.tiled && !result.transcription) notes.push("reading in strips found no text");
+        else if (result.stripErrors) {
+          const late = result.stripsTimedOut;
+          notes.push(`${result.stripErrors} strip(s) could not be read${late ? ` (${late.count} ${late.why})` : ""}`);
+        } else if (result.tiled && !result.transcription) notes.push("reading in strips found no text");
         log.info({ messageId: inbound.id, calls: result.calls, tiled: !!result.tiled }, "photo.read");
       }
     }
@@ -122,6 +107,9 @@ export async function readAndSaveFile(
     fail("this kind of file is not read");
   }
 
+  const { description, why } = await describing;
+  if (why) notes.unshift(why);
+
   // Forgotten (which removes the record) or the person deleted while it was read: nothing more is written for it.
   if (!(await getFile(db, file.id))) {
     log.info({ messageId: inbound.id }, "The text was forgotten or removed while its file was read; not saving it");
@@ -134,6 +122,37 @@ export async function readAndSaveFile(
   const pages = doc?.kind === "pdf" || doc?.kind === "text" ? doc.pages : undefined;
   await finishFileRead(db, file.id, { status, kind: got.kind, ...(pages ? { pages } : {}), ...(summary ? { summary } : {}), ...(notes.length ? { why: notes.join("; ") } : {}) }, at);
   return handedAlong(media, file, got, description);
+}
+
+/** One line on what a file is, or why there is none. Never throws, so it can run while the file is read. */
+async function describeFile(
+  { describer, log }: PipelineDeps,
+  inbound: Message,
+  { media, kind }: Received,
+  timings: Record<string, string | number>,
+): Promise<{ description?: string; why?: string }> {
+  const caption = inbound.content?.trim() || undefined;
+  const doc = media.document;
+  try {
+    const t0 = Date.now();
+    if (media.image && describer) {
+      const description = await describer.describe(media.image, caption);
+      timings.describe_ms = Date.now() - t0;
+      return { description };
+    }
+    if (doc && doc.kind !== "unsupported" && describer) {
+      const description = await describer.describeDocument(doc.kind === "pdf" ? { pdf: doc.pdf } : { text: doc.text }, caption);
+      timings.describe_ms = Date.now() - t0;
+      return { description };
+    }
+    // #163: Gemini's one line, written while it watched.
+    if (media.video && "summary" in media.video && media.video.summary) return { description: media.video.summary };
+    if (kind === "video") return { description: caption ? `A video: ${caption}` : "A video (not watchable here)" };
+    return {};
+  } catch (err) {
+    log.error({ messageId: inbound.id, err: safeError(err) }, "Describing media failed");
+    return { why: `no description: ${safeError(err).message.slice(0, 200)}` };
+  }
 }
 
 /** What the file step hands on: the prepared media plus everything it learned about the file. */
