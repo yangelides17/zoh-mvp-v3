@@ -217,6 +217,8 @@ describe("#524: a photo's strips are read side by side", () => {
     const model: Photos = new Photos(async (call) => {
       // Every photo is in before any goes on to its strips.
       if (call.part === "whole") await until(() => model.calls.length >= photos.length);
+      // No strip finishes until as many run as may, and then a moment later, so one too many would show.
+      else await until(() => model.most >= CAP);
       await sleep(25);
       return normal(call);
     });
@@ -243,6 +245,7 @@ describe("#524: a photo's strips are read side by side", () => {
     let most = 0;
     const reader = () => createFileReader(new Photos(async (call) => {
       most = Math.max(most, ++running);
+      if (call.part !== "whole") await until(() => most >= CAP);
       await sleep(25);
       running--;
       return normal(call);
