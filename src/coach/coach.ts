@@ -518,6 +518,7 @@ export function createCoach(opts: CoachOptions): Replier {
           }
           if (result.ok && "optedOut" in result && result.optedOut) {
             onOptOut?.();
+            onToolCall?.({ name: call.name, input: cap(JSON.stringify(call.input)), result: cap(result.message) });
             return OPT_OUT_CONFIRMATION;
           }
           // #258: record memory tool calls so the eval grader can verify retrieval.

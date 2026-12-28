@@ -269,7 +269,7 @@ export async function loadCoachState(
 }
 
 /**
- * #109: ZOH replied after their stop (the stop's own confirmation aside): the restart question was asked.
+ * #109: ZOH replied after their stop (the stop's own confirmation and status texts aside): the restart question was asked.
  * A failed send doesn't count: they never saw it, so the question is still to ask.
  */
 async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<boolean> {
@@ -281,8 +281,11 @@ async function repliedSinceStop(db: Db, tester: Tester, since: Date): Promise<bo
         eq(messages.contactNumber, tester.phone),
         eq(messages.direction, "outbound"),
         gte(messages.createdAt, since),
-        // #484: the confirmation is recognised by its command mark (set when sent), never by its words.
+        // #484: a confirmation is recognised by its mark, never by its words: a command's reply, or ZOH's own (#505).
         sql`${messages.timings}->>'command' is null`,
+        sql`${messages.timings}->>'opt_out_confirmation' is null`,
+        // #505: a status text ("looking that up 🔎") doesn't ask anything.
+        sql`${messages.timings}->>'holding' is null`,
         sql`coalesce(${messages.status}, '') <> 'SEND_FAILED'`,
       ),
     )
