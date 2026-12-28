@@ -768,7 +768,7 @@ const textRef = (file: File) => `m:${file.messageId!.slice(0, 8)}`;
 const lastRead = (app: TestApp) => app.replier.received.at(-1)!.filter((x) => x.role === "user").at(-1)!;
 
 /** The file is read and saved, the app stops before its reply goes out, and a new app (with `after`) picks the text up. */
-async function stoppedAfterReading(before: Parameters<typeof makeApp>[0], name: string, after: Partial<PipelineDeps>, between?: () => Promise<unknown>) {
+async function stoppedAfterReading(before: Parameters<typeof makeApp>[0], name: string, after: Partial<PipelineDeps>) {
   const old = await makeApp({ describer: new FakeDescriber(), fileReader: new FakeFileReader(), ...before });
   t = old;
   await hello();
@@ -779,7 +779,6 @@ async function stoppedAfterReading(before: Parameters<typeof makeApp>[0], name: 
   await old.app.close();
   const [saved] = await filesOf();
   const pieces = await chunksOf(saved!);
-  await between?.();
   const reader = new FakeFileReader();
   const fresh = await restarted(old, reader, after);
   expect(await fresh.resume()).toBe(1);
@@ -893,6 +892,14 @@ describe("#506: storage is down: the file is read all the same, and the record s
     const { mediaKey } = (await inbounds()).at(-1)!;
     expect(mediaKey).toBeTruthy();
     expect([...media.objects.keys()]).toEqual([mediaKey]);
+  });
+
+  it("9. storage is still down after a restart: the record is as it was, its reason there once, and the founders heard once", async () => {
+    const { fresh, saved, file } = await stoppedAfterReading({ media: new FlakyMedia() }, "run.jpg", { media: new FlakyMedia() });
+    expect(saved).toMatchObject({ status: "ready", note: COPY_FAILED });
+    expect(file).toEqual(saved);
+    expect(lastRead(fresh).image).toBeTruthy();
+    expect(await t.db.select().from(consoleMessages).where(eq(consoleMessages.topic, "failure"))).toHaveLength(1);
   });
 
   it("10. the copy was stored, the app stopped mid-read, then storage is down: the copy stays, and nobody is told it's missing", async () => {
