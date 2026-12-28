@@ -186,10 +186,10 @@ describe("#524: a photo's strips are read side by side", () => {
       return normal(call);
     });
     await start(model);
-    await send("", "strips-3.png");
+    await send("p", "strips-3.png");
     await t.queue.idle();
-    const s = await saved();
-    expect(stripsOf(s)).toBe(` strip 0 top\n strip 0 bottom\n${GAP}\n strip 2 top\n strip 2 bottom`.trim());
+    const s = await saved("p");
+    expect(stripsOf(s)).toBe([strip(0, "p"), GAP, strip(2, "p")].join("\n"));
     expect(s.file).toMatchObject({ status: "ready", note: "1 strip(s) could not be read" });
     expect(s.pieces["Transcription (whole image)"]![0]).toBe("image-whole");
   });
@@ -213,10 +213,18 @@ describe("#524: a photo's strips are read side by side", () => {
 
   it("4. five dense photos at once from two people: never more than 8 calls, and each photo gets its own text and count", async () => {
     const log: Record<string, unknown>[] = [];
-    const model = new Photos(async (call) => (await sleep(25), normal(call)));
-    await start(model, { log });
     const photos = [["a", 3], ["b", 4], ["c", 5], ["d", 6], ["e", 7]] as const;
-    await Promise.all(photos.map(([name, n], i) => send(name, `strips-${n}.png`, i < 3 ? ME : WESTERN)));
+    const model: Photos = new Photos(async (call) => {
+      // Every photo is in before any goes on to its strips.
+      if (call.part === "whole") await until(() => model.calls.length >= photos.length);
+      await sleep(25);
+      return normal(call);
+    });
+    await start(model, { log });
+    for (const [i, [name, n]] of photos.entries()) {
+      await send(name, `strips-${n}.png`, i < 3 ? ME : WESTERN);
+      await until(() => model.calls.length === i + 1);
+    }
     await t.queue.idle();
 
     expect(model.most).toBe(CAP);
