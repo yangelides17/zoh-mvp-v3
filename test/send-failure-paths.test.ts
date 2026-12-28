@@ -211,7 +211,7 @@ describe("a stop whose confirmation fails (F1, F6)", () => {
     fail(UNKNOWN);
     model.script({ tools: [{ name: "opt_out", input: {} }], text: "Take care!" });
     await texts("please leave me alone");
-    expect((await outbound())[0]).toMatchObject({ status: "SEND_UNKNOWN", timings: { command: 1 } });
+    expect((await outbound())[0]).toMatchObject({ status: "SEND_UNKNOWN", timings: { opt_out_confirmation: 1 } });
     expect(await sheet(later(now, 1))).toContain("Not asked yet if they want to restart.");
   });
 
