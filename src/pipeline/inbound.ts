@@ -777,10 +777,10 @@ async function sendReply(
   // 4. Send and record the reply.
   await Promise.all(batch.map((p) => p.typing));
   let result: SentReply;
-  // #162: the reply carries what it looked up, for the console's cost line beside it. The command mark keeps a stop's
-  // confirmation from counting as ZOH's reply after it (#484), whether or not it went (#494).
+  // #162: the reply carries what it looked up, for the console's cost line beside it. ZOH's own opt-out
+  // confirmation keeps a mark (#505), so it's never taken for the restart question (#484), whether or not it went (#494).
   const lookups = Object.fromEntries(LOOKUP_TIMINGS.filter((k) => timings[k]).map((k) => [k, Number(timings[k])]));
-  const marks = { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}), ...(timings.opt_out_confirmation ? { command: 1 } : {}) };
+  const marks = { ...lookups, ...(deps.build?.commit ? { commit_sha: deps.build.commit } : {}), ...(timings.opt_out_confirmation ? { opt_out_confirmation: 1 } : {}) };
   const withMarks = Object.keys(marks).length ? { timings: marks } : {};
   let tried = false;
   try {

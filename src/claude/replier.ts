@@ -53,7 +53,7 @@ export interface ReplyInput {
    * instead of failing the text. Told once, at the end, what was missing (piece → error), for the log and the alert.
    */
   onGaps?: (missing: Map<string, string>) => void;
-  /** #484: told when the reply is the opt-out confirmation, so it is stored marked as a command reply. */
+  /** #484: told when the reply is the opt-out confirmation, so it is stored with its own mark (#505). */
   onOptOut?: () => void;
   /** #308: told each Claude call's effort and why it stopped, for the message's timings. */
   onCall?: (call: CallRecord) => void;
