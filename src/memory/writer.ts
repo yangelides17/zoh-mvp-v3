@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { ClaudeModel } from "../claude/replier.js";
 import type { Db } from "../db/client.js";
@@ -1459,6 +1459,8 @@ export async function writeDay(
 
   // #411: fetch file chunks for this night's inbound messages (not by date — a backfill
   // rebuild sets every file's created_at to today, and UTC midnight misaligns with the tester's day).
+  // #506: a voice note's words are already in its text (transcriptLine), so its piece would only repeat them. That holds
+  // while voice notes get no description (transcriptLine shows one instead) and their words are kept on the text.
   const { fileChunks: fileChunksTable, files: filesTable } = await import("../db/schema.js");
   const { inArray: inArrayOp } = await import("drizzle-orm");
   const { isMainChunk } = await import("./files.js");
@@ -1467,7 +1469,7 @@ export async function writeDay(
     ? await db.select({ ref: filesTable.id, heading: fileChunksTable.heading, text: fileChunksTable.text })
         .from(fileChunksTable)
         .innerJoin(filesTable, eq(filesTable.id, fileChunksTable.fileId))
-        .where(and(eq(fileChunksTable.testerId, tester.id), isMainChunk, inArrayOp(filesTable.messageId, msgIdList)))
+        .where(and(eq(fileChunksTable.testerId, tester.id), isMainChunk, ne(filesTable.kind, "audio"), inArrayOp(filesTable.messageId, msgIdList)))
     : [];
   const fileChunkTexts = todayChunks.map((c) => ({ ref: `f:${c.ref.slice(0, 8)}`, heading: c.heading ?? "chunk", text: c.text }));
 
@@ -1900,6 +1902,8 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
       .limit(limit);
 
     // 5. #411: file chunks — #426: use shared source-time filter so pre-reset files don't surface
+    // #506: a voice note's or video's words are also on its text, found above, so its piece would be a second hit. A call
+    // recording is audio too, but has no text: its pieces are the only copy.
     const { fileChunkWhere, onePerPhoto, stripsFirst } = await import("./files.js");
     const { onboardingCalls } = await import("../db/schema.js");
     const chunkDoc = sql`${fileChunks.text}`;
@@ -1909,7 +1913,7 @@ export async function searchMemory(db: Db, tester: Tester, query: string, limit:
       .innerJoin(files, eqOp(files.id, fileChunks.fileId))
       .leftJoin(messages, eqOp(files.messageId, messages.id))
       .leftJoin(onboardingCalls, eqOp(files.callId, onboardingCalls.id))
-      .where(andOp(fileChunkWhere(db, tester), matchFn(chunkDoc)))
+      .where(andOp(fileChunkWhere(db, tester), sql`(${files.messageId} is null or ${files.kind} not in ('audio', 'video'))`, matchFn(chunkDoc)))
       .orderBy(desc(rankFn(chunkDoc)), stripsFirst)
       .limit(limit * 2);
     const chunkRows = onePerPhoto(rankedChunks, limit);

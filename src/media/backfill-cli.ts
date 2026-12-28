@@ -9,6 +9,7 @@
  * - Re-reads files whose only chunks came from the old copy path or that have no chunks
  * - Retries files marked status "failed" from a previous run
  * - --redo forces re-reading everything for a tester
+ * - A photo or document with saved pieces but no stored copy is always kept as it is (#506)
  *
  * Photos: fetched from bucket, run through the full reader (with strip tiling)
  * PDFs: fetched from bucket, one chunk per page via extractText
@@ -120,6 +121,12 @@ try {
     const [existingFile] = await db.select().from(files).where(eq(files.messageId, m.id)).limit(1);
 
     if (existingFile && !redo && !(await needsRead(existingFile.id, existingFile.summary))) continue;
+
+    // #506: with no stored copy there is nothing to read again, so clearing what was saved when it arrived would lose it for good.
+    if (existingFile && !m.mediaKey && (kind === "image" || kind === "document") && (await getChunks(db, existingFile.id)).length) {
+      console.log(`Keeping: ${kind} for message ${m.id.slice(0, 8)} (${t.name ?? "?"}) has no stored copy to read again`);
+      continue;
+    }
 
     if (dryRun) {
       console.log(`Would ${existingFile ? "re-read" : "create"}: ${kind} for message ${m.id.slice(0, 8)} (${t.name ?? "?"})`);

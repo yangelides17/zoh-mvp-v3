@@ -4496,6 +4496,13 @@
       "change": "new"
     },
     {
+      "text": "our copy couldn't be stored when it arrived: ${timings.media_store_error}",
+      "file": "src/pipeline/inbound.ts",
+      "where": "receiveMedia",
+      "kind": "not read by ZOH",
+      "change": "new"
+    },
+    {
       "text": "A video couldn't be watched: check the Gemini key and credits (GEMINI_API_KEY)",
       "file": "src/pipeline/inbound.ts",
       "where": "watchVideo",

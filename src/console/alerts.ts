@@ -117,6 +117,20 @@ export async function alertFailure(db: Db, testerId: string, what: string, at: D
 }
 
 /**
+ * #506: our copy of a file couldn't be stored, so nothing can open it again once Sendblue's link expires. One
+ * alert per tester and day, under its own key: `alertFailure`'s hourly one would then hide a reply that didn't send.
+ * Best effort: the reply goes on without it.
+ */
+export async function alertNoCopy(db: Db, testerId: string, error: string, at: Date): Promise<void> {
+  try {
+    // utc-ok: server-side alert dedup key
+    await raiseAlert(db, { testerId, topic: "failure", key: `no_copy:${testerId}:${at.toISOString().slice(0, 10)}`, body: `A file they sent couldn't be saved to our storage, so it can't be opened again once Sendblue's link expires (30 days). Check the storage (${error.slice(0, 120)})`, at });
+  } catch {
+    // The file's record and the log say it too.
+  }
+}
+
+/**
  * #344: pieces of ZOH's context that couldn't be loaded, so a text was written without them. One alert per tester,
  * piece and day, however many texts it touches (`alertFailure`'s hourly key would swallow a second piece).
  */
