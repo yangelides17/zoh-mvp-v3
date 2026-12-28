@@ -1137,10 +1137,13 @@ async function handleMedia(
     const known = ready ? (await readFileChunks(deps.db, tester.id, file.id))[0] : undefined;
     got = await receiveMedia(deps, tester, inbound, timings, known ? { text: known.text, summary: file.summary } : undefined);
   } catch (err) {
-    await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: `could not be received: ${errorMessage(err).slice(0, 200)}` }, at);
+    // #506: a file already read stays read, whatever happens to a second download.
+    if (!ready) await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: `could not be received: ${errorMessage(err).slice(0, 200)}` }, at);
     throw err;
   }
   if (got.media.tooBig) {
+    // #506: its saved words, never "too big to open".
+    if (ready) return {};
     await finishFileRead(deps.db, file.id, { status: "failed", kind: file.kind, why: "too big to open" }, at);
     return got.media;
   }
@@ -1330,7 +1333,8 @@ export function toTurns(history: Message[], current: ReadonlyMap<string, Prepare
       const kind = mediaKind(m.mediaContentType ?? undefined, m.mediaUrl);
       if (kind === "audio") parts.push(transcript ? `[Voice note transcript]: ${transcript}` : "[Sent a voice note]");
       else if (now?.image) parts.push("[Sent a photo]");
-      else if (kind === "image" && !isCurrent) parts.push(m.description ? `[Sent a photo earlier: ${m.description}]` : "[Sent a photo earlier]");
+      // #506: one being answered has a description but no photo when it was read before a restart and can't be downloaded again.
+      else if (kind === "image" && (!isCurrent || m.description)) parts.push(m.description ? `[Sent a photo earlier: ${m.description}]` : "[Sent a photo earlier]");
       else if (kind === "image") parts.push("[Sent a photo that couldn't be opened]");
       else if (now?.tooBig) parts.push(`[Sent a ${kind === "other" ? "file" : kind} too big to open (over ${MAX_MEDIA_BYTES / 1024 / 1024} MB): a shorter or smaller one would work]`);
       else if (kind === "video") parts.push(videoLine(m, now?.video));
