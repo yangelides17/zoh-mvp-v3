@@ -883,6 +883,18 @@ describe("#506: storage is down: the file is read all the same, and the record s
     expect(sent()).toHaveLength(1);
   });
 
+  it("7. speech-to-text is down as well: the record gives both reasons, and the reply still goes out", async () => {
+    const transcriber = new FakeTranscriber();
+    transcriber.transcribe = async () => {
+      throw new Error("speech down");
+    };
+    t = await makeApp({ ...down(), transcriber });
+    await send("", "note.caf");
+    await t.queue.idle();
+    expect(await filesOf()).toMatchObject([{ status: "failed", note: `${COPY_FAILED}; could not be received: speech down` }]);
+    expect(sent()).toHaveLength(1);
+  });
+
   it("9. storage is back after a restart: the record is reused and the copy is stored", async () => {
     const media = new FakeMedia();
     const { saved, file, reader } = await stoppedAfterReading({ media: new FlakyMedia() }, "run.jpg", { media });
